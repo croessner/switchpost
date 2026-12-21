@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dkim2"
@@ -156,8 +155,9 @@ func readSRSReply(resp *http.Response) (srsReply, error) {
 		return srsReply{}, errors.New("deliver: srsmail reply over its limit")
 	}
 
-	// Invalid UTF-8 would decode as U+FFFD (RFC 8259 §8.1).
-	if !utf8.Valid(data) {
+	// Invalid UTF-8 or an unpaired surrogate escape would decode as
+	// U+FFFD (RFC 8259 §8.1, §8.2).
+	if !lookup.StrictText(data) {
 		return srsReply{}, errors.New("deliver: srsmail reply is no UTF-8")
 	}
 
@@ -376,12 +376,14 @@ func (a *run) srsFits(ctx context.Context, s *SRSMail, content, original []byte,
 		o = srsSize(original)
 	}
 
-	return a.srsFitsSize(ctx, s, srsSize(content), o, sendIdx, results)
+	return a.srsFitsSize(ctx, s, srsSize(content), o, 0, sendIdx, results)
 }
 
 // srsFitsSize is srsFits for the sizes n of the copy and o of the
 // original (0 for none), known before the copy is built.
-func (a *run) srsFitsSize(_ context.Context, s *SRSMail, n, o int64, sendIdx []int, results []queuewire.Result) (func(), bool) {
+// held counts a copy kept beside the queued message, such as a return's
+// edited copy.
+func (a *run) srsFitsSize(_ context.Context, s *SRSMail, n, o, held int64, sendIdx []int, results []queuewire.Result) (func(), bool) {
 	if n > s.MaxBytes || o > s.MaxBytes {
 		for _, k := range sendIdx {
 			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.4", reasonSRSSize
@@ -392,7 +394,7 @@ func (a *run) srsFitsSize(_ context.Context, s *SRSMail, n, o int64, sendIdx []i
 
 	// A return also carries the original as queued, which may grow by
 	// its empty body line: the larger copy's growth counts once.
-	extra := config.SRSMailCharge * max(max(n, o)-a.l.Length, 0)
+	extra := config.SRSMailCharge*max(max(n, o)-a.l.Length, 0) + held
 	if extra <= 0 {
 		return func() {}, true
 	}
@@ -418,7 +420,13 @@ func (a *run) luaReserved(ctx context.Context, s *SRSMail, route Route, env *smt
 	reserve := func(n int64) bool {
 		var ok bool
 
-		release, ok = a.srsFitsSize(ctx, s, n, o, sendIdx, results)
+		// A return keeps its edited copy beside the queued original.
+		held := int64(0)
+		if o > 0 {
+			held = n
+		}
+
+		release, ok = a.srsFitsSize(ctx, s, n, o, held, sendIdx, results)
 
 		return ok
 	}

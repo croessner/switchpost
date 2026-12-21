@@ -22,3 +22,29 @@ func TestUniqueObject(t *testing.T) {
 		}
 	}
 }
+
+// TestStrictText: surrogate escapes must pair; an escaped backslash is
+// no escape.
+func TestStrictText(t *testing.T) {
+	for in, want := range map[string]bool{
+		`{"a":"x"}`:             true,
+		`{"a":"\ud83d\ude00"}`:  true,
+		`{"a":"\u00e9\n"}`:      true,
+		`{"a":"\\ud800"}`:       true,
+		`{"a":"\ud800"}`:        false,
+		`\ud800`:                false,
+		`{"a":"\ud800x\udc00"}`: false,
+		`{"a":"\udc00"}`:        false,
+		`{"a":"\ud800x"}`:       false,
+		`{"a":"\ud800\n"}`:      false,
+		`{"a":"\ud800\u0041"}`:  false,
+		`{"a":"\ud800\ud800"}`:  false,
+		`{"a":"\u12"}`:          false,
+		`{"a":"\u12zz"}`:        false,
+		"{\"a\":\"\xff\"}":      false,
+	} {
+		if got := StrictText([]byte(in)); got != want {
+			t.Errorf("%s: %v", in, got)
+		}
+	}
+}

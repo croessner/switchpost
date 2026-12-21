@@ -113,7 +113,7 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(m.s.cfg.MaxReply)+1))
 	// Invalid UTF-8 would decode as U+FFFD and could pass as a mailbox
 	// (RFC 8259 §8.1): it is a contract error.
-	if err != nil || len(body) > m.s.cfg.MaxReply || !utf8.Valid(body) || json.Unmarshal(body, &reply) != nil || !UniqueObject(body) {
+	if err != nil || len(body) > m.s.cfg.MaxReply || !StrictText(body) || json.Unmarshal(body, &reply) != nil || !UniqueObject(body) {
 		return Result{Kind: Contract, Detail: "srsmail reply"}
 	}
 

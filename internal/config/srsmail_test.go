@@ -107,6 +107,9 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"unmarked unknown", srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: nowhere\n"), CodeUnknownReference, "forwarding.unmarked_route_ref"},
 		{"partial block on smtp", validWith(t, "    smtp.next_hop: \"[2001:db8::25]:2525\"\n", "    smtp.next_hop: \"[2001:db8::25]:2525\"\n    forwarding.srsmail: {forwarding.require_tls: true}\n"), CodeConflict, "relay.example.test/forwarding.srsmail"},
 		{"working set below a message", srsmailRoutes(t, full+"      forwarding.max_message_bytes: 268435456\n      forwarding.working_set_bytes: 1048576\n"), CodeConflict, "forward/forwarding.srsmail/forwarding.working_set_bytes"},
+		// Seven times suffices a redirect; a return also holds an edited
+		// copy.
+		{"return working set", srsmailRoutes(t, full+"      forwarding.mode: return\n      forwarding.max_message_bytes: 1048576\n      forwarding.working_set_bytes: 7340032\n"), CodeConflict, "forward/forwarding.srsmail/forwarding.working_set_bytes"},
 		{"automatic copy through srsmail", strings.Replace(srsmailRoutes(t, full), "    smtpd.inbound_domains:\n", "    bcc.rules:\n      - bcc.id: desk\n        bcc.source: always\n        bcc.target: \"desk@company.example\"\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: forward\n    smtpd.inbound_domains:\n", 1), CodeConflict, "bcc.rules/0/bcc.route_ref"},
 		{"provider on smtp", validWith(t, "    smtp.next_hop: \"[2001:db8::25]:2525\"\n", "    smtp.next_hop: \"[2001:db8::25]:2525\"\n"+full), CodeConflict, "relay.example.test/forwarding.srsmail"},
 	}

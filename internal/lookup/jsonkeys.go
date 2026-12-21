@@ -3,7 +3,9 @@ package lookup
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // UniqueObject reports a JSON object whose top-level keys are unique
@@ -70,4 +72,67 @@ func StatusFields(data []byte) bool {
 	}
 
 	return json.Unmarshal(data, &f) != nil || f.Status != nil || f.Code != nil
+}
+
+// StrictText reports JSON text in valid UTF-8 whose \u escapes pair
+// every surrogate: encoding/json would turn an unpaired one into U+FFFD
+// and let a malformed reply pass as a valid value (RFC 8259 §8.2).
+func StrictText(data []byte) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+
+	high := false // a high surrogate escape waits for its low half
+
+	for i := 0; i < len(data); i++ {
+		if data[i] != '\\' {
+			if high {
+				return false
+			}
+
+			continue
+		}
+
+		k, w, ok := escape(data[i:])
+		if !ok || (k == lowSurrogate) != high {
+			return false
+		}
+
+		high = k == highSurrogate
+		i += w - 1
+	}
+
+	return !high
+}
+
+// The kinds of a JSON escape.
+const (
+	otherEscape = iota
+	highSurrogate
+	lowSurrogate
+)
+
+// escape classifies the escape at the start of data and gives its
+// length: two bytes, or six for \uXXXX.
+func escape(data []byte) (kind, width int, ok bool) {
+	if len(data) < 2 || data[1] != 'u' {
+		return otherEscape, 2, len(data) >= 2
+	}
+
+	if len(data) < 6 {
+		return 0, 0, false
+	}
+
+	v, err := strconv.ParseUint(string(data[2:6]), 16, 16)
+
+	switch {
+	case err != nil:
+		return 0, 0, false
+	case v >= 0xD800 && v < 0xDC00:
+		return highSurrogate, 6, true
+	case v >= 0xDC00 && v < 0xE000:
+		return lowSurrogate, 6, true
+	}
+
+	return otherEscape, 6, true
 }

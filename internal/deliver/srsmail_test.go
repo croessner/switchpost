@@ -1748,6 +1748,7 @@ func TestReadSRSReplyValidation(t *testing.T) {
 		`{"recipient":"user@origin.test","code":""}`:     false,
 		`{"recipient":"user@origin.test","status":""}`:   false,
 		"{\"recipient\":\"us\xffer@origin.test\"}":       false,
+		`{"recipient":"\ud800@origin.test"}`:             false,
 	} {
 		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
 		if _, err := readSRSReply(resp); (err == nil) != ok {
@@ -1894,15 +1895,45 @@ func TestSRSGrowthNoWait(t *testing.T) {
 	results := make([]queuewire.Result, 1)
 	start := time.Now()
 
-	if _, ok := a.srsFitsSize(context.Background(), s, 100, 0, []int{0}, results); ok || results[0].Reason != reasonSRSBusy || time.Since(start) > time.Second {
+	if _, ok := a.srsFitsSize(context.Background(), s, 100, 0, 0, []int{0}, results); ok || results[0].Reason != reasonSRSBusy || time.Since(start) > time.Second {
 		t.Fatalf("growth %v %+v after %v", ok, results[0], time.Since(start))
 	}
 
 	s.Budget.Release(1 << 20)
 
-	release, ok := a.srsFitsSize(context.Background(), s, 100, 0, []int{0}, make([]queuewire.Result, 1))
+	release, ok := a.srsFitsSize(context.Background(), s, 100, 0, 0, []int{0}, make([]queuewire.Result, 1))
 	if !ok || s.Budget.Free() != 1<<20-config.SRSMailCharge*90 {
 		t.Fatalf("growth not reserved: %v free %d", ok, s.Budget.Free())
+	}
+
+	release()
+}
+
+// TestLuaReservedReturnCopy: a return whose copy a script edited holds
+// that copy beside the queued original, and its working set counts it
+// as well as the growth.
+func TestLuaReservedReturnCopy(t *testing.T) {
+	lua, err := openLua("mx1", luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lua.close()
+
+	routes := returnRoutes("/s")
+	s := routes["returns"].SRSMail
+	a := &run{s: &Service{cfg: Config{Log: slog.New(slog.DiscardHandler)}}, g: gen{routes: routes, lua: lua},
+		l: queuewire.Lease{QueueID: "Q1", Route: "returns", Length: int64(len(bounce)), Recipients: []queuewire.LeaseRecipient{{Address: "SRS0=abcd=AA=origin.test=user@srs.example.test"}}}}
+	env := smtp.Envelope{To: []smtp.Path{{Local: "SRS0=abcd=AA=origin.test=user", Domain: "srs.example.test"}}}
+	free := s.Budget.Free()
+
+	out, idx, release := a.luaReserved(context.Background(), s, routes["returns"], &env, []byte(bounce), int64(len(bounce)), []int{0}, make([]queuewire.Result, 1))
+	if release == nil || len(idx) != 1 {
+		t.Fatalf("not reserved: %v", idx)
+	}
+
+	n := int64(len(out))
+	if want := config.SRSMailCharge*(n-int64(len(bounce))) + n; free-s.Budget.Free() != want {
+		t.Fatalf("reserved %d, want %d", free-s.Budget.Free(), want)
 	}
 
 	release()

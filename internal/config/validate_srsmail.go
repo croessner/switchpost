@@ -93,8 +93,10 @@ func validateSRSMailProvider(s SRSMailRoute, sp Path, fail func(Code, Path, stri
 		fail(CodeInvalidValue, sp.Child("forwarding.marker_field"), "the header field name the mailbox server prepends to a redirect, not Received, which deliver reads as trace, nor Bcc or Resent-Bcc, which smtpd.remove_bcc removes, nor Date or Message-ID, which smtpd.add_missing_headers adds")
 	}
 
-	if s.WorkingSetBytes < SRSMailCharge*s.MaxMessageBytes {
-		fail(CodeConflict, sp.Child("forwarding.working_set_bytes"), fmt.Sprintf("at least %d times forwarding.max_message_bytes: one request holds the message, two base64 copies and their encoding", SRSMailCharge))
+	// A return whose copy a script edited also holds that copy beside
+	// the queued original.
+	if charge := SRSMailCharge + srsReturnCopy(s); s.WorkingSetBytes < charge*s.MaxMessageBytes {
+		fail(CodeConflict, sp.Child("forwarding.working_set_bytes"), fmt.Sprintf("at least %d times forwarding.max_message_bytes: one request holds the message, two base64 copies and their encoding, and a return an edited copy as well", charge))
 	}
 }
 
@@ -102,6 +104,15 @@ func validateSRSMailProvider(s SRSMailRoute, sp Path, fail func(Code, Path, stri
 // message, its two base64 copies (4/3 each) in the context and the
 // encoded request, rounded up.
 const SRSMailCharge = 7
+
+// srsReturnCopy is the per-byte charge of a return route's edited copy.
+func srsReturnCopy(s SRSMailRoute) int64 {
+	if s.Mode == "return" {
+		return 1
+	}
+
+	return 0
+}
 
 // validateUnmarkedRoute checks the route of unmarked messages: one that
 // delivers by itself and gains no X-Original-To, which receive kept no
