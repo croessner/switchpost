@@ -137,9 +137,12 @@ type run struct {
 	g    gen // the generation pinned for this attempt (M3.6 WP-1)
 	l    queuewire.Lease
 	ctrl *queueConn
-	// srsPending: an srsmail route has not read the redirect marker
-	// yet, so no result binds a recipient (viaSRSMail).
+	// srsPending: an srsmail route classifies its recipients by the
+	// redirect marker, so no result binds a recipient srsmail has not
+	// taken (srsTaken, by lease position; viaSRSMail): an unclassified
+	// one may still move to the unmarked route.
 	srsPending bool
+	srsTaken   map[int]bool
 
 	// bindFailed records a failed source bind during an mx pass.
 	bindFailed bool

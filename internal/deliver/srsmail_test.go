@@ -551,6 +551,14 @@ func TestSRSPendingUnbound(t *testing.T) {
 	if a.bindable(0, res) {
 		t.Fatal("bindable before the marker was read")
 	}
+
+	// Taken by srsmail: bound; another of the same lease stays unbound.
+	a.l.Recipients = append(a.l.Recipients, queuewire.LeaseRecipient{Index: 1})
+	a.srsTaken = map[int]bool{0: true}
+
+	if !a.bindable(0, res) || a.bindable(1, res) {
+		t.Fatal("binding not per recipient")
+	}
 }
 
 // TestSRSMailRouteBuilt: an srsmail route reads its token at activation
@@ -1342,6 +1350,28 @@ func TestSRSMailReturnLuaEdit(t *testing.T) {
 
 	edited := strings.Replace(bounce, "Subject: Undelivered\r\n", "Subject: Undelivered\r\nX-Policy: checked\r\n", 1)
 	if len(srs.returnCalls) != 1 || string(srs.returnCalls[0].OriginalMessage) != bounce || string(srs.returnCalls[0].Message) != edited {
+		t.Fatalf("returns %+v", srs.returnCalls)
+	}
+}
+
+// TestSRSMailReturnLuaPrepared: a prepared copy at a return route leaves
+// unedited, outbound.transmit never runs on it.
+func TestSRSMailReturnLuaPrepared(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+
+	f.luaDeliverer(returnRoutes(sock), luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+
+	qid := f.publishEnv(queue.Envelope{Prepared: true}, bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.returnCalls) != 1 || string(srs.returnCalls[0].Message) != bounce {
 		t.Fatalf("returns %+v", srs.returnCalls)
 	}
 }

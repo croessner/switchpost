@@ -25,7 +25,13 @@ func UniqueObject(data []byte) bool {
 			return false
 		}
 
+		// encoding/json folds keys by Unicode rules (U+017F matches s):
+		// a non-ASCII key is refused rather than folded differently.
 		k, _ := tok.(string)
+		if !ascii(k) {
+			return false
+		}
+
 		if k = strings.ToLower(k); seen[k] {
 			return false
 		}
@@ -41,4 +47,15 @@ func UniqueObject(data []byte) bool {
 	_, err := dec.Token()
 
 	return err == nil
+}
+
+// ascii reports a string of ASCII bytes only.
+func ascii(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+
+	return true
 }

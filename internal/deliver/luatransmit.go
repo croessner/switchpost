@@ -100,7 +100,7 @@ func (a *run) luaTransmit(ctx context.Context, route Route, data *queueConn, env
 // uncertain handoff reaches srsmail as another request under the same
 // context, which it refuses as a conflict, never as a second copy.
 func (a *run) luaContent(ctx context.Context, route Route, env *smtp.Envelope, content []byte, sendIdx []int, results []queuewire.Result) ([]byte, []int) {
-	if !a.g.lua.has("outbound.transmit") || a.hiddenLease() {
+	if !a.g.lua.has("outbound.transmit") || a.hiddenLease() || a.l.Prepared {
 		return content, sendIdx
 	}
 

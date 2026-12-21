@@ -601,7 +601,7 @@ func (a *run) bindable(k int, res queuewire.Result) bool {
 		return false
 	case a.hk != nil && a.hk[k].skipped, a.sel != nil && a.sel.held[k] != "":
 		return false
-	case a.srsPending:
+	case a.srsPending && !a.srsTaken[k]:
 		// An srsmail route that has not read the marker yet: the
 		// recipient may still move to the unmarked route.
 		return false

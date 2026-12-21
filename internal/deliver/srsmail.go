@@ -249,7 +249,12 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 		return results
 	}
 
-	a.srsPending = false
+	// Only the recipients srsmail takes are classified; one a hook held
+	// back stays unbound for its retry.
+	a.srsTaken = map[int]bool{}
+	for _, k := range sendIdx {
+		a.srsTaken[k] = true
+	}
 
 	if content, sendIdx = a.luaContent(ctx, route, env, content, sendIdx, results); len(sendIdx) == 0 {
 		return results

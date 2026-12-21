@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // SRSReturnMap is the one data set of an srsmail connection: whether an
@@ -142,10 +143,12 @@ func srsReturnContradiction(status int, replyStatus, code, target string) string
 // address.
 func srsReturnResult(status int, code, target string) Result {
 	switch {
-	case status == http.StatusOK && target != "":
+	case status == http.StatusOK && srsTarget(target):
 		return Result{Kind: Hit, Value: []byte("1")}
 	case status == http.StatusOK:
-		return Result{Kind: Contract, Detail: "srsmail return without its target"}
+		// No mailbox, or none a bounce could reach: RCPT defers rather
+		// than accept a return that cannot be delivered.
+		return Result{Kind: Contract, Detail: "srsmail return without a usable target"}
 	case status == http.StatusUnauthorized:
 		return Result{Kind: Permission, Detail: "srsmail refused the return token"}
 	case status == http.StatusForbidden && slices.Contains(srsReturnMisses, code):
@@ -158,4 +161,21 @@ func srsReturnResult(status int, code, target string) Result {
 	}
 
 	return Result{Kind: Unavailable, Detail: "srsmail " + http.StatusText(status)}
+}
+
+// srsTarget reports a usable issued target: local part and domain around
+// the last @, valid UTF-8 within the address limit, no space or control.
+func srsTarget(v string) bool {
+	at := strings.LastIndexByte(v, '@')
+	if at <= 0 || at == len(v)-1 || len(v) > 256 || !utf8.ValidString(v) {
+		return false
+	}
+
+	for _, r := range v {
+		if r <= ' ' || r == 0x7f || r == '<' || r == '>' {
+			return false
+		}
+	}
+
+	return true
 }
