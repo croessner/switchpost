@@ -106,7 +106,8 @@ func routeSRSMail(r config.Route) (*SRSMail, error) {
 	s := r.SRSMail
 
 	return &SRSMail{Socket: strings.TrimPrefix(r.NextHop, "unix:"), Token: token, Instance: s.Instance, Route: s.Route, SigningDomain: s.SigningDomain,
-		RequireTLS: s.RequireTLS, MarkerField: s.MarkerField, Unmarked: string(s.UnmarkedRoute), Timeout: s.Timeout.Std()}, nil
+		RequireTLS: s.RequireTLS, MarkerField: s.MarkerField, Unmarked: string(s.UnmarkedRoute), Timeout: s.Timeout.Std(),
+		MaxBytes: s.MaxMessageBytes, Budget: dkim2.NewBudget(s.WorkingSetBytes)}, nil
 }
 
 // routeAuth reads the service account of a route with smtp.auth; the

@@ -421,7 +421,12 @@ func validateAliasEntries(m LookupMap, mp Path, fail func(Code, Path, string, ..
 // or names a data set of a connection, never both.
 func validateLookups(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
 	for _, name := range sortedKeys(in.Connections) {
-		validateConnection(in.Connections[name], ip.Child("lookup.connections").Child(name), fail)
+		cp := ip.Child("lookup.connections").Child(name)
+		if c := in.Connections[name]; c.Token.IsSet() && c.Type != "srsmail" {
+			fail(CodeConflict, cp.Child("lookup.token"), "lookup.token exactly with lookup.type srsmail")
+		}
+
+		validateConnection(in.Connections[name], cp, fail)
 	}
 
 	for _, name := range sortedKeys(in.Maps) {
@@ -469,6 +474,8 @@ func validateMapConnection(in Instance, m LookupMap, mp Path, fail func(Code, Pa
 		fail(CodeUnknownReference, mp.Child("lookup.connection_ref"), "the name of a lookup.connections entry of this instance")
 	case c.Type == "socketmap" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map; a Socketmap connection serves only maps")
+	case c.Type == "srsmail" && (m.Service != "map" || m.Name != "srs_return"):
+		fail(CodeConflict, mp.Child("lookup.name"), "srs_return with lookup.service map; an srsmail connection serves only that map")
 	}
 }
 
@@ -537,6 +544,8 @@ func validateConnection(c LookupConnection, p Path, fail func(Code, Path, string
 	tlsSet := c.MTLS.ServerName != "" || c.MTLS.CAFile != "" || c.MTLS.Chain.IsSet() || c.MTLS.PrivateKey.IsSet()
 
 	switch c.Type {
+	case "srsmail":
+		validateSRSMailConnection(c, p, tlsSet, fail)
 	case "socketmap":
 		if !validLookupEndpoint(c.Endpoint, c.Network) {
 			fail(CodeInvalidValue, p.Child("lookup.endpoint"), endpointExpected("lookup.network", "Socketmap"))
@@ -562,6 +571,22 @@ func validateConnection(c LookupConnection, p Path, fail func(Code, Path, string
 				fail(CodeRequired, mp.Child(f.name), "mutual TLS for a gRPC lookup connection")
 			}
 		}
+	}
+}
+
+// validateSRSMailConnection checks an srsmail connection: the private
+// API's Unix socket, without TLS or a network setting.
+func validateSRSMailConnection(c LookupConnection, p Path, tlsSet bool, fail func(Code, Path, string, ...Source)) {
+	if !c.Token.IsSet() {
+		fail(CodeConflict, p.Child("lookup.token"), "lookup.token exactly with lookup.type srsmail")
+	}
+
+	if e, ok := strings.CutPrefix(c.Endpoint, "unix:"); !ok || !strings.HasPrefix(e, "/") {
+		fail(CodeInvalidValue, p.Child("lookup.endpoint"), "unix:/absolute/path of the srsmail API socket")
+	}
+
+	if tlsSet || c.Network == NetworkPrivate {
+		fail(CodeConflict, p, "no TLS and no network setting on an srsmail connection: its API is a Unix socket")
 	}
 }
 

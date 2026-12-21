@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/dkim2"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
@@ -124,7 +125,16 @@ func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
 
 		_ = json.Unmarshal(body["context_id"], &id)
 
-		if rep, ok := next(&f.deliver); ok {
+		if rep, ok := next(&f.deliver); ok && rep.status < 0 {
+			// The answer is lost after srsmail took the copy.
+			f.accepted[id] = true
+
+			if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = c.Close()
+			}
+
+			return
+		} else if ok {
 			f.reply(w, rep.status, cmp.Or(rep.result, "error"), rep.code)
 
 			return
@@ -149,7 +159,8 @@ const marked = "Received: from shardpost by mx\r\n\tfor <t@remote.test>\r\nX-Sie
 
 func srsRoutes(sock, unmarked string) map[string]Route {
 	return map[string]Route{"forward": {NextHop: "unix:" + sock, SRSMail: &SRSMail{Socket: sock, Token: "synthetic-token", Instance: "mx-1", Route: "egress",
-		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", Unmarked: unmarked, Timeout: 5 * time.Second}}}
+		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", Unmarked: unmarked, Timeout: 5 * time.Second,
+		MaxBytes: 1 << 20, Budget: dkim2.NewBudget(64 << 20)}}}
 }
 
 // TestSRSMailRelayedRedirect: each target of a marked redirect becomes
@@ -246,6 +257,7 @@ func TestSRSMailOutcomes(t *testing.T) {
 		{"profile", &fakeSRSMail{register: []fakeReply{{http.StatusUnprocessableEntity, "unsupported_smtp_profile", ""}}}, queue.StateFailed, reasonSRSRefused, 0},
 		{"uncertain", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "smtp_acceptance_uncertain", ""}}}, queue.StateDeferred, reasonSRSTemporary, 1},
 		{"not accepted", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", "attempting"}}}, queue.StateDeferred, reasonSRSTemporary, 1},
+		{"answer lost", &fakeSRSMail{deliver: []fakeReply{{-1, "", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 	}
 
 	for _, c := range cases {
@@ -285,12 +297,11 @@ func TestSRSMailUnavailable(t *testing.T) {
 	}
 }
 
-// TestSRSMailUnmarked: a message without the marker first, such as a
-// vacation reply or a notification carrying the field further down,
-// moves to the unmarked route and is sent there unchanged; without such
-// a route it fails.
+// TestSRSMailUnmarked: a message without the marker, such as a
+// vacation reply or a notification, moves to the unmarked route and is
+// sent there unchanged; without such a route it fails.
 func TestSRSMailUnmarked(t *testing.T) {
-	notify := "Received: from shardpost by mx\r\nFrom: user@hosted.test\r\nX-Sieve-Redirected-From: <owner@hosted.test>\r\n\r\nbody\r\n"
+	notify := "Received: from shardpost by mx\r\nFrom: user@hosted.test\r\nSubject: away\r\n\r\nX-Sieve-Redirected-From: <owner@hosted.test>\r\n"
 
 	t.Run("moved", func(t *testing.T) {
 		f := newFixture(t)
@@ -350,7 +361,10 @@ func TestRedirectedFrom(t *testing.T) {
 		{"folded value", "X-Sieve-Redirected-From:\r\n <a@b.test>\r\n\r\n", "a@b.test", markerValid},
 		{"headers only", "X-Sieve-Redirected-From: <a@b.test>\r\n", "a@b.test", markerValid},
 		{"no line end", "X-Sieve-Redirected-From: <a@b.test>", "a@b.test", markerValid},
-		{"below another", "From: c@d.test\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", markerAbsent},
+		{"below another", "From: c@d.test\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", markerInvalid},
+		{"below a prepended field", "Received: x\r\nX-Greylist: delayed\r\nx-sieve-redirected-from : <a@b.test>\r\n\r\n", "", markerInvalid},
+		{"in the body", "From: c@d.test\r\n\r\nX-Sieve-Redirected-From: <a@b.test>\r\n", "", markerAbsent},
+		{"other fields only", "From: c@d.test\r\nSubject: s\r\n\r\n", "", markerAbsent},
 		{"in the body", "Subject: s\r\n\r\nX-Sieve-Redirected-From: <a@b.test>\r\n", "", markerAbsent},
 		{"only trace", "Received: x\r\n\r\nbody\r\n", "", markerAbsent},
 		{"not a field", "From user@hosted.test\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", markerAbsent},
@@ -446,7 +460,7 @@ func TestSRSMailRouteBuilt(t *testing.T) {
 	}
 
 	r := config.Route{Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: config.SRSMailRoute{Token: config.SecretFile(token), Instance: "mx-1", Route: "egress",
-		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", UnmarkedRoute: "direct"}}
+		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", UnmarkedRoute: "direct", MaxMessageBytes: 4096, WorkingSetBytes: 1 << 20}}
 
 	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{})
 	if err != nil {
@@ -454,7 +468,8 @@ func TestSRSMailRouteBuilt(t *testing.T) {
 	}
 
 	s := routes["forward"].SRSMail
-	if s == nil || s.Socket != "/run/srsmail/api.sock" || s.Token != "synthetic-token" || s.Unmarked != "direct" || s.Instance != "mx-1" {
+	if s == nil || s.Socket != "/run/srsmail/api.sock" || s.Token != "synthetic-token" || s.Unmarked != "direct" || s.Instance != "mx-1" ||
+		s.MaxBytes != 4096 || s.Budget.Size() != 1<<20 {
 		t.Fatalf("%+v", s)
 	}
 
@@ -613,5 +628,82 @@ func TestSRSMailDSNResponsibility(t *testing.T) {
 	j := f.waitFinal(qid, settled(1))
 	if j.Rcpts[0].State != queue.StateRelayed || j.Rcpts[0].ReportPending {
 		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+}
+
+// TestSRSMailSizeAndBudget: a message over the route's limit fails
+// unread; one whose request does not fit the free working set defers.
+func TestSRSMailSizeAndBudget(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		max    int64
+		budget int64
+		want   queue.State
+		reason string
+	}{
+		{"too large", 16, 64 << 20, queue.StateFailed, reasonSRSSize},
+		{"busy", 1 << 20, 64 << 20, queue.StateDeferred, reasonSRSBusy},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			old := signWait
+			signWait = 50 * time.Millisecond
+
+			t.Cleanup(func() { signWait = old })
+
+			f := newFixture(t)
+			srs := &fakeSRSMail{}
+			sock := srs.listen(t)
+
+			routes := srsRoutes(sock, "")
+			routes["forward"].SRSMail.MaxBytes, routes["forward"].SRSMail.Budget = c.max, dkim2.NewBudget(c.budget)
+
+			if c.reason == reasonSRSBusy {
+				// Other attempts hold the whole working set.
+				_ = routes["forward"].SRSMail.Budget.Acquire(context.Background(), c.budget)
+			}
+
+			qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+			f.deliverer(routes)
+
+			j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady })
+			if j.Rcpts[0].State != c.want || j.Rcpts[0].Reason != c.reason {
+				t.Fatalf("state %+v", j.Rcpts[0])
+			}
+
+			srs.mu.Lock()
+			defer srs.mu.Unlock()
+
+			if len(srs.calls) != 0 {
+				t.Fatalf("calls %v", srs.calls)
+			}
+		})
+	}
+}
+
+// TestSRSMailRouteSelectionIgnored: a route choice never moves a
+// recipient off an srsmail route, so a redirect never leaves with its
+// original sender.
+func TestSRSMailRouteSelectionIgnored(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	_, b, sentB := countingPeer(t)
+
+	routes := srsRoutes(sock, "")
+	routes["direct"] = Route{NextHop: b}
+
+	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	f.delivererSel(routes, []Choice{{Map: map[string]string{"remote.test": "direct"}}})
+
+	j := f.waitFinal(qid, settled(1))
+	if len(sentB()) != 0 || j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "forward" {
+		t.Fatalf("moved off the srsmail route: %v %+v %s", sentB(), j.Rcpts[0], j.RouteOf(0))
+	}
+}
+
+// TestSRSLogCode: only srsmail's known codes reach a log.
+func TestSRSLogCode(t *testing.T) {
+	if srsLogCode("context_reuse_conflict") != "context_reuse_conflict" || srsLogCode("user@example.test") != "other" || srsLogCode("") != "other" {
+		t.Fatal("log code")
 	}
 }

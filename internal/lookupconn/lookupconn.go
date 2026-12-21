@@ -58,14 +58,14 @@ func Open(instance string, ic config.Instance, want func(name string) bool) (*Se
 		}
 	}
 
-	sockets, grpcs, err := s.dial(instance, ic, func(name string) bool { return all || used[name] })
+	d, err := s.dial(instance, ic, func(name string) bool { return all || used[name] })
 	if err != nil {
 		s.Close()
 
 		return nil, err
 	}
 
-	if err := s.bind(ic, want, sockets, grpcs); err != nil {
+	if err := s.bind(ic, want, d.sockets, d.grpcs, d.srs); err != nil {
 		s.Close()
 
 		return nil, err
@@ -76,7 +76,7 @@ func Open(instance string, ic config.Instance, want func(name string) bool) (*Se
 
 // bind wraps the map clients behind the opened connections in the
 // instance's shared limiter and each connection's lookup budget.
-func (s *Set) bind(ic config.Instance, want func(string) bool, sockets map[string]*lookup.Socketmap, grpcs map[string]*lookup.GRPC) error {
+func (s *Set) bind(ic config.Instance, want func(string) bool, sockets map[string]*lookup.Socketmap, grpcs map[string]*lookup.GRPC, srs map[string]*lookup.SRSMail) error {
 	lim := lookup.NewLimiter(int(ic.LookupParallel), int(ic.LookupWaiting), time.Duration(ic.LookupWait))
 
 	for name, m := range ic.Maps {
@@ -89,6 +89,8 @@ func (s *Set) bind(ic config.Instance, want func(string) bool, sockets map[strin
 		switch {
 		case sockets[m.ConnectionRef] != nil:
 			s.Maps[name] = lookup.WithTimeout(lim.Wrap(sockets[m.ConnectionRef].Map(m.Name)), budget)
+		case srs[m.ConnectionRef] != nil:
+			s.Maps[name] = lookup.WithTimeout(lim.Wrap(srs[m.ConnectionRef].Map(m.Name)), budget)
 		case grpcs[m.ConnectionRef] != nil && m.Service == "sender":
 			s.Senders[name] = lim.LimitSender(grpcs[m.ConnectionRef].Sender(m.Name), budget)
 		case grpcs[m.ConnectionRef] != nil && m.Service == "access":
@@ -103,10 +105,17 @@ func (s *Set) bind(ic config.Instance, want func(string) bool, sockets map[strin
 	return nil
 }
 
+// clients are the opened clients by connection name.
+type clients struct {
+	sockets map[string]*lookup.Socketmap
+	grpcs   map[string]*lookup.GRPC
+	srs     map[string]*lookup.SRSMail
+}
+
 // dial opens the clients of the connections open selects; their
 // closers join the set.
-func (s *Set) dial(instance string, ic config.Instance, open func(string) bool) (map[string]*lookup.Socketmap, map[string]*lookup.GRPC, error) {
-	sockets, grpcs := map[string]*lookup.Socketmap{}, map[string]*lookup.GRPC{}
+func (s *Set) dial(instance string, ic config.Instance, open func(string) bool) (clients, error) {
+	d := clients{sockets: map[string]*lookup.Socketmap{}, grpcs: map[string]*lookup.GRPC{}, srs: map[string]*lookup.SRSMail{}}
 
 	for name, c := range ic.Connections {
 		if !open(name) {
@@ -116,22 +125,30 @@ func (s *Set) dial(instance string, ic config.Instance, open func(string) bool) 
 		switch c.Type {
 		case "socketmap":
 			sm := lookup.NewSocketmap(SocketmapConfig(c))
-			sockets[name] = sm
+			d.sockets[name] = sm
 			s.closers = append(s.closers, sm.Close)
 		case "grpc":
 			g, err := GRPCClient(instance, c)
 			if err != nil {
-				return nil, nil, fmt.Errorf("lookup connection %s: %w", name, err)
+				return clients{}, fmt.Errorf("lookup connection %s: %w", name, err)
 			}
 
-			grpcs[name] = g
+			d.grpcs[name] = g
 			s.closers = append(s.closers, g.Close)
+		case "srsmail":
+			token, err := credfile.ReadSecret(c.Token, "lookup.token")
+			if err != nil {
+				return clients{}, fmt.Errorf("lookup connection %s: %w", name, err)
+			}
+
+			d.srs[name] = lookup.NewSRSMail(lookup.SRSMailConfig{Socket: strings.TrimPrefix(c.Endpoint, "unix:"), Token: token,
+				MaxReply: int(c.MaxReplyBytes), LookupTimeout: time.Duration(c.LookupTimeout)})
 		default:
-			return nil, nil, fmt.Errorf("lookup connection %s: type %q is not implemented", name, c.Type)
+			return clients{}, fmt.Errorf("lookup connection %s: type %q is not implemented", name, c.Type)
 		}
 	}
 
-	return sockets, grpcs, nil
+	return d, nil
 }
 
 // SocketmapConfig is the client configuration of a socketmap connection.

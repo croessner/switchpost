@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/dkim2"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -43,6 +46,10 @@ type SRSMail struct {
 	Unmarked    string
 	// Timeout bounds one API call.
 	Timeout time.Duration
+	// MaxBytes is the largest message handed over; Budget bounds what
+	// the route's attempts hold for requests at once.
+	MaxBytes int64
+	Budget   *dkim2.Budget
 }
 
 // srsmail reasons: fixed diagnostic keys, never srsmail's codes.
@@ -58,6 +65,9 @@ const (
 	reasonSRSUnmarked    = "srsmail.unmarked"
 	reasonSRSMarker      = "srsmail.marker"
 	reasonSRSORCPT       = "srsmail.orcpt"
+	reasonSRSSize        = "srsmail.size"
+	reasonSRSBusy        = "srsmail.busy"
+	reasonSRSUnconfirmed = "srsmail.unconfirmed"
 )
 
 // maxSRSReply bounds a reply body of the API.
@@ -134,12 +144,28 @@ func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, er
 // for the unmarked route instead. Until the content was read the
 // recipients stay unbound, so that such a move remains possible.
 func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, results []queuewire.Result) []queuewire.Result {
+	s := route.SRSMail
+
+	// A message over the limit is never read; the budget covers the
+	// message and the request built from it.
+	if a.l.Length > s.MaxBytes {
+		for _, k := range sendIdx {
+			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.4", reasonSRSSize
+		}
+
+		return results
+	}
+
+	charge := config.SRSMailCharge * a.l.Length
+	if reason := acquireSRS(ctx, s.Budget, charge); reason != "" {
+		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
+	}
+	defer s.Budget.Release(charge)
+
 	content, ok := a.readContent(ctx)
 	if !ok {
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, "queue.unavailable")
 	}
-
-	s := route.SRSMail
 
 	from, marker := redirectedFrom(content, s.MarkerField)
 
@@ -172,6 +198,22 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, result
 	}
 
 	return results
+}
+
+// acquireSRS waits a short time for the route's working set; a busy
+// route defers.
+func acquireSRS(ctx context.Context, b *dkim2.Budget, n int64) string {
+	wctx, cancel := context.WithTimeout(ctx, signWait)
+	defer cancel()
+
+	switch {
+	case b.Acquire(wctx, n) == nil:
+		return ""
+	case ctx.Err() != nil:
+		return queuewire.ReasonCancelled
+	}
+
+	return reasonSRSBusy
 }
 
 // unmarked moves the recipients of a message without the marker to the
@@ -237,9 +279,11 @@ const maxMarker = 1024
 // redirectedFrom returns the redirecting address the mailbox server put
 // in field: the first field of the header section after the Received
 // fields this MTA and its inputs added. A field further down came from
-// the message itself, or from a notification a user composed, and
-// names nobody. The scan stops at the first other field and copies only
-// the marker's value, so a long header costs one pass.
+// the message itself, from a notification a user composed or from a
+// PREPEND action, and names nobody; but it makes the message invalid,
+// never unmarked, so a redirect behind a field an input inserted never
+// leaves without SRS. The scan copies only the marker's value, so a
+// long header costs one pass.
 func redirectedFrom(content []byte, field string) (string, markerState) {
 	var (
 		value []byte
@@ -288,11 +332,34 @@ func redirectedFrom(content []byte, field string) (string, markerState) {
 
 			value, in = append(value, v...), true
 		default:
-			return "", markerAbsent
+			return markerBelow(rest, field)
 		}
 	}
 
 	return markerAddress(value, in)
+}
+
+// markerBelow reports a marker field anywhere in the rest of the header
+// section as invalid, its absence as absent.
+func markerBelow(rest []byte, field string) (string, markerState) {
+	for len(rest) > 0 {
+		line := rest
+		if i := bytes.Index(rest, []byte("\r\n")); i >= 0 {
+			line, rest = rest[:i], rest[i+2:]
+		} else {
+			rest = nil
+		}
+
+		if len(line) == 0 {
+			break
+		}
+
+		if name, _, ok := bytes.Cut(line, []byte(":")); ok && bytes.EqualFold(bytes.TrimRight(name, " \t"), []byte(field)) {
+			return "", markerInvalid
+		}
+	}
+
+	return "", markerAbsent
 }
 
 // markerAddress is the address of a marker value: one mailbox (RFC 5321
@@ -387,7 +454,17 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 		return
 	}
 
-	if reply, err = s.call(ctx, "/v1/deliver", map[string]string{"context_id": c.ID, "branch_id": srsBranch}); a.srsFailed(err, reply, res) {
+	reply, err = s.call(ctx, "/v1/deliver", map[string]string{"context_id": c.ID, "branch_id": srsBranch})
+	if err != nil && !srsNotSent(err) {
+		// srsmail may have accepted the copy before the answer was lost:
+		// the recipient stays uncertain, and a retry finds the same
+		// context (POLICY "Preserve uncertainty").
+		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSUnconfirmed
+
+		return
+	}
+
+	if a.srsFailed(err, reply, res) {
 		return
 	}
 
@@ -441,7 +518,7 @@ func (a *run) srsFailed(err error, r srsReply, res *queuewire.Result) bool {
 	if res.Reason == reasonSRSPolicy || res.Reason == reasonSRSInvalid || res.Reason == reasonSRSConflict {
 		// The operator's grants, or a plan srsmail does not take: a
 		// deferral keeps the message while someone looks.
-		a.s.cfg.Log.Warn("srsmail refused a relayed redirect", "queue_id", a.l.QueueID, "reason", res.Reason, "code", r.Code)
+		a.s.cfg.Log.Warn("srsmail refused a relayed redirect", "queue_id", a.l.QueueID, "reason", res.Reason, "code", srsLogCode(r.Code))
 	}
 
 	return true
@@ -619,4 +696,35 @@ func (a *run) srsAttributes() srsAttributes {
 	}
 
 	return at
+}
+
+// srsNotSent reports a call that failed before the request reached
+// srsmail: the socket refused or missed the connection.
+func srsNotSent(err error) bool {
+	var op *net.OpError
+
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
+// srsKnownCodes are the refusal codes of srsmail's API that a log may
+// name; any other value, which the provider wrote, is logged as other.
+var srsKnownCodes = map[string]bool{
+	"context_completed": true, "context_retired": true, "context_reuse_conflict": true, "context_mutation": true,
+	"context_not_authorized": true, "commit_not_authorized": true, "commit_binding_mismatch": true, "commit_mutation": true,
+	"delivery_not_authorized": true, "native_commit_conflict": true, "generation_replay": true, "forwarding_disabled": true,
+	"authentication_required": true, "invalid_request": true, "request_schema_invalid": true, "request_body_limit": true,
+	"invalid_context_reference": true, "unknown_operation": true, "unknown_principal_route": true, "unsupported_smtp_profile": true,
+	"smtp_profile_not_enabled": true, "relayed_redirect_unaccepted": true, "external_forwarding_branch_required": true,
+	"native_egress_address": true, "native_egress_envid": true, "native_egress_message": true, "native_egress_notify": true,
+	"native_egress_orcpt": true, "native_egress_profile": true, "native_egress_ret": true, "native_egress_route": true,
+	"store_capacity_exceeded": true, "egress_rejected": true,
+}
+
+// srsLogCode is a fixed diagnostic key for srsmail's refusal code.
+func srsLogCode(code string) string {
+	if srsKnownCodes[code] {
+		return code
+	}
+
+	return "other"
 }

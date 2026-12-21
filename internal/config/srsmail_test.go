@@ -62,6 +62,8 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"unmarked through srsmail", srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: forward\n"), CodeConflict, "forward/forwarding.srsmail/forwarding.unmarked_route_ref"},
 		{"unmarked gains x-original-to", strings.Replace(srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: direct\n"), "\"[2001:db8::26]:25\"\n", "\"[2001:db8::26]:25\"\n    smtp.delivery_headers: {smtp.x_original_to: true}\n", 1), CodeConflict, "forward/forwarding.srsmail/forwarding.unmarked_route_ref"},
 		{"unmarked unknown", srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: nowhere\n"), CodeUnknownReference, "forwarding.unmarked_route_ref"},
+		{"partial block on smtp", validWith(t, "    smtp.next_hop: \"[2001:db8::25]:2525\"\n", "    smtp.next_hop: \"[2001:db8::25]:2525\"\n    forwarding.srsmail: {forwarding.require_tls: true}\n"), CodeConflict, "relay.example.test/forwarding.srsmail"},
+		{"working set below a message", srsmailRoutes(t, full+"      forwarding.max_message_bytes: 268435456\n      forwarding.working_set_bytes: 1048576\n"), CodeConflict, "forward/forwarding.srsmail/forwarding.working_set_bytes"},
 		{"provider on smtp", validWith(t, "    smtp.next_hop: \"[2001:db8::25]:2525\"\n", "    smtp.next_hop: \"[2001:db8::25]:2525\"\n"+full), CodeConflict, "relay.example.test/forwarding.srsmail"},
 	}
 
@@ -94,5 +96,50 @@ func TestSRSMailEgressIdentity(t *testing.T) {
 
 	if EgressIdentity("mbox", Route{Transport: "lmtp", NextHop: "unix:/run/lmtp.sock"}, Instance{}) != "" {
 		t.Fatal("an LMTP socket got an identity")
+	}
+}
+
+// srsmailConnection adds an srsmail lookup connection with conn's
+// settings and a map of name on it to the fixture's first instance.
+func srsmailConnection(t *testing.T, conn, name string) string {
+	t.Helper()
+
+	return validWith(t, "    core.hostname: \"mx.example.test\"\n", "    core.hostname: \"mx.example.test\"\n    lookup.connections:\n      srs:\n        lookup.type: srsmail\n"+conn+
+		"    lookup.maps:\n      returns:\n        lookup.connection_ref: srs\n        lookup.name: "+name+"\n")
+}
+
+// TestSRSMailConnection: an srsmail lookup connection is a Unix socket
+// with a token and serves only srs_return; a token belongs to it alone.
+func TestSRSMailConnection(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := "        lookup.endpoint: \"unix:/run/srsmail/api.sock\"\n"
+	tok := "        lookup.token: \"${file:" + token + "}\"\n"
+
+	if g, diags := compileString(srsmailConnection(t, sock+tok, "srs_return")); g == nil {
+		t.Fatalf("refused: %v", diags)
+	}
+
+	for _, c := range []struct {
+		name, src string
+		code      Code
+		path      string
+	}{
+		{"no token", srsmailConnection(t, sock, "srs_return"), CodeConflict, "lookup.connections/srs/lookup.token"},
+		{"tcp endpoint", srsmailConnection(t, "        lookup.endpoint: \"127.0.0.1:9000\"\n"+tok, "srs_return"), CodeInvalidValue, "lookup.connections/srs/lookup.endpoint"},
+		{"private network", srsmailConnection(t, sock+tok+"        lookup.network: private\n", "srs_return"), CodeConflict, "lookup.connections/srs"},
+		{"other map", srsmailConnection(t, sock+tok, "transport"), CodeConflict, "lookup.maps/returns/lookup.name"},
+		{"token on socketmap", strings.Replace(srsmailConnection(t, sock+tok, "srs_return"), "lookup.type: srsmail", "lookup.type: socketmap", 1), CodeConflict, "lookup.connections/srs/lookup.token"},
+		{"token on grpc", strings.Replace(srsmailConnection(t, "        lookup.endpoint: \"directory.example.test:8443\"\n"+tok, "srs_return"), "lookup.type: srsmail", "lookup.type: grpc", 1), CodeConflict, "lookup.connections/srs/lookup.token"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, diags := compileString(c.src)
+			if g != nil || !hasDiag(diags, c.code, c.path) {
+				t.Fatalf("want %s at %s, got %v", c.code, c.path, diags)
+			}
+		})
 	}
 }

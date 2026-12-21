@@ -1,6 +1,9 @@
 package config
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // srsmailIdentifier reports an srsmail identifier: 1 to 64 characters
 // a-z, A-Z, 0-9, '_' or '-'.
@@ -60,7 +63,16 @@ func validateSRSMailProvider(s SRSMailRoute, sp Path, fail func(Code, Path, stri
 	if strings.IndexFunc(s.MarkerField, func(r rune) bool { return r < 33 || r > 126 || r == ':' }) >= 0 {
 		fail(CodeInvalidValue, sp.Child("forwarding.marker_field"), "the header field name the mailbox server prepends to a redirect")
 	}
+
+	if s.WorkingSetBytes < SRSMailCharge*s.MaxMessageBytes {
+		fail(CodeConflict, sp.Child("forwarding.working_set_bytes"), fmt.Sprintf("at least %d times forwarding.max_message_bytes: one request holds the message, two base64 copies and their encoding", SRSMailCharge))
+	}
 }
+
+// SRSMailCharge is what one srsmail request holds per message byte: the
+// message, its two base64 copies (4/3 each) in the context and the
+// encoded request, rounded up.
+const SRSMailCharge = 7
 
 // validateUnmarkedRoute checks the route of unmarked messages: one that
 // delivers by itself and gains no X-Original-To, which receive kept no

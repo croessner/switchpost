@@ -215,12 +215,23 @@ type SRSMailRoute struct {
 	UnmarkedRoute Ref `cfg:"forwarding.unmarked_route_ref,ref=routing.routes,reload=next_attempt"`
 	// Timeout bounds one call to the API.
 	Timeout Duration `cfg:"forwarding.timeout,min=1s,max=10m,default=2m,reload=next_attempt"`
+	// MaxMessageBytes is the largest message deliver hands over: the
+	// request carries it twice in base64. WorkingSetBytes bounds what
+	// the route's attempts hold for requests at once.
+	MaxMessageBytes int64 `cfg:"forwarding.max_message_bytes,min=1024,max=268435456,default=52428800,reload=next_attempt"`
+	WorkingSetBytes int64 `cfg:"forwarding.working_set_bytes,min=1048576,max=68719476736,default=1073741824,reload=next_attempt"`
+	// present records the key itself, so a block of defaulted values
+	// alone is still refused on another transport.
+	present bool `cfg:"-"`
 }
 
-// Set reports whether the block is configured.
+// Set reports whether the block is configured, also one of defaulted
+// values only.
 func (s SRSMailRoute) Set() bool {
-	return s.Token.IsSet() || s.Instance != "" || s.Route != "" || s.SigningDomain != "" || s.UnmarkedRoute != ""
+	return s.present || s.Token.IsSet() || s.Instance != "" || s.Route != "" || s.SigningDomain != "" || s.UnmarkedRoute != ""
 }
+
+func (s *SRSMailRoute) markPresent() { s.present = true }
 
 // RouteAuth is the service account of a fixed relay host.
 type RouteAuth struct {
@@ -1479,9 +1490,11 @@ type AliasLimits struct {
 // lookup interface for gRPC and Socketmap"). Receive opens its clients
 // at start; until receive reloads, a change needs a restart.
 type LookupConnection struct {
-	Type string `cfg:"lookup.type,required,enum=socketmap|grpc,reload=next_transaction"`
+	// Type srsmail (M6.1) validates SRS return addresses against the
+	// srsmail forwarding service; its one map is srs_return.
+	Type string `cfg:"lookup.type,required,enum=socketmap|grpc|srsmail,reload=next_transaction"`
 	// Endpoint is "unix:/path" or "host:port" for socketmap, "host:port"
-	// for grpc.
+	// for grpc, "unix:/path" of the private API for srsmail.
 	Endpoint string `cfg:"lookup.endpoint,required,maxlen=4096,reload=next_transaction"`
 	// Network: as milter.network, for socketmap.
 	Network         string   `cfg:"lookup.network,enum=loopback|private,default=loopback,reload=next_transaction"`
@@ -1496,6 +1509,9 @@ type LookupConnection struct {
 	MaxAge          Duration `cfg:"lookup.max_connection_age,min=1s,max=24h,default=100s,reload=next_transaction"`
 	// MTLS authenticates both sides of a grpc connection.
 	MTLS LookupMTLS `cfg:"lookup.mtls,reload=next_transaction"`
+	// Token is the bearer token of an srsmail connection's return
+	// principal.
+	Token Secret `cfg:"lookup.token,reload=next_transaction"`
 }
 
 // LookupMTLS is the mutual TLS of a gRPC lookup connection: the provider
