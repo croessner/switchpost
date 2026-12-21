@@ -211,8 +211,9 @@ type SRSMailRoute struct {
 	// with REQUIRETLS asks it too.
 	RequireTLS bool `cfg:"forwarding.require_tls,reload=next_attempt"`
 	// MarkerField names the field the mailbox server prepends to a
-	// redirect (ShardPost: X-Sieve-Redirected-From).
-	MarkerField string `cfg:"forwarding.marker_field,nonempty,maxlen=64,default=X-Sieve-Redirected-From,reload=next_attempt"`
+	// redirect (ShardPost: X-Sieve-Redirected-From); receive records it
+	// with a redirect input's message.
+	MarkerField string `cfg:"forwarding.marker_field,nonempty,maxlen=64,default=X-Sieve-Redirected-From,reload=next_attempt,view=receive|queue|deliver"`
 	// UnmarkedRoute takes a message without the marker on the first
 	// attempt, such as a vacation or notify reply of the same mailbox
 	// server; without it such a message fails.

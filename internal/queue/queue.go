@@ -94,6 +94,10 @@ type Envelope struct {
 	// published on (M6.1): one still on such a route defers once it is
 	// no return route any more, never delivering an SRS address as is.
 	ReturnRoutes []string `json:"return_routes,omitempty"`
+	// ForwardRoutes name the srsmail redirect routes alias forwards were
+	// published on: one still on such a route defers once it is no
+	// redirect route, never leaving without SRS.
+	ForwardRoutes []string `json:"forward_routes,omitempty"`
 	// Prepared marks a copy srsmail prepared (smtpd.prepared, M6.1):
 	// delivery sends it as queued, without delivery headers or
 	// outbound.transmit edits that could break its signatures.

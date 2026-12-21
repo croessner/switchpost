@@ -245,16 +245,29 @@ func TestEnvelopePaths(t *testing.T) {
 	}
 }
 
-// TestReturnRoutes: publication names each return route its recipients
-// take once, sorted (M6.1).
-func TestReturnRoutes(t *testing.T) {
-	e := queue.Envelope{Recipients: []queue.Recipient{{Route: "ret-b"}, {Route: "mailbox"}, {Route: "ret-a"}, {Route: "ret-b"}}}
-	if got := returnRoutes(e, map[string]bool{"ret-a": true, "ret-b": true}); !slices.Equal(got, []string{"ret-a", "ret-b"}) {
-		t.Fatalf("%v", got)
+// TestSRSRoutes: publication names each return route its recipients
+// take once, sorted, and each redirect route only alias forwards take;
+// a lease carries the mode of its own route (M6.1).
+func TestSRSRoutes(t *testing.T) {
+	alias := []queue.Via{{Rule: "alias"}}
+	e := queue.Envelope{Recipients: []queue.Recipient{{Route: "ret-b"}, {Route: "mailbox"}, {Route: "ret-a"}, {Route: "ret-b"},
+		{Route: "fwd-b", Via: alias}, {Route: "fwd-a", Via: alias}, {Route: "fwd-a", Via: alias}, {Route: "direct"}}}
+	modes := map[string]string{"ret-a": "return", "ret-b": "return", "fwd-a": "redirect", "fwd-b": "redirect", "direct": "redirect"}
+
+	ret, fwd := srsRoutes(e, modes)
+	if !slices.Equal(ret, []string{"ret-a", "ret-b"}) || !slices.Equal(fwd, []string{"fwd-a", "fwd-b"}) {
+		t.Fatalf("%v %v", ret, fwd)
 	}
 
-	if got := returnRoutes(e, nil); got != nil {
-		t.Fatalf("%v", got)
+	if ret, fwd := srsRoutes(e, nil); ret != nil || fwd != nil {
+		t.Fatalf("%v %v", ret, fwd)
+	}
+
+	e.ReturnRoutes, e.ForwardRoutes = ret, fwd
+	for route, want := range map[string]string{"ret-a": "return", "fwd-b": "redirect", "direct": "", "mailbox": ""} {
+		if got := srsMode(e, route); got != want {
+			t.Errorf("%s: %q", route, got)
+		}
 	}
 }
 
@@ -263,7 +276,7 @@ func TestReturnRoutes(t *testing.T) {
 func TestPublishReturnRoutes(t *testing.T) {
 	f := newFixture(t, Limits{})
 	f.stop()
-	f.returnRoutes = map[string]bool{"relay": true}
+	f.srsModes = map[string]string{"relay": "return"}
 	f.start()
 
 	in := f.dial(f.ingestP, queuewire.RoleCleanup)

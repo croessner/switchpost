@@ -288,9 +288,11 @@ var schema = []string{
 	// Version 30 (M6.1): the relay host of a redirect input at admission
 	// (queue.Envelope.RedirectRoute).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS redirect_route text NOT NULL DEFAULT ''`,
-	// Version 31 (M6.1): the srsmail return routes at publication
-	// (queue.Envelope.ReturnRoutes).
+	// Version 31 (M6.1): the srsmail return routes and the redirect
+	// routes of alias forwards at publication (queue.Envelope
+	// ReturnRoutes, ForwardRoutes).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS return_routes text[] NOT NULL DEFAULT '{}'`,
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS forward_routes text[] NOT NULL DEFAULT '{}'`,
 }
 
 // migrate creates or checks the schema under the migration lock.

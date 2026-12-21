@@ -278,8 +278,15 @@ func TestSRSMailRedirectAccounts(t *testing.T) {
 		`        smtpd.auth_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]`+"\n        smtpd.redirect_accounts: [svc-shardpost]\n", 1)
 	relayed := strings.Replace(src, "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1)
 
-	if g, diags := compileString(relayed); g == nil {
+	g, diags := compileString(relayed)
+	if g == nil {
 		t.Fatalf("refused: %v", diags)
+	}
+
+	// Receive records the marker with a redirect input's message; the
+	// token stays out of its view.
+	if r := g.View("receive").Routes["forward"]; r.SRSMail.MarkerField != "X-Sieve-Redirected-From" || r.SRSMail.Token.IsSet() {
+		t.Fatalf("receive view %+v", r.SRSMail)
 	}
 
 	in := "core.instances/mx.Kunde.example/"

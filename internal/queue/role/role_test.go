@@ -272,16 +272,16 @@ func TestFinalRoutes(t *testing.T) {
 	}
 }
 
-// TestReturnRoutes: only srsmail routes in return mode are return
-// routes (M6.1).
-func TestReturnRoutes(t *testing.T) {
-	got := returnRoutes(map[string]config.Route{
+// TestSRSModes: the srsmail routes carry their forwarding mode, others
+// none (M6.1).
+func TestSRSModes(t *testing.T) {
+	got := srsModes(map[string]config.Route{
 		"relay": {Transport: "smtp"}, "forward": {Transport: "srsmail", SRSMail: config.SRSMailRoute{Mode: "redirect"}},
 		"returns": {Transport: "srsmail", SRSMail: config.SRSMailRoute{Mode: "return"}},
 	})
 
-	if len(got) != 1 || !got["returns"] {
-		t.Fatalf("return %v", got)
+	if len(got) != 2 || got["returns"] != "return" || got["forward"] != "redirect" {
+		t.Fatalf("modes %v", got)
 	}
 }
 

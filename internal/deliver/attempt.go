@@ -889,15 +889,11 @@ func (a *run) viaForwarding(ctx context.Context, route Route, env *smtp.Envelope
 // it would leave without SRS (M6.1). RedirectRoute is set only for a
 // redirect input (cleanup).
 func (a *run) redirectRouteLost(route Route, sendIdx []int, results []queuewire.Result) bool {
-	if a.l.Route == a.l.RedirectRoute && !route.SRSMail.redirect() {
-		a.holdForwarding(sendIdx, results)
-
-		return true
-	}
-
-	// Likewise a bounce published on a return route: its SRS address
-	// would leave as is.
-	if slices.Contains(a.l.ReturnRoutes, a.l.Route) && (route.SRSMail == nil || !route.SRSMail.Return) {
+	// Likewise an alias forward published on a redirect route, and a
+	// bounce published on a return route, whose SRS address would leave
+	// as is.
+	redirect := a.l.Route == a.l.RedirectRoute || a.l.SRSMode == "redirect"
+	if (redirect && !route.SRSMail.redirect()) || (a.l.SRSMode == "return" && (route.SRSMail == nil || !route.SRSMail.Return)) {
 		a.holdForwarding(sendIdx, results)
 
 		return true

@@ -114,20 +114,23 @@ func (s *Service) content(c *ipc.Conn, m ipc.Message) error {
 	return s.reply(c, queuewire.OpStored, queuewire.Stored{Length: n, SHA256: sum}, nil)
 }
 
-// returnRoutes names, sorted, the srsmail return routes among the
-// recipients' routes.
-func returnRoutes(e queue.Envelope, ret map[string]bool) []string {
-	var out []string
-
+// srsRoutes names, sorted, the srsmail return routes among the
+// recipients' routes and the redirect routes among those of alias
+// forwards.
+func srsRoutes(e queue.Envelope, modes map[string]string) (ret, fwd []string) {
 	for _, r := range e.Recipients {
-		if ret[r.Route] && !slices.Contains(out, r.Route) {
-			out = append(out, r.Route)
+		switch m := modes[r.Route]; {
+		case m == "return" && !slices.Contains(ret, r.Route):
+			ret = append(ret, r.Route)
+		case m == "redirect" && aliasOnly(r) && !slices.Contains(fwd, r.Route):
+			fwd = append(fwd, r.Route)
 		}
 	}
 
-	slices.Sort(out)
+	slices.Sort(ret)
+	slices.Sort(fwd)
 
-	return out
+	return ret, fwd
 }
 
 func envelope(e queuewire.Envelope) queue.Envelope {
@@ -296,7 +299,7 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	defer cancel()
 
 	qe := envelope(env)
-	qe.ReturnRoutes = returnRoutes(qe, s.cfg.ReturnRoutes)
+	qe.ReturnRoutes, qe.ForwardRoutes = srsRoutes(qe, s.cfg.SRSModes)
 
 	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
 	if err == nil {

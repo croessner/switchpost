@@ -347,7 +347,14 @@ func j0Life(f *fixture, qid queue.QueueID) time.Duration {
 // bareEnvelope reports an envelope without the optional parameters and
 // marks.
 func bareEnvelope(e queue.Envelope) bool {
-	return e.Account == "" && !e.RequireTLS && e.Ret == "" && e.EnvID == "" && !e.SMTPUTF8 && !e.UTF8Header && !e.TLSOptional && !e.RedirectInput && e.RedirectMarker == "" && e.RedirectRoute == "" && len(e.ReturnRoutes) == 0 && !e.Prepared
+	return e.Account == "" && !e.RequireTLS && e.Ret == "" && e.EnvID == "" && !e.SMTPUTF8 && !e.UTF8Header && !e.TLSOptional && !e.RedirectInput && e.RedirectMarker == "" && e.RedirectRoute == "" && len(e.ReturnRoutes) == 0 && len(e.ForwardRoutes) == 0 && !e.Prepared
+}
+
+// forwardingMarks reports the srsmail marks testPublishAccount stores
+// (M6.1).
+func forwardingMarks(e queue.Envelope) bool {
+	return e.RedirectInput && e.Prepared && e.RedirectMarker == "X-Sieve-Redirected-From" && e.RedirectRoute == "forward" &&
+		slices.Equal(e.ReturnRoutes, []string{"returns"}) && slices.Equal(e.ForwardRoutes, []string{"forward"})
 }
 
 func testPublishAccount(f *fixture) {
@@ -357,7 +364,7 @@ func testPublishAccount(f *fixture) {
 	env.RequireTLS = true
 	env.Ret, env.EnvID = "HDRS", "QQ+2B1"
 	env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared = true, true, true, true, true
-	env.RedirectMarker, env.RedirectRoute, env.ReturnRoutes = "X-Sieve-Redirected-From", "forward", []string{"returns"}
+	env.RedirectMarker, env.RedirectRoute, env.ReturnRoutes, env.ForwardRoutes = "X-Sieve-Redirected-From", "forward", []string{"returns"}, []string{"forward"}
 	env.From = "j\u00f6rg@example.test"
 	acc, qid := f.publish(env, body)
 	_, plain := f.publish(envelope(1, "a"), body)
@@ -368,7 +375,7 @@ func testPublishAccount(f *fixture) {
 	// So do RET and ENVID (M3.5 WP-1).
 	// So do SMTPUTF8, the header mark and a UTF-8 path (M3.6 WP-3b).
 	if j := f.job(qid); j.Env.Account != "u-anna" || !j.Env.RequireTLS || j.Env.Ret != "HDRS" || j.Env.EnvID != "QQ+2B1" ||
-		!j.Env.SMTPUTF8 || !j.Env.UTF8Header || !j.Env.TLSOptional || !j.Env.RedirectInput || j.Env.RedirectMarker != "X-Sieve-Redirected-From" || j.Env.RedirectRoute != "forward" || !slices.Equal(j.Env.ReturnRoutes, []string{"returns"}) || !j.Env.Prepared || j.Env.From != "j\u00f6rg@example.test" {
+		!j.Env.SMTPUTF8 || !j.Env.UTF8Header || !j.Env.TLSOptional || !forwardingMarks(j.Env) || j.Env.From != "j\u00f6rg@example.test" {
 		t.Fatalf("account: %q require_tls %v ret %q envid %q", j.Env.Account, j.Env.RequireTLS, j.Env.Ret, j.Env.EnvID)
 	}
 

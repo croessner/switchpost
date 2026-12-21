@@ -68,9 +68,10 @@ type Config struct {
 	// name the routes of final delivery, whose copies are never revised.
 	ForwardReturn string
 	FinalRoutes   map[string]bool
-	// ReturnRoutes name the srsmail return routes; publication records
-	// those its recipients take (M6.1).
-	ReturnRoutes map[string]bool
+	// SRSModes are the srsmail routes' forwarding modes; publication
+	// records the return routes its recipients take and the redirect
+	// routes its alias forwards take (M6.1).
+	SRSModes map[string]string
 	// ForwardBatch revises fan-outs through the daemon's batch route
 	// (dkim2.batch_revise_capability, M3.5 WP-7c4c).
 	ForwardBatch bool

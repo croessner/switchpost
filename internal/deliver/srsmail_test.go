@@ -1586,7 +1586,8 @@ func TestSRSMailRouteChanged(t *testing.T) {
 
 // TestSRSMailReturnRouteChanged: a bounce published on a return route
 // waits when that route is no return route any more, never delivering
-// its SRS address as is; no route choice moves it either.
+// its SRS address as is, and so does an alias forward published on a
+// redirect route; no route choice moves them either.
 func TestSRSMailReturnRouteChanged(t *testing.T) {
 	f := newFixture(t)
 	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
@@ -1609,6 +1610,16 @@ func TestSRSMailReturnRouteChanged(t *testing.T) {
 
 	if j := g.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged {
 		t.Fatalf("redirect mode %+v", j.Rcpts[0])
+	}
+
+	// An alias forward published on a redirect route waits once that
+	// route is ordinary SMTP, never leaving without SRS.
+	h := newFixture(t)
+	qid = h.publishEnv(queue.Envelope{From: "a@origin.test", ForwardRoutes: []string{"forward"}}, "Subject: x\r\n\r\nbody\r\n", "forward", "v@remote.test")
+	h.deliverer(map[string]Route{"forward": {NextHop: addr}})
+
+	if j := h.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged {
+		t.Fatalf("alias forward %+v", j.Rcpts[0])
 	}
 }
 

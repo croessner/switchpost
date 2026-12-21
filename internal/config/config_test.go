@@ -167,12 +167,12 @@ func TestRoleViews(t *testing.T) {
 }
 
 // receiveRoutesOnlyOriginalTo: of the routes, receive sees only
-// smtp.x_original_to (M4.1 WP-3).
+// smtp.x_original_to (M4.1 WP-3) and the srsmail marker field (M6.1).
 func receiveRoutesOnlyOriginalTo(t *testing.T, routes map[string]Route) {
 	t.Helper()
 
 	for name, r := range routes {
-		if !reflect.DeepEqual(r, Route{DeliveryHeaders: DeliveryHeaders{XOriginalTo: r.DeliveryHeaders.XOriginalTo}}) {
+		if !reflect.DeepEqual(r, Route{DeliveryHeaders: DeliveryHeaders{XOriginalTo: r.DeliveryHeaders.XOriginalTo}, SRSMail: SRSMailRoute{MarkerField: r.SRSMail.MarkerField}}) {
 			t.Fatalf("receive view leaks route %s: %+v", name, r)
 		}
 	}
