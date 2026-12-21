@@ -82,7 +82,13 @@ type Extensions struct {
 	Auth bool
 	// DSN adds 100 octets to MAIL and 530 to RCPT (RFC 3461 §3, §5.4).
 	DSN bool
+	// XClient allows XCLIENT lines of MaxXClientLine octets: a host name
+	// and a hello name alone may each use 255.
+	XClient bool
 }
+
+// MaxXClientLine is the longest XCLIENT command line, CRLF included.
+const MaxXClientLine = 1024
 
 // CheckCommandLength checks n, the length of a command line including CRLF,
 // against the limit for verb: 512 octets (RFC 5321 §4.5.3.1.4), plus 26 for
@@ -94,6 +100,10 @@ func CheckCommandLength(verb string, n int, ext Extensions) error {
 
 	if verb == "AUTH" && ext.Auth {
 		limit = MaxAuthLine
+	}
+
+	if verb == "XCLIENT" && ext.XClient {
+		limit = MaxXClientLine
 	}
 
 	if ext.DSN {

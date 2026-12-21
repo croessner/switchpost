@@ -149,6 +149,11 @@ type ServerConfig struct {
 	// (RFC 6409 §4.3, RFC 4954 §6).
 	AuthRequired bool
 
+	// XClient are the XCLIENT attributes the session offers an
+	// authorized intermediary when the Handler implements XClientHandler;
+	// empty offers none. The caller decides who is authorized.
+	XClient []string
+
 	// Refuse replaces the greeting when its code is non-zero: a 421
 	// closes the session, a 554 keeps it open and answers every command
 	// but QUIT with 503 5.5.1 until the client quits (RFC 5321 §3.1).
@@ -527,6 +532,10 @@ func (s *session) step() error {
 		limit = MaxAuthLine
 	}
 
+	if s.ext.XClient {
+		limit = max(limit, MaxXClientLine)
+	}
+
 	// A reply before a command parses (timeouts, a line too long, an
 	// unparseable line) answers no known command.
 	s.verb = "UNKNOWN"
@@ -622,7 +631,7 @@ func (s *session) dispatch(cmd Command) error {
 		// Without CHUNKING the octets that follow cannot be told apart from
 		// commands; never interpret them.
 		return s.closeWith(replyUnavailable, ErrPipelinedData)
-	case "STARTTLS", "AUTH":
+	case "STARTTLS", "AUTH", "XCLIENT":
 		return s.cmdSecurity(cmd)
 	case "EXPN", "TURN", "ETRN", "ATRN", "BURL":
 		return s.refuse(replyNotImplemented, true)
@@ -712,6 +721,7 @@ func (s *session) cmdHello(cmd Command) error {
 		s.mechs = s.authMechanisms()
 		// AUTH= stays valid on MAIL after a login (RFC 4954 §5).
 		s.ext.Auth = len(s.mechs) > 0 || s.authenticated
+		s.ext.XClient = s.offersXClient()
 	}
 
 	return s.send(s.helloReply(extended))
@@ -744,6 +754,10 @@ func (s *session) helloReply(extended bool) Reply {
 
 		if l := authLine(s.mechs); l != "" {
 			lines = append(lines, l)
+		}
+
+		if s.offersXClient() {
+			lines = append(lines, s.xclientLine())
 		}
 	}
 

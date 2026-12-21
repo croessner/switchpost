@@ -62,7 +62,7 @@ func (s *session) needsTLS(verb string) bool {
 	switch verb {
 	case "NOOP", "EHLO", "HELO", "LHLO", "STARTTLS", "QUIT":
 		return false
-	case "MAIL", "RCPT", "DATA", "BDAT", "AUTH", "RSET", "VRFY", "HELP", "EXPN":
+	case "MAIL", "RCPT", "DATA", "BDAT", "AUTH", "RSET", "VRFY", "HELP", "EXPN", "XCLIENT":
 		return true
 	default:
 		return false // unknown verbs keep their own reply

@@ -567,8 +567,11 @@ func validAuthParam(p Param) bool {
 
 // cmdSecurity runs STARTTLS or AUTH.
 func (s *session) cmdSecurity(cmd Command) error {
-	if cmd.Verb == "STARTTLS" {
+	switch cmd.Verb {
+	case "STARTTLS":
 		return s.cmdStartTLS(cmd)
+	case "XCLIENT":
+		return s.cmdXClient(cmd)
 	}
 
 	return s.cmdAuth(cmd)
