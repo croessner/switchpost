@@ -1007,7 +1007,8 @@ func TestSRSMailReturnRequireTLS(t *testing.T) {
 }
 
 // srsTransmitPolicy holds a message whose Subject is "hold" and
-// otherwise removes the redirect marker and adds X-Policy; srsDSNPolicy
+// otherwise adds X-Policy and, unless the Subject is "keep", removes
+// the redirect marker; srsDSNPolicy
 // holds every report.
 const srsTransmitPolicy = `
 local p = { outbound = {} }
@@ -1019,7 +1020,7 @@ function p.outbound.transmit(ctx, params)
   end
   if subject.value == "hold" then return { action = "defer", reason = "ok" } end
   local changes = { { op = "add_header", name = "X-Policy", value = "checked" } }
-  if marker then changes[2] = { op = "remove_header", id = marker.id } end
+  if marker and subject.value ~= "keep" then changes[2] = { op = "remove_header", id = marker.id } end
   return { action = "edit", changes = changes, reason = "ok" }
 end
 return p
@@ -1134,6 +1135,71 @@ func TestSRSMailLuaTransmitEdges(t *testing.T) {
 		// line srsmail takes.
 		if string(c.Message) != "Subject: synthetic\r\nX-Policy: checked\r\n\r\n" {
 			t.Fatalf("message %q", c.Message)
+		}
+	}
+}
+
+// TestSRSMailFinalSize: the copy srsmail gets counts against the route's
+// limit and working set after a script's edits and the empty body line.
+func TestSRSMailFinalSize(t *testing.T) {
+	old := signWait
+	signWait = 50 * time.Millisecond
+
+	t.Cleanup(func() { signWait = old })
+
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	routes := srsRoutes(sock, "")
+	keep := strings.Replace(marked, "Subject: synthetic", "Subject: keep", 1)
+	routes["forward"].SRSMail.MaxBytes = int64(len(keep))
+	tight := srsRoutes(sock, "")["forward"]
+	tight.SRSMail.Budget = dkim2.NewBudget(config.SRSMailCharge * int64(len(keep)))
+	routes["tight"] = tight
+	f.luaDeliverer(routes, luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+
+	// At the limit as queued, over it with the added field.
+	grown := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, keep, "forward", "x@remote.test")
+	if j := f.waitFinal(grown, settled(1)); j.Rcpts[0].Reason != reasonSRSSize || j.Rcpts[0].Code != 554 {
+		t.Fatalf("grown: %+v", j.Rcpts[0])
+	}
+
+	// The working set holds the queued copy, not its growth.
+	busy := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, keep, "tight", "y@remote.test")
+	if j := f.waitFinal(busy, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred }); j.Rcpts[0].Reason != reasonSRSBusy {
+		t.Fatalf("busy: %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.contexts) != 0 {
+		t.Fatalf("contexts %d", len(srs.contexts))
+	}
+}
+
+// TestSRSMailFinalSizeHeaderOnly: a message of header fields only at the
+// limit is over it with its empty body line, for redirects and returns.
+func TestSRSMailFinalSizeHeaderOnly(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+
+	redirect := "X-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: synthetic\r\n"
+	ret := "From: MAILER-DAEMON@origin.test\r\nSubject: Undelivered\r\n"
+
+	routes := srsRoutes(sock, "")
+	maps.Copy(routes, returnRoutes(sock))
+	routes["forward"].SRSMail.MaxBytes, routes["returns"].SRSMail.MaxBytes = int64(len(redirect)), int64(len(ret))
+	f.deliverer(routes)
+
+	for _, qid := range []queue.QueueID{
+		f.publishEnv(queue.Envelope{From: "sender@origin.test"}, redirect, "forward", "x@remote.test"),
+		f.publishEnv(queue.Envelope{}, ret, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test"),
+	} {
+		if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].Reason != reasonSRSSize {
+			t.Fatalf("%s: %+v", qid, j.Rcpts[0])
 		}
 	}
 }

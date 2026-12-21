@@ -323,16 +323,12 @@ func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, targe
 	// An address at srsmail's return domain is never an alias: only the
 	// issued address itself, or Postmaster, is a recipient there.
 	if final && domains != nil && !r.dirs[domainOf(target)].returns {
-		leaves, rp := r.expand(ctx, target, domains)
+		leaves, rp := r.expand(ctx, f, target, domains)
 		if rp.Code != 0 {
 			return "", nil, rp
 		}
 
 		if leaves != nil {
-			if r.returnsRefused(f, leaves) {
-				return "", nil, replyRcptDenied
-			}
-
 			return target, leaves, r.rcpt(ctx, f, rcpt, target, final, role)
 		}
 	}
@@ -396,10 +392,7 @@ func (r *rules) resolveAdded(ctx context.Context, f sessionFacts, addr string, f
 		return nil, rp
 	}
 
-	leaves, rp := r.expand(ctx, addr, domains)
-	if rp.Code == 0 && r.returnsRefused(f, leaves) {
-		return nil, replyRcptDenied
-	}
+	leaves, rp := r.expand(ctx, f, addr, domains)
 
 	if rp.Code != 0 || leaves != nil {
 		return leaves, rp

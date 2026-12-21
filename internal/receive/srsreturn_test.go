@@ -126,13 +126,14 @@ func TestSRSReturnAddedAndLeaves(t *testing.T) {
 
 	sock := srsReturnPeer(t)
 
-	r, _ := testRules(t, func(ic *config.Instance) {
+	r, logs := testRules(t, func(ic *config.Instance) {
 		ic.Connections = map[string]config.LookupConnection{"srs": {Type: "srsmail", Endpoint: "unix:" + sock, Token: config.SecretFile(token),
 			MaxReplyBytes: 4096, LookupTimeout: config.Duration(2 * time.Second)}}
 		ic.Maps["returns"] = config.LookupMap{ConnectionRef: "srs", Name: lookup.SRSReturnMap, Service: "map"}
 		ic.InboundDomains = []config.InboundDomain{{Domain: "srs.example.test", Route: "returns", RecipientsMap: "returns"}, {Domain: "example.test", Route: "mailbox"}}
 		ic.LookupParallel, ic.LookupWaiting, ic.LookupWait = 4, 4, config.Duration(1e8)
 		ic.Maps["aliases"] = config.LookupMap{Type: "static", Entries: map[string][]string{"fwd@example.test": {"SRS0=valid=AA=origin.test=user@srs.example.test"},
+			"down@example.test": {"SRS0=down=AA=origin.test=user@srs.example.test"}, "bad@example.test": {"SRS0=forged=AA=origin.test=user@srs.example.test"},
 			"forged@srs.example.test": {"user@example.test"}, "SRS0=valid=AA=origin.test=user@srs.example.test": {"user@example.test"}}}
 		ic.AliasMap = "aliases"
 		ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
@@ -148,6 +149,20 @@ func TestSRSReturnAddedAndLeaves(t *testing.T) {
 	}
 
 	checkReturnDomainAliases(t, r, domains)
+
+	// A non-null sender is refused before the lookup, also while srsmail
+	// is down; a refused leaf's alarm never carries its token.
+	if _, _, rp := r.recipientLeaves(context.Background(), sessionFacts{}, "down@example.test", "down@example.test", true, "", domains); rp.Code != 550 {
+		t.Errorf("leaf while srsmail is down: %d", rp.Code)
+	}
+
+	if _, _, rp := r.recipientLeaves(context.Background(), sessionFacts{nullSender: true}, "bad@example.test", "bad@example.test", true, "", domains); rp.Code != 451 {
+		t.Errorf("forged leaf: %d", rp.Code)
+	}
+
+	if strings.Contains(logs.String(), "forged") || !strings.Contains(logs.String(), "target without mailbox") {
+		t.Errorf("alarm %q", logs.String())
+	}
 
 	valid := "SRS0=valid=AA=origin.test=user@srs.example.test"
 	if _, rp := r.resolveAdded(context.Background(), sessionFacts{}, valid, true, nil); rp.Code != 550 {

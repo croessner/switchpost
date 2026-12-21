@@ -61,6 +61,12 @@ func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, content []byte, send
 		return results
 	}
 
+	release, ok := a.srsFits(ctx, s, content, sendIdx, results)
+	if !ok {
+		return results
+	}
+	defer release()
+
 	plan := a.srsPlan(content, "")
 	classic := s.ClassicLocal != "" && !dkim2Fields(plan.message)
 

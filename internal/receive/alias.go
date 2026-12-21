@@ -42,7 +42,14 @@ type expansion struct {
 	calls    int64
 	deadline time.Time
 	leaves   []leaf
+	// sender is a non-null reverse-path: a return address of srsmail
+	// among the leaves refuses the RCPT before its lookup.
+	sender bool
 }
+
+// errReturnSender is a leaf at srsmail's return domain for a transaction
+// with a non-null reverse-path: srsmail returns bounces only.
+var errReturnSender = errors.New("receive: return address for a non-null sender")
 
 func compileAliases(r *rules, ic config.Instance, lk *lookups) {
 	if ic.AliasMap == "" {
@@ -185,15 +192,11 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 		return nil
 	}
 
-	var targets []string
+	returns := x.r.dirs[domain].returns
 
-	if !x.r.dirs[domain].returns {
-		// srsmail's return addresses are never aliases (rcpt.go
-		// returnsRefused).
-		var err error
-		if targets, err = x.lookupAlias(ctx, addr); err != nil {
-			return err
-		}
+	targets, err := x.aliasTargets(ctx, addr, returns)
+	if err != nil {
+		return err
 	}
 
 	if targets == nil {
@@ -202,7 +205,8 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 		if len(path) > 0 {
 			if rp, ok := x.r.directory(ctx, addr); !ok {
 				if rp.Code == replyUnknownRecipient.Code {
-					x.r.aliasAlarm("target without mailbox", addr)
+					// A return address is a token: never in a log.
+					x.r.aliasAlarm("target without mailbox", redactReturn(addr, returns))
 				}
 
 				return errAlias
@@ -246,7 +250,7 @@ func (x *expansion) add(l leaf) {
 // expand resolves a received recipient at a served domain. It returns nil
 // leaves for an address without a mapping (the caller checks it as a
 // mailbox), the leaves of an alias, or a deferring reply.
-func (r *rules) expand(ctx context.Context, rcpt string, domains map[string]string) ([]leaf, smtp.Reply) {
+func (r *rules) expand(ctx context.Context, f sessionFacts, rcpt string, domains map[string]string) ([]leaf, smtp.Reply) {
 	if r.aliases == nil {
 		return nil, smtp.Reply{}
 	}
@@ -254,7 +258,7 @@ func (r *rules) expand(ctx context.Context, rcpt string, domains map[string]stri
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(r.aliases.limits.Timeout))
 	defer cancel()
 
-	x := &expansion{r: r, a: r.aliases, domains: domains, deadline: time.Now().Add(time.Duration(r.aliases.limits.Timeout))}
+	x := &expansion{r: r, a: r.aliases, domains: domains, deadline: time.Now().Add(time.Duration(r.aliases.limits.Timeout)), sender: !f.nullSender}
 
 	x.refs++
 
@@ -268,7 +272,9 @@ func (r *rules) expand(ctx context.Context, rcpt string, domains map[string]stri
 	}
 
 	for _, t := range targets {
-		if err := x.walk(ctx, t, []string{rcpt}); err != nil {
+		if err := x.walk(ctx, t, []string{rcpt}); errors.Is(err, errReturnSender) {
+			return nil, replyRcptDenied
+		} else if err != nil {
 			return nil, replyLookup
 		}
 	}
@@ -290,4 +296,28 @@ func (r *rules) aliasesName() string {
 	}
 
 	return r.aliases.name
+}
+
+// aliasTargets are the targets of a served address: none for one of
+// srsmail's return addresses, which are never aliases and refuse a
+// non-null sender before their own lookup (rcpt.go returnsRefused).
+func (x *expansion) aliasTargets(ctx context.Context, addr string, returns bool) ([]string, error) {
+	switch {
+	case returns && x.sender:
+		return nil, errReturnSender
+	case returns:
+		return nil, nil
+	}
+
+	return x.lookupAlias(ctx, addr)
+}
+
+// redactReturn keeps only the domain of an address at srsmail's return
+// domain, whose local part is a return token.
+func redactReturn(addr string, returns bool) string {
+	if !returns {
+		return addr
+	}
+
+	return "(return address)@" + domainOf(addr)
 }

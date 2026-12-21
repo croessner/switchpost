@@ -216,6 +216,12 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 		return results
 	}
 
+	release, ok := a.srsFits(ctx, s, content, sendIdx, results)
+	if !ok {
+		return results
+	}
+	defer release()
+
 	plan := a.srsPlan(content, from)
 
 	for _, k := range sendIdx {
@@ -229,6 +235,39 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 	}
 
 	return results
+}
+
+// srsFits checks the copy srsmail gets as srsPlan builds it, after a
+// script's edits and the empty body line of a message of header fields
+// only: over the route's limit it fails as an oversized queued message
+// does, and its growth past the queued length takes its own share of
+// the working set, released by the returned function.
+func (a *run) srsFits(ctx context.Context, s *SRSMail, content []byte, sendIdx []int, results []queuewire.Result) (func(), bool) {
+	n := int64(len(content))
+	if !bytes.Contains(content, []byte("\r\n\r\n")) {
+		n += 2
+	}
+
+	if n > s.MaxBytes {
+		for _, k := range sendIdx {
+			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.4", reasonSRSSize
+		}
+
+		return nil, false
+	}
+
+	extra := config.SRSMailCharge * (n - a.l.Length)
+	if extra <= 0 {
+		return func() {}, true
+	}
+
+	if reason := acquireSRS(ctx, s.Budget, extra); reason != "" {
+		a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
+
+		return nil, false
+	}
+
+	return func() { s.Budget.Release(extra) }, true
 }
 
 // acquireSRS waits a short time for the route's working set; a busy
