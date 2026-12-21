@@ -612,9 +612,9 @@ func (s *session) groupEnds(cmd Command) bool {
 	case "MAIL", "RCPT", "RSET":
 		return !s.extended
 	case "AUTH":
-		mech, resp, _ := strings.Cut(cmd.Arg, " ")
+		mech, _, hasInitial, ok := splitAuth(cmd)
 
-		return !s.extended || !strings.EqualFold(mech, "PLAIN") || resp == ""
+		return !s.extended || !ok || !hasInitial || mech != "PLAIN"
 	}
 
 	return true

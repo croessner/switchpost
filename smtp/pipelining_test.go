@@ -31,6 +31,7 @@ func TestServerForbidUnauthPipelining(t *testing.T) {
 		"TURN with MAIL":       {chunks(lines("EHLO c.test"), lines("TURN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
 		"AUTH PLAIN with MAIL": {chunks(lines("EHLO c.test"), lines("AUTH PLAIN AGFAYg==", "MAIL FROM:<>"), lines("QUIT")), true, 2, false},
 		"AUTH LOGIN with resp": {chunks(lines("EHLO c.test"), lines("AUTH LOGIN dXNlcg==", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"AUTH PLAIN malformed": {chunks(lines("EHLO c.test"), lines("AUTH PLAIN x y", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
 		"AUTH PLAIN no resp":   {chunks(lines("EHLO c.test"), lines("AUTH PLAIN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
 		"AUTH with MAIL":       {chunks(lines("EHLO c.test"), lines("AUTH LOGIN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
 		"STARTTLS with MAIL":   {chunks(lines("EHLO c.test"), lines("STARTTLS", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
