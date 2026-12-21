@@ -507,6 +507,10 @@ type Listener struct {
 	// submission listener whose users' addresses stay private (RFC 5321
 	// §7.6).
 	TraceClient string `cfg:"smtpd.trace_client,enum=show|hide,default=show,reload=next_session"`
+	// GreetingDelay (M5) waits before the 220 greeting and refuses a
+	// client that talks first (RFC 5321 §4.3.1), like Postfix "sleep"
+	// before the greeting or postscreen's pregreet test; 0 greets at once.
+	GreetingDelay Duration `cfg:"smtpd.greeting_delay,max=30s,reload=next_session"`
 	// AuthMechanisms are the SASL mechanisms a submission listener offers
 	// after TLS, in EHLO order, before the capability rules narrow them.
 	AuthMechanisms []string `cfg:"smtpd.auth_mechanisms,enum=OAUTHBEARER|XOAUTH2|PLAIN|LOGIN,later=EXTERNAL,max=4,reload=next_session"`

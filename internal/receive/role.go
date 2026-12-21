@@ -492,7 +492,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 		MinDataRate: ic.Admission.MinDataBytesPerSecond, ProgressGrace: ic.Admission.ProgressGrace.Std(),
 		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
 		OnPanic: func(v any) { r.o.Log.Error("session handler panic", "listener", l.name, "type", fmt.Sprintf("%T", v)) },
-		OnReply: sess.replied,
+		OnReply: sess.replied, GreetingDelay: lc.GreetingDelay.Std(),
 	}
 
 	// RCPTMAX names the DKIM2 verification ceiling when it applies

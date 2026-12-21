@@ -606,6 +606,8 @@ core.instances:
         smtpd.tls_profile_ref: public-mail
         smtpd.tls_mode: starttls
         smtpd.max_connections: 600
+        # M5: hold the greeting and refuse a client that talks first (421, RFC 5321 §4.3.1); 0 greets at once.
+        smtpd.greeting_delay: "3s"
 
     # Capability ceiling only. Advertise only usable features for this listener and TLS state. CHUNKING and BINARYMIME are separate gates.
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft
