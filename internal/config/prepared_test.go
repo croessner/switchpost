@@ -31,6 +31,7 @@ func TestPreparedListener(t *testing.T) {
 		"no clients":      {strings.Replace(preparedSrc(t, "", ""), "        smtpd.prepared_client_ip_in: [\"127.0.0.1/32\"]\n", "", 1), "smtpd.listeners/test/smtpd.prepared_client_ip_in"},
 		"clients without": {strings.Replace(preparedSrc(t, "", ""), "        smtpd.port: 2526\n", "        smtpd.port: 2526\n        smtpd.prepared_client_ip_in: [\"127.0.0.1/32\"]\n", 1), "smtpd.listeners/hub/smtpd.prepared_client_ip_in"},
 		"missing headers": {preparedSrc(t, "        smtpd.add_missing_headers: true\n", ""), "smtpd.listeners/test/smtpd.add_missing_headers"},
+		"xclient":         {preparedSrc(t, "        smtpd.xclient:\n          smtpd.trusted_peers: [\"127.0.0.1/32\"]\n          smtpd.attributes: [ADDR]\n", ""), "smtpd.listeners/test/smtpd.xclient/smtpd.trusted_peers"},
 		"redirect input":  {preparedSrc(t, "        smtpd.redirect_accounts: [\"svc-shardpost\"]\n", ""), "smtpd.listeners/test/smtpd.redirect_accounts"},
 		"lua relay":       {preparedSrc(t, "", lua), "smtpd.relay_rules/0"},
 		"lua on prepared": {preparedSrc(t, "", "    smtpd.relay_rules:\n      - smtpd.lua_ref: relay\n        smtpd.when: {smtpd.listener_in_ref: [test]}\n"), "smtpd.relay_rules/0"},

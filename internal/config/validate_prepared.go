@@ -74,6 +74,8 @@ func preparedListeners(in Instance, ip Path, fail func(Code, Path, string, ...So
 			fail(CodeConflict, lp.Child("smtpd.redirect_accounts"), "empty: a prepared copy left srsmail already")
 		case l.AddMissingHeaders:
 			fail(CodeConflict, lp.Child("smtpd.add_missing_headers"), "false: a prepared copy leaves as it came")
+		case len(l.XClient.TrustedPeers) > 0:
+			fail(CodeConflict, lp.Child("smtpd.xclient").Child("smtpd.trusted_peers"), "empty: a delegated client view would bypass smtpd.prepared_client_ip_in")
 		case len(l.PreparedClients) == 0:
 			fail(CodeConflict, lp.Child("smtpd.prepared_client_ip_in"), "the forwarding service's client prefixes: the exemptions never reach anyone else")
 		}

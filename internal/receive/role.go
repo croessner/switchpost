@@ -453,13 +453,17 @@ func (s *session) connAddrs(c net.Conn) {
 
 // refusePrepared refuses a client outside a prepared listener's
 // prefixes before the session starts: the exemptions of a prepared copy
-// reach only the forwarding service's egress (M6.1, RFC 5321 §3.1).
-func refusePrepared(c net.Conn, lc config.Listener, client, hostname string) bool {
+// reach only the forwarding service's egress (M6.1, RFC 5321 §3.1). On an
+// implicit TLS port it closes without a byte: the client expects a TLS
+// handshake first (RFC 8314 §3.3).
+func refusePrepared(c net.Conn, lc config.Listener, client, hostname string, implicit bool) bool {
 	if !lc.Prepared || rcptExempt(client, lc.PreparedClients) {
 		return false
 	}
 
-	_, _ = c.Write([]byte("554 5.7.1 " + hostname + " Service not available to this client\r\n"))
+	if !implicit {
+		_, _ = c.Write([]byte("554 5.7.1 " + hostname + " Service not available to this client\r\n"))
+	}
 
 	return true
 }
@@ -481,7 +485,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	ic := g.cfg
 	lc := ic.Listeners[l.name]
 
-	if refusePrepared(c, lc, client, ic.Hostname) {
+	if refusePrepared(c, lc, client, ic.Hostname, g.tls[l.name] != nil && g.tls[l.name].implicit) {
 		return
 	}
 

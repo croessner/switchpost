@@ -2,6 +2,7 @@ package receive
 
 import (
 	"bufio"
+	"io"
 	"net"
 	"slices"
 	"strings"
@@ -77,6 +78,36 @@ func TestPreparedClients(t *testing.T) {
 	line, err := bufio.NewReader(c).ReadString('\n')
 	if err != nil || !strings.HasPrefix(line, "554 5.7.1 ") {
 		t.Fatalf("greeting %q %v", line, err)
+	}
+}
+
+// TestRefusePreparedImplicitTLS: on an implicit TLS port an excluded
+// client gets no plaintext reply, only the close (RFC 8314 §3.3).
+func TestRefusePreparedImplicitTLS(t *testing.T) {
+	lc := config.Listener{Prepared: true, PreparedClients: []string{"192.0.2.0/24"}}
+
+	for _, implicit := range []bool{false, true} {
+		srv, cli := net.Pipe()
+		got := make(chan string, 1)
+
+		go func() {
+			b, _ := io.ReadAll(cli)
+			got <- string(b)
+		}()
+
+		if !refusePrepared(srv, lc, "127.0.0.1", "mx.test", implicit) {
+			t.Fatalf("implicit=%v: not refused", implicit)
+		}
+
+		_ = srv.Close()
+
+		if b := <-got; (b == "") != implicit {
+			t.Errorf("implicit=%v: wrote %q", implicit, b)
+		}
+	}
+
+	if refusePrepared(nil, lc, "192.0.2.7", "mx.test", true) {
+		t.Fatal("listed client refused")
 	}
 }
 
