@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 32
+const schemaVersion = 33
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -296,6 +296,9 @@ var schema = []string{
 	// Version 32 (M6.1): the return routes' egress identities at
 	// publication (queue.Envelope.ReturnBindings).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS return_bindings text[] NOT NULL DEFAULT '{}'`,
+	// Version 33 (M6.1): DKIM2 fields in the message as received
+	// (queue.Envelope.DKIM2).
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS dkim2 boolean NOT NULL DEFAULT false`,
 }
 
 // migrate creates or checks the schema under the migration lock.

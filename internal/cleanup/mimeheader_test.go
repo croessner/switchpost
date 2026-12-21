@@ -11,6 +11,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/queue"
 )
 
 // mimeHeaderPolicy rejects executable attachments by their MIME header
@@ -189,5 +190,51 @@ func TestRedirectInputNoContentRules(t *testing.T) {
 
 	if _, reason := sendStaged(t, f.dial(), body, redirectBegin); reason != "" {
 		t.Fatalf("redirect input: %q", reason)
+	}
+}
+
+// TestDKIM2AsReceived (M6.1): the job records DKIM2 fields of the message
+// as received: receive's report from before its changes on either path,
+// and on the staged path also the fields cleanup read before its rules.
+func TestDKIM2AsReceived(t *testing.T) {
+	dir := shortDir(t)
+	qs, st := realQueue(t, dir)
+
+	staging := filepath.Join(dir, "staging")
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ic := config.Instance{
+		Maps:             map[string]config.LookupMap{"headers": {Type: "regexp", Patterns: []config.MapPattern{{Expr: `^X-None:`, Values: []string{"REJECT"}}}}},
+		BeforeQueueRules: []config.CleanupRule{{ID: "headers", HeaderMapRef: "headers"}},
+	}
+	policy := NewPolicy(ic, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	plain := newCleanup(t, shortDir(t), qs, nil)
+	staged := newCleanup(t, dir, qs, func(c *Config) { c.StagingDir, c.StagingMax, c.Policy = staging, 1<<20, policy })
+
+	for name, c := range map[string]struct {
+		f        *fixture
+		body     string
+		received bool
+		want     bool
+	}{
+		"plain reported":  {plain, message, true, true},
+		"plain none":      {plain, message, false, false},
+		"staged reported": {staged, message, true, true},
+		"staged fields":   {staged, "Message-Instance: v=1\r\n" + message, false, true},
+		"staged none":     {staged, message, false, false},
+	} {
+		r := c.f.dial()
+		r.dkim2 = c.received
+
+		q, reason := sendStaged(t, r, c.body)
+		if reason != "" {
+			t.Fatalf("%s: %s", name, reason)
+		}
+
+		if j, ok := st.Job(queue.QueueID(q)); !ok || j.Env.DKIM2 != c.want {
+			t.Errorf("%s: dkim2 %v", name, j.Env.DKIM2)
+		}
 	}
 }

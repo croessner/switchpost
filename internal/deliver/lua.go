@@ -279,9 +279,16 @@ func luaEndpoint(host string, addr net.Addr) map[string]any {
 	return e
 }
 
+// luaProtocol names the route's transport for Lua facts: lmtp, srsmail
+// or smtp.
 func luaProtocol(r Route) string {
 	if r.LMTP {
 		return "lmtp"
+	}
+
+	// srsmail takes the copy over its REST API, not over SMTP (M6.1).
+	if r.SRSMail != nil {
+		return "srsmail"
 	}
 
 	return "smtp"

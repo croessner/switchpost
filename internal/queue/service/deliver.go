@@ -500,7 +500,7 @@ func firstDomain(c *queue.Candidate) {
 func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	w := queuewire.Lease{
 		Token: l.Token, QueueID: string(c.QID), Route: c.Route, Deadline: l.Deadline, FixedEnd: l.FixedEnd,
-		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, RedirectInput: j.Env.RedirectInput, RedirectMarker: j.Env.RedirectMarker, RedirectRoute: j.Env.RedirectRoute, SRSMode: srsMode(j.Env, c.Route), Prepared: j.Env.Prepared, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
+		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, RedirectInput: j.Env.RedirectInput, RedirectMarker: j.Env.RedirectMarker, RedirectRoute: j.Env.RedirectRoute, SRSMode: srsMode(j.Env, c.Route), Prepared: j.Env.Prepared, DKIM2: j.Env.DKIM2, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
 	}
 
 	// An administrative alert is no DSN: it passes the ordinary

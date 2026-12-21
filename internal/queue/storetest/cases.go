@@ -348,14 +348,14 @@ func j0Life(f *fixture, qid queue.QueueID) time.Duration {
 // bareEnvelope reports an envelope without the optional parameters and
 // marks.
 func bareEnvelope(e queue.Envelope) bool {
-	return e.Account == "" && !e.RequireTLS && e.Ret == "" && e.EnvID == "" && !e.SMTPUTF8 && !e.UTF8Header && !e.TLSOptional && !e.RedirectInput && e.RedirectMarker == "" && e.RedirectRoute == "" && len(e.ReturnRoutes) == 0 && len(e.ForwardRoutes) == 0 && len(e.ReturnBindings) == 0 && !e.Prepared
+	return e.Account == "" && !e.RequireTLS && e.Ret == "" && e.EnvID == "" && !e.SMTPUTF8 && !e.UTF8Header && !e.TLSOptional && !e.RedirectInput && e.RedirectMarker == "" && e.RedirectRoute == "" && len(e.ReturnRoutes) == 0 && len(e.ForwardRoutes) == 0 && len(e.ReturnBindings) == 0 && !e.Prepared && !e.DKIM2
 }
 
 // forwardingMarks reports the srsmail marks testPublishAccount stores
 // (M6.1).
 func forwardingMarks(e queue.Envelope) bool {
 	return e.RedirectInput && e.Prepared && e.RedirectMarker == "X-Sieve-Redirected-From" && e.RedirectRoute == "forward" &&
-		slices.Equal(e.ReturnRoutes, []string{"returns"}) && slices.Equal(e.ForwardRoutes, []string{"forward"}) && slices.Equal(e.ReturnBindings, []string{"route=returns srsmail=unix:/s"})
+		slices.Equal(e.ReturnRoutes, []string{"returns"}) && slices.Equal(e.ForwardRoutes, []string{"forward"}) && slices.Equal(e.ReturnBindings, []string{"route=returns srsmail=unix:/s"}) && e.DKIM2
 }
 
 func testPublishAccount(f *fixture) {
@@ -366,7 +366,7 @@ func testPublishAccount(f *fixture) {
 	env.Ret, env.EnvID = "HDRS", "QQ+2B1"
 	env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared = true, true, true, true, true
 	env.RedirectMarker, env.RedirectRoute, env.ReturnRoutes, env.ForwardRoutes = "X-Sieve-Redirected-From", "forward", []string{"returns"}, []string{"forward"}
-	env.ReturnBindings = []string{"route=returns srsmail=unix:/s"}
+	env.ReturnBindings, env.DKIM2 = []string{"route=returns srsmail=unix:/s"}, true
 	env.From = "j\u00f6rg@example.test"
 	acc, qid := f.publish(env, body)
 	_, plain := f.publish(envelope(1, "a"), body)

@@ -78,7 +78,11 @@ func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, queued, content []by
 
 	plan := a.srsPlan(content, "")
 	plan.original = a.srsPlan(queued, "").message
-	classic := s.ClassicLocal != "" && !dkim2Fields(plan.message)
+	// Classic delivery needs the proven absence of DKIM2 fields
+	// (ARCHITECTURE "Protect the return path"): none in the message as
+	// received, before a Milter, hook or rule changed it, none queued and
+	// none in this copy.
+	classic := s.ClassicLocal != "" && !a.l.DKIM2 && !dkim2Fields(plan.original) && !dkim2Fields(plan.message)
 
 	for _, k := range sendIdx {
 		if ctx.Err() != nil {

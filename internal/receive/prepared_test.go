@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -269,4 +270,35 @@ func TestPinForwarding(t *testing.T) {
 
 	sess.releaseTransaction()
 	s.stop()
+}
+
+// TestSpoolDKIM2 (M6.1): DKIM2 fields of the spooled message as received
+// are reported, in any case of the name; no spool reports none, since
+// cleanup reads the unchanged content itself.
+func TestSpoolDKIM2(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"Subject: s\r\n\r\nbody\r\n":                          false,
+		"dkim2-signature: i=1\r\nSubject: s\r\n\r\nbody\r\n":  true,
+		"Subject: s\r\nMessage-Instance: v=1\r\n\r\nbody\r\n": true,
+		"Subject: s\r\n\r\nDKIM2-Signature: in body\r\n":      false,
+	} {
+		f, err := os.CreateTemp(t.TempDir(), "spool")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := f.WriteString(msg); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := spoolDKIM2(&spool{f: f, n: int64(len(msg))}); got != want {
+			t.Errorf("%q: %v", msg, got)
+		}
+
+		_ = f.Close()
+	}
+
+	if spoolDKIM2(nil) {
+		t.Fatal("no spool reported fields")
+	}
 }

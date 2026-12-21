@@ -162,6 +162,10 @@ type Ready struct {
 type End struct {
 	Length int64  `json:"length"`
 	SHA256 string `json:"sha256"`
+	// DKIM2 reports DKIM2-Signature or Message-Instance fields in the
+	// message as received, before any change removed them (M6.1): a
+	// classic srsmail return needs their proven absence.
+	DKIM2 bool `json:"dkim2,omitempty"`
 }
 
 // Released answers End when the message is durably published.

@@ -143,6 +143,8 @@ func newCleanup(t *testing.T, dir, queueSock string, adjust func(*Config)) *fixt
 type receiver struct {
 	t *testing.T
 	c *ipc.Conn
+	// dkim2 is the end frame's report of DKIM2 fields as received.
+	dkim2 bool
 }
 
 func (f *fixture) dial() *receiver {
@@ -218,7 +220,7 @@ func (r *receiver) content(body string, skew int64) {
 	}
 
 	sum := sha256.Sum256([]byte(body))
-	r.send(cleanupwire.OpEnd, cleanupwire.End{Length: int64(len(body)) + skew, SHA256: hex.EncodeToString(sum[:])})
+	r.send(cleanupwire.OpEnd, cleanupwire.End{Length: int64(len(body)) + skew, SHA256: hex.EncodeToString(sum[:]), DKIM2: r.dkim2})
 }
 
 const message = "Subject: synthetic\r\n\r\nbody\r\n"

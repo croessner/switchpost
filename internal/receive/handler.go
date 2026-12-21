@@ -870,6 +870,9 @@ func (s *session) data(ctx context.Context, body io.Reader) smtp.DataResult {
 		return s.result(rp)
 	}
 
+	// Taken before any change: a Milter or hook may remove the fields.
+	dkim2 := spoolDKIM2(sp)
+
 	// Decided before publication: a refusal never sends the end frame,
 	// so cleanup discards the content (ARCHITECTURE "Confirmed visible
 	// sender check").
@@ -888,7 +891,7 @@ func (s *session) data(ctx context.Context, body io.Reader) smtp.DataResult {
 		}
 	}
 
-	end := cleanupwire.End{Length: n, SHA256: hex.EncodeToString(h.Sum(nil))}
+	end := cleanupwire.End{Length: n, SHA256: hex.EncodeToString(h.Sum(nil)), DKIM2: dkim2}
 	if err := s.send(cleanupwire.OpEnd, end, time.Now().Add(s.p.HandoffTimeout+clarifyWindow)); err != nil {
 		// The end frame did not leave in full: cleanup cannot publish.
 		s.closeCleanup()
@@ -1012,6 +1015,29 @@ func (s *session) handoffSpool(ctx context.Context, sp *spool, r *received, n in
 	}
 
 	return n, h, smtp.Reply{}
+}
+
+// spoolDKIM2 reports DKIM2 fields in the spooled message as received;
+// without a spool the content reaches cleanup unchanged, which reads
+// it there. An unreadable header counts as carrying them: absence must
+// be proven.
+func spoolDKIM2(sp *spool) bool {
+	if sp == nil {
+		return false
+	}
+
+	fields, _, err := parseHeader(sp.f, sp.n)
+	if err != nil {
+		return true
+	}
+
+	for _, f := range fields {
+		if strings.EqualFold(f.name, "DKIM2-Signature") || strings.EqualFold(f.name, "Message-Instance") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // outcome answers from cleanup's reply to the end frame.

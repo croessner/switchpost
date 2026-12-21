@@ -968,15 +968,18 @@ const bounce = "Received: from mx.origin.test by mx\r\nFrom: MAILER-DAEMON@origi
 // TestSRSMailReturn: a bounce to an SRS address goes to srsmail as one
 // return per recipient, the queued bytes as both messages and the
 // address still encoded; a local target without DKIM2 fields takes the
-// classic local route, a remote one or a DKIM2 message the primary; a
-// retry is the same return.
+// classic local route, a remote one or a DKIM2 message the primary, also
+// one whose DKIM2 fields a change removed before publication; a retry is
+// the same return.
 func TestSRSMailReturn(t *testing.T) {
 	for _, c := range []struct {
 		name, target, msg, route string
+		received                 bool
 	}{
-		{"local classic", "user@local.test", bounce, "return-classic-local"},
-		{"remote", "user@origin.test", bounce, "return"},
-		{"dkim2", "user@local.test", "DKIM2-Signature: i=1\r\n" + bounce, "return"},
+		{"local classic", "user@local.test", bounce, "return-classic-local", false},
+		{"remote", "user@origin.test", bounce, "return", false},
+		{"dkim2", "user@local.test", "DKIM2-Signature: i=1\r\n" + bounce, "return", false},
+		{"dkim2 removed", "user@local.test", bounce, "return", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -984,7 +987,7 @@ func TestSRSMailReturn(t *testing.T) {
 			sock := srs.listen(t)
 
 			rcpt := "SRS0=abcd=AA=origin.test=user@srs.example.test"
-			qid := f.publishRedirect("", c.msg, "returns", rcpt)
+			qid := f.publishEnv(queue.Envelope{RedirectInput: true, RedirectMarker: "X-Sieve-Redirected-From", RedirectRoute: "forward", DKIM2: c.received}, c.msg, "returns", rcpt)
 			f.deliverer(returnRoutes(sock))
 
 			j := f.waitFinal(qid, settled(1))
@@ -1980,6 +1983,24 @@ func TestSRSLocalDeferralsNoAttempt(t *testing.T) {
 	for _, r := range []string{reasonSRSRouteChanged, reasonSRSMarkerChanged, reasonSRSBusy} {
 		if !queue.NoAttempt(r) {
 			t.Errorf("%s counts as an attempt", r)
+		}
+	}
+}
+
+// TestLuaProtocolSRSMail (M6.1): a policy sees srsmail as the transport
+// of both srsmail route kinds, never smtp.
+func TestLuaProtocolSRSMail(t *testing.T) {
+	for name, c := range map[string]struct {
+		r    Route
+		want string
+	}{
+		"smtp":     {Route{}, "smtp"},
+		"lmtp":     {Route{LMTP: true}, "lmtp"},
+		"redirect": {Route{SRSMail: &SRSMail{Route: "forward"}}, "srsmail"},
+		"return":   {Route{SRSMail: &SRSMail{Return: true}}, "srsmail"},
+	} {
+		if got := luaProtocol(c.r); got != c.want {
+			t.Errorf("%s: %q", name, got)
 		}
 	}
 }

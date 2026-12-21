@@ -106,6 +106,10 @@ type Envelope struct {
 	// delivery sends it as queued, without delivery headers or
 	// outbound.transmit edits that could break its signatures.
 	Prepared bool `json:"prepared,omitempty"`
+	// DKIM2 reports DKIM2-Signature or Message-Instance fields in the
+	// message as received, before a Milter, hook or rule changed it: a
+	// classic srsmail return needs their proven absence (M6.1).
+	DKIM2 bool `json:"dkim2,omitempty"`
 	// Sender is the canonical reverse-path for outbound MAIL FROM; empty
 	// means From. From stays the target of reports (ARCHITECTURE
 	// "Canonical rewriting and automatic blind copies"). Reports address

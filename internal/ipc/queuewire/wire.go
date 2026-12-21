@@ -396,6 +396,9 @@ type Envelope struct {
 	// Prepared marks a copy srsmail prepared (M6.1); an older queue
 	// refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
+	// DKIM2 reports DKIM2 fields in the message as received, before any
+	// change (M6.1).
+	DKIM2 bool `json:"dkim2,omitempty"`
 	// Ret and EnvID are the MAIL parameters RET (FULL or HDRS) and ENVID
 	// as received, in xtext (RFC 3461 §4.3, §4.4); empty without them.
 	// An older queue refuses them as unknown fields.
@@ -629,6 +632,9 @@ type Lease struct {
 	// Prepared: a copy srsmail prepared leaves as queued (M6.1); an
 	// older deliver refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
+	// DKIM2 reports DKIM2 fields in the message as received, before any
+	// change (M6.1): a return never takes srsmail's classic route then.
+	DKIM2 bool `json:"dkim2,omitempty"`
 	// Ret and EnvID go to a next hop that offers DSN (RFC 3461 §5).
 	Ret        string           `json:"ret,omitempty"`
 	EnvID      string           `json:"envid,omitempty"`

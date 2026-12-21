@@ -28,6 +28,8 @@ const (
 // removed when the message ends either way (ARCHITECTURE "Pre-queue
 // cleanup").
 type staged struct {
+	// dkim2 is receive's report of DKIM2 fields as received (M6.1).
+	dkim2     bool
 	s         *Service
 	max       int64 // the message's generation's staging limit
 	f         *os.File
@@ -99,6 +101,8 @@ func (m *msg) runStaged(ctx context.Context) error {
 
 	f := m.facts(st)
 	m.kind = f.messageKind
+	// Taken before the before_queue rules, which may remove the fields.
+	m.dkim2 = st.dkim2 || dkim2In(f.headers)
 
 	// Receive waits queue.handoff_timeout plus the clarify window after
 	// its end frame. The list gets half the handoff timeout, the seal and
@@ -252,7 +256,7 @@ func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner) streamResult {
 	mime.finish()
 
 	switch {
-	case !endMatches(cr, st.n, raw):
+	case !endMatches(cr, st.n, raw, &st.dkim2):
 		return streamMismatch
 	case !headerOK:
 		return streamHeader
@@ -265,13 +269,34 @@ func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner) streamResult {
 	}
 }
 
-// endMatches checks receive's end frame against the octets read.
-func endMatches(cr *ipc.ContentReader, n int64, raw hash.Hash) bool {
+// endMatches checks receive's end frame against the octets read and,
+// with dkim2, records whether the message carried DKIM2 fields as
+// received.
+func endMatches(cr *ipc.ContentReader, n int64, raw hash.Hash, dkim2 *bool) bool {
 	last, _ := cr.Last()
 
 	var end cleanupwire.End
 
-	return ipc.DecodeBody(last, &end) == nil && end.Length == n && end.SHA256 == hex.EncodeToString(raw.Sum(nil))
+	if ipc.DecodeBody(last, &end) != nil || end.Length != n || end.SHA256 != hex.EncodeToString(raw.Sum(nil)) {
+		return false
+	}
+
+	if dkim2 != nil {
+		*dkim2 = end.DKIM2
+	}
+
+	return true
+}
+
+// dkim2In reports a DKIM2-Signature or Message-Instance field (M6.1).
+func dkim2In(fields []luahost.Field) bool {
+	for _, f := range fields {
+		if strings.EqualFold(f.Name, "DKIM2-Signature") || strings.EqualFold(f.Name, "Message-Instance") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // interrupted maps a content read error: a cancel, a lost connection, or
@@ -340,7 +365,7 @@ func drain(cr *ipc.ContentReader) streamResult {
 	switch r := interrupted(cr, err); {
 	case r != streamOK:
 		return r
-	case !endMatches(cr, n, raw):
+	case !endMatches(cr, n, raw, nil):
 		return streamMismatch
 	default:
 		return streamStagingFailed

@@ -15,6 +15,7 @@ import (
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/luareg"
 	"github.com/croessner/switchpost/internal/nauthilus"
+	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/smtp"
 
@@ -151,6 +152,39 @@ func TestLuaStages(t *testing.T) {
 
 	if !strings.HasSuffix(header, "\r\nX-Policy: checked tag") || strings.Contains(header, "X-Drop") {
 		t.Errorf("queued header %q", header)
+	}
+}
+
+// TestLuaDKIM2Removed (M6.1): a granted change that removes DKIM2 fields
+// still leaves the job marked as received with them, so a return never
+// takes srsmail's classic route on their absence.
+func TestLuaDKIM2Removed(t *testing.T) {
+	mutate := luaInstance(t, strings.Replace(luaTestPolicy, `if h.name == "X-Drop" then`, `if h.name == "X-Drop" or h.name == "Message-Instance" then`, 1))
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		mutate(ic)
+
+		b := ic.LuaBindings["tag"]
+		b.HeaderNames = append(b.HeaderNames, "Message-Instance")
+		ic.LuaBindings["tag"] = b
+	}, nil)
+
+	for msg, want := range map[string]bool{"Message-Instance: v=1\r\nSubject: hi\r\n\r\nbody\r\n": true, "Subject: hi\r\n\r\nbody\r\n": false} {
+		c := dial(t, addrs["mx"])
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+
+		got := sendMessage(t, c, msg)
+		expect(t, got, "250 2.0.0")
+
+		qid := strings.TrimPrefix(got, "250 2.0.0 Queued as ")
+		if content := readContent(t, st, qid); strings.Contains(content, "Message-Instance") {
+			t.Fatalf("field kept: %q", content)
+		}
+
+		if j, ok := st.Job(queue.QueueID(qid)); !ok || j.Env.DKIM2 != want {
+			t.Errorf("%q: dkim2 %v", msg, j.Env.DKIM2)
+		}
 	}
 }
 
