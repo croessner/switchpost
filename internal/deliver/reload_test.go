@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -86,11 +88,18 @@ func TestAttemptPinsGeneration(t *testing.T) {
 // limit window beyond the open budgets is refused and the active
 // generation stays.
 func TestDeliverReload(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	base := config.Config{
 		Instances: map[string]config.Instance{"mx1": {Hostname: "mx.example.test"}},
 		Routes: map[string]config.Route{
 			"relay": {NextHop: "relay.example.test:25", TLSPolicy: "none"},
 			"out":   {NextHop: "mx", TLSPolicy: "none"},
+			"forward": {Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: config.SRSMailRoute{Token: config.SecretFile(token), Instance: "mx-1",
+				Route: "egress", MaxMessageBytes: 4096, WorkingSetBytes: 1 << 20}},
 		},
 	}
 
@@ -178,6 +187,15 @@ func TestDeliverReload(t *testing.T) {
 
 	refused("per-recipient headers", "per-recipient headers")
 
+	// srsmail's working set spans generations (M6.1).
+	next = with(func(c *config.Config) {
+		rt := c.Routes["forward"]
+		rt.SRSMail.WorkingSetBytes = 2 << 20
+		c.Routes["forward"] = rt
+	})
+
+	refused("working set", "working_set_bytes")
+
 	next = with(func(c *config.Config) {
 		c.Routes["relay"] = config.Route{NextHop: "hub.example.test:587", TLSPolicy: "none"}
 	})
@@ -188,6 +206,10 @@ func TestDeliverReload(t *testing.T) {
 
 	if _, g := svc.gens.Current(); g.routes["relay"].NextHop != "hub.example.test:587" {
 		t.Fatalf("active route %+v", g.routes["relay"])
+	}
+
+	if _, g := svc.gens.Current(); g.routes["forward"].SRSMail.Budget != routes["forward"].SRSMail.Budget {
+		t.Fatal("srsmail working set not handed on")
 	}
 
 	svc.Close()

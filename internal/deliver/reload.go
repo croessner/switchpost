@@ -82,6 +82,7 @@ func (r *reloader) reload() error {
 	}
 
 	bound = append(bound, sharedChanges(r.active, routes)...)
+	bound = append(bound, shareBudgets(r.active, routes)...)
 
 	if horizon > r.horizon() {
 		bound = append(bound, "smtp.destination_limit_map (a window beyond the open egress budgets)")
@@ -123,6 +124,30 @@ func (r *reloader) horizon() time.Duration {
 	}
 
 	return r.budgets.horizon
+}
+
+// shareBudgets hands each srsmail route's working set on to the next
+// generation, so attempts of the old one and the new one draw from one
+// budget; a changed size needs a restart.
+func shareBudgets(old, next map[string]Route) []string {
+	var out []string
+
+	for name, n := range next {
+		o, ok := old[name]
+		if !ok || n.SRSMail == nil || o.SRSMail == nil {
+			continue
+		}
+
+		if o.SRSMail.Budget.Size() != n.SRSMail.Budget.Size() {
+			out = append(out, "routing.routes."+name+".forwarding.srsmail.forwarding.working_set_bytes (attempts of every generation share it)")
+
+			continue
+		}
+
+		n.SRSMail.Budget = o.SRSMail.Budget
+	}
+
+	return out
 }
 
 // sharedChanges lists route changes the queue manager also holds: it

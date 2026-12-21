@@ -1864,3 +1864,46 @@ func TestLuaContentReserve(t *testing.T) {
 		t.Fatalf("out %q idx %v size %d, want %d", out, idx, got, len(edited))
 	}
 }
+
+// TestShareBudgets: a reload hands an srsmail route's working set on,
+// so both generations draw from one budget; a changed size needs a
+// restart.
+func TestShareBudgets(t *testing.T) {
+	old := map[string]Route{"forward": {SRSMail: &SRSMail{Budget: dkim2.NewBudget(1 << 20)}}, "relay": {}}
+	next := map[string]Route{"forward": {SRSMail: &SRSMail{Budget: dkim2.NewBudget(1 << 20)}}, "relay": {}}
+
+	if out := shareBudgets(old, next); out != nil || next["forward"].SRSMail.Budget != old["forward"].SRSMail.Budget {
+		t.Fatalf("not shared: %v", out)
+	}
+
+	next["forward"].SRSMail.Budget = dkim2.NewBudget(2 << 20)
+	if out := shareBudgets(old, next); len(out) != 1 {
+		t.Fatalf("size change: %v", out)
+	}
+}
+
+// TestSRSGrowthNoWait: growth past the queued length never waits while
+// the attempt holds its share; with no room now it defers at once.
+func TestSRSGrowthNoWait(t *testing.T) {
+	s := &SRSMail{MaxBytes: 1 << 20, Budget: dkim2.NewBudget(1 << 20)}
+	if !s.Budget.TryAcquire(1 << 20) {
+		t.Fatal("budget not free")
+	}
+
+	a := &run{l: queuewire.Lease{Length: 10}}
+	results := make([]queuewire.Result, 1)
+	start := time.Now()
+
+	if _, ok := a.srsFitsSize(context.Background(), s, 100, 0, []int{0}, results); ok || results[0].Reason != reasonSRSBusy || time.Since(start) > time.Second {
+		t.Fatalf("growth %v %+v after %v", ok, results[0], time.Since(start))
+	}
+
+	s.Budget.Release(1 << 20)
+
+	release, ok := a.srsFitsSize(context.Background(), s, 100, 0, []int{0}, make([]queuewire.Result, 1))
+	if !ok || s.Budget.Free() != 1<<20-config.SRSMailCharge*90 {
+		t.Fatalf("growth not reserved: %v free %d", ok, s.Budget.Free())
+	}
+
+	release()
+}

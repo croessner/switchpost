@@ -381,7 +381,7 @@ func (a *run) srsFits(ctx context.Context, s *SRSMail, content, original []byte,
 
 // srsFitsSize is srsFits for the sizes n of the copy and o of the
 // original (0 for none), known before the copy is built.
-func (a *run) srsFitsSize(ctx context.Context, s *SRSMail, n, o int64, sendIdx []int, results []queuewire.Result) (func(), bool) {
+func (a *run) srsFitsSize(_ context.Context, s *SRSMail, n, o int64, sendIdx []int, results []queuewire.Result) (func(), bool) {
 	if n > s.MaxBytes || o > s.MaxBytes {
 		for _, k := range sendIdx {
 			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.4", reasonSRSSize
@@ -397,8 +397,11 @@ func (a *run) srsFitsSize(ctx context.Context, s *SRSMail, n, o int64, sendIdx [
 		return func() {}, true
 	}
 
-	if reason := acquireSRS(ctx, s.Budget, extra); reason != "" {
-		a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
+	// The attempt already holds the queued length: growth never waits
+	// while holding it, so two attempts cannot stall each other; one
+	// that finds no room now defers and frees its share.
+	if !s.Budget.TryAcquire(extra) {
+		a.fill(results, sendIdx, queuewire.OutcomeDeferred, reasonSRSBusy)
 
 		return nil, false
 	}

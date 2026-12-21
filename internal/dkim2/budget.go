@@ -42,6 +42,20 @@ func (b *Budget) Acquire(ctx context.Context, n int64) error {
 	}
 }
 
+// TryAcquire takes n bytes if they are free now, without waiting.
+func (b *Budget) TryAcquire(n int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.free < n {
+		return false
+	}
+
+	b.free -= n
+
+	return true
+}
+
 // Release returns n bytes and wakes the waiters.
 func (b *Budget) Release(n int64) {
 	b.mu.Lock()
