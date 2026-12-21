@@ -1853,6 +1853,16 @@ core.instances:
           smtpd.attributes: ["NAME", "ADDR", "PORT", "PROTO", "HELO", "IDENT", "SOURCE"]
           smtpd.peer_ip_in: ["10.20.4.0/24"]
           smtpd.service: "filter.internal.example.org"
+      # Alternative (M6.1): the authenticated input of the mailbox server that relays its Sieve redirects.
+      # Only a message received here may go through an srsmail redirect route by its marker; elsewhere the
+      # marker is a client's text and the message takes the route's unmarked route.
+      # shardpost-redirects:
+      #   smtpd.protocol: smtp
+      #   smtpd.addresses: ["10.20.4.10"]
+      #   smtpd.port: 2526
+      #   smtpd.tls_profile_ref: internal-server
+      #   smtpd.tls_mode: starttls_required
+      #   smtpd.redirect_input: true
       # Alternative (M6.1): the input for copies srsmail prepared (SRS and DKIM2 applied), like a Postfix
       # listener with receive_override_options=no_address_mappings,no_milters,no_header_body_checks.
       # No DKIM2 verification, canonical rewriting, aliases, automatic copies or cleanup before_queue rules;

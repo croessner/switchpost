@@ -368,6 +368,10 @@ type Envelope struct {
 	// DANE and MTA-STS policy (§4.2.2). An older queue refuses it as an
 	// unknown field.
 	TLSOptional bool `json:"tls_optional,omitempty"`
+	// RedirectInput marks a message from a listener with
+	// smtpd.redirect_input (M6.1); an older queue refuses it as an
+	// unknown field.
+	RedirectInput bool `json:"redirect_input,omitempty"`
 	// Ret and EnvID are the MAIL parameters RET (FULL or HDRS) and ENVID
 	// as received, in xtext (RFC 3461 §4.3, §4.4); empty without them.
 	// An older queue refuses them as unknown fields.
@@ -572,6 +576,10 @@ type Lease struct {
 	// TLSOptional: the message is tagged "TLS-Required: No" (RFC 8689
 	// §4.2.2); an older deliver refuses it as an unknown field.
 	TLSOptional bool `json:"tls_optional,omitempty"`
+	// RedirectInput: the message came from a redirect input, so an
+	// srsmail route may take its marker (M6.1); an older deliver refuses
+	// it as an unknown field.
+	RedirectInput bool `json:"redirect_input,omitempty"`
 	// Ret and EnvID go to a next hop that offers DSN (RFC 3461 §5).
 	Ret        string           `json:"ret,omitempty"`
 	EnvID      string           `json:"envid,omitempty"`

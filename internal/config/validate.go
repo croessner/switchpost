@@ -119,9 +119,17 @@ func validatePostmaster(in Instance, ip Path, c *Config, fail func(Code, Path, s
 	domain := strings.ToLower(pm[strings.LastIndexByte(pm, '@')+1:])
 
 	for _, d := range in.InboundDomains {
-		if strings.ToLower(d.Domain) == domain {
-			return
+		if strings.ToLower(d.Domain) != domain {
+			continue
 		}
+
+		// srsmail's return domain delivers only bounces to its issued
+		// addresses (M6.1): Postmaster mail from anyone would fail there.
+		if r := c.Routes[string(d.Route)]; r.Transport == "srsmail" && r.SRSMail.Mode == "return" {
+			fail(CodeConflict, p, "an address at a served domain whose route is no srsmail route in forwarding.mode: return")
+		}
+
+		return
 	}
 
 	fail(CodeConflict, p, "an address at a domain the instance serves (smtpd.inbound_domains)")

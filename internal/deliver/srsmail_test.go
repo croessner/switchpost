@@ -211,7 +211,7 @@ func TestSRSMailRelayedRedirect(t *testing.T) {
 	srs := &fakeSRSMail{}
 	sock := srs.listen(t)
 
-	qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", Ret: "HDRS", EnvID: "ab+2Bc"}, marked, "forward", "x@remote.test", "y@remote.test")
+	qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", Ret: "HDRS", EnvID: "ab+2Bc", RedirectInput: true}, marked, "forward", "x@remote.test", "y@remote.test")
 	f.deliverer(srsRoutes(sock, ""))
 
 	j := f.waitFinal(qid, settled(2))
@@ -262,7 +262,7 @@ func TestSRSMailRetrySameContext(t *testing.T) {
 	srs := &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "egress_unavailable", ""}}}
 	sock := srs.listen(t)
 
-	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	qid := f.publishRedirect("sender@origin.test", marked, "forward", "x@remote.test")
 	f.deliverer(srsRoutes(sock, ""))
 
 	j := f.waitFinal(qid, settled(1))
@@ -319,7 +319,7 @@ func TestSRSMailOutcomes(t *testing.T) {
 			srs := c.srs
 			sock := srs.listen(t)
 
-			qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+			qid := f.publishRedirect("sender@origin.test", marked, "forward", "x@remote.test")
 			f.deliverer(srsRoutes(sock, ""))
 
 			j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady })
@@ -341,12 +341,40 @@ func TestSRSMailOutcomes(t *testing.T) {
 // read, so the recipient is bound to the srsmail route.
 func TestSRSMailUnavailable(t *testing.T) {
 	f := newFixture(t)
-	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	qid := f.publishRedirect("sender@origin.test", marked, "forward", "x@remote.test")
 	f.deliverer(srsRoutes(filepath.Join(shortDir(t), "none.sock"), ""))
 
 	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred })
 	if j.Rcpts[0].Reason != reasonSRSUnavailable || !j.Rcpts[0].Selected {
 		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+}
+
+// TestSRSMailOrdinaryInput: a marker in a message from any other input
+// than a redirect input is a client's text: the message takes the
+// unmarked route as it came, and srsmail is never called.
+func TestSRSMailOrdinaryInput(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	routes := srsRoutes(sock, "direct")
+	routes["direct"] = Route{NextHop: addr}
+
+	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	f.deliverer(routes)
+
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "direct" {
+		t.Fatalf("state %+v %s", j.Rcpts[0], j.RouteOf(0))
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.calls) != 0 {
+		t.Fatalf("srsmail %v", srs.calls)
 	}
 }
 
@@ -366,7 +394,7 @@ func TestSRSMailUnmarked(t *testing.T) {
 		routes := srsRoutes(sock, "direct")
 		routes["direct"] = Route{NextHop: addr}
 
-		qid := f.publish("", notify, "forward", "x@remote.test")
+		qid := f.publishRedirect("", notify, "forward", "x@remote.test")
 		f.deliverer(routes)
 
 		j := f.waitFinal(qid, settled(1))
@@ -390,7 +418,7 @@ func TestSRSMailUnmarked(t *testing.T) {
 		srs := &fakeSRSMail{}
 		sock := srs.listen(t)
 
-		qid := f.publish("", notify, "forward", "x@remote.test")
+		qid := f.publishRedirect("", notify, "forward", "x@remote.test")
 		f.deliverer(srsRoutes(sock, ""))
 
 		j := f.waitFinal(qid, settled(1))
@@ -544,7 +572,7 @@ func TestSRSMailPolicyAndHeaderOnly(t *testing.T) {
 	sock := srs.listen(t)
 	headers := "X-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: synthetic\r\n"
 
-	qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", RequireTLS: true}, headers, "forward", "x@remote.test")
+	qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", RequireTLS: true, RedirectInput: true}, headers, "forward", "x@remote.test")
 	f.deliverer(srsRoutes(sock, ""))
 	f.waitFinal(qid, settled(1))
 
@@ -574,7 +602,7 @@ func TestSRSMailMarkerInvalid(t *testing.T) {
 	routes := srsRoutes(sock, "direct")
 	routes["direct"] = Route{NextHop: addr}
 
-	qid := f.publish("sender@origin.test", "X-Sieve-Redirected-From: <\"a b\"@hosted.test>\r\n\r\nbody\r\n", "forward", "x@remote.test")
+	qid := f.publishRedirect("sender@origin.test", "X-Sieve-Redirected-From: <\"a b\"@hosted.test>\r\n\r\nbody\r\n", "forward", "x@remote.test")
 	f.deliverer(routes)
 
 	j := f.waitFinal(qid, settled(1))
@@ -597,7 +625,7 @@ func TestSRSMailHeld(t *testing.T) {
 	srs := &fakeSRSMail{}
 	sock := srs.listen(t)
 
-	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	qid := f.publishRedirect("sender@origin.test", marked, "forward", "x@remote.test")
 	f.deliverer(srsRoutes(sock, ""))
 
 	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred })
@@ -620,7 +648,7 @@ func TestSRSMailORCPTUnsupported(t *testing.T) {
 	srs := &fakeSRSMail{}
 	sock := srs.listen(t)
 
-	e := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{{Original: "x@remote.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "x@remote.test", ORCPT: "x400;abc"}}}}}
+	e := queue.Envelope{From: "sender@origin.test", RedirectInput: true, Recipients: []queue.Recipient{{Original: "x@remote.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "x@remote.test", ORCPT: "x400;abc"}}}}}
 	qid := f.publishEnv(e, marked, "forward")
 	f.deliverer(srsRoutes(sock, ""))
 
@@ -661,7 +689,7 @@ func TestSRSMailHookDeferUnbound(t *testing.T) {
 	routes := srsRoutes(sock, "direct")
 	routes["direct"] = Route{NextHop: addr}
 
-	qid := f.publish("", "From: user@hosted.test\r\n\r\nvacation\r\n", "forward", "x@remote.test")
+	qid := f.publishRedirect("", "From: user@hosted.test\r\n\r\nvacation\r\n", "forward", "x@remote.test")
 	f.delivererWith(routes, reg)
 
 	j := f.waitFinal(qid, settled(1))
@@ -677,7 +705,7 @@ func TestSRSMailDSNResponsibility(t *testing.T) {
 	srs := &fakeSRSMail{}
 	sock := srs.listen(t)
 
-	e := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{{Original: "x@remote.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "x@remote.test", Notify: "SUCCESS"}}}}}
+	e := queue.Envelope{From: "sender@origin.test", RedirectInput: true, Recipients: []queue.Recipient{{Original: "x@remote.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "x@remote.test", Notify: "SUCCESS"}}}}}
 	qid := f.publishEnv(e, marked, "forward")
 	f.deliverer(srsRoutes(sock, ""))
 
@@ -718,7 +746,7 @@ func TestSRSMailSizeAndBudget(t *testing.T) {
 				_ = routes["forward"].SRSMail.Budget.Acquire(context.Background(), c.budget)
 			}
 
-			qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+			qid := f.publishRedirect("sender@origin.test", marked, "forward", "x@remote.test")
 			f.deliverer(routes)
 
 			j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady })
@@ -748,7 +776,7 @@ func TestSRSMailRouteSelectionIgnored(t *testing.T) {
 	routes := srsRoutes(sock, "")
 	routes["direct"] = Route{NextHop: b}
 
-	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	qid := f.publishRedirect("sender@origin.test", marked, "forward", "x@remote.test")
 	f.delivererSel(routes, []Choice{{Map: map[string]string{"remote.test": "direct"}}})
 
 	j := f.waitFinal(qid, settled(1))
@@ -770,7 +798,7 @@ func TestSRSMailRouteSelectionInto(t *testing.T) {
 	maps.Copy(routes, returnRoutes(sock))
 	routes["direct"] = Route{NextHop: b}
 
-	marked := f.publish("sender@origin.test", marked, "direct", "x@remote.test")
+	marked := f.publishRedirect("sender@origin.test", marked, "direct", "x@remote.test")
 	bounced := f.publishEnv(queue.Envelope{}, bounce, "direct", "SRS0=abcd=AA=origin.test=user@srs.example.test")
 	f.delivererSel(routes, []Choice{{Map: map[string]string{"remote.test": "forward", "srs.example.test": "returns"}}})
 
@@ -833,7 +861,7 @@ func TestSRSMailMixedHookDefer(t *testing.T) {
 	routes := srsRoutes(sock, "")
 	routes["direct"] = Route{NextHop: b}
 
-	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test", "y@remote.test")
+	qid := f.publishRedirect("sender@origin.test", marked, "forward", "x@remote.test", "y@remote.test")
 	f.delivererSel(routes, []Choice{{Map: map[string]string{"remote.test": "direct"}}}, reg)
 
 	j := f.waitFinal(qid, settled(2))
@@ -877,7 +905,7 @@ func TestSRSMailReturn(t *testing.T) {
 			sock := srs.listen(t)
 
 			rcpt := "SRS0=abcd=AA=origin.test=user@srs.example.test"
-			qid := f.publish("", c.msg, "returns", rcpt)
+			qid := f.publishRedirect("", c.msg, "returns", rcpt)
 			f.deliverer(returnRoutes(sock))
 
 			j := f.waitFinal(qid, settled(1))
@@ -934,7 +962,7 @@ func TestSRSMailReturnOutcomes(t *testing.T) {
 			srs := &fakeSRSMail{target: c.target, returnsScript: c.script}
 			sock := srs.listen(t)
 
-			qid := f.publish(c.from, bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+			qid := f.publishRedirect(c.from, bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
 			f.deliverer(returnRoutes(sock))
 
 			j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady })
@@ -970,7 +998,7 @@ func TestSRSMailReturnRetry(t *testing.T) {
 	srs := &fakeSRSMail{target: "user@origin.test", returnsScript: []fakeReply{{http.StatusServiceUnavailable, "store_unavailable", ""}}}
 	sock := srs.listen(t)
 
-	qid := f.publish("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	qid := f.publishRedirect("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
 	f.deliverer(returnRoutes(sock))
 
 	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
@@ -992,7 +1020,7 @@ func TestSRSMailReturnHeld(t *testing.T) {
 	srs := &fakeSRSMail{target: "user@origin.test"}
 	sock := srs.listen(t)
 
-	qid := f.publish("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	qid := f.publishRedirect("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
 	f.deliverer(returnRoutes(sock))
 
 	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred })
@@ -1110,12 +1138,12 @@ func TestSRSMailLuaTransmit(t *testing.T) {
 
 	f.luaDeliverer(srsRoutes(sock, ""), luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.NewTextHandler(testWriter{t}, nil)))
 
-	edited := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, marked, "forward", "x@remote.test")
+	edited := f.publishEnv(queue.Envelope{From: "sender@origin.test", RedirectInput: true}, marked, "forward", "x@remote.test")
 	if j := f.waitFinal(edited, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
 		t.Fatalf("edited: %+v", j.Rcpts[0])
 	}
 
-	held := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, strings.Replace(marked, "Subject: synthetic", "Subject: hold", 1), "forward", "y@remote.test")
+	held := f.publishEnv(queue.Envelope{From: "sender@origin.test", RedirectInput: true}, strings.Replace(marked, "Subject: synthetic", "Subject: hold", 1), "forward", "y@remote.test")
 	if j := f.waitFinal(held, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred }); j.Rcpts[0].Reason != reasonLuaDeferred {
 		t.Fatalf("held: %+v", j.Rcpts[0])
 	}
@@ -1182,12 +1210,12 @@ func TestSRSMailLuaTransmitEdges(t *testing.T) {
 	}
 
 	headOnly := "X-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: synthetic\r\n"
-	if j := f.waitFinal(f.publishEnv(queue.Envelope{From: "sender@origin.test"}, headOnly, "forward", "x@remote.test"), settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+	if j := f.waitFinal(f.publishEnv(queue.Envelope{From: "sender@origin.test", RedirectInput: true}, headOnly, "forward", "x@remote.test"), settled(1)); j.Rcpts[0].State != queue.StateRelayed {
 		t.Fatalf("header only: %+v", j.Rcpts[0])
 	}
 
 	long := "X-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: synthetic\r\n" + strings.Repeat("X-Pad: "+strings.Repeat("a", 990)+"\r\n", 4300) + "\r\nbody\r\n"
-	if j := f.waitFinal(f.publishEnv(queue.Envelope{From: "sender@origin.test"}, long, "forward", "y@remote.test"), settled(1)); j.Rcpts[0].Reason != reasonHeaderTooLong {
+	if j := f.waitFinal(f.publishEnv(queue.Envelope{From: "sender@origin.test", RedirectInput: true}, long, "forward", "y@remote.test"), settled(1)); j.Rcpts[0].Reason != reasonHeaderTooLong {
 		t.Fatalf("long header: %+v", j.Rcpts[0])
 	}
 
@@ -1228,13 +1256,13 @@ func TestSRSMailFinalSize(t *testing.T) {
 	f.luaDeliverer(routes, luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
 
 	// At the limit as queued, over it with the added field.
-	grown := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, keep, "forward", "x@remote.test")
+	grown := f.publishEnv(queue.Envelope{From: "sender@origin.test", RedirectInput: true}, keep, "forward", "x@remote.test")
 	if j := f.waitFinal(grown, settled(1)); j.Rcpts[0].Reason != reasonSRSSize || j.Rcpts[0].Code != 554 {
 		t.Fatalf("grown: %+v", j.Rcpts[0])
 	}
 
 	// The working set holds the queued copy, not its growth.
-	busy := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, keep, "tight", "y@remote.test")
+	busy := f.publishEnv(queue.Envelope{From: "sender@origin.test", RedirectInput: true}, keep, "tight", "y@remote.test")
 	if j := f.waitFinal(busy, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred }); j.Rcpts[0].Reason != reasonSRSBusy {
 		t.Fatalf("busy: %+v", j.Rcpts[0])
 	}
@@ -1263,7 +1291,7 @@ func TestSRSMailFinalSizeHeaderOnly(t *testing.T) {
 	f.deliverer(routes)
 
 	for _, qid := range []queue.QueueID{
-		f.publishEnv(queue.Envelope{From: "sender@origin.test"}, redirect, "forward", "x@remote.test"),
+		f.publishEnv(queue.Envelope{From: "sender@origin.test", RedirectInput: true}, redirect, "forward", "x@remote.test"),
 		f.publishEnv(queue.Envelope{}, ret, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test"),
 	} {
 		if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].Reason != reasonSRSSize {
@@ -1293,4 +1321,11 @@ func TestSRSMailReturnLuaEdit(t *testing.T) {
 	if len(srs.returnCalls) != 1 || string(srs.returnCalls[0].OriginalMessage) != bounce || string(srs.returnCalls[0].Message) != edited {
 		t.Fatalf("returns %+v", srs.returnCalls)
 	}
+}
+
+// publishRedirect publishes a message as a redirect input received it.
+func (f *fixture) publishRedirect(from, content, route string, rcpts ...string) queue.QueueID {
+	f.t.Helper()
+
+	return f.publishEnv(queue.Envelope{From: from, RedirectInput: true}, content, route, rcpts...)
 }

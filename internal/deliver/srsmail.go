@@ -235,8 +235,13 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 	}
 
 	// The marker is read from the message as queued, before a script
-	// could remove it.
+	// could remove it, and counts only for a message from a redirect
+	// input: anywhere else it is a client's text (srsmail's contract:
+	// the mailbox server's assertion on its authenticated input).
 	from, marker := redirectedFrom(content, s.MarkerField)
+	if !a.l.RedirectInput {
+		marker = markerAbsent
+	}
 
 	switch marker {
 	case markerAbsent:

@@ -12,6 +12,17 @@ import (
 // targets, so rewriting, expanding or copying them again would change
 // what the forwarding service signed and bound.
 
+// prependList is the PREPEND fields for cleanup: none on a prepared
+// input, whose copy gains only its Received field, so no field reaches a
+// copy srsmail already signed.
+func (s *session) prependList() []string {
+	if s.prepared {
+		return nil
+	}
+
+	return s.prepend.list()
+}
+
 // canonicalSender is the session's canonical form of sender.
 func (s *session) canonicalSender(ctx context.Context, sender string) (string, bool) {
 	if s.prepared {

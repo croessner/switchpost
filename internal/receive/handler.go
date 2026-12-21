@@ -171,8 +171,10 @@ type session struct {
 	// forwarding service prepared passes without verification, address
 	// mappings, automatic copies or content rules.
 	prepared bool
-	hooks    *hookSession // the session's MTA hook state
-	lua      *luaUse      // Lua calls and time of the current message
+	// redirectInput is the listener's smtpd.redirect_input (M6.1).
+	redirectInput bool
+	hooks         *hookSession // the session's MTA hook state
+	lua           *luaUse      // Lua calls and time of the current message
 }
 
 func newSession(p *Policy, client string, lmtp bool) *session {
@@ -685,7 +687,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(), Prepend: s.prepend.list(), Prepared: s.prepared,
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, RedirectInput: s.redirectInput,
 	}
 }
 

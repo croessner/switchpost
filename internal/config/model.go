@@ -615,6 +615,12 @@ type Listener struct {
 	// alias expansion, automatic blind copies or cleanup content rules,
 	// and only static rules apply to it (validate_prepared.go).
 	Prepared bool `cfg:"smtpd.prepared,reload=restart"`
+	// RedirectInput (M6.1) marks the input of a mailbox server that
+	// relays its Sieve redirects: only a message received here may send
+	// a recipient through an srsmail redirect route by its marker; on
+	// every other listener the marker is a client's text and the message
+	// takes the route's unmarked route.
+	RedirectInput bool `cfg:"smtpd.redirect_input,reload=restart"`
 	// AuthProxyAccounts are the account IDs of services that may name
 	// another user as PLAIN authorization identity on this listener; the
 	// user is resolved with Nauthilus and the job carries the user's

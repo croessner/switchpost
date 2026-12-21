@@ -19,10 +19,11 @@ type srsFake struct {
 	mu     sync.Mutex
 	status int
 	code   string
-	// raw, when set, is the whole reply body.
-	raw    string
-	bodies []map[string]string
-	auth   []string
+	// raw, when set, is the whole reply body; location its Location.
+	raw      string
+	location string
+	bodies   []map[string]string
+	auth     []string
 }
 
 func (f *srsFake) serve(t *testing.T) string {
@@ -49,8 +50,12 @@ func (f *srsFake) serve(t *testing.T) string {
 
 		f.mu.Lock()
 		f.bodies, f.auth = append(f.bodies, body), append(f.auth, r.Header.Get("Authorization"))
-		status, code, raw := f.status, f.code, f.raw
+		status, code, raw, location := f.status, f.code, f.raw, f.location
 		f.mu.Unlock()
+
+		if location != "" {
+			w.Header().Set("Location", location)
+		}
 
 		w.WriteHeader(status)
 
@@ -151,6 +156,26 @@ func TestSRSMailReturnsMalformed(t *testing.T) {
 
 	if r := m.Lookup(context.Background(), "SRS0=abcd=AA=origin.test=user@srs.example.test"); r.Kind != Hit {
 		t.Fatalf("plain: %v", r.Kind)
+	}
+}
+
+// TestSRSMailReturnsRedirect: a redirection is never followed, so the
+// lookup is an error, never the answer of another request.
+func TestSRSMailReturnsRedirect(t *testing.T) {
+	f := &srsFake{status: http.StatusTemporaryRedirect, location: "/v1/returns/validate", raw: `{"status":"error","code":"moved"}`}
+	sock := f.serve(t)
+	m := NewSRSMail(SRSMailConfig{Socket: sock, Token: "synthetic-token", MaxReply: 4096, LookupTimeout: 2 * time.Second}).Map(SRSReturnMap)
+
+	// A followed redirection would be a second request.
+	if r := m.Lookup(context.Background(), "SRS0=abcd=AA=origin.test=user@srs.example.test"); r.Kind != Unavailable {
+		t.Fatalf("redirect: %v", r.Kind)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if len(f.bodies) != 1 {
+		t.Fatalf("requests %d", len(f.bodies))
 	}
 }
 

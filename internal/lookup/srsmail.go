@@ -39,7 +39,11 @@ type SRSMail struct {
 
 // NewSRSMail returns a client; it connects for each lookup.
 func NewSRSMail(cfg SRSMailConfig) *SRSMail {
-	return &SRSMail{cfg: cfg, client: &http.Client{Transport: &http.Transport{
+	// A redirection is never followed: it could repeat the request as
+	// another or let another endpoint decide the RCPT; it is an error.
+	return &SRSMail{cfg: cfg, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return errors.New("lookup: srsmail redirection refused")
+	}, Transport: &http.Transport{
 		Proxy: nil, DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer

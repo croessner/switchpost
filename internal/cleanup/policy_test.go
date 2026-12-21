@@ -630,7 +630,8 @@ func TestBeforeQueuePrepared(t *testing.T) {
 	})
 
 	// A report of the queue manager never carries the mark.
-	sys := systemBegin(failedJob(t, f, st))
+	orig := failedJob(t, f, st)
+	sys := systemBegin(orig)
 	sys.Prepared = true
 
 	q := f.dialAs(cleanupwire.RoleQueue)
@@ -638,6 +639,16 @@ func TestBeforeQueuePrepared(t *testing.T) {
 
 	if m := q.read(); m.Op != cleanupwire.OpError {
 		t.Errorf("system: %q", m.Op)
+	}
+
+	sys = systemBegin(orig)
+	sys.RedirectInput = true
+
+	q = f.dialAs(cleanupwire.RoleQueue)
+	q.send(cleanupwire.OpBegin, sys)
+
+	if m := q.read(); m.Op != cleanupwire.OpError {
+		t.Errorf("system redirect: %q", m.Op)
 	}
 
 	if _, reason := sendStaged(t, f.dial(), "Subject: t\r\n\r\nbody\r\n"); reason != "content/cleanup.policy_deferred" {
@@ -650,8 +661,10 @@ func TestBeforeQueuePrepared(t *testing.T) {
 	}
 
 	for name, o := range map[string]func(*cleanupwire.Begin){
-		"lmtp":    func(b *cleanupwire.Begin) { b.Prepared, b.Ingress, b.Protocol = true, "lmtp", "LMTP" },
-		"account": func(b *cleanupwire.Begin) { b.Prepared, b.Account = true, "u-anna" },
+		"lmtp":     func(b *cleanupwire.Begin) { b.Prepared, b.Ingress, b.Protocol = true, "lmtp", "LMTP" },
+		"account":  func(b *cleanupwire.Begin) { b.Prepared, b.Account = true, "u-anna" },
+		"redirect": func(b *cleanupwire.Begin) { b.Prepared, b.RedirectInput = true, true },
+		"prepend":  func(b *cleanupwire.Begin) { b.Prepared, b.Prepend = true, []string{"X-Tag: added"} },
 	} {
 		b := begin("one@example.test")
 		b.Ingress = "smtp"

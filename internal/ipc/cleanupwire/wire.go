@@ -119,6 +119,10 @@ type Begin struct {
 	// Received field. Only an SMTP session without a login sends it; an
 	// older cleanup refuses the field as unknown.
 	Prepared bool `json:"prepared,omitempty"`
+	// RedirectInput marks a session on a listener with
+	// smtpd.redirect_input (M6.1), recorded with the job; an older
+	// cleanup refuses the field as unknown.
+	RedirectInput bool `json:"redirect_input,omitempty"`
 	// Report, on the queue role only, links the generated report to the
 	// original job's recipients; such a message has origin system and no
 	// session facts (M3.5 WP-2).

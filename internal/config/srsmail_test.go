@@ -234,6 +234,13 @@ func TestSRSMailReturnDomain(t *testing.T) {
 		t.Fatalf("refused: %v", diags)
 	}
 
+	// Postmaster never lives at the return domain.
+	pm := strings.Replace(with("      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: forward\n        smtpd.recipients_map_ref: returns\n"),
+		`core.postmaster: "postmaster@example.test"`, `core.postmaster: "postmaster@srs.example.test"`, 1)
+	if g, diags := compileString(pm); g != nil || !hasDiag(diags, CodeConflict, "core.postmaster") {
+		t.Errorf("postmaster at the return domain: %v", diags)
+	}
+
 	for name, c := range map[string]struct{ domain, path string }{
 		"route without validation": {"      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: forward\n", "smtpd.inbound_domains/0/smtpd.recipients_map_ref"},
 		"validation without route": {"      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: mailbox\n        smtpd.recipients_map_ref: returns\n", "smtpd.inbound_domains/0/smtpd.route_ref"},

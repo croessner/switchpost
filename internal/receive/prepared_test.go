@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -82,5 +83,47 @@ func TestPreparedCleanup(t *testing.T) {
 		expect(t, c.cmd("MAIL FROM:<>"), "250 ")
 		expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
 		expect(t, sendMessage(t, c, report), want)
+	}
+}
+
+// TestRedirectInput (M6.1): a message from a listener with
+// smtpd.redirect_input is recorded as such with its job; one from any
+// other listener is not.
+func TestRedirectInput(t *testing.T) {
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.Listeners["shardpost"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, RedirectInput: true}
+	}, nil)
+
+	for name, want := range map[string]bool{"shardpost": true, "mx": false} {
+		qid, got := sendMail(t, addrs[name], "sender@origin.test", "user@example.test")
+		if qid == "" {
+			t.Fatalf("%s refused: %s", name, got)
+		}
+
+		if j, _ := st.Job(queue.QueueID(qid)); j.Env.RedirectInput != want {
+			t.Errorf("%s: redirect input %v", name, j.Env.RedirectInput)
+		}
+	}
+}
+
+// TestPreparedNoPrepend: a static PREPEND access action adds no field
+// to a prepared copy, which gains only its Received field; elsewhere the
+// field is added.
+func TestPreparedNoPrepend(t *testing.T) {
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true}
+		ic.Maps = map[string]config.LookupMap{"pre": {Type: "static", Entries: map[string][]string{"user@example.test": {"PREPEND X-Tag: added"}}}}
+		ic.RcptRules = append([]config.RcptRule{{ID: "pre", Use: "access_map", MapRef: "pre"}}, ic.RcptRules...)
+	}, nil)
+
+	for name, want := range map[string]bool{"prepared": false, "mx": true} {
+		qid, got := sendMail(t, addrs[name], "sender@origin.test", "user@example.test")
+		if qid == "" {
+			t.Fatalf("%s refused: %s", name, got)
+		}
+
+		if b := readStored(t, st, qid); strings.Contains(b, "X-Tag: added") != want {
+			t.Errorf("%s: field added %v", name, !want)
+		}
 	}
 }
