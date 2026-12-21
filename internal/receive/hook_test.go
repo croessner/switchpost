@@ -1,0 +1,559 @@
+package receive
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/receive/milter"
+	"github.com/croessner/switchpost/internal/receive/milter/miltertest"
+)
+
+// hookScanner is a synthetic MTA Hooks scanner on loopback: it echoes
+// the requested subscriptions and answers each hook request with the
+// patch its answer function returns ("" for 204).
+type hookScanner struct {
+	srv    *httptest.Server
+	mu     sync.Mutex
+	bodies []map[string]any
+	answer func(body map[string]any) (int, string)
+}
+
+func startHookScanner(t *testing.T, answer func(body map[string]any) (int, string)) *hookScanner {
+	t.Helper()
+
+	s := &hookScanner{answer: answer}
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("POST /registrations", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer synthetic-hook-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+
+		var req map[string]any
+
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		w.Header().Set("Location", "/registrations/r1")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "r1", "hookEndpoint": "/hooks/r1", "serialization": "application/json", "subscriptions": req["subscriptions"]})
+	})
+	mux.HandleFunc("DELETE /registrations/r1", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /hooks/r1", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+
+		_ = json.NewDecoder(r.Body).Decode(&body)
+
+		s.mu.Lock()
+		s.bodies = append(s.bodies, body)
+		answer := s.answer
+		s.mu.Unlock()
+
+		code, patch := answer(body)
+		if patch == "" {
+			w.WriteHeader(code)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json-patch+json")
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, patch)
+	})
+
+	s.srv = httptest.NewServer(mux)
+	t.Cleanup(s.srv.Close)
+
+	return s
+}
+
+func (s *hookScanner) requests() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]map[string]any(nil), s.bodies...)
+}
+
+// hookRegistration registers with the scanner over loopback HTTP.
+func hookRegistration(t *testing.T, s *hookScanner, subs ...config.HookSub) config.HookRegistration {
+	t.Helper()
+
+	token := filepath.Join(t.TempDir(), "hook-token")
+	if err := os.WriteFile(token, []byte("synthetic-hook-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return config.HookRegistration{
+		Label: "scan", RegistrationURL: s.srv.URL + "/registrations", LoopbackPlaintext: true, Bearer: config.SecretFile(token),
+		Timeout: config.Duration(2 * time.Second), TTL: config.Duration(time.Hour), RenewBefore: config.Duration(time.Minute),
+		MaxReplyBytes: 65536, MaxRetries: 1, RetryInterval: config.Duration(20 * time.Millisecond), Subscriptions: subs,
+	}
+}
+
+func grants(paths ...string) []config.HookGrant {
+	out := make([]config.HookGrant, len(paths))
+	for i, p := range paths {
+		out[i] = config.HookGrant{Path: p, Max: -1}
+	}
+
+	return out
+}
+
+func rcptOf(body map[string]any) (string, []any) {
+	env, _ := body["envelope"].(map[string]any)
+	to, _ := env["to"].([]any)
+
+	if len(to) == 0 {
+		return "", nil
+	}
+
+	last, _ := to[len(to)-1].(map[string]any)
+	addr, _ := last["address"].(string)
+
+	return addr, to
+}
+
+// TestHookStages: one registration at connect, rcpt and data. Extension
+// data written at connect reaches the transaction; RCPT reject, defer
+// and disconnect come from the scanner's action and response class;
+// rejected recipients appear with their status; header changes reach the
+// queue with untouched fields octet for octet (draft-03 §§5.4, 5.5, 5.8,
+// 6.4).
+func TestHookStages(t *testing.T) {
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		switch body["stage"] {
+		case "connect":
+			return 200, `[{"op":"add","path":"/ext/org.example.scan","value":{"seen":"connect"}}]`
+		case "rcpt":
+			addr, _ := rcptOf(body)
+
+			switch addr {
+			case "bad@example.test":
+				return 200, `[{"op":"replace","path":"/action","value":"reject"},{"op":"replace","path":"/response","value":{"code":550,"enhancedCode":"5.7.1","message":"no"}}]`
+			case "later@example.test":
+				return 200, `[{"op":"replace","path":"/action","value":"reject"},{"op":"replace","path":"/response","value":{"code":451,"enhancedCode":"4.7.1","message":"later"}}]`
+			}
+		case "data":
+			return 200, `[{"op":"add","path":"/message/headers/0","value":{"name":"X-Scan","value":" clean"}},` +
+				`{"op":"replace","path":"/message/headers/2/value","value":" changed"}]`
+		}
+
+		return 204, ""
+	})
+
+	reg := hookRegistration(t, s,
+		config.HookSub{Stages: []string{"connect", "ehlo"}, Filter: config.HookFilter{ClientIP: "127.0.0.0/8"}, Grants: append(grants("/ext", "/action", "/response"), config.HookGrant{Path: "/response/delayMs", Max: 0}), OnFailure: "tempfail"},
+		config.HookSub{Stages: []string{"rcpt"}, Properties: []string{"/envelope", "/ext", "/session"}, Grants: append(grants("/action", "/response"), config.HookGrant{Path: "/response/delayMs", Max: 0}), OnFailure: "tempfail"},
+		config.HookSub{Stages: []string{"data"}, Properties: []string{"/message/headers"}, Grants: grants("/message/headers"), OnFailure: "tempfail"},
+	)
+
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.ConnectRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+		ic.HeloRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+		ic.RcptRules = []config.RcptRule{{ID: "hook", Mode: "enforce", HookRef: "scanner"}}
+		ic.RcptDefault = "permit"
+		ic.EndOfMessageRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+		// A disconnect has no catalog key, so no footer.
+		ic.RejectFooters = []config.RejectFooter{{ReplyKey: "*", Text: "W"}}
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<bad@example.test>"), "550 5.7.1")
+	expect(t, c.cmd("RCPT TO:<later@example.test>"), "450 4.7.1")
+	expect(t, c.cmd("RCPT TO:<good@example.test>"), "250 ")
+
+	got := sendMessage(t, c, "From:  a@example.org\r\nSubject: hi\r\n folded\r\n\r\nbody\r\n")
+
+	qid := strings.TrimPrefix(got, "250 2.0.0 Queued as ")
+	if qid == got {
+		t.Fatalf("end of message: %q", got)
+	}
+
+	stored := readContent(t, st, qid)
+	if !strings.Contains(stored, "X-Scan: clean\r\nFrom:  a@example.org\r\nSubject: changed\r\n\r\nbody\r\n") {
+		t.Fatalf("stored message: %q", stored)
+	}
+
+	checkHookRequests(t, s.requests())
+
+	// A disconnect closes the session with 421.
+	s.mu.Lock()
+	s.answer = func(body map[string]any) (int, string) {
+		if body["stage"] == "rcpt" {
+			return 200, `[{"op":"replace","path":"/action","value":"disconnect"},{"op":"replace","path":"/response","value":{"code":421,"enhancedCode":"4.7.0","message":"bye"}}]`
+		}
+
+		return 204, ""
+	}
+	s.mu.Unlock()
+
+	c = dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<x@example.test>"), "421 4.7.0")
+
+	if _, err := c.r.ReadString('\n'); err == nil {
+		t.Error("session open after disconnect")
+	}
+
+	// At connect the disconnect's 421 equals the deferral but carries no
+	// footer.
+	s.mu.Lock()
+	s.answer = func(body map[string]any) (int, string) {
+		if body["stage"] == "connect" {
+			return 200, `[{"op":"replace","path":"/action","value":"disconnect"},{"op":"replace","path":"/response","value":{"code":421,"enhancedCode":"4.7.0","message":"bye"}}]`
+		}
+
+		return 204, ""
+	}
+	s.mu.Unlock()
+
+	conn, err := net.Dial("tcp", addrs["mx"])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	if line, _ := bufio.NewReader(conn).ReadString('\n'); line != "421 Service not available, closing connection\r\n" {
+		t.Errorf("connect disconnect: %q", line)
+	}
+
+	// The same at EHLO.
+	s.mu.Lock()
+	s.answer = func(body map[string]any) (int, string) {
+		if body["stage"] == "ehlo" {
+			return 200, `[{"op":"replace","path":"/action","value":"disconnect"},{"op":"replace","path":"/response","value":{"code":421,"enhancedCode":"4.7.0","message":"bye"}}]`
+		}
+
+		return 204, ""
+	}
+	s.mu.Unlock()
+
+	c = dial(t, addrs["mx"])
+	if got := c.cmd("EHLO client.example.test"); got != "421 Service not available, closing connection" {
+		t.Errorf("ehlo disconnect: %q", got)
+	}
+}
+
+// checkHookRequests checks the RCPT request for the accepted recipient
+// and that data requests carry only subscribed properties.
+func checkHookRequests(t *testing.T, reqs []map[string]any) {
+	t.Helper()
+
+	var good map[string]any
+
+	for _, r := range reqs {
+		if addr, _ := rcptOf(r); r["stage"] == "rcpt" && addr == "good@example.test" {
+			good = r
+		}
+	}
+
+	if good == nil {
+		t.Fatal("no rcpt request for good@example.test")
+	}
+
+	_, to := rcptOf(good)
+
+	var got []string
+
+	for _, r := range to {
+		m, _ := r.(map[string]any)
+		got = append(got, fmt.Sprintf("%v/%v", m["status"], m["decidedBy"]))
+	}
+
+	if strings.Join(got, " ") != "failed/scan deferred/scan pending/mta" {
+		t.Errorf("recipients: %v", got)
+	}
+
+	if ext, _ := good["ext"].(map[string]any); ext["org.example.scan"] == nil {
+		t.Errorf("extension data from connect missing: %v", good["ext"])
+	}
+
+	if sess, _ := good["session"].(map[string]any); sess["id"] == "" || sess["client"].(map[string]any)["ip"] != "127.0.0.1" {
+		t.Errorf("session: %v", good["session"])
+	}
+
+	// Properties outside the subscription stay out (§5.2).
+	for _, r := range reqs {
+		if r["stage"] == "data" && (r["envelope"] != nil || r["session"] != nil) {
+			t.Errorf("data request carries unsubscribed properties: %v", r)
+		}
+	}
+}
+
+// TestHookFailures: an invalid patch or an unreachable scanner follows
+// the subscription's onFailure: tempfail defers with 451, continue goes
+// on (§7.3); an observed entry's changes are dropped.
+func TestHookFailures(t *testing.T) {
+	for name, tc := range map[string]struct {
+		onFailure, mode string
+		down            bool
+		want            string
+	}{
+		"invalid tempfail":  {onFailure: "tempfail", mode: "enforce", want: "451 4.7.1"},
+		"invalid continue":  {onFailure: "continue", mode: "enforce", want: "250 2.0.0"},
+		"down tempfail":     {onFailure: "tempfail", mode: "enforce", down: true, want: "451 4.7.1"},
+		"down continue":     {onFailure: "continue", mode: "enforce", down: true, want: "250 2.0.0"},
+		"observed rejected": {onFailure: "tempfail", mode: "observe", want: "250 2.0.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startHookScanner(t, func(map[string]any) (int, string) {
+				if name == "observed rejected" {
+					return 200, `[{"op":"add","path":"/message/headers/0","value":{"name":"X-Observed","value":" yes"}},{"op":"replace","path":"/action","value":"reject"}]`
+				}
+
+				// No grant covers /stage: the patch is invalid.
+				return 200, `[{"op":"replace","path":"/stage","value":"rcpt"}]`
+			})
+
+			reg := hookRegistration(t, s, config.HookSub{Stages: []string{"data"}, Properties: []string{"/message/headers"}, Grants: grants("/message/headers", "/action"), OnFailure: tc.onFailure})
+			if tc.down {
+				s.srv.Close()
+			}
+
+			addrs, st := pipelineWith(t, func(ic *config.Instance) {
+				ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+				ic.EndOfMessageRules = []config.StageRule{{ID: "hook", Mode: tc.mode, When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+			}, nil)
+
+			c := dial(t, addrs["mx"])
+			expect(t, c.cmd("EHLO client.example.test"), "250 ")
+			expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+			expect(t, c.cmd("RCPT TO:<x@example.test>"), "250 ")
+
+			got := sendMessage(t, c, "Subject: hi\r\n\r\nbody\r\n")
+			expect(t, got, tc.want)
+
+			if qid := strings.TrimPrefix(got, "250 2.0.0 Queued as "); qid != got && strings.Contains(readContent(t, st, qid), "X-Observed") {
+				t.Error("observed change applied")
+			}
+		})
+	}
+}
+
+// TestHookThenMilter: a Milter filter after a hook entry sees the
+// hook's header section, so its index-based change addresses the field
+// the hook inserted.
+func TestHookThenMilter(t *testing.T) {
+	s := startHookScanner(t, func(map[string]any) (int, string) {
+		return 200, `[{"op":"add","path":"/message/headers/0","value":{"name":"X-Tag","value":" hook"}}]`
+	})
+	reg := hookRegistration(t, s, config.HookSub{Stages: []string{"data"}, Properties: []string{"/message/headers"}, Grants: grants("/message/headers"), OnFailure: "tempfail"})
+
+	var saw atomic.Bool
+
+	f := miltertest.Start(t, miltertest.Options{
+		Actions: milter.ActAddHeaders | milter.ActChgHeaders,
+		Answer: func(e miltertest.Event) []miltertest.Packet {
+			if e.Cmd == 'L' && len(e.Args) > 0 && e.Args[0] == "X-Tag" {
+				saw.Store(true)
+			}
+
+			if e.Cmd == 'E' {
+				return []miltertest.Packet{miltertest.ChgHeader(1, "X-Tag", "milter"), miltertest.Continue}
+			}
+
+			return []miltertest.Packet{miltertest.Continue}
+		},
+	})
+
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.MilterFilters = map[string]config.MilterFilter{"m": milterConfig(f)}
+		ic.EndOfMessageRules = []config.StageRule{
+			{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"},
+			{ID: "milter", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, MilterRef: "m"},
+		}
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<x@example.test>"), "250 ")
+
+	got := sendMessage(t, c, "Subject: hi\r\n\r\nbody\r\n")
+	expect(t, got, "250 2.0.0")
+
+	content := readContent(t, st, strings.TrimPrefix(got, "250 2.0.0 Queued as "))
+	if !saw.Load() || strings.Count(content, "X-Tag:") != 1 || !strings.Contains(content, "X-Tag: milter\r\n") {
+		t.Errorf("filter saw the hook's field %v; queued header %q", saw.Load(), content[:strings.Index(content, "\r\n\r\n")])
+	}
+}
+
+// TestHookOversizedHeader: a header section above the limit is refused,
+// so onFailure continue cannot be used to skip the scanner.
+func TestHookOversizedHeader(t *testing.T) {
+	s := startHookScanner(t, func(map[string]any) (int, string) { return 204, "" })
+	reg := hookRegistration(t, s, config.HookSub{Stages: []string{"data"}, Properties: []string{"/message/headers"}, OnFailure: "continue"})
+
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.EndOfMessageRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+	}, nil)
+
+	var b strings.Builder
+	for b.Len() <= maxMilterHeader {
+		b.WriteString("X-Pad: " + strings.Repeat("a", 900) + "\r\n")
+	}
+
+	c := dial(t, addrs["mx"])
+	c.ehlo()
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+
+	if rp := sendMessage(t, c, b.String()+"\r\nbody\r\n"); !strings.HasPrefix(rp, "5") {
+		t.Fatalf("oversized header: %s", rp)
+	}
+
+	if n := len(st.Candidates(100)); n != 0 {
+		t.Fatalf("%d jobs", n)
+	}
+}
+
+// TestHookMailStage: a registration in smtpd.mail_from_rules decides
+// MAIL FROM: reject, a 4xx reject defers, disconnect closes with 421;
+// extension data written at mail reaches the RCPT request of the same
+// transaction; the scanner sees the received sender once, not its
+// canonical form (draft-03 §§5.8, 6.4; M3.3).
+func TestHookMailStage(t *testing.T) {
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		env, _ := body["envelope"].(map[string]any)
+		from, _ := env["from"].(map[string]any)
+
+		switch body["stage"] {
+		case "mail":
+			switch from["address"] {
+			case "bad@example.org":
+				return 200, `[{"op":"replace","path":"/action","value":"reject"},{"op":"replace","path":"/response","value":{"code":550,"enhancedCode":"5.7.1","message":"no"}}]`
+			case "later@example.org":
+				return 200, `[{"op":"replace","path":"/action","value":"reject"},{"op":"replace","path":"/response","value":{"code":451,"enhancedCode":"4.7.1","message":"later"}}]`
+			case "bye@example.org":
+				return 200, `[{"op":"replace","path":"/action","value":"disconnect"},{"op":"replace","path":"/response","value":{"code":421,"enhancedCode":"4.7.0","message":"bye"}}]`
+			}
+
+			return 200, `[{"op":"add","path":"/ext/org.example.mail","value":{"seen":"mail"}}]`
+		}
+
+		return 204, ""
+	})
+
+	reg := hookRegistration(t, s,
+		config.HookSub{Stages: []string{"mail"}, Filter: config.HookFilter{EnvelopeFrom: "*@example.org"}, Properties: []string{"/envelope"}, Grants: grants("/action", "/response", "/ext"), OnFailure: "tempfail"},
+		config.HookSub{Stages: []string{"rcpt"}, Properties: []string{"/ext"}, OnFailure: "continue"},
+	)
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.MailFromRules = []config.MailFromRule{{ID: "hook", Mode: "enforce", HookRef: "scanner"}}
+		ic.RcptRules = []config.RcptRule{{ID: "hook", Mode: "enforce", HookRef: "scanner"}}
+		ic.RcptDefault = "permit"
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<bad@example.org>"), "553 5.7.1")
+	expect(t, c.cmd("MAIL FROM:<later@example.org>"), "451 4.7.1")
+	expect(t, c.cmd("MAIL FROM:<other@example.net>"), "250 ")
+	expect(t, c.cmd("RSET"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<good@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<x@example.test>"), "250 ")
+
+	var mails, withExt int
+
+	for _, r := range s.requests() {
+		env, _ := r["envelope"].(map[string]any)
+		from, _ := env["from"].(map[string]any)
+
+		switch r["stage"] {
+		case "mail":
+			mails++
+
+			if from["address"] == "other@example.net" {
+				t.Error("filter did not exclude other@example.net")
+			}
+		case "rcpt":
+			if ext, _ := r["ext"].(map[string]any); ext["org.example.mail"] != nil {
+				withExt++
+			}
+		}
+	}
+
+	if mails != 3 || withExt != 1 {
+		t.Fatalf("mail requests %d, rcpt requests with mail extension data %d", mails, withExt)
+	}
+
+	c = dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<bye@example.org>"), "421 4.7.0")
+
+	if _, err := c.r.ReadString('\n'); err == nil {
+		t.Error("session open after disconnect")
+	}
+}
+
+// TestHookMailExtPerTransaction: extension data a scanner writes at a
+// refused MAIL never reaches the next MAIL of the session (draft-03 §5.8).
+func TestHookMailExtPerTransaction(t *testing.T) {
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "mail" {
+			return 204, ""
+		}
+
+		env, _ := body["envelope"].(map[string]any)
+		from, _ := env["from"].(map[string]any)
+
+		patch := `[{"op":"add","path":"/ext/org.example.mail","value":{"seen":"` + fmt.Sprint(from["address"]) + `"}}`
+		if from["address"] == "first@example.org" {
+			patch += `,{"op":"replace","path":"/action","value":"reject"}`
+		}
+
+		return 200, patch + "]"
+	})
+
+	reg := hookRegistration(t, s, config.HookSub{Stages: []string{"mail"}, Properties: []string{"/envelope", "/ext"}, Grants: grants("/action", "/ext"), OnFailure: "tempfail"})
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.MailFromRules = []config.MailFromRule{
+			{ID: "hook", Mode: "enforce", HookRef: "scanner"},
+			{ID: "blocked", Mode: "enforce", When: config.MailCondition{SenderAddresses: []string{"blocked@example.org"}}, Action: "reject"},
+		}
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<first@example.org>"), "553 ")
+	expect(t, c.cmd("MAIL FROM:<blocked@example.org>"), "553 ")
+	expect(t, c.cmd("MAIL FROM:<third@example.org>"), "250 ")
+
+	reqs := s.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("%d mail requests", len(reqs))
+	}
+
+	for i, r := range reqs[1:] {
+		if ext, _ := r["ext"].(map[string]any); len(ext) != 0 {
+			t.Errorf("mail request %d carries extension data of a refused MAIL: %v", i+2, ext)
+		}
+	}
+}

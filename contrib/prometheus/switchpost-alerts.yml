@@ -1,0 +1,236 @@
+# SwitchPost alert rules (M4.5 WP-4c; docs/telemetry.md "Alert rules").
+#
+# The rules assume one Prometheus job per role whose name starts with
+# "switchpost" and an "instance" target label per process. Thresholds are
+# starting points: copy the file and tune them. The roles create the
+# counters these rules watch at zero (failures per route and egress), so
+# a first failure is an increase and not a new series. No alert changes a hold,
+# a delivery deadline or storage; each one names what an operator checks.
+groups:
+  # Aggregates across instances and disjoint queue partitions (docs/
+  # telemetry.md "Hold notifications": sum counts and bytes, take the
+  # maximum duration) and per egress across deliver processes. A queue
+  # namespace has one owning queue manager at a time (the store lock), so
+  # the instances' inventories are disjoint and their sums count nothing
+  # twice; a standby exports no queue gauges until it takes over.
+  - name: switchpost-aggregate
+    rules:
+      - record: switchpost:queue_hold_messages:sum
+        expr: sum(switchpost_queue_hold_messages)
+      - record: switchpost:queue_hold_bytes:sum
+        expr: sum(switchpost_queue_hold_bytes)
+      - record: switchpost:queue_hold_oldest_seconds:max
+        expr: max(switchpost_queue_hold_oldest_seconds)
+      - record: switchpost:queue_recipients:sum
+        expr: sum by (state) (switchpost_queue_recipients)
+      - record: switchpost:egress_recipient_attempts:increase1h
+        expr: sum by (egress) (increase(switchpost_egress_recipient_attempts_total[1h]))
+
+  - name: switchpost-scrape
+    rules:
+      # A role that does not answer: a stopped process, a failed listener
+      # or a network gap. Its own counters cannot tell, so "up" does.
+      - alert: SwitchPostScrapeDown
+        expr: up{job=~"switchpost.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SwitchPost {{ $labels.job }} on {{ $labels.instance }} does not answer scrapes"
+          description: "Check the process and its metrics listener log (\"metrics listener failed\"). Mail may still flow; the gap hides its state."
+
+      # A target that was scraped within the last hour and has vanished
+      # from service discovery, one instance among several included,
+      # which absent() below cannot see. After an hour
+      # the gap is only visible to the absence rules: keep one rule per
+      # expected instance where a fleet must stay complete.
+      - alert: SwitchPostTargetVanished
+        expr: group by (job, instance) (max_over_time(up{job=~"switchpost.*"}[1h])) unless on (job, instance) up{job=~"switchpost.*"}
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SwitchPost {{ $labels.job }} on {{ $labels.instance }} is no longer scraped"
+          description: "The target left the scrape configuration or service discovery. Check whether the role was removed on purpose."
+
+      # A role that restarts again and again, faster than a scrape can see
+      # it down.
+      - alert: SwitchPostRoleRestarting
+        expr: changes(switchpost_process_start_time_seconds[15m]) > 2
+        labels:
+          severity: critical
+        annotations:
+          summary: "SwitchPost {{ $labels.role }} on {{ $labels.instance }} restarted {{ $value }} times in 15 minutes"
+          description: "Check the role's log before its exits; a role ends on a failure it cannot handle in place, such as an unwritable egress counter."
+
+      # A configured role whose series vanished, for example because its
+      # scrape target was dropped from service discovery. A missing
+      # measurement never means an empty queue.
+      - alert: SwitchPostQueueMetricsAbsent
+        expr: absent(switchpost_build_info{role="queue"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No SwitchPost queue manager is scraped"
+          description: "No series of role queue for 5 minutes. Check the scrape configuration; queue and hold gauges are unknown, not zero."
+
+      - alert: SwitchPostDeliverMetricsAbsent
+        expr: absent(switchpost_build_info{role="deliver"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No SwitchPost deliver role is scraped"
+          description: "No series of role deliver for 5 minutes. Egress, rate and relay login visibility is lost."
+
+      # The queue manager answers but could not read its store.
+      - alert: SwitchPostInventoryStale
+        expr: time() - switchpost_queue_inventory_sampled_timestamp_seconds > 120
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queue inventory of {{ $labels.instance }} not read for {{ $value | humanizeDuration }}"
+          description: "The queue and hold gauges keep their last values. Check the queue manager log (\"queue inventory not read\") and the store."
+
+      # The queue manager answers but has not read its store once since
+      # it started, so the sample time above does not exist.
+      - alert: SwitchPostInventoryNeverRead
+        expr: switchpost_build_info{role="queue"} unless on (job, instance) switchpost_queue_inventory_sampled_timestamp_seconds
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queue manager on {{ $labels.instance }} has not read its inventory since it started"
+          description: "The queue and hold gauges are absent, which never means an empty queue. Check the queue manager log (\"queue inventory not read\") and the store."
+
+  - name: switchpost-delivery
+    rules:
+      # A relay host refuses the service login (535) or the login fails.
+      # The jobs are deferred, never failed; the credentials or the relay
+      # need an operator. Pause the route by hand if the refusals go on.
+      - alert: SwitchPostRelayLoginRefused
+        expr: increase(switchpost_smtp_auth_failures_total[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Relay host refuses the service login of route {{ $labels.route }} on {{ $labels.instance }}"
+          description: "{{ $value | humanize }} failed logins ({{ $labels.class }}) in 10 minutes. Check the password file and the relay account; pause the route by hand while they are wrong."
+
+      # Many temporary refusals from peers for an egress: greylisting, a
+      # reputation problem or a peer's limit. Local rate waits are not
+      # replies and do not count here.
+      - alert: SwitchPostEgressTemporaryRefusals
+        expr: |
+          sum by (instance, egress) (increase(switchpost_egress_smtp_replies_total{class="4xx"}[15m]))
+            / sum by (instance, egress) (increase(switchpost_egress_smtp_replies_total[15m])) > 0.2
+          and sum by (instance, egress) (increase(switchpost_egress_smtp_replies_total[15m])) > 50
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Egress {{ $labels.egress }} on {{ $labels.instance }} gets {{ $value | humanizePercentage }} temporary refusals"
+          description: "Check the peers' diagnostics in the delivery log and the source address's reputation before raising any rate."
+
+      # Local windows hold recipients back for half an hour: the
+      # configured limits are lower than the offered load.
+      - alert: SwitchPostEgressRateLimited
+        expr: sum by (instance, egress, scope) (increase(switchpost_egress_rate_blocks_total{scope=~"ip|domain"}[15m])) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Local {{ $labels.scope }} limit holds back recipients of egress {{ $labels.egress }} on {{ $labels.instance }}"
+          description: "Compare switchpost_egress_window_used with switchpost_egress_window_limit and the hourly attempts before changing a limit (docs/telemetry.md \"Tuning outbound rates manually\")."
+
+      # The rate counters themselves failed: recipients wait unsent.
+      - alert: SwitchPostEgressCountersUnavailable
+        expr: increase(switchpost_egress_rate_blocks_total{scope="unavailable"}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Egress rate counters of {{ $labels.instance }} are unavailable"
+          description: "Recipients are deferred without an attempt. Check smtp.rate_state_directory and the deliver log (\"egress budget unavailable\"). A failed write ends the role before this counter is scraped; SwitchPostRoleRestarting covers that."
+
+      - alert: SwitchPostTargetPaused
+        expr: increase(switchpost_queue_target_pauses_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Route {{ $labels.route }} on {{ $labels.instance }} paused an endpoint"
+          description: "Consecutive connection or handshake failures paused an endpoint; probes follow. Check the next hop's reachability and certificate."
+
+      - alert: SwitchPostAutomaticCopiesFailed
+        expr: increase(switchpost_queue_automatic_copies_failed_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Automatic copies of route {{ $labels.route }} on {{ $labels.instance }} failed"
+          description: "Archive or blind copies ended failed without a report to the sender. Check the route's next hop."
+
+  - name: switchpost-queue
+    rules:
+      - alert: SwitchPostDueWorkWaiting
+        # The age runs on from the last read while reads fail; a stale
+        # inventory is SwitchPostInventoryStale, not due work.
+        expr: |
+          switchpost_queue_oldest_ready_seconds > 900
+          unless on (job, instance) (time() - switchpost_queue_inventory_sampled_timestamp_seconds > 120)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Due recipients on {{ $labels.instance }} wait {{ $value | humanizeDuration }} past their due time"
+          description: "The scheduler or the deliver role does not keep up. Check deliver workers, leases and the egress limits."
+
+      - alert: SwitchPostDeletionBacklog
+        expr: switchpost_queue_deletion_oldest_seconds > 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Released content on {{ $labels.instance }} waits {{ $value | humanizeDuration }} for deletion"
+          description: "Its bytes still count against the queue's capacity. Check the store and the queue manager log."
+
+      # Holds (ARCHITECTURE "Hold notifications"): 24 hours of continuous
+      # hold, or held content at 80 % and 95 % of the queue's capacity
+      # (queue.max_bytes; no separate hold capacity exists yet). Repeat at
+      # most hourly in Alertmanager.
+      - alert: SwitchPostHoldLong
+        expr: switchpost_queue_hold_oldest_seconds > 86400
+        labels:
+          severity: warning
+        annotations:
+          summary: "A hold on {{ $labels.instance }} has lasted {{ $value | humanizeDuration }}"
+          description: "{{ with printf \"switchpost_queue_hold_messages{instance='%s'}\" $labels.instance | query }}{{ . | first | value }}{{ end }} messages are held. Review them with switchpost-queue admin list and inspect; no alert releases or deletes."
+
+      - alert: SwitchPostHoldCapacity
+        expr: switchpost_queue_hold_bytes / switchpost_queue_capacity_bytes > 0.8
+        labels:
+          severity: warning
+        annotations:
+          summary: "Held content on {{ $labels.instance }} fills {{ $value | humanizePercentage }} of the queue"
+          description: "Held messages keep their content. Review and release or fail them by hand before the queue refuses new mail."
+
+      - alert: SwitchPostHoldCapacityCritical
+        expr: switchpost_queue_hold_bytes / switchpost_queue_capacity_bytes > 0.95
+        labels:
+          severity: critical
+        annotations:
+          summary: "Held content on {{ $labels.instance }} fills {{ $value | humanizePercentage }} of the queue"
+          description: "The queue is about to refuse new mail because of holds."
+
+  - name: switchpost-export
+    rules:
+      # OTLP export fails while no export succeeds (M4.5 WP-4d). Scrape-
+      # based Prometheus sees this counter; a collector-only deployment
+      # alerts on missing data at the collector instead.
+      - alert: SwitchPostOTLPExportFailing
+        # The age of the current failure, independent of otel.interval.
+        expr: switchpost_otlp_failing_since_timestamp_seconds > 0 and time() - switchpost_otlp_failing_since_timestamp_seconds > 900
+        labels:
+          severity: warning
+        annotations:
+          summary: "OTLP export of {{ $labels.instance }} fails"
+          description: "No export succeeded for 15 minutes. Check the role's log (\"OTLP export failed\"), the collector, otel.tls and otel.credentials."

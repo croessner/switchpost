@@ -1,0 +1,333 @@
+//go:build dkim2qual
+
+// Package dkim2qual runs pinned dkim2d daemons for qualification tests:
+// one per synthetic domain, each with its own synthetic keys, published by
+// an in-process DNS authority on 127.0.0.1:53 (M3.5 WP-7c5a, M4.3 WP-3).
+// Every message, key and address is synthetic.
+package dkim2qual
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/croessner/switchpost/internal/dkim2"
+)
+
+// Generation names every host's protected generation directory.
+const Generation = "5a17c0de5a17c0de5a17c0de5a17c0de"
+
+// Host is one simulated MTA: a domain, its tenant and its daemon.
+type Host struct {
+	Name, Domain, Tenant string
+	Port                 int
+	Caps                 map[dkim2.Route]dkim2.Capability
+	Client               *dkim2.Client
+	// Dir is the host's directory below the root, set by Prepare.
+	Dir string
+}
+
+var capFiles = map[dkim2.Route]string{
+	dkim2.RouteProcess: "capability",
+	dkim2.RouteSign:    "sign-capability",
+	dkim2.RouteRevise:  "revise-capability",
+	dkim2.RouteBatch:   "batch-revise-capability",
+	dkim2.RouteReport:  "switchpost-dsn-sign-capability",
+}
+
+// uses are the signing uses of every host's own domain.
+var uses = []struct{ use, selector string }{
+	{"originator", "o1"}, {"ordinary_transit", "t1"}, {"delivery_status", "d1"},
+}
+
+// CapFile is the path of a route's capability in the host's generation,
+// for a SwitchPost configuration that reads it.
+func (h *Host) CapFile(r dkim2.Route) string {
+	return filepath.Join(h.Dir, Generation, capFiles[r])
+}
+
+// Endpoint is the daemon's loopback URL.
+func (h *Host) Endpoint() string { return fmt.Sprintf("http://127.0.0.1:%d", h.Port) }
+
+// Prepare writes a host's protected generation and configuration and
+// returns the TXT records of its keys.
+func (h *Host) Prepare(t testing.TB, root string) map[string]string {
+	t.Helper()
+
+	dir := filepath.Join(root, h.Name)
+	gen := filepath.Join(dir, Generation)
+	h.Dir = dir
+
+	if err := os.MkdirAll(gen, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	h.Caps = map[dkim2.Route]dkim2.Capability{}
+	for r, name := range capFiles {
+		h.Caps[r] = random(t, 32)
+		write(t, filepath.Join(gen, name), h.Caps[r])
+	}
+
+	write(t, filepath.Join(gen, "replay-hmac"), random(t, 32))
+
+	records := map[string]string{}
+
+	var handles, profiles, policies, entries []any
+
+	for _, u := range uses {
+		key, err := rsa.GenerateKey(rand.Reader, 3072)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		spki, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		sum := sha256.Sum256(spki)
+		pkcs8, _ := x509.MarshalPKCS8PrivateKey(key)
+		profile, handle, file := h.Name+"-"+u.selector, h.Name+"-"+u.selector+"-key", u.selector+".pem"
+
+		write(t, filepath.Join(gen, file), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+
+		handles = append(handles, map[string]any{"id": handle})
+		profiles = append(profiles, map[string]any{
+			"id": profile, "domain": h.Domain, "status": "active",
+			"credentials": []any{map[string]any{
+				"algorithm": "rsa-sha256", "selector": u.selector,
+				"public_key_spki": base64.StdEncoding.EncodeToString(spki), "handle_id": handle,
+			}},
+		})
+		policies = append(policies, map[string]any{
+			"tenant_id": h.Tenant, "domain": h.Domain, "use": u.use, "profile_id": profile,
+			"status": "active", "rollout": "enforce", "compatibility": "strict",
+		})
+		entries = append(entries, map[string]any{
+			"tenant_id": h.Tenant, "domain": h.Domain, "use": u.use, "handle_id": handle,
+			"algorithm": "rsa-sha256", "public_spki_sha256": base64.StdEncoding.EncodeToString(sum[:]), "private_key_file": file,
+		})
+		records[u.selector+"._domainkey."+h.Domain+"."] = "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PublicKey(&key.PublicKey))
+	}
+
+	writeJSON(t, filepath.Join(gen, "datasource"), map[string]any{"version": "dkim2-datasource-v1", "handles": handles, "profiles": profiles, "policies": policies})
+	writeJSON(t, filepath.Join(gen, "private-manifest"), map[string]any{"version": "dkim2-private-keys-v1", "entries": entries})
+
+	if err := os.Chmod(gen, 0o500); err != nil { //nolint:gosec // an owner-only directory: read and search for its owner
+		t.Fatal(err)
+	}
+
+	// Outside a container the generation must not stay behind.
+	t.Cleanup(func() {
+		_ = os.Chmod(gen, 0o700) //nolint:gosec // owner-only, to remove it
+		_ = os.RemoveAll(dir)
+	})
+
+	config := fmt.Sprintf(`config:
+  version: dkim2d-config-v1
+protected:
+  generation: %[1]s
+server:
+  listen: 127.0.0.1:%[3]d
+  capability_file: %[2]s/capability
+  sign_capability_file: %[2]s/sign-capability
+  revise_capability_file: %[2]s/revise-capability
+  batch_revise_capability_file: %[2]s/batch-revise-capability
+  switchpost_dsn_sign_capability_file: %[2]s/switchpost-dsn-sign-capability
+process:
+  default_tenant: %[4]s
+replay:
+  backend: memory
+  hmac_key_file: %[2]s/replay-hmac
+  epoch: 1
+signing:
+  backend: flat_file
+  datasource_file: %[2]s/datasource
+  private_manifest_file: %[2]s/private-manifest
+`, Generation, gen, h.Port, h.Tenant)
+	write(t, filepath.Join(dir, "dkim2d.yaml"), []byte(config))
+
+	return records
+}
+
+// Start runs a host's daemon until the test ends and waits for its
+// readiness.
+func (h *Host) Start(t testing.TB, bin, root string) {
+	t.Helper()
+
+	var logs bytes.Buffer
+
+	cmd := exec.Command(bin, "serve", "--config", filepath.Join(root, h.Name, "dkim2d.yaml")) //nolint:gosec // the test names the pinned daemon binary
+	cmd.Stdout, cmd.Stderr = &logs, &logs
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+
+		if t.Failed() {
+			t.Logf("%s daemon log:\n%s", h.Name, tail(logs.String(), 40))
+		}
+	})
+
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		resp, err := http.Get(h.Endpoint() + "/readyz")
+		if err == nil {
+			_ = resp.Body.Close()
+
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+
+		if time.Now().After(deadline) || cmd.ProcessState != nil {
+			t.Fatalf("%s daemon not ready: %v\n%s", h.Name, err, tail(logs.String(), 40))
+		}
+
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	c, err := dkim2.New(dkim2.Config{Endpoint: h.Endpoint(), Capabilities: h.Caps, Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.Client = c
+}
+
+func tail(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func random(t testing.TB, n int) []byte {
+	t.Helper()
+
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+
+	return b
+}
+
+func write(t testing.TB, path string, b []byte) {
+	t.Helper()
+
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeJSON(t testing.TB, path string, v any) {
+	t.Helper()
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	write(t, path, b)
+}
+
+// ServeDNS answers TXT queries for records on 127.0.0.1:53 over UDP;
+// every other name is NXDOMAIN. An RSA-3072 key record fits one UDP
+// reply, so no TCP fallback is served.
+func ServeDNS(t testing.TB, records map[string]string) func() {
+	t.Helper()
+
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
+		buf := make([]byte, 1500)
+
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+
+			if out := answer(buf[:n], records); out != nil {
+				_, _ = pc.WriteTo(out, addr)
+			}
+		}
+	})
+
+	return func() {
+		_ = pc.Close()
+
+		wg.Wait()
+	}
+}
+
+// answer builds the authority's reply.
+func answer(query []byte, records map[string]string) []byte {
+	var p dnsmessage.Parser
+
+	h, err := p.Start(query)
+	if err != nil {
+		return nil
+	}
+
+	q, err := p.Question()
+	if err != nil {
+		return nil
+	}
+
+	rh := dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true, RecursionDesired: h.RecursionDesired}
+	txt, ok := records[strings.ToLower(q.Name.String())]
+
+	switch {
+	case !ok:
+		rh.RCode = dnsmessage.RCodeNameError
+	case q.Type != dnsmessage.TypeTXT:
+		txt = ""
+	}
+
+	b := dnsmessage.NewBuilder(nil, rh)
+	b.EnableCompression()
+	_ = b.StartQuestions()
+	_ = b.Question(q)
+	_ = b.StartAnswers()
+
+	if txt != "" {
+		var parts []string
+		for len(txt) > 255 {
+			parts, txt = append(parts, txt[:255]), txt[255:]
+		}
+
+		_ = b.TXTResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.TXTResource{TXT: append(parts, txt)})
+	}
+
+	out, err := b.Finish()
+	if err != nil || len(out) > 1232 {
+		return nil
+	}
+
+	return out
+}

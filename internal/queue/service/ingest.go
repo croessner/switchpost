@@ -1,0 +1,301 @@
+package service
+
+import (
+	"context"
+	"io"
+	"net/netip"
+	"slices"
+
+	"github.com/croessner/switchpost/internal/failpoint"
+	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/queue"
+)
+
+// ingestHandler returns the handler of one cleanup connection. It
+// collects recipient batches for Publish on this connection.
+func (s *Service) ingestHandler() handler {
+	b := &batch{}
+
+	return func(c *ipc.Conn, m ipc.Message) error { return s.ingest(c, m, b) }
+}
+
+// batch holds the recipients sent ahead of a Publish on one connection.
+type batch struct {
+	acc   string
+	rcpts []queuewire.Recipient
+}
+
+// ingest serves one request from cleanup. A returned error ends the
+// connection; refusals are replies.
+func (s *Service) ingest(c *ipc.Conn, m ipc.Message, b *batch) error {
+	ctx, cancel := s.decide()
+	defer cancel()
+
+	switch m.Op {
+	case queuewire.OpRecipients:
+		return b.add(m)
+	case queuewire.OpPrepare:
+		var req queuewire.Prepare
+		if err := ipc.DecodeBody(m, &req); err != nil {
+			return s.reply(c, "", nil, err)
+		}
+
+		prepare := s.cfg.Store.Prepare
+		if req.Report {
+			prepare = s.cfg.Store.PrepareReport
+		}
+
+		qid, err := prepare(ctx, queue.AcceptanceID(req.Acceptance), req.Deadline)
+
+		return s.reply(c, queuewire.OpPrepared, queuewire.Prepared{QueueID: string(qid)}, err)
+	case queuewire.OpContent:
+		return s.content(c, m)
+	case queuewire.OpPublish:
+		return s.publish(c, m, b)
+	case queuewire.OpAbort:
+		var req queuewire.Abort
+		if err := ipc.DecodeBody(m, &req); err != nil {
+			return s.reply(c, "", nil, err)
+		}
+
+		err := s.cfg.Store.Abort(ctx, queue.AcceptanceID(req.Acceptance), s.cfg.Clock.Now())
+
+		return s.reply(c, queuewire.OpAborted, nil, err)
+	case queuewire.OpClarify:
+		var req queuewire.Clarify
+		if err := ipc.DecodeBody(m, &req); err != nil {
+			return s.reply(c, "", nil, err)
+		}
+
+		st, qid, err := s.cfg.Store.Clarify(ctx, queue.AcceptanceID(req.Acceptance), req.SHA256)
+
+		return s.reply(c, queuewire.OpState, queuewire.State{State: string(st), QueueID: string(qid)}, err)
+	default:
+		return s.reply(c, "", nil, ipc.ErrMalformed)
+	}
+}
+
+// content stores the content of a prepared acceptance. The queue counts
+// and hashes the bytes itself and answers with its own values; the end
+// frame's values must match them. A content stream that does not end with
+// an end frame ends the connection.
+func (s *Service) content(c *ipc.Conn, m ipc.Message) error {
+	var req queuewire.Content
+	if err := ipc.DecodeBody(m, &req); err != nil {
+		return err // content frames may follow: resynchronization is impossible
+	}
+
+	cr := c.Content(queuewire.OpEnd)
+
+	// The stream has no overall deadline: the connection's per-frame
+	// deadline bounds a stalled sender; the store bounds
+	// each of its own writes.
+	n, sum, err := s.cfg.Store.WriteContent(context.Background(), queue.AcceptanceID(req.Acceptance), progressReader{cr, func() { s.progress(c) }})
+	if derr := cr.Drain(); derr != nil {
+		return derr
+	}
+
+	if err != nil {
+		return s.reply(c, "", nil, err)
+	}
+
+	last, _ := cr.Last()
+
+	var end queuewire.End
+	if err := ipc.DecodeBody(last, &end); err != nil {
+		return err
+	}
+
+	if end.Length != n || end.SHA256 != sum {
+		return s.reply(c, "", nil, queue.ErrConflict)
+	}
+
+	return s.reply(c, queuewire.OpStored, queuewire.Stored{Length: n, SHA256: sum}, nil)
+}
+
+func envelope(e queuewire.Envelope) queue.Envelope {
+	out := queue.Envelope{From: e.From, Sender: e.Sender, EightBit: e.EightBit, SMTPUTF8: e.SMTPUTF8, UTF8Header: e.UTF8Header, RequireTLS: e.RequireTLS, TLSOptional: e.TLSOptional && !e.RequireTLS, Ret: e.Ret, EnvID: e.EnvID, Account: e.Account, Client: e.Client, Recipients: make([]queue.Recipient, len(e.Recipients))}
+	if e.Report != nil {
+		out.Report = &queue.ReportOf{QueueID: queue.QueueID(e.Report.QueueID), Recipients: slices.Clone(e.Report.Recipients), Delayed: e.Report.Delayed, Expanded: e.Report.Expanded, Alert: e.Report.Alert, Return: e.Report.Return}
+	}
+
+	for i, r := range e.Recipients {
+		out.Recipients[i] = queue.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route}
+
+		for _, v := range r.Via {
+			out.Recipients[i].Via = append(out.Recipients[i].Via, queue.Via{
+				Origin: v.Origin, Address: v.Address, ORCPT: v.ORCPT, Notify: v.Notify,
+				Path: slices.Clone(v.Path), Rule: v.Rule, RuleID: v.RuleID, Hidden: v.Hidden,
+			})
+		}
+	}
+
+	return out
+}
+
+// validClient accepts an empty client address or one in canonical form:
+// it is a quota key (M3.4 WP-8b).
+func validClient(c string) bool {
+	if c == "" {
+		return true
+	}
+
+	ip, err := netip.ParseAddr(c)
+
+	return err == nil && ip.String() == c && !ip.Is4In6()
+}
+
+// policy is the retry policy of a publication: a generated report or
+// alert starts its own clock with queue.dsn_max_age when set (M3.5
+// WP-4).
+func (s *Service) policy(report bool) queue.RetryPolicy {
+	p := s.cfg.Retry
+	if age := s.live().DSNMaxAge; report && age > 0 {
+		p.MaxAge = age
+	}
+
+	return p
+}
+
+// validEnvelope bounds what the queue stores and later sends in a lease:
+// every lease of MaxBundle recipients fits one control frame.
+func validEnvelope(e queuewire.Envelope) bool {
+	if len(e.Recipients) == 0 || len(e.Recipients) > queuewire.MaxRecipients || !validPaths(e) {
+		return false
+	}
+
+	if e.Account != "" && !queuewire.ValidAccount(e.Account) {
+		return false
+	}
+
+	if !validClient(e.Client) {
+		return false
+	}
+
+	if !queuewire.ValidDSN(e.Ret, e.EnvID) {
+		return false
+	}
+
+	if !validReport(e) {
+		return false
+	}
+
+	for _, r := range e.Recipients {
+		if !validRecipient(r) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// validPaths checks the reverse-path and the canonical sender, which
+// replaces a non-null reverse-path only, and admits UTF-8 paths only with
+// SMTPUTF8 (RFC 6531 §3.4), as receive does (M3.6 WP-3b).
+func validPaths(e queuewire.Envelope) bool {
+	if !queuewire.ValidAddress(e.From, queuewire.MaxAddress, true) || (!e.SMTPUTF8 && !queuewire.ASCIIEnvelope(e.From, e.Sender, e.Recipients)) {
+		return false
+	}
+
+	return e.Sender == "" || (e.From != "" && e.Sender != e.From && queuewire.ValidAddress(e.Sender, queuewire.MaxAddress, false))
+}
+
+// validReport: a generated report has the null reverse-path and nothing
+// of a session (ARCHITECTURE "Bounces and requested reports"; RFC 3461
+// §6.1: no RET or ENVID of its own). An envelope without a report passes.
+func validReport(e queuewire.Envelope) bool {
+	return e.Report == nil ||
+		(queuewire.ValidReportOf(e.Report) && e.From == "" && e.Sender == "" && e.Account == "" && e.Client == "" && e.Ret == "" && e.EnvID == "")
+}
+
+func validRecipient(r queuewire.Recipient) bool {
+	return queuewire.ValidAddress(r.Original, queuewire.MaxAddress, true) && queuewire.ValidAddress(r.Effective, queuewire.MaxAddress, false) && field(r.Route, queuewire.MaxRoute, false) &&
+		queuewire.ValidVias(r.Via)
+}
+
+// field is ASCII without control characters, within limit, and non-empty
+// unless empty is allowed.
+func field(v string, limit int, empty bool) bool {
+	if len(v) > limit || (v == "" && !empty) {
+		return false
+	}
+
+	for i := range len(v) {
+		if v[i] < 32 || v[i] > 126 {
+			return false
+		}
+	}
+
+	return true
+}
+
+// add appends a Recipients batch. A batch has no reply, so a malformed
+// one ends the connection.
+func (b *batch) add(m ipc.Message) error {
+	var req queuewire.Recipients
+	if err := ipc.DecodeBody(m, &req); err != nil {
+		return err
+	}
+
+	if b.acc != req.Acceptance {
+		b.acc, b.rcpts = req.Acceptance, nil
+	}
+
+	if len(req.Recipients) > queuewire.MaxRecipientsPerFrame || len(b.rcpts)+len(req.Recipients) > queuewire.MaxRecipients {
+		return ipc.ErrMalformed
+	}
+
+	for _, r := range req.Recipients {
+		if !validRecipient(r) {
+			return ipc.ErrMalformed
+		}
+	}
+
+	b.rcpts = append(b.rcpts, req.Recipients...)
+
+	return nil
+}
+
+// publish releases an acceptance with the batched recipients followed by
+// the Publish message's own.
+func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
+	var req queuewire.Publish
+	if err := ipc.DecodeBody(m, &req); err != nil {
+		return s.reply(c, "", nil, err)
+	}
+
+	env := req.Envelope
+	if b.acc == req.Acceptance {
+		env.Recipients = append(b.rcpts, env.Recipients...)
+	}
+
+	b.acc, b.rcpts = "", nil
+
+	if req.RecipientCount != len(env.Recipients) || !validEnvelope(env) {
+		return s.reply(c, "", nil, ipc.ErrMalformed)
+	}
+
+	ctx, cancel := s.decide()
+	defer cancel()
+
+	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), envelope(env), req.Length, req.SHA256, s.policy(env.Report != nil))
+	if err == nil {
+		failpoint.Hit(failpoint.QueueAfterPublish)
+		s.cfg.OnPublish(Published{QID: qid, Recipients: len(env.Recipients), Length: req.Length})
+	}
+
+	return s.reply(c, queuewire.OpReleased, queuewire.Released{QueueID: string(qid)}, err)
+}
+
+// progressReader calls step before each read of content.
+type progressReader struct {
+	r    io.Reader
+	step func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	p.step()
+
+	return p.r.Read(b)
+}

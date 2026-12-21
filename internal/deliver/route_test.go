@@ -1,0 +1,519 @@
+package deliver
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/hookhost"
+	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/queue/filestore"
+	"github.com/croessner/switchpost/smtp"
+)
+
+// countingPeer accepts everything and records the RCPT addresses.
+func countingPeer(t *testing.T) (*peer, string, func() []string) {
+	t.Helper()
+
+	var (
+		mu    sync.Mutex
+		rcpts []string
+	)
+
+	p := &peer{rcpt: func(a string) string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		rcpts = append(rcpts, a)
+
+		return "250 2.1.5 ok"
+	}, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+
+	return p, p.listen(t, "tcp", "127.0.0.1:0"), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return slices.Clone(rcpts)
+	}
+}
+
+func (f *fixture) delivererSel(routes map[string]Route, sel []Choice, regs ...*hookhost.Reg) {
+	f.t.Helper()
+
+	svc := New(Config{
+		Instance: "mx1", QueueSocket: f.qsock, QueueUID: ipc.ServerUID(-1), LocalName: "out.example.test", Parallel: 2, Routes: routes,
+		Client: func(c *smtp.ClientConfig) { c.DataFinalTimeout = 2 * time.Second }, Hooks: regs, Selection: sel,
+		Log:     slog.New(slog.NewTextHandler(testWriter{f.t}, nil)),
+		OnError: func(c string, err error) { f.t.Logf("deliver %s: %v", c, err) },
+	})
+
+	serve(f.t, func(ctx context.Context) { _ = svc.Run(ctx, ctx) })
+}
+
+func settled(n int) func(filestore.Job) bool {
+	return func(j filestore.Job) bool {
+		for i := range n {
+			if !j.Rcpts[i].State.Final() {
+				return false
+			}
+		}
+
+		return true
+	}
+}
+
+// TestRouteSelectionMap (ARCHITECTURE "Recipient and sender routing
+// sequence"; M3.4 WP-9a): a transport map hit moves a recipient to its
+// route, bound for good and without an attempt on the first; a miss and
+// a false condition keep the base route, which is bound too; the first
+// concrete choice wins over a later condition.
+func TestRouteSelectionMap(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	qid := f.publish("billing@example.test", message, "base", "x@partner.test", "y@other.test", "z@sub.partner.test", "w@cond.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, []Choice{
+		{Map: map[string]string{"partner.test": "hub", ".partner.test": "hub"}},
+		{Sender: "billing@EXAMPLE.test", Domain: "cond.test", Route: "hub"},
+		{Domain: "partner.test", Route: "base"},
+	})
+
+	j := f.waitFinal(qid, settled(4))
+
+	if got := sentA(); !slices.Equal(got, []string{"y@other.test"}) {
+		t.Fatalf("base route sent %v", got)
+	}
+
+	if got := sentB(); len(got) != 3 || !slices.Contains(got, "x@partner.test") || !slices.Contains(got, "z@sub.partner.test") || !slices.Contains(got, "w@cond.test") {
+		t.Fatalf("hub sent %v", got)
+	}
+
+	for i, want := range []string{"hub", "base", "hub", "hub"} {
+		r := j.Rcpts[i]
+		if !r.Selected || j.RouteOf(i) != want || r.State != queue.StateRelayed || r.Attempts != 1 {
+			t.Fatalf("recipient %d: route %q, %+v", i, j.RouteOf(i), r)
+		}
+	}
+}
+
+// TestRouteSelectionFixed: a final delivery route and a recipient bound
+// before are never selected again.
+func TestRouteSelectionFixed(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	qid := f.publish("a@example.test", message, "mailbox", "x@partner.test")
+	f.delivererSel(map[string]Route{"mailbox": {NextHop: a, FinalDelivery: true}, "hub": {NextHop: b}}, []Choice{{Map: map[string]string{"partner.test": "hub"}}})
+
+	j := f.waitFinal(qid, settled(1))
+
+	if len(sentB()) != 0 || len(sentA()) != 1 || j.RouteOf(0) != "mailbox" {
+		t.Fatalf("a final delivery route was selected again: %v %v %+v", sentA(), sentB(), j.Rcpts[0])
+	}
+}
+
+// TestRouteSelectionOriginalTo (M4.1 WP-3): a choice
+// that would move a recipient onto a route with X-Original-To from one
+// without it is ignored, because receive split received addresses by the
+// admission route; a move between two such routes stays possible.
+func TestRouteSelectionOriginalTo(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "box": {NextHop: b, Headers: config.DeliveryHeaders{XOriginalTo: true}}},
+		[]Choice{{Map: map[string]string{"partner.test": "box"}}})
+
+	j := f.waitFinal(qid, settled(1))
+	if len(sentB()) != 0 || len(sentA()) != 1 || j.RouteOf(0) != "base" {
+		t.Fatalf("moved onto an X-Original-To route: %v %v %+v", sentA(), sentB(), j.Rcpts[0])
+	}
+}
+
+// TestRouteSelectionArchive (M4.3 WP-2): a choice of a route reserved
+// for archive copies, which only a map or hook can make, is ignored.
+func TestRouteSelectionArchive(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "vault": {NextHop: b, Archive: true}},
+		[]Choice{{Map: map[string]string{"partner.test": "vault"}}})
+
+	j := f.waitFinal(qid, settled(1))
+	if len(sentB()) != 0 || len(sentA()) != 1 || j.RouteOf(0) != "base" {
+		t.Fatalf("moved onto an archive route: %v %v %+v", sentA(), sentB(), j.Rcpts[0])
+	}
+}
+
+// TestRouteSelectionArchiveDeferred: after an ignored
+// archive choice, a deferral binds the recipient to its own route, never
+// to the archive route.
+func TestRouteSelectionArchiveDeferred(t *testing.T) {
+	f := newFixture(t)
+	later := &peer{rcpt: func(string) string { return "451 4.3.0 later" }, final: all("250 2.0.0 queued")}
+	a := later.listen(t, "tcp", "127.0.0.1:0")
+	_, b, sentB := countingPeer(t)
+
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "vault": {NextHop: b, Archive: true}},
+		[]Choice{{Map: map[string]string{"partner.test": "vault"}}})
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 })
+	if len(sentB()) != 0 || j.RouteOf(0) != "base" || j.Rcpts[0].State != queue.StateDeferred {
+		t.Fatalf("deferred onto the archive route: %v %+v route %s", sentB(), j.Rcpts[0], j.RouteOf(0))
+	}
+}
+
+// TestRouteSelectionOriginalToDeferred: after an
+// ignored choice of a route with X-Original-To, a deferral binds the
+// recipient to its own route.
+func TestRouteSelectionOriginalToDeferred(t *testing.T) {
+	f := newFixture(t)
+	later := &peer{rcpt: func(string) string { return "451 4.3.0 later" }, final: all("250 2.0.0 queued")}
+	a := later.listen(t, "tcp", "127.0.0.1:0")
+	_, b, sentB := countingPeer(t)
+
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "box": {NextHop: b, Headers: config.DeliveryHeaders{XOriginalTo: true}}},
+		[]Choice{{Map: map[string]string{"partner.test": "box"}}})
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 })
+	if len(sentB()) != 0 || j.RouteOf(0) != "base" {
+		t.Fatalf("deferred onto the X-Original-To route: %v %+v route %s", sentB(), j.Rcpts[0], j.RouteOf(0))
+	}
+}
+
+// TestArchiveRouteVisibleLease: visible recipients
+// queued on a route that now serves archive copies wait unbound, while
+// an archive copy on it is delivered.
+func TestArchiveRouteVisibleLease(t *testing.T) {
+	f := newFixture(t)
+	_, b, sentB := countingPeer(t)
+
+	visible := f.publish("a@example.test", message, "vault", "x@partner.test")
+	hidden := f.publishEnv(queue.Envelope{Recipients: []queue.Recipient{{Original: "box@archive.test", Effective: "box@archive.test", Route: "vault",
+		Via: []queue.Via{{Origin: queue.NoOrigin, Rule: "bcc", RuleID: "archive", Hidden: true}}}}}, message, "vault")
+	f.delivererSel(map[string]Route{"vault": {NextHop: b, Archive: true}}, nil)
+
+	if j := f.waitFinal(hidden, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+		t.Fatalf("archive copy: %+v", j.Rcpts[0])
+	}
+
+	j := f.waitFinal(visible, func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 })
+	if j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonArchiveReserved || j.Rcpts[0].Selected || len(sentB()) != 1 {
+		t.Fatalf("visible lease: %+v sent %v", j.Rcpts[0], sentB())
+	}
+}
+
+func TestGainsOriginalTo(t *testing.T) {
+	routes := map[string]Route{"plain": {}, "o1": {Headers: config.DeliveryHeaders{XOriginalTo: true}}, "o2": {Headers: config.DeliveryHeaders{XOriginalTo: true}}}
+
+	if !gainsOriginalTo(routes, "plain", "o1") || gainsOriginalTo(routes, "o1", "o2") || gainsOriginalTo(routes, "o1", "plain") {
+		t.Fatal("gainsOriginalTo")
+	}
+}
+
+// TestRouteSelectionHook (MTA Hooks -03 §6.6): a scanner names a route
+// for an open recipient; for one an earlier entry decided, its route
+// change makes the whole patch invalid, so its other change is dropped
+// too and onFailure continue lets the mail go out unchanged.
+func TestRouteSelectionHook(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" {
+			return http.StatusNoContent, ""
+		}
+
+		set := map[string]string{"y@other.test": `route={"name":"hub"}`}
+
+		for _, r := range recipients(body) {
+			if r == "x@partner.test" {
+				// Decided by the map before the hook.
+				return http.StatusOK, patchFor(body, map[string]string{"x@partner.test": `route={"name":"base"}`, "y@other.test": `route={"name":"hub"}`})
+			}
+		}
+
+		return http.StatusOK, patchFor(body, set)
+	})
+
+	grants := append(slices.Clone(outboundGrants), config.HookGrant{Path: "/envelope/to/*/route/name", Values: []string{"base", "hub"}, Max: -1})
+	reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/queue", "/envelope"}, Grants: grants, OnFailure: "continue"})
+	sel := []Choice{{Map: map[string]string{"partner.test": "hub"}}, {Hook: "audit"}}
+
+	// The open recipient alone: the scanner moves it to the hub.
+	q1 := f.publish("a@example.test", message, "base", "y@other.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, sel, reg)
+
+	j := f.waitFinal(q1, settled(1))
+	if !j.Rcpts[0].Selected || j.RouteOf(0) != "hub" || !slices.Equal(sentB(), []string{"y@other.test"}) {
+		t.Fatalf("scanner choice not taken: %q %+v, hub sent %v", j.RouteOf(0), j.Rcpts[0], sentB())
+	}
+
+	// With a recipient the map decided, the patch is refused whole: y
+	// stays on the base route.
+	q2 := f.publish("a@example.test", message, "base", "x@partner.test", "y@other.test")
+
+	j = f.waitFinal(q2, settled(2))
+	if j.RouteOf(0) != "hub" || j.RouteOf(1) != "base" || !slices.Contains(sentA(), "y@other.test") {
+		t.Fatalf("refused patch applied: %q %q, base sent %v", j.RouteOf(0), j.RouteOf(1), sentA())
+	}
+
+	// At the bound recipient's own lease on the hub, the scanner sees
+	// the hub as its route and cannot replace it.
+	for _, req := range s.requests("route") {
+		for i, r := range recipients(req) {
+			if r == "x@partner.test" && routeOf(req["envelope"].(map[string]any)["to"].([]any)[i]) == "" {
+				t.Fatalf("route not shown: %v", req)
+			}
+		}
+	}
+}
+
+// routeGrants are the outbound grants with the route name grant.
+func routeGrants() []config.HookGrant {
+	return append(slices.Clone(outboundGrants), config.HookGrant{Path: "/envelope/to/*/route/name", Values: []string{"base", "hub"}, Max: -1})
+}
+
+// shownRoute is the route name a hook request shows for addr, or "".
+func shownRoute(req map[string]any, addr string) string {
+	for i, r := range recipients(req) {
+		if r == addr {
+			return routeOf(req["envelope"].(map[string]any)["to"].([]any)[i])
+		}
+	}
+
+	return ""
+}
+
+// TestRouteSelectionScannerDefer: a recipient the
+// map moved to the hub that a scanner defers is bound to the hub, not
+// to the lease's route, and the base route never sees it.
+func TestRouteSelectionScannerDefer(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, _ := countingPeer(t)
+
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"x@partner.test": `status="deferred"`})
+	})
+	reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/queue", "/envelope"}, Grants: outboundGrants, OnFailure: "continue"})
+
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, []Choice{{Map: map[string]string{"partner.test": "hub"}}}, reg)
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Selected })
+	if j.RouteOf(0) != "hub" || j.Rcpts[0].State != queue.StateDeferred || len(sentA()) != 0 {
+		t.Fatalf("deferred recipient bound to %q: %+v, base sent %v", j.RouteOf(0), j.Rcpts[0], sentA())
+	}
+}
+
+// TestRouteSelectionConfirm: a scanner that sets
+// the route shown, the base route, chooses it: a later map entry does
+// not move the recipient.
+func TestRouteSelectionConfirm(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"x@partner.test": `route={"name":"base"}`})
+	})
+	reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/queue", "/envelope"}, Grants: routeGrants(), OnFailure: "continue"})
+
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, []Choice{{Hook: "audit"}, {Map: map[string]string{"partner.test": "hub"}}}, reg)
+
+	j := f.waitFinal(qid, settled(1))
+	if j.RouteOf(0) != "base" || !j.Rcpts[0].Selected || len(sentB()) != 0 || len(sentA()) != 1 {
+		t.Fatalf("confirmed route replaced: %q %+v, base %v, hub %v", j.RouteOf(0), j.Rcpts[0], sentA(), sentB())
+	}
+}
+
+// TestRouteSelectionConfirmGrant: a confirmation
+// of a route outside the grant's values makes the whole patch invalid,
+// so the later map entry still chooses.
+func TestRouteSelectionConfirmGrant(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"x@partner.test": `route={"name":"base"}`})
+	})
+
+	grants := append(slices.Clone(outboundGrants), config.HookGrant{Path: "/envelope/to/*/route/name", Values: []string{"hub"}, Max: -1})
+	reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/queue", "/envelope"}, Grants: grants, OnFailure: "continue"})
+
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, []Choice{{Hook: "audit"}, {Map: map[string]string{"partner.test": "hub"}}}, reg)
+
+	j := f.waitFinal(qid, settled(1))
+	if j.RouteOf(0) != "hub" || len(sentA()) != 0 || len(sentB()) != 1 {
+		t.Fatalf("confirmation outside the grant taken: %q %+v, base %v, hub %v", j.RouteOf(0), j.Rcpts[0], sentA(), sentB())
+	}
+}
+
+// TestRouteSelectionConfirmClosed: for a recipient an earlier entry
+// decided, naming the route shown again changes nothing and the rest of
+// the patch applies; naming another route makes the
+// whole patch invalid, so its other change is dropped too.
+func TestRouteSelectionConfirmClosed(t *testing.T) {
+	for _, tc := range []struct {
+		route string
+		want  queue.State
+		sent  int
+	}{{"hub", queue.StateFailed, 0}, {"base", queue.StateRelayed, 1}} {
+		f := newFixture(t)
+		_, a, _ := countingPeer(t)
+		_, b, sentB := countingPeer(t)
+
+		s := startScanner(t, func(body map[string]any) (int, string) {
+			if body["stage"] != "route" {
+				return http.StatusNoContent, ""
+			}
+
+			return http.StatusOK, patchFor(body, map[string]string{"x@partner.test": `route={"name":"` + tc.route + `"}|status="failed"`})
+		})
+		reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/queue", "/envelope"}, Grants: routeGrants(), OnFailure: "continue"})
+
+		qid := f.publish("a@example.test", message, "base", "x@partner.test")
+		f.delivererSel(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, []Choice{{Map: map[string]string{"partner.test": "hub"}}, {Hook: "audit"}}, reg)
+
+		j := f.waitFinal(qid, settled(1))
+		if j.Rcpts[0].State != tc.want || (tc.sent > 0 && j.RouteOf(0) != "hub") || len(sentB()) != tc.sent {
+			t.Fatalf("%s: %q %+v, %d sent", tc.route, j.RouteOf(0), j.Rcpts[0], len(sentB()))
+		}
+	}
+}
+
+// TestRouteSelectionStatelessTempfail: a scanner that
+// always names hub under on_failure tempfail moves the recipient to hub
+// and lets it be delivered there.
+func TestRouteSelectionStatelessTempfail(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"x@partner.test": `route={"name":"hub"}`})
+	})
+	reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/queue", "/envelope"}, Grants: routeGrants(), OnFailure: "tempfail"})
+
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, []Choice{{Hook: "audit"}}, reg)
+
+	j := f.waitFinal(qid, settled(1))
+	if j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "hub" || len(sentB()) != 1 || len(sentA()) != 0 {
+		t.Fatalf("stateless scanner: %q %+v", j.RouteOf(0), j.Rcpts[0])
+	}
+}
+
+// TestRouteSelectionTwoScanners: after the first
+// registration chose, the second sees the chosen route, and its own
+// route change makes its whole patch invalid, so its other change is
+// dropped too.
+func TestRouteSelectionTwoScanners(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	first := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"y@other.test": `route={"name":"hub"}`})
+	})
+	second := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"y@other.test": `route={"name":"base"}|status="failed"`})
+	})
+	sub := config.HookSub{Stages: []string{"route"}, Properties: []string{"/queue", "/envelope"}, Grants: routeGrants(), OnFailure: "continue"}
+	r1, r2 := first.regAs(t, "first", sub), second.regAs(t, "second", sub)
+
+	qid := f.publish("a@example.test", message, "base", "y@other.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, []Choice{{Hook: "first"}, {Hook: "second"}}, r1, r2)
+
+	j := f.waitFinal(qid, settled(1))
+	if j.RouteOf(0) != "hub" || j.Rcpts[0].State != queue.StateRelayed || len(sentA()) != 0 || !slices.Equal(sentB(), []string{"y@other.test"}) {
+		t.Fatalf("second scanner replaced the choice: %q %+v, base %v, hub %v", j.RouteOf(0), j.Rcpts[0], sentA(), sentB())
+	}
+
+	if reqs := second.requests("route"); len(reqs) == 0 || shownRoute(reqs[0], "y@other.test") != "hub" {
+		t.Fatalf("second scanner did not see the chosen route: %v", reqs)
+	}
+}
+
+// TestRouteSelectionEligible: a recipient whose
+// lease was lost before a result or risk marker is selected again, a
+// bound one and an automatic copy never.
+func TestRouteSelectionEligible(t *testing.T) {
+	s := New(Config{Selection: []Choice{{Route: "hub"}}, Routes: map[string]Route{"base": {}, "hub": {}}})
+	_, g := s.gens.Current()
+	a := &run{s: s, g: g, l: queuewire.Lease{Route: "base", Recipients: []queuewire.LeaseRecipient{{Index: 0}, {Index: 1, Attempts: 1}, {Index: 2, Selected: true}, {Index: 3, Hidden: true}}}}
+
+	for k, want := range []bool{true, true, false, false} {
+		if got := a.eligible(k); got != want {
+			t.Fatalf("recipient %d eligible %v", k, got)
+		}
+	}
+}
+
+// TestRouteBindWithoutSelection: without a
+// selection configured, a result still binds the recipient, so a
+// selection configured later never moves it.
+func TestRouteBindWithoutSelection(t *testing.T) {
+	f := newFixture(t)
+	p := &peer{rcpt: func(string) string { return "450 4.2.0 busy" }}
+	a := p.listen(t, "tcp", "127.0.0.1:0")
+
+	// A deferral before DATA: no risk marker binds it, the result must.
+	qid := f.publish("a@example.test", message, "base", "x@partner.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a}}, nil)
+
+	if j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 && j.Rcpts[0].State == queue.StateDeferred }); !j.Rcpts[0].Selected || j.RouteOf(0) != "base" {
+		t.Fatalf("result without selection not bound: %q %+v", j.RouteOf(0), j.Rcpts[0])
+	}
+}
+
+type testWriter struct{ t *testing.T }
+
+func (w testWriter) Write(p []byte) (int, error) {
+	w.t.Log(string(p))
+
+	return len(p), nil
+}

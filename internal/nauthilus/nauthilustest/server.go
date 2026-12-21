@@ -1,0 +1,162 @@
+// Package nauthilustest is a synthetic Nauthilus AuthService for tests:
+// it checks the caller's Basic service credential and answers from a
+// fixed table of test identities. It never talks to a real Nauthilus.
+package nauthilustest
+
+import (
+	"context"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/base64"
+	"net"
+	"sync"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	"github.com/croessner/switchpost/internal/nauthilus/authv1"
+	"github.com/croessner/switchpost/internal/nauthilus/commonv1"
+	"github.com/croessner/switchpost/internal/testpki"
+)
+
+// AccountField is the attribute that carries the account ID.
+const AccountField = "account"
+
+// Identity is one test login.
+type Identity struct {
+	Password, Account string
+}
+
+// Request is what the server saw of one call, without the password.
+type Request struct {
+	Username, Protocol, Method, ClientIP, SSL string
+}
+
+// Server is a running synthetic AuthService.
+type Server struct {
+	authv1.UnimplementedAuthServiceServer
+
+	// Addr is host:port on 127.0.0.1; the certificate names 127.0.0.1.
+	Addr string
+	// CA signed the server certificate.
+	CA *testpki.CA
+
+	header string
+	users  map[string]Identity
+	leaf   testpki.Leaf
+	g      *grpc.Server
+
+	mu   sync.Mutex
+	reqs []Request
+	down bool
+}
+
+// Start serves on a loopback port until the test ends. serviceUser and
+// servicePassword are the Basic credential SwitchPost must present.
+func Start(t testing.TB, serviceUser, servicePassword string, users map[string]Identity) *Server {
+	t.Helper()
+
+	ca := testpki.NewCA(t, "synthetic Nauthilus CA")
+	leaf := ca.Server(t, "127.0.0.1")
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{Addr: l.Addr().String(), CA: ca, users: users, leaf: leaf,
+		header: basicHeader(serviceUser, servicePassword)}
+	s.serve(l)
+	t.Cleanup(s.Stop)
+
+	return s
+}
+
+func (s *Server) serve(l net.Listener) {
+	g := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{s.leaf.Cert}, MinVersion: tls.VersionTLS12})))
+	authv1.RegisterAuthServiceServer(g, s)
+
+	s.mu.Lock()
+	s.g = g
+	s.mu.Unlock()
+
+	go func() { _ = g.Serve(l) }()
+}
+
+// Stop ends the server and closes its connections: a real outage, not
+// an error answer.
+func (s *Server) Stop() {
+	s.mu.Lock()
+	g := s.g
+	s.g = nil
+	s.mu.Unlock()
+
+	if g != nil {
+		g.Stop()
+	}
+}
+
+// Restart serves again on the same address after Stop.
+func (s *Server) Restart(t testing.TB) {
+	t.Helper()
+
+	l, err := net.Listen("tcp", s.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.serve(l)
+}
+
+// SetDown makes every call fail as unavailable until it is cleared.
+func (s *Server) SetDown(down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.down = down
+}
+
+// Requests returns the calls seen so far.
+func (s *Server) Requests() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]Request(nil), s.reqs...)
+}
+
+// Authenticate implements the AuthService.
+func (s *Server) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*authv1.AuthResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	got := md.Get("authorization")
+
+	s.mu.Lock()
+	s.reqs = append(s.reqs, Request{Username: r.GetUsername(), Protocol: r.GetProtocol(), Method: r.GetMethod(), ClientIP: r.GetClientIp(), SSL: r.GetSsl()})
+	down := s.down
+	s.mu.Unlock()
+
+	if down {
+		return nil, status.Error(codes.Unavailable, "synthetic outage")
+	}
+
+	if len(got) != 1 || subtle.ConstantTimeCompare([]byte(got[0]), []byte(s.header)) != 1 {
+		return nil, status.Error(codes.Unauthenticated, "service credential")
+	}
+
+	id, ok := s.users[r.GetUsername()]
+	if !ok || subtle.ConstantTimeCompare([]byte(id.Password), []byte(r.GetPassword())) != 1 {
+		return &authv1.AuthResponse{Decision: authv1.AuthDecision_AUTH_DECISION_FAIL}, nil
+	}
+
+	return &authv1.AuthResponse{
+		Decision: authv1.AuthDecision_AUTH_DECISION_OK, Ok: true, AccountField: AccountField,
+		Attributes: map[string]*commonv1.AttributeValues{AccountField: {Values: []string{id.Account}}},
+	}, nil
+}
+
+func basicHeader(user, password string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))
+}

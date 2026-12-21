@@ -1,0 +1,1176 @@
+package config
+
+import (
+	"net"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/net/idna"
+)
+
+// validatePolicy checks the relay and MAIL FROM rules, the lookup maps
+// and the relay host of an instance.
+func validatePolicy(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	checkRoute(c, in.RoutingDefaults.RelayHost, ip.Child("routing.defaults").Child("routing.relayhost_ref"), fail)
+	checkRoute(c, c.RoutingDefaults.RelayHost, Path{"routing.defaults", "routing.relayhost_ref"}, fail)
+
+	validateRelayRules(in, ip, c, fail)
+	validateCleanupRules(in, ip, fail)
+
+	mp := ip.Child("smtpd.mail_from_rules")
+
+	for i, r := range in.MailFromRules {
+		validateMailRule(in, r, mp.Index(i), ip, fail)
+	}
+
+	validateRcptRules(in, ip, fail)
+
+	for i, d := range in.InboundDomains {
+		if d.RecipientsMap != "" {
+			validateRecipientsRef(in, d, ip.Child("smtpd.inbound_domains").Index(i).Child("smtpd.recipients_map_ref"), ip, fail)
+		}
+	}
+
+	if in.AliasMap != "" {
+		validateAliasRef(in, ip, fail)
+	}
+
+	validateCanonical(in, ip, fail)
+	validateBcc(in, ip, fail)
+	validateArchive(in, ip, c, fail)
+
+	validateStage(in, in.ConnectRules, ip.Child("smtpd.connect_rules"), "connect", "connect", "connect", fail)
+	validateStage(in, in.HeloRules, ip.Child("smtpd.helo_rules"), "helo", "ehlo", "helo", fail)
+	validateStage(in, in.BeforeDataRules, ip.Child("smtpd.before_data_rules"), "transaction", "", "before_data", fail)
+	validateStage(in, in.EndOfMessageRules, ip.Child("smtpd.end_of_message_rules"), "transaction", "data", "end_of_message", fail)
+	validateLua(c, in, ip, fail)
+
+	for name, h := range in.HookRegistrations {
+		validateHookRegistration(name, h, ip.Child("hooks.registrations").Child(name), c.TLS, fail)
+		validateHookUse(in, name, h, ip.Child("hooks.registrations").Child(name), fail)
+	}
+
+	validateOutboundHooks(in, ip, fail)
+
+	for i, r := range in.EndOfHeadersRules {
+		validateHeaderRule(in, r, ip.Child("smtpd.end_of_headers_rules").Index(i), ip, fail)
+	}
+
+	for i, r := range in.BccRules {
+		checkRoute(c, r.Route, ip.Child("bcc.rules").Index(i).Child("bcc.route_ref"), fail)
+	}
+
+	validateLookups(in, ip, fail)
+}
+
+// validateBcc checks the automatic copy rules: unique IDs, a fixed target
+// exactly for source always and a map otherwise, every static target
+// inside the rule's allowlist, and no static target on two routes.
+func validateBcc(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	ids := map[string]bool{}
+	routes := map[string]string{} // static target -> route
+
+	for i, r := range in.BccRules {
+		rp := ip.Child("bcc.rules").Index(i)
+
+		if ids[r.ID] {
+			fail(CodeConflict, rp.Child("bcc.id"), "an ID unique among bcc.rules")
+		}
+
+		ids[r.ID] = true
+
+		allowed := func(p Path, target string) { checkBccTarget(r, routes, p, target, fail) }
+
+		switch {
+		case r.Source == "always" && (r.Target == "" || r.MapRef != ""):
+			fail(CodeRequired, rp.Child("bcc.target"), "bcc.target, and no bcc.map_ref, for source always")
+		case r.Source != "always" && (r.MapRef == "" || r.Target != ""):
+			fail(CodeRequired, rp.Child("bcc.map_ref"), "bcc.map_ref, and no bcc.target, for source sender or recipient")
+		case r.Source == "always":
+			allowed(rp.Child("bcc.target"), r.Target)
+		default:
+			validateBccMap(in, ip, rp, r, allowed, fail)
+		}
+	}
+}
+
+// validateArchive checks the archive profile of bcc rules (ARCHITECTURE
+// "Archive copies and role-specific controls", M4.3 WP-2): a recipient
+// rule looks up the original recipient and a sender rule the effective
+// sender, and the route of an archive rule is dedicated to archive
+// copies: no served domain, relay host, route selection or ordinary copy
+// rule of any instance uses it, so no visible recipient reaches the
+// archive and an archive copy never takes another path.
+func validateArchive(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	for i, r := range in.BccRules {
+		if !r.Archive {
+			continue
+		}
+
+		rp := ip.Child("bcc.rules").Index(i)
+
+		switch {
+		case r.Source == "recipient" && r.Key != "original":
+			fail(CodeConflict, rp.Child("bcc.key"), "original for an archive rule on recipients")
+		case r.Source == "sender" && r.Key != "canonical":
+			fail(CodeConflict, rp.Child("bcc.key"), "canonical for an archive rule on the sender")
+		}
+
+		if use := archiveRouteUse(c, string(r.Route)); use != "" {
+			fail(CodeConflict, rp.Child("bcc.route_ref"), "a route only archive copies use, not also "+use)
+		}
+
+		// A map target's destinations are known only by domain: a served
+		// domain among them would stop archiving mail to its users.
+		if r.Target == "" {
+			if d := servedAmong(c, r.AllowedDomains); d != "" {
+				fail(CodeConflict, rp.Child("bcc.allowed_domains"), "archive domains that no instance serves, not "+d)
+			}
+		}
+
+		// The archive keeps the sealed version: per-hop fields would name
+		// the archive target in it.
+		if h := c.Routes[string(r.Route)].DeliveryHeaders; h.DeliveredTo || h.XOriginalTo || h.ReturnPath {
+			fail(CodeConflict, rp.Child("bcc.route_ref"), "a route without smtp.delivery_headers for archive copies")
+		}
+	}
+}
+
+// servedAmong returns the first of domains some instance serves.
+func servedAmong(c *Config, domains []string) string {
+	for _, d := range domains {
+		for _, in := range c.Instances {
+			for _, id := range in.InboundDomains {
+				if DomainKey(id.Domain) == DomainKey(d) {
+					return d
+				}
+			}
+		}
+	}
+
+	return ""
+}
+
+// ArchiveRoutes lists the routes of archive copy rules of every
+// instance; validation keeps them dedicated to archive copies.
+func ArchiveRoutes(c Config) map[string]bool {
+	out := map[string]bool{}
+
+	for _, in := range c.Instances {
+		for _, b := range in.BccRules {
+			if b.Archive {
+				out[string(b.Route)] = true
+			}
+		}
+	}
+
+	return out
+}
+
+// archiveRouteUse names a use of route other than by an archive rule.
+func archiveRouteUse(c *Config, route string) string {
+	if string(c.RoutingDefaults.RelayHost) == route {
+		return "routing.defaults"
+	}
+
+	for _, name := range sortedKeys(c.Instances) {
+		in := c.Instances[name]
+
+		if string(in.RoutingDefaults.RelayHost) == route {
+			return "the relay host of " + name
+		}
+
+		for _, d := range in.InboundDomains {
+			if string(d.Route) == route {
+				return "a served domain of " + name
+			}
+		}
+
+		for _, ch := range in.RouteSelection {
+			if string(ch.RouteRef) == route {
+				return "the route selection of " + name
+			}
+		}
+
+		for _, b := range in.BccRules {
+			if !b.Archive && string(b.Route) == route {
+				return "an ordinary copy rule of " + name
+			}
+		}
+	}
+
+	return ""
+}
+
+// checkBccTarget checks one static copy target: a mailbox inside the
+// rule's allowlist, on one route only.
+func checkBccTarget(r BccRule, routes map[string]string, p Path, target string, fail func(Code, Path, string, ...Source)) {
+	if !strings.Contains(target, "@") || hasNonASCII(target) || !validAddress(target) {
+		fail(CodeInvalidValue, p, "an ASCII mailbox")
+
+		return
+	}
+
+	if !slices.Contains(lowerAll(r.AllowedDomains), strings.ToLower(target[strings.LastIndexByte(target, '@')+1:])) {
+		fail(CodeConflict, p, "a target inside bcc.allowed_domains")
+	}
+
+	key := strings.ToLower(target)
+	if prev, ok := routes[key]; ok && prev != string(r.Route) {
+		fail(CodeConflict, p, "one route for every copy to "+target)
+	}
+
+	routes[key] = string(r.Route)
+}
+
+func validateBccMap(in Instance, ip, rp Path, r BccRule, allowed func(Path, string), fail func(Code, Path, string, ...Source)) {
+	m, ok := in.Maps[r.MapRef]
+	mp := ip.Child("lookup.maps").Child(r.MapRef)
+
+	switch {
+	case !ok:
+		fail(CodeUnknownReference, rp.Child("bcc.map_ref"), "the name of a lookup.maps entry of this instance")
+	case m.ConnectionRef != "" && m.Service != "map":
+		fail(CodeConflict, mp.Child("lookup.service"), "map for a bcc map")
+	case m.ConnectionRef == "":
+		seen := map[string]string{}
+
+		for _, k := range sortedKeys(m.Entries) {
+			ep := mp.Child("lookup.entries").Child(k)
+
+			if prev, dup := seen[CanonicalKey(k)]; dup {
+				fail(CodeConflict, ep, "a key that differs from "+prev+" after folding the domain")
+			}
+
+			seen[CanonicalKey(k)] = k
+
+			if !CanonicalTarget(k) {
+				fail(CodeInvalidValue, ep, "an ASCII mailbox or @domain")
+			}
+
+			if v := m.Entries[k]; len(v) != 1 {
+				fail(CodeInvalidValue, ep, "one target mailbox")
+			} else {
+				allowed(ep.Index(0), v[0])
+			}
+		}
+	}
+}
+
+func lowerAll(v []string) []string {
+	out := make([]string, len(v))
+	for i, s := range v {
+		out[i] = strings.ToLower(strings.TrimSuffix(s, "."))
+	}
+
+	return out
+}
+
+// validateCanonical checks the canonical maps: a class needs a map that
+// serves it; static keys are a mailbox or @domain, unique after folding
+// the domain; a value is one mailbox or one @domain.
+func validateCanonical(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	refs := []struct{ key, name string }{
+		{"canonical.sender_map_ref", in.CanonicalSenderMap}, {"canonical.recipient_map_ref", in.CanonicalRcptMap}, {"canonical.map_ref", in.CanonicalMap},
+	}
+
+	for _, ref := range refs {
+		if ref.name != "" {
+			validateCanonicalMap(in, ip, ref.key, ref.name, fail)
+		}
+	}
+
+	for i, c := range in.CanonicalClasses {
+		specific := in.CanonicalSenderMap
+		if c == "envelope_recipient" {
+			specific = in.CanonicalRcptMap
+		}
+
+		if specific == "" && in.CanonicalMap == "" {
+			fail(CodeRequired, ip.Child("canonical.classes").Index(i), "canonical.map_ref or the class's own map")
+		}
+	}
+}
+
+func validateCanonicalMap(in Instance, ip Path, key, name string, fail func(Code, Path, string, ...Source)) {
+	m, ok := in.Maps[name]
+	mp := ip.Child("lookup.maps").Child(name)
+
+	switch {
+	case !ok:
+		fail(CodeUnknownReference, ip.Child(key), "the name of a lookup.maps entry of this instance")
+	case m.ConnectionRef != "" && m.Service != "map":
+		fail(CodeConflict, mp.Child("lookup.service"), "map for a canonical map")
+	case m.ConnectionRef == "":
+		seen := map[string]string{}
+
+		for _, k := range sortedKeys(m.Entries) {
+			ep := mp.Child("lookup.entries").Child(k)
+			folded := CanonicalKey(k)
+
+			if prev, dup := seen[folded]; dup {
+				fail(CodeConflict, ep, "a key that differs from "+prev+" after folding the domain")
+			}
+
+			seen[folded] = k
+
+			if !CanonicalTarget(k) {
+				fail(CodeInvalidValue, ep, "an ASCII mailbox or @domain")
+			}
+
+			if v := m.Entries[k]; len(v) != 1 || !CanonicalTarget(v[0]) {
+				fail(CodeInvalidValue, ep, "one ASCII mailbox or one @domain")
+			}
+		}
+	}
+}
+
+// CanonicalKey folds the domain of a mailbox or @domain; the local part
+// stays exact.
+func CanonicalKey(k string) string {
+	at := strings.LastIndexByte(k, '@')
+	if at < 0 {
+		return k
+	}
+
+	return k[:at+1] + strings.ToLower(k[at+1:])
+}
+
+// CanonicalTarget reports whether v is an ASCII mailbox or an @domain.
+func CanonicalTarget(v string) bool {
+	if hasNonASCII(v) || strings.ContainsFunc(v, func(c rune) bool { return c <= ' ' || c == 0x7f }) {
+		return false
+	}
+
+	if strings.HasPrefix(v, "@") {
+		return validHostname(v[1:])
+	}
+
+	return strings.Contains(v, "@") && validAddress(v)
+}
+
+// validateAliasRef checks the alias map: address keys unique after
+// lower-casing (they are queried like directory keys), each with a
+// non-empty list of target addresses, or a map service.
+func validateAliasRef(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	m, ok := in.Maps[in.AliasMap]
+	mp := ip.Child("lookup.maps").Child(in.AliasMap)
+
+	switch {
+	case !ok:
+		fail(CodeUnknownReference, ip.Child("lookup.alias_map_ref"), "the name of a lookup.maps entry of this instance")
+	case m.ConnectionRef != "" && m.Service != "map":
+		fail(CodeConflict, mp.Child("lookup.service"), "map for an alias map")
+	case m.ConnectionRef == "":
+		seen := map[string]string{}
+
+		for _, k := range sortedKeys(m.Entries) {
+			ep := mp.Child("lookup.entries").Child(k)
+
+			if prev, dup := seen[strings.ToLower(k)]; dup {
+				fail(CodeConflict, ep, "a key that differs from "+prev+" after lower-casing")
+			}
+
+			seen[strings.ToLower(k)] = k
+
+			if hasNonASCII(k) || !strings.Contains(k, "@") || !validAddress(k) {
+				fail(CodeInvalidValue, ep, "an ASCII address such as team@example.org")
+			}
+
+			if len(m.Entries[k]) == 0 {
+				fail(CodeRequired, ep, "at least one target address")
+			}
+
+			for i, a := range m.Entries[k] {
+				if hasNonASCII(a) || !strings.Contains(a, "@") || !validAddress(a) {
+					fail(CodeInvalidValue, ep.Index(i), "an ASCII target address")
+				}
+			}
+		}
+	}
+}
+
+// validateLookups checks connections and maps: a map has static entries
+// or names a data set of a connection, never both.
+func validateLookups(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	for _, name := range sortedKeys(in.Connections) {
+		validateConnection(in.Connections[name], ip.Child("lookup.connections").Child(name), fail)
+	}
+
+	for _, name := range sortedKeys(in.Maps) {
+		validateLookupMap(in, in.Maps[name], ip.Child("lookup.maps").Child(name), fail)
+	}
+}
+
+// validateLookupMap checks one map: static with entries, or a named data
+// set of a connection with a service that connection offers.
+func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
+	if m.ConnectionRef == "" && m.Service != "map" {
+		fail(CodeConflict, mp.Child("lookup.service"), "lookup.service only with a gRPC connection")
+	}
+
+	switch {
+	case m.ConnectionRef == "" && m.Name != "":
+		fail(CodeConflict, mp.Child("lookup.name"), "lookup.name only with lookup.connection_ref")
+	case m.ConnectionRef == "" && len(m.Entries) == 0:
+		fail(CodeRequired, mp.Child("lookup.entries"), "the entries of this static map, or lookup.connection_ref")
+	case m.ConnectionRef == "":
+	case len(m.Entries) > 0:
+		fail(CodeConflict, mp.Child("lookup.entries"), "no entries in a map of a connection")
+	case m.Name == "":
+		fail(CodeRequired, mp.Child("lookup.name"), "the external map name of the connection")
+	case strings.ContainsFunc(m.Name, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		fail(CodeInvalidValue, mp.Child("lookup.name"), "a map name without spaces or control characters; the server splits the request at the first space")
+	default:
+		c, ok := in.Connections[m.ConnectionRef]
+
+		switch {
+		case !ok:
+			fail(CodeUnknownReference, mp.Child("lookup.connection_ref"), "the name of a lookup.connections entry of this instance")
+		case c.Type == "socketmap" && m.Service != "map":
+			fail(CodeConflict, mp.Child("lookup.service"), "map; a Socketmap connection serves only maps")
+		}
+	}
+}
+
+// validateConnection checks one lookup connection: Socketmap on a Unix
+// socket or loopback TCP without TLS, gRPC with complete mutual TLS.
+func validateConnection(c LookupConnection, p Path, fail func(Code, Path, string, ...Source)) {
+	mp := p.Child("lookup.mtls")
+	tlsSet := c.MTLS.ServerName != "" || c.MTLS.CAFile != "" || c.MTLS.Chain.IsSet() || c.MTLS.PrivateKey.IsSet()
+
+	switch c.Type {
+	case "socketmap":
+		if !validLookupEndpoint(c.Endpoint) {
+			fail(CodeInvalidValue, p.Child("lookup.endpoint"), "unix:/absolute/path, or host:port on a loopback address; Socketmap does not authenticate the peer")
+		}
+
+		if tlsSet {
+			fail(CodeConflict, mp, "no TLS on a Socketmap connection")
+		}
+	case "grpc":
+		if host, port, err := net.SplitHostPort(c.Endpoint); err != nil || host == "" || port == "" {
+			fail(CodeInvalidValue, p.Child("lookup.endpoint"), "host:port")
+		}
+
+		for _, f := range []struct {
+			set  bool
+			name string
+		}{{c.MTLS.ServerName != "", "lookup.server_name"}, {c.MTLS.CAFile != "", "lookup.ca_file"}, {c.MTLS.Chain.IsSet(), "lookup.chain"}, {c.MTLS.PrivateKey.IsSet(), "lookup.private_key"}} {
+			if !f.set {
+				fail(CodeRequired, mp.Child(f.name), "mutual TLS for a gRPC lookup connection")
+			}
+		}
+	}
+}
+
+// validLookupEndpoint accepts an absolute Unix socket path or a TCP
+// endpoint on a loopback IP address.
+func validLookupEndpoint(e string) bool {
+	if p, ok := strings.CutPrefix(e, "unix:"); ok {
+		return strings.HasPrefix(p, "/") && !strings.ContainsRune(p, 0)
+	}
+
+	host, port, err := net.SplitHostPort(e)
+	if err != nil || port == "" {
+		return false
+	}
+
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return false
+	}
+
+	a, err := netip.ParseAddr(host)
+
+	return err == nil && a.IsLoopback()
+}
+
+func validateMailRule(in Instance, r MailFromRule, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	checkListenerRefs(in, r.When.Listeners, p.Child("smtpd.when").Child("smtpd.listener_in_ref"), fail)
+
+	if r.LuaRef != "" {
+		if r.Action != "" || r.Use != "" || r.MapRef != "" {
+			fail(CodeConflict, p.Child("smtpd.lua_ref"), "no action, smtpd.use or smtpd.map_ref with smtpd.lua_ref")
+		}
+
+		if b, ok := in.LuaBindings[r.LuaRef]; ok && r.Mode == "observe" && b.Mode != "observe" {
+			fail(CodeConflict, p.Child("smtpd.mode"), "an observed rule needs an observed binding")
+		}
+
+		validateLuaEntry(in, r.LuaRef, "mail_from", p, fail)
+
+		return
+	}
+
+	if r.HookRef != "" {
+		validateMailHook(in, r, p, fail)
+
+		return
+	}
+
+	if r.Use != "sender_login" {
+		validateRuleUse(in, r.Use, r.Action, r.MapRef, p, ip, fail)
+
+		return
+	}
+
+	switch {
+	case r.Action != "":
+		fail(CodeConflict, p.Child("smtpd.action"), "no action with smtpd.use; the check decides")
+	default:
+		m, ok := in.Maps[r.MapRef]
+
+		switch {
+		case r.MapRef == "":
+			fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry with the sender logins")
+		case !ok:
+			fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
+		case m.ConnectionRef == "":
+			validateSenderLogins(m, ip.Child("lookup.maps").Child(r.MapRef), fail)
+		case m.Service == "access":
+			fail(CodeConflict, ip.Child("lookup.maps").Child(r.MapRef).Child("lookup.service"), "map or sender for a sender_login map")
+		}
+	}
+}
+
+// validateMailHook checks a MAIL rule that names an MTA Hooks
+// registration for the mail stage.
+func validateMailHook(in Instance, r MailFromRule, p Path, fail func(Code, Path, string, ...Source)) {
+	if r.Action != "" || r.Use != "" || r.MapRef != "" || r.LuaRef != "" {
+		fail(CodeConflict, p.Child("smtpd.mta_hook_ref"), "no action, smtpd.use, smtpd.map_ref or smtpd.lua_ref with smtpd.mta_hook_ref")
+	}
+
+	if _, ok := in.HookRegistrations[r.HookRef]; !ok {
+		fail(CodeUnknownReference, p.Child("smtpd.mta_hook_ref"), "the name of a hooks.registrations entry of this instance")
+
+		return
+	}
+
+	validateHookEntry(in, r.HookRef, "mail", p, fail)
+}
+
+// validateStage checks a stage list: listener references, and only the
+// conditions the stage can know (kind connect, helo or transaction).
+// hookStage is the MTA Hooks stage the list serves, "" for none.
+func validateStage(in Instance, rules []StageRule, p Path, kind, hookStage, luaList string, fail func(Code, Path, string, ...Source)) {
+	ids := map[string]bool{}
+
+	for i, r := range rules {
+		rp := p.Index(i)
+
+		// Logs name a rule by its ID, so an ID is unique within its list.
+		if r.ID != "" && ids[r.ID] {
+			fail(CodeConflict, rp.Child("smtpd.id"), "a rule ID unique within the list")
+		}
+
+		ids[r.ID] = true
+
+		validateEntry(in, entryRefs{r.Action, r.PolicyServiceRef, r.NauthilusRef, r.MilterRef, r.HookRef, r.OnError, r.Overrides, r.LuaRef, r.Mode}, rp, "smtpd.action", fail)
+		validateHookEntry(in, r.HookRef, hookStage, rp, fail)
+		validateLuaEntry(in, r.LuaRef, luaList, rp, fail)
+
+		wp := rp.Child("smtpd.when")
+		w := r.When
+
+		checkListenerRefs(in, w.Listeners, wp.Child("smtpd.listener_in_ref"), fail)
+
+		unknown := func(set bool, key, why string) {
+			if set {
+				fail(CodeConflict, wp.Child(key), why)
+			}
+		}
+
+		switch kind {
+		case "connect":
+			unknown(len(w.ClientIPs) > 0, "smtpd.client_ip_in", "smtpd.peer_ip_in at connect")
+		default:
+			unknown(len(w.PeerIPs) > 0, "smtpd.peer_ip_in", "smtpd.client_ip_in after connect")
+		}
+
+		if kind != "helo" {
+			unknown(w.HeloNameKind != "", "smtpd.helo_name_kind", "a condition of smtpd.helo_rules")
+			unknown(len(w.HeloNames) > 0, "smtpd.helo_name_in", "a condition of smtpd.helo_rules")
+		}
+
+		if kind != "transaction" {
+			unknown(w.Authenticated, "smtpd.authenticated", "a condition of transaction stages")
+			unknown(w.SenderIsNull, "smtpd.sender_is_null", "a condition of transaction stages")
+			unknown(w.AcceptedRcptGT >= 0, "smtpd.accepted_rcpt_count_gt", "a condition of transaction stages")
+		}
+	}
+}
+
+// validateEntry checks the decision of a list entry: exactly one static
+// action or external entry, a known policy service, and overrides only
+// for an external entry.
+func validateEntry(in Instance, e entryRefs, p Path, actionKey string, fail func(Code, Path, string, ...Source)) {
+	n := 0
+
+	for _, s := range []string{e.action, e.policy, e.nauthilus, e.milter, e.hook, e.lua} {
+		if s != "" {
+			n++
+		}
+	}
+
+	switch {
+	case n == 0:
+		fail(CodeRequired, p.Child(actionKey), "an action, or an external entry such as smtpd.policy_service_ref")
+	case n > 1:
+		fail(CodeConflict, p.Child(actionKey), "exactly one of an action, smtpd.policy_service_ref, smtpd.nauthilus_ref, smtpd.milter_ref, smtpd.mta_hook_ref and smtpd.lua_ref")
+	default:
+		validateEntryRef(in, e, p, fail)
+	}
+
+	validateEntryExtras(e, n, p, fail)
+}
+
+// validateEntryRef checks that the one external entry names an existing
+// adapter of the instance.
+func validateEntryRef(in Instance, e entryRefs, p Path, fail func(Code, Path, string, ...Source)) {
+	policyRef, nauthilusRef := e.policy, e.nauthilus
+
+	switch {
+	case e.lua != "":
+		if b, ok := in.LuaBindings[e.lua]; ok && e.mode == "observe" && b.Mode != "observe" {
+			fail(CodeConflict, p.Child("smtpd.mode"), "the binding's lua.mode: a Lua entry takes its mode from the binding")
+		}
+	case policyRef != "":
+		if _, ok := in.PolicyServices[policyRef]; !ok {
+			fail(CodeUnknownReference, p.Child("smtpd.policy_service_ref"), "the name of a policy.services entry of this instance")
+		}
+	case nauthilusRef != "":
+		if _, ok := in.NauthilusPolicies[nauthilusRef]; !ok {
+			fail(CodeUnknownReference, p.Child("smtpd.nauthilus_ref"), "the name of a nauthilus.policies entry of this instance")
+		}
+	case e.milter != "":
+		if _, ok := in.MilterFilters[e.milter]; !ok {
+			fail(CodeUnknownReference, p.Child("smtpd.milter_ref"), "the name of a milter.filters entry of this instance")
+		}
+	case e.hook != "":
+		if _, ok := in.HookRegistrations[e.hook]; !ok {
+			fail(CodeUnknownReference, p.Child("smtpd.mta_hook_ref"), "the name of a hooks.registrations entry of this instance")
+		}
+	}
+}
+
+// validateEntryExtras checks on_error and the overrides of an entry.
+func validateEntryExtras(e entryRefs, n int, p Path, fail func(Code, Path, string, ...Source)) {
+	if e.onError != "" && n == 1 && e.action != "" {
+		fail(CodeConflict, p.Child("smtpd.on_error"), "on_error only for an external entry")
+	}
+
+	if e.lua != "" {
+		if e.overrides.IsSet() {
+			fail(CodeConflict, p.Child("smtpd.overrides"), "no overrides for a Lua entry: the binding's actions decide")
+		}
+
+		if e.onError != "" {
+			fail(CodeConflict, p.Child("smtpd.on_error"), "no on_error for a Lua entry: the binding's lua.on_error decides")
+		}
+	}
+
+	if e.hook != "" {
+		if e.overrides.IsSet() {
+			fail(CodeConflict, p.Child("smtpd.overrides"), "no overrides for an MTA hook entry: the scanner's action decides")
+		}
+
+		if e.onError != "" {
+			fail(CodeConflict, p.Child("smtpd.on_error"), "no on_error for an MTA hook entry: the subscription's hooks.on_failure decides (draft-03 §7.3)")
+		}
+
+		return
+	}
+
+	if e.milter != "" {
+		if e.overrides.IsSet() {
+			fail(CodeConflict, p.Child("smtpd.overrides"), "no overrides for a Milter entry: CONTINUE continues, REJECT rejects, TEMPFAIL defers")
+		}
+
+		return
+	}
+
+	validateOverrides(e.policy, e.nauthilus, e.overrides, p, fail)
+}
+
+// entryRefs is the decision part of a list entry.
+type entryRefs struct {
+	action, policy, nauthilus, milter, hook, onError string
+	overrides                                        PolicyOverrides
+	lua, mode                                        string
+}
+
+// validateOverrides allows only the keys of the entry's adapter.
+func validateOverrides(policyRef, nauthilusRef string, o PolicyOverrides, p Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case policyRef == "" && nauthilusRef == "" && o.IsSet():
+		fail(CodeConflict, p.Child("smtpd.overrides"), "overrides only for an external entry")
+	case policyRef != "" && o.nauthilusSet():
+		fail(CodeConflict, p.Child("smtpd.overrides"), "smtpd.permit, smtpd.deny and smtpd.not_applicable belong to a Nauthilus entry")
+	case nauthilusRef != "" && o.policyServiceSet():
+		fail(CodeConflict, p.Child("smtpd.overrides"), "Postfix policy results belong to a policy service entry")
+	}
+}
+
+// validateHeaderRule checks an end_of_headers rule: header_sender_login
+// needs a sender-login map, as the MAIL FROM rule sender_login, and each
+// field once.
+func validateHeaderRule(in Instance, r HeaderRule, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case (r.Use == "") == (r.LuaRef == ""):
+		fail(CodeConflict, p.Child("smtpd.use"), "exactly one of smtpd.use and smtpd.lua_ref")
+
+		return
+	case r.LuaRef != "":
+		if b, ok := in.LuaBindings[r.LuaRef]; ok && r.Mode == "observe" && b.Mode != "observe" {
+			fail(CodeConflict, p.Child("smtpd.mode"), "an observed rule needs an observed binding")
+		}
+
+		if r.MapRef != "" || len(r.Fields) > 0 {
+			fail(CodeConflict, p.Child("smtpd.lua_ref"), "no smtpd.map_ref or smtpd.fields with smtpd.lua_ref")
+		}
+
+		validateLuaEntry(in, r.LuaRef, "end_of_headers", p, fail)
+
+		return
+	}
+
+	for i, f := range r.Fields {
+		if slices.Contains(r.Fields[:i], f) {
+			fail(CodeConflict, p.Child("smtpd.fields").Index(i), "each field once")
+		}
+	}
+
+	m, ok := in.Maps[r.MapRef]
+
+	switch {
+	case r.MapRef == "":
+		fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry with the sender logins")
+	case !ok:
+		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
+	case m.ConnectionRef == "":
+		validateSenderLogins(m, ip.Child("lookup.maps").Child(r.MapRef), fail)
+	case m.Service == "access":
+		fail(CodeConflict, ip.Child("lookup.maps").Child(r.MapRef).Child("lookup.service"), "map or sender for a sender_login map")
+	}
+}
+
+// validateRuleUse checks a rule that has an action or uses an access
+// map.
+func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case use == "" && action == "":
+		fail(CodeRequired, p.Child("smtpd.action"), "an action, or smtpd.use for a built-in check")
+	case use != "" && action != "":
+		fail(CodeConflict, p.Child("smtpd.action"), "no action with smtpd.use; the check decides")
+	case use == "" && mapRef != "":
+		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map without smtpd.use")
+	case use == "access_map":
+		m, ok := in.Maps[mapRef]
+
+		switch {
+		case mapRef == "":
+			fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry of the access map")
+		case !ok:
+			fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
+		case m.ConnectionRef == "":
+			validateAccessMap(m, ip.Child("lookup.maps").Child(mapRef), fail)
+		case m.Service == "sender":
+			fail(CodeConflict, ip.Child("lookup.maps").Child(mapRef).Child("lookup.service"), "map or access for an access map")
+		}
+	}
+}
+
+// validateRecipientsRef checks the recipient directory of a served
+// domain: static address keys, unique after lower-casing (several
+// domains may share one map), or a map service.
+func validateRecipientsRef(in Instance, d InboundDomain, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	m, ok := in.Maps[d.RecipientsMap]
+	mp := ip.Child("lookup.maps").Child(d.RecipientsMap)
+
+	switch {
+	case !ok:
+		fail(CodeUnknownReference, p, "the name of a lookup.maps entry of this instance")
+	case m.ConnectionRef != "" && m.Service != "map":
+		fail(CodeConflict, mp.Child("lookup.service"), "map for a recipients map")
+	case m.ConnectionRef == "":
+		seen := map[string]string{}
+
+		for _, k := range sortedKeys(m.Entries) {
+			ep := mp.Child("lookup.entries").Child(k)
+
+			if prev, dup := seen[strings.ToLower(k)]; dup {
+				fail(CodeConflict, ep, "a key that differs from "+prev+" after lower-casing")
+			}
+
+			seen[strings.ToLower(k)] = k
+
+			switch at := strings.LastIndexByte(k, '@'); {
+			case hasNonASCII(k):
+				fail(CodeValueNotImplemented, ep, "an ASCII address; internationalized keys need A-labels")
+			case at <= 0 || !validAddress(k):
+				fail(CodeInvalidValue, ep, "a recipient address such as anna@example.org")
+			case len(m.Entries[k]) == 0 || slices.Contains(m.Entries[k], ""):
+				fail(CodeRequired, ep, "a non-empty value")
+			}
+		}
+	}
+}
+
+// validateAccessMap checks static access entries: an address or a domain
+// with one access action.
+func validateAccessMap(m LookupMap, p Path, fail func(Code, Path, string, ...Source)) {
+	seen := map[string]string{}
+
+	for _, k := range sortedKeys(m.Entries) {
+		ep := p.Child("lookup.entries").Child(k)
+
+		// Keys fold the domain only; two keys that fold alike collide.
+		folded := strings.ToLower(strings.TrimSuffix(k, "."))
+		if at := strings.LastIndexByte(k, '@'); at >= 0 {
+			folded = k[:at] + "@" + strings.ToLower(strings.TrimSuffix(k[at+1:], "."))
+		}
+
+		if prev, dup := seen[folded]; dup {
+			fail(CodeConflict, ep, "a key that differs from "+prev+" only in the case of its domain")
+		}
+
+		seen[folded] = k
+
+		switch {
+		case hasNonASCII(k):
+			fail(CodeValueNotImplemented, ep, "an ASCII key; internationalized keys need A-labels")
+		case strings.Contains(k, "@") && !validAddress(k), !strings.Contains(k, "@") && !validHostname(k):
+			fail(CodeInvalidValue, ep, "an address or a domain")
+		}
+
+		if v := m.Entries[k]; len(v) != 1 {
+			fail(CodeInvalidValue, ep, "exactly one access action")
+		} else if _, ok := AccessAction(v[0]); !ok {
+			fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT or DEFER, optionally followed by a space and text")
+		}
+	}
+}
+
+// AccessAction parses an access map value: OK or PERMIT (permit), DUNNO
+// (continue), REJECT or DEFER, in any case, optionally followed by a
+// space and text that never reaches the SMTP reply.
+func AccessAction(v string) (string, bool) {
+	word, _, _ := strings.Cut(v, " ")
+
+	switch strings.ToUpper(word) {
+	case "OK", "PERMIT":
+		return "permit", true
+	case "DUNNO":
+		return "continue", true
+	case "REJECT":
+		return "reject", true
+	case "DEFER":
+		return "defer", true
+	default:
+		return "", false
+	}
+}
+
+func checkRoute(c *Config, r Ref, p Path, fail func(Code, Path, string, ...Source)) {
+	if _, ok := c.Routes[string(r)]; r != "" && !ok {
+		fail(CodeUnknownReference, p, "the name of a routing.routes entry")
+	}
+}
+
+func checkListenerRefs(in Instance, refs []string, p Path, fail func(Code, Path, string, ...Source)) {
+	for j, ln := range refs {
+		if _, ok := in.Listeners[ln]; !ok {
+			fail(CodeUnknownReference, p.Index(j), "the name of a listener of this instance")
+		}
+	}
+}
+
+// SenderKey normalizes an envelope address for a sender map: lower-case
+// local part and domain (ARCHITECTURE "Address and preview contract").
+// Non-ASCII keys need A-labels and are not implemented.
+func SenderKey(local, domain string) string {
+	return strings.ToLower(local) + "@" + DomainKey(domain)
+}
+
+// DomainKey is the spelling in which domains compare: lower case, no
+// trailing dot, and an internationalized domain as its A-label, so a
+// U-label in an SMTPUTF8 path meets the configured A-label (RFC 6531
+// §3.2, RFC 5890; M3.6 WP-3b). A domain IDNA refuses stays lower case.
+func DomainKey(d string) string {
+	if hasNonASCII(d) {
+		if a, err := idna.Lookup.ToASCII(strings.TrimSuffix(d, ".")); err == nil {
+			d = a
+		}
+	}
+
+	// The dot is trimmed after mapping, which turns an ideographic full
+	// stop into one.
+	return strings.ToLower(strings.TrimSuffix(d, "."))
+}
+
+// validateSenderLogins checks a sender_login map: address keys, unique
+// after normalization, each with a non-empty list of account IDs.
+func validateSenderLogins(m LookupMap, p Path, fail func(Code, Path, string, ...Source)) {
+	seen := map[string]string{}
+
+	for _, k := range sortedKeys(m.Entries) {
+		ep := p.Child("lookup.entries").Child(k)
+
+		if hasNonASCII(k) {
+			fail(CodeValueNotImplemented, ep, "an ASCII address; internationalized keys need A-labels")
+
+			continue
+		}
+
+		at := strings.LastIndexByte(k, '@')
+		if at <= 0 || !validAddress(k) {
+			fail(CodeInvalidValue, ep, "an envelope address such as anna@example.org")
+
+			continue
+		}
+
+		key := SenderKey(k[:at], k[at+1:])
+		if prev, dup := seen[key]; dup {
+			fail(CodeConflict, ep, "a key that differs from "+prev+" after lower-casing")
+		}
+
+		seen[key] = k
+
+		if len(m.Entries[k]) == 0 {
+			fail(CodeRequired, ep, "at least one account ID")
+		}
+
+		for i, a := range m.Entries[k] {
+			if !validAccountID(a) {
+				fail(CodeInvalidValue, ep.Index(i), "an account ID of 1 to 256 octets without control characters")
+			}
+		}
+	}
+}
+
+func validAccountID(a string) bool {
+	return a != "" && len(a) <= 256 && strings.TrimSpace(a) == a && !hasControl(a)
+}
+
+// warnPolicy warns about rule sets that load but are easy to get wrong
+// (X4): a listener no permit can reach once relay rules
+// exist, and a sender_login rule that can see sessions without AUTH,
+// where every MAIL defers.
+func warnPolicy(d *decoder, in Instance, ip Path, at func(Path) Source) {
+	warn := func(p Path, expected string) {
+		d.diags = append(d.diags, Diagnostic{Level: LevelWarning, Code: CodePolicyGap, Path: p, Expected: expected, Source: at(p)})
+	}
+
+	for _, lname := range sortedKeys(in.Listeners) {
+		if len(in.RelayRules) > 0 && !slices.ContainsFunc(in.RelayRules, func(r RelayRule) bool {
+			// A permit that needs a login cannot reach a listener without
+			// AUTH.
+			return r.Action == "permit" && (len(r.When.Listeners) == 0 || slices.Contains(r.When.Listeners, lname)) &&
+				(!r.When.Authenticated || len(in.Listeners[lname].AuthMechanisms) > 0)
+		}) {
+			warn(ip.Child("smtpd.listeners").Child(lname), "a relay rule that permits recipients on this listener; otherwise smtpd.relay_default refuses all of them")
+		}
+	}
+
+	for i, r := range in.MailFromRules {
+		if r.Use != "sender_login" || r.When.Authenticated {
+			continue
+		}
+
+		if lname, ok := listenerWithoutAuth(in, r.When); ok {
+			warn(ip.Child("smtpd.mail_from_rules").Index(i), "a sender_login rule scoped to listeners with AUTH (smtpd.ingress_in: [submission]); on listener "+lname+" every MAIL defers")
+		}
+	}
+}
+
+// listenerWithoutAuth returns the first listener without AUTH that a
+// MAIL FROM condition can match.
+func listenerWithoutAuth(in Instance, w MailCondition) (string, bool) {
+	for _, lname := range sortedKeys(in.Listeners) {
+		l := in.Listeners[lname]
+		if len(l.AuthMechanisms) == 0 && (len(w.Listeners) == 0 || slices.Contains(w.Listeners, lname)) &&
+			(len(w.Ingress) == 0 || slices.Contains(w.Ingress, l.Protocol)) {
+			return lname, true
+		}
+	}
+
+	return "", false
+}
+
+// validateRcptRules checks the RCPT rules and the policy services they
+// may name.
+func validateRcptRules(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	rcp := ip.Child("smtpd.rcpt_rules")
+
+	for i, r := range in.RcptRules {
+		p := rcp.Index(i)
+		checkListenerRefs(in, r.When.Listeners, p.Child("smtpd.when").Child("smtpd.listener_in_ref"), fail)
+
+		if r.PolicyServiceRef != "" || r.NauthilusRef != "" || r.MilterRef != "" || r.HookRef != "" || r.LuaRef != "" || r.Overrides.IsSet() || r.OnError != "" {
+			if r.Use != "" {
+				fail(CodeConflict, p.Child("smtpd.use"), "either smtpd.use or an external entry")
+			}
+
+			validateEntry(in, entryRefs{r.Action, r.PolicyServiceRef, r.NauthilusRef, r.MilterRef, r.HookRef, r.OnError, r.Overrides, r.LuaRef, r.Mode}, p, "smtpd.action", fail)
+			validateHookEntry(in, r.HookRef, "rcpt", p, fail)
+			validateLuaEntry(in, r.LuaRef, "rcpt", p, fail)
+
+			continue
+		}
+
+		validateRuleUse(in, r.Use, r.Action, r.MapRef, p, ip, fail)
+	}
+
+	for name, s := range in.PolicyServices {
+		if !validLookupEndpoint(s.Endpoint) {
+			fail(CodeInvalidValue, ip.Child("policy.services").Child(name).Child("policy.endpoint"), "unix:/absolute/path, or host:port on a loopback address; the policy protocol does not authenticate the peer")
+		}
+	}
+
+	for name, np := range in.NauthilusPolicies {
+		validateNauthilusPolicy(np, ip.Child("nauthilus.policies").Child(name), fail)
+	}
+
+	for name, m := range in.MilterFilters {
+		validateMilter(m, ip.Child("milter.filters").Child(name), fail)
+	}
+}
+
+// milterReserved are the standard macros SwitchPost sets; an addition
+// may not overwrite one in either notation. {auth_authen}, {auth_type}
+// and i are released only through an addition from auth.account,
+// auth.mechanism and message.id.
+var milterReserved = map[string]bool{
+	"j": true, "_": true, "{daemon_name}": true, "{client_addr}": true, "{client_name}": true,
+	"{client_ptr}": true, "{tls_version}": true, "{cipher}": true, "{mail_addr}": true, "{rcpt_addr}": true,
+}
+
+// milterReleased are standard macros sent only as an addition from
+// their one field.
+var milterReleased = map[string]string{"{auth_authen}": "auth.account", "{auth_type}": "auth.mechanism", "i": "message.id"}
+
+// MilterMacroName writes a macro name in its canonical notation: one
+// character without braces, longer names with.
+func MilterMacroName(n string) string {
+	n = strings.TrimSuffix(strings.TrimPrefix(n, "{"), "}")
+	if len(n) == 1 {
+		return n
+	}
+
+	return "{" + n + "}"
+}
+
+// validateMilter checks the endpoint, the macro additions and the
+// change rights.
+func validateMilter(m MilterFilter, p Path, fail func(Code, Path, string, ...Source)) {
+	if !validLookupEndpoint(m.Endpoint) {
+		fail(CodeInvalidValue, p.Child("milter.endpoint"), "unix:/absolute/path, or host:port on a loopback address; the Milter protocol does not authenticate the peer")
+	}
+
+	mp := p.Child("milter.macros")
+	mm := m.Macros
+
+	for key, set := range map[string]map[string]MilterMacro{
+		"milter.connect": mm.Connect, "milter.helo": mm.Helo, "milter.mail": mm.Mail, "milter.rcpt": mm.Rcpt,
+		"milter.data": mm.Data, "milter.end_of_headers": mm.EndOfHeaders, "milter.end_of_message": mm.EndOfMessage,
+	} {
+		seen := map[string]bool{}
+
+		for name, v := range set {
+			np := mp.Child(key).Child(name)
+			c := MilterMacroName(name)
+
+			switch {
+			case !validMacroName(name):
+				fail(CodeInvalidValue, np, "a macro name of letters, digits and _, optionally in braces")
+			case milterReserved[c]:
+				fail(CodeConflict, np, "a name that is not a standard macro")
+			case milterReleased[c] != "" && v.From != milterReleased[c]:
+				fail(CodeConflict, np, c+" only from "+milterReleased[c])
+			case seen[c]:
+				fail(CodeConflict, np, "each macro once, in either notation")
+			case (v.From == "") == (v.Value == ""):
+				fail(CodeConflict, np, "exactly one of milter.from and milter.value")
+			}
+
+			seen[c] = true
+		}
+	}
+}
+
+func validMacroName(n string) bool {
+	n = strings.TrimSuffix(strings.TrimPrefix(n, "{"), "}")
+	if n == "" || len(n) > 64 {
+		return false
+	}
+
+	for _, r := range n {
+		if r != '_' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+
+	return true
+}
+
+// validateNauthilusPolicy checks the endpoint form of the protocol, the
+// service credential and each attribute once.
+func validateNauthilusPolicy(np NauthilusPolicy, p Path, fail func(Code, Path, string, ...Source)) {
+	switch np.Protocol {
+	case "https":
+		if u, err := url.Parse(np.Endpoint); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			fail(CodeInvalidValue, p.Child("nauthilus.endpoint"), "an https URL without credentials, query or fragment, such as https://auth.example.org/api/v1/policy/decisions")
+		}
+	default:
+		if host, port, err := net.SplitHostPort(np.Endpoint); err != nil || host == "" || strings.ContainsAny(host, "/@") || !validPort(port) {
+			fail(CodeInvalidValue, p.Child("nauthilus.endpoint"), "host:port of the Nauthilus gRPC listener")
+		}
+	}
+
+	checkServiceAuth(np.ServiceAuth, p.Child("nauthilus.service_auth"), fail)
+
+	for i, a := range np.Attributes {
+		if slices.Contains(np.Attributes[:i], a) {
+			fail(CodeConflict, p.Child("nauthilus.attributes").Index(i), "each attribute once")
+		}
+	}
+}
+
+// validateRelayRules checks the relay rules: listeners, one of action and
+// Lua binding, and a scope and relay host for any permit that external
+// recipients can match.
+func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	rp := ip.Child("smtpd.relay_rules")
+
+	for i, r := range in.RelayRules {
+		checkListenerRefs(in, r.When.Listeners, rp.Index(i).Child("smtpd.when").Child("smtpd.listener_in_ref"), fail)
+
+		if (r.Action == "") == (r.LuaRef == "") {
+			fail(CodeConflict, rp.Index(i).Child("smtpd.action"), "exactly one of smtpd.action and smtpd.lua_ref")
+		}
+
+		validateLuaEntry(in, r.LuaRef, "relay", rp.Index(i), fail)
+
+		// A Lua permit is a permit: the same scope and relay host rules
+		// hold (POLICY: relay authorization stays effective).
+		luaPermit := r.LuaRef != "" && slices.Contains(in.LuaBindings[r.LuaRef].Actions, "permit")
+		if (r.Action != "permit" && !luaPermit) || len(r.When.Destinations) > 0 {
+			continue
+		}
+
+		// A permit external recipients can match must name who may relay
+		// (POLICY: relay authorization stays effective).
+		if !r.When.Authenticated && len(r.When.ClientIPs) == 0 {
+			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true or smtpd.client_ip_in for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
+		}
+
+		// It also needs a relay host: MX routing is not implemented
+		// (milestone M3.4).
+		if in.RoutingDefaults.RelayHost == "" && c.RoutingDefaults.RelayHost == "" {
+			fail(CodeValueNotImplemented, rp.Index(i), "routing.defaults with routing.relayhost_ref for external recipients; delivery by MX is not implemented")
+		}
+	}
+}

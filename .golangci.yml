@@ -1,0 +1,49 @@
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+  # Lint the multi-process acceptance tests too.
+  build-tags: [e2e, pgtest, nauthilusqual, pfxhttpqual, milterqual, dkim2qual]
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gocyclo
+    - gosec
+    - misspell
+    - nolintlint
+    - revive
+    - unconvert
+    - wsl_v5
+  settings:
+    gocyclo:
+      min-complexity: 15
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: error-strings
+        - name: error-return
+        - name: errorf
+        - name: unused-parameter
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tools and tests run trusted, repository-local commands and files.
+      - path: (_test\.go|^tools/)
+        linters:
+          - gosec
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/croessner/switchpost

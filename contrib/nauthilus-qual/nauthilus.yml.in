@@ -1,0 +1,293 @@
+# M3.1 WP-6: Nauthilus for the isolated qualification network only.
+# run.sh replaces the @...@ placeholders with values generated per run.
+runtime:
+  instance_name: "switchpost-qual"
+  servers:
+    http:
+      address: "0.0.0.0:9443"
+      tls:
+        enabled: true
+        cert: "/q/server.pem"
+        key: "/q/server-key.pem"
+        min_tls_version: "TLS1.2"
+    grpc:
+      authority:
+        enabled: true
+        address: "0.0.0.0:9444"
+        tls:
+          enabled: true
+          cert: "/q/server.pem"
+          key: "/q/server-key.pem"
+          min_tls_version: "TLS1.2"
+
+observability:
+  log:
+    level: "info"
+    json: true
+
+storage:
+  redis:
+    primary:
+      address: "redis:6379"
+    prefix: "qual:"
+    password_nonce: "@PASSWORD_NONCE@"
+    encryption_secret: "@ENCRYPTION_SECRET@"
+
+auth:
+  backchannel:
+    basic_auth:
+      enabled: true
+      users:
+        - username: "switchpost-qual"
+          password: "@SERVICE_PASSWORD@"
+          scopes:
+            - "nauthilus:authenticate"
+            # M4.2 WP-2: delegated identity (smtpd.auth_proxy_accounts).
+            - "nauthilus:lookup_identity"
+  backends:
+    order: [lua]
+    lua:
+      backend:
+        default:
+          backend_script_path: "/q/backend.lua"
+          backend_number_of_workers: 2
+          action_number_of_workers: 2
+        search:
+          - protocol: [smtp, submission, oidc, idp]
+            cache_name: qual
+
+# M3.1 deviation closed on 2026-12-19: Nauthilus is the identity provider
+# of the run. A mail client logs Anna in through the authorization code
+# flow with PKCE and gets a user access token; SwitchPost introspects it
+# as the resource server switchpost-qual-introspect, which may inspect
+# user tokens of qual-mail, qual-jwt and qual-short only. qual-mail issues
+# opaque tokens, which carry no iss claim; qual-jwt issues JWT access
+# tokens, which do. Both carry the login name as the RFC 7662 username
+# member, which XOAUTH2 user= and OAUTHBEARER a= are checked against; the
+# custom scope mail.submit declares that claim.
+# qual-other is a client SwitchPost does not trust, qual-short issues tokens that expire after two seconds and
+# qual-service a client_credentials service token.
+identity:
+  frontend:
+    enabled: true
+    encryption_secret: "@FRONTEND_SECRET@"
+    assets:
+      html_static_content_path: "/usr/app/static/templates"
+      language_resources: "/usr/app/server/resources"
+    localization:
+      languages: [en]
+      default_language: "en"
+  mfa:
+    webauthn:
+      rp_display_name: "SwitchPost qualification"
+      rp_id: "idp.example.test"  # unused; WebAuthn needs a domain
+      rp_origins: ["https://idp.example.test"]
+  oidc:
+    enabled: true
+    issuer: "https://nauthilus:9443"
+    access_token_type: "opaque"
+    response_types_supported: [code]
+    subject_types_supported: [public]
+    id_token_signing_alg_values_supported: [RS256]
+    token_endpoint_auth_methods_supported: [client_secret_basic]
+    code_challenge_methods_supported: [S256]
+    scopes_supported: [openid, email, mail.submit, qual:service]
+    signing_keys:
+      - id: "qual-rs256"
+        key_file: "/q/oidc-signing.pem"
+        algorithm: "RS256"
+        active: true
+    clients:
+      - client_id: "switchpost-qual-introspect"
+        client_secret: "@INTROSPECT_SECRET@"
+        token_endpoint_auth_method: client_secret_basic
+        grant_types: [authorization_code]
+        redirect_uris: []
+        scopes: [openid]
+        token_introspection:
+          clients: [qual-mail, qual-jwt, qual-short]
+      - client_id: "qual-mail"
+        client_secret: "@SECRET_MAIL@"
+        token_endpoint_auth_method: client_secret_basic
+        grant_types: [authorization_code]
+        redirect_uris: ["http://127.0.0.1:9/callback"]
+        scopes: [openid, email, mail.submit]
+        skip_consent: true
+        require_pkce: true
+        access_token_claims:
+          mappings:
+            - claim: "username"
+              attribute: "login"
+              type: "string"
+      - client_id: "qual-jwt"
+        client_secret: "@SECRET_JWT@"
+        token_endpoint_auth_method: client_secret_basic
+        grant_types: [authorization_code]
+        redirect_uris: ["http://127.0.0.1:9/callback"]
+        scopes: [openid, email, mail.submit]
+        skip_consent: true
+        require_pkce: true
+        access_token_claims:
+          mappings:
+            - claim: "username"
+              attribute: "login"
+              type: "string"
+        access_token_type: jwt
+      - client_id: "qual-short"
+        client_secret: "@SECRET_SHORT@"
+        token_endpoint_auth_method: client_secret_basic
+        grant_types: [authorization_code]
+        redirect_uris: ["http://127.0.0.1:9/callback"]
+        scopes: [openid, email, mail.submit]
+        skip_consent: true
+        require_pkce: true
+        access_token_lifetime: 2s
+      - client_id: "qual-other"
+        client_secret: "@SECRET_OTHER@"
+        token_endpoint_auth_method: client_secret_basic
+        grant_types: [authorization_code]
+        redirect_uris: ["http://127.0.0.1:9/callback"]
+        scopes: [openid, email, mail.submit]
+        skip_consent: true
+        require_pkce: true
+      - client_id: "qual-service"
+        client_secret: "@SECRET_SERVICE@"
+        token_endpoint_auth_method: client_secret_basic
+        grant_types: [client_credentials]
+        scopes: [qual:service]
+    custom_scopes:
+      - name: "mail.submit"
+        description: "Submit mail as the signed-in account"
+        claims:
+          - name: "username"
+            type: "string"
+      - name: "qual:service"
+        description: "Synthetic service scope of the qualification run"
+
+# M3.3 WP-3: one Generic Policy API target for SwitchPost's RCPT checks.
+# The client sends only the input attributes listed; the rules decide on
+# the recipient.
+policy:
+  api:
+    enabled: true
+    http:
+      enabled: true
+    grpc:
+      enabled: true
+      require_mtls: false
+    limits:
+      evaluation_timeout: 2s
+      max_request_bytes: 65536
+      max_facts: 32
+      max_string_bytes: 1024
+      max_list_items: 16
+      max_value_bytes: 32768
+      per_client_concurrency: 16
+      per_client_requests_per_second: 200
+      provider_timeout: 500ms
+      max_obligations: 0
+      max_advice: 0
+      max_parameter_bytes: 0
+    clients:
+      - principal: switchpost-qual-policy
+        authentication_kinds: [basic]
+        authentication:
+          basic:
+            username: switchpost-qual-policy
+            password: "@POLICY_PASSWORD@"
+        targets:
+          - namespace: mail
+            actions: [rcpt]
+        allowed_schemas: [mail/rcpt/v1]
+        allowed_subject_attributes: []
+        allowed_resource_attributes: []
+        allowed_environment_attributes: []
+        allowed_input_attributes: [stage, sender, recipient, authenticated, account, size]
+        max_request_bytes: 65536
+        max_facts: 16
+        max_concurrency: 16
+        requests_per_second: 200
+        diagnostics: false
+        require_mtls: false
+  namespaces:
+    mail:
+      schema_contributions:
+        static:
+          rcpt:
+            versions:
+              v1:
+                facts:
+                  - attribute: input.stage
+                    category: environment
+                    type: string
+                    max_length: 32
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.sender
+                    category: environment
+                    type: string
+                    max_length: 512
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.recipient
+                    category: resource
+                    type: string
+                    max_length: 512
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.authenticated
+                    category: subject
+                    type: boolean
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.account
+                    category: subject
+                    type: string
+                    max_length: 256
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.size
+                    category: environment
+                    type: integer
+                    required: false
+                    allowed_sources: [caller]
+      policy_sets:
+        rcpt:
+          rules:
+            - name: deny_blocked
+              checkpoint: final_decision
+              if:
+                attribute: input.recipient
+                eq: "deny@example.test"
+              then:
+                decision: deny
+                reason: mail_deny_blocked
+            - name: deny_account
+              checkpoint: final_decision
+              if:
+                attribute: input.account
+                eq: "u-blocked"
+              then:
+                decision: deny
+                reason: mail_deny_account
+            - name: permit_allowed
+              checkpoint: final_decision
+              if:
+                attribute: input.recipient
+                eq: "permit@example.test"
+              then:
+                decision: permit
+                reason: mail_permit_allowed
+  targets:
+    - namespace: mail
+      action: rcpt
+      schema: mail/rcpt/v1
+      mode: enforce
+      default_policy: mail/rcpt
+      no_match: not_applicable
+      plans:
+        final_decision:
+          policy_sets: [mail/rcpt]
+      timeouts:
+        evaluation: 2s
+        provider_default: 500ms

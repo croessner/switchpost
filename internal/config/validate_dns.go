@@ -1,0 +1,175 @@
+package config
+
+import (
+	"net/netip"
+	"time"
+)
+
+// validateDNS checks the resolver profiles, the instances' references
+// and the routes that resolve mail exchangers (M3.4 WP-2b).
+func validateDNS(c *Config, fail func(Code, Path, string, ...Source)) {
+	for _, name := range sortedKeys(c.DNS) {
+		validateDNSProfile(c.DNS[name], Path{"dns.profiles", name}, c.TLS, fail)
+	}
+
+	mx := false
+
+	for _, name := range sortedKeys(c.Routes) {
+		r, rp := c.Routes[name], Path{"routing.routes", name}
+
+		// Return-Path belongs to final delivery only (RFC 5321 §4.4).
+		if r.DeliveryHeaders.ReturnPath && !r.FinalDelivery {
+			fail(CodeConflict, rp.Child("smtp.delivery_headers").Child("smtp.return_path"), "smtp.final_delivery: true for a Return-Path")
+		}
+
+		if r.NextHop != "mx" {
+			// TLSA records are looked up for mail exchangers only.
+			if r.TLSPolicy == "dane" || r.TLSPolicy == "dane_only" {
+				fail(CodeConflict, rp.Child("smtp.tls_policy"), "smtp.next_hop: mx for a DANE policy")
+			}
+
+			continue
+		}
+
+		mx = true
+
+		if r.Transport != "smtp" {
+			fail(CodeConflict, rp.Child("routing.transport"), "smtp for an mx next hop")
+		}
+
+		// A fixed name to verify does not exist for mail exchangers; their
+		// authentication is DANE or MTA-STS (M3.4 WP-3, WP-4).
+		if r.TLSPolicy == "verify" {
+			fail(CodeConflict, rp.Child("smtp.tls_policy"), "none, may, encrypt, dane or dane_only for an mx next hop")
+		}
+	}
+
+	for _, name := range sortedKeys(c.Instances) {
+		in, ip := c.Instances[name], Path{"core.instances", name}
+
+		switch _, ok := c.DNS[string(in.DNSProfile)]; {
+		case in.DNSProfile != "" && !ok:
+			fail(CodeUnknownReference, ip.Child("dns.profile_ref"), "the name of a dns.profiles entry")
+		case in.DNSProfile == "" && mx:
+			fail(CodeRequired, ip.Child("dns.profile_ref"), "a resolver profile; a route resolves mail exchangers")
+		}
+	}
+}
+
+func validateDNSProfile(p DNSProfile, pp Path, tls map[string]TLSProfile, fail func(Code, Path, string, ...Source)) {
+	if int(p.Attempts) < len(p.Servers) {
+		fail(CodeConflict, pp.Child("dns.attempts"), "at least one attempt per server")
+	}
+
+	if p.Transport != "tls" {
+		// The AD bit is trusted only on loopback without TLS
+		// (RFC 4035 §4.9).
+		for i, s := range p.Servers {
+			if a, err := netip.ParseAddr(s); err == nil && !a.Unmap().IsLoopback() {
+				fail(CodeConflict, pp.Child("dns.servers").Index(i), "a loopback address with dns.transport "+p.Transport+"; use tls for any other resolver")
+			}
+		}
+
+		if p.ServerName != "" || p.TLSProfile != "" {
+			fail(CodeConflict, pp.Child("dns.transport"), "tls when dns.server_name or dns.tls_profile_ref is set")
+		}
+
+		return
+	}
+
+	if p.ServerName == "" {
+		fail(CodeRequired, pp.Child("dns.server_name"), "the resolver's name in its certificate")
+	}
+
+	if _, ok := tls[string(p.TLSProfile)]; p.TLSProfile != "" && !ok {
+		fail(CodeUnknownReference, pp.Child("dns.tls_profile_ref"), "the name of a tls.profiles entry")
+	}
+}
+
+// validateTLSRPT checks the reporting organizations and the instances'
+// references (M3.4 WP-7a). The service identifies a source by its client
+// certificate, so the profile must carry one.
+func validateTLSRPT(c *Config, fail func(Code, Path, string, ...Source)) {
+	for _, name := range sortedKeys(c.TLSRPT) {
+		o, op := c.TLSRPT[name], Path{"tlsrpt.organizations", name}
+
+		switch p, ok := c.TLS[string(o.TLSProfile)]; {
+		case !ok:
+			fail(CodeUnknownReference, op.Child("tlsrpt.tls_profile_ref"), "the name of a tls.profiles entry")
+		case len(p.Certificates) == 0:
+			fail(CodeConflict, op.Child("tlsrpt.tls_profile_ref"), "a profile with a client certificate; the reporting service identifies the source by it")
+		}
+
+		// A closed batch must fit the handoff buffer.
+		if o.MaxBatchBytes > o.MaxPendingBytes {
+			fail(CodeConflict, op.Child("tlsrpt.max_batch_bytes"), "at most tlsrpt.max_pending_bytes")
+		}
+	}
+
+	validateTLSRPTService(c, fail)
+
+	for _, name := range sortedKeys(c.Instances) {
+		in := c.Instances[name]
+		if _, ok := c.TLSRPT[string(in.TLSRPTOrganization)]; in.TLSRPTOrganization != "" && !ok {
+			fail(CodeUnknownReference, Path{"core.instances", name, "tlsrpt.organization_ref"}, "the name of a tlsrpt.organizations entry")
+		}
+	}
+}
+
+// validateTLSRPTService checks the reporting service (M3.4 WP-7b): it
+// authenticates every source by a client certificate, so its profile
+// requires and verifies one, and every organization it serves needs a
+// sender, a directory of its own and its sources.
+func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) {
+	svc, sp := c.TLSRPTService, Path{"tlsrpt.service"}
+	if svc.Listen == "" {
+		if svc.TLSProfile != "" || svc.DNSProfile != "" {
+			fail(CodeRequired, sp.Child("tlsrpt.listen"), "the service's listen address")
+		}
+
+		return
+	}
+
+	switch p, ok := c.TLS[string(svc.TLSProfile)]; {
+	case svc.TLSProfile == "":
+		fail(CodeRequired, sp.Child("tlsrpt.tls_profile_ref"), "a server profile that requires client certificates")
+	case !ok:
+		fail(CodeUnknownReference, sp.Child("tlsrpt.tls_profile_ref"), "the name of a tls.profiles entry")
+	case len(p.Certificates) == 0 || p.ClientAuth != "require_and_verify":
+		fail(CodeConflict, sp.Child("tlsrpt.tls_profile_ref"), "a profile with a server certificate and tls.client_auth: require_and_verify")
+	}
+
+	if _, ok := c.DNS[string(svc.DNSProfile)]; !ok {
+		fail(CodeRequired, sp.Child("tlsrpt.dns_profile_ref"), "a resolver profile for the report targets")
+	}
+
+	dirs := map[string]string{}
+
+	for _, name := range sortedKeys(c.TLSRPT) {
+		o, op := c.TLSRPT[name], Path{"tlsrpt.organizations", name}
+
+		if o.Sender == "" {
+			fail(CodeRequired, op.Child("tlsrpt.sender"), "the report contact address")
+		}
+
+		if len(o.Sources) == 0 {
+			fail(CodeRequired, op.Child("tlsrpt.sources"), "the client certificate names allowed to report")
+		}
+
+		// A day is pending until its end, the follow-up and the retry
+		// window have passed; retention must outlast that by a day, or
+		// compaction drops a report still being retried.
+		if need := 48*time.Hour + svc.FollowUp.Std() + o.RetryWindow.Std(); o.Retention.Std() < need {
+			fail(CodeConflict, op.Child("tlsrpt.retention"), "at least 48h plus tlsrpt.follow_up and tlsrpt.retry_window ("+need.String()+")")
+		}
+
+		switch other, dup := dirs[o.Directory]; {
+		case o.Directory == "":
+			fail(CodeRequired, op.Child("tlsrpt.directory"), "the organization's journal directory")
+		case dup:
+			fail(CodeConflict, op.Child("tlsrpt.directory"), "a directory of its own; "+other+" uses it")
+		default:
+			dirs[o.Directory] = name
+		}
+	}
+}

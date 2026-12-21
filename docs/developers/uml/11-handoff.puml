@@ -1,0 +1,65 @@
+@startuml
+skinparam backgroundColor #FCFEFF
+skinparam defaultFontName SansSerif
+skinparam defaultFontSize 15
+skinparam defaultFontColor #12334A
+skinparam shadowing false
+skinparam roundcorner 9
+skinparam ArrowColor #24516D
+skinparam ArrowFontColor #173E55
+skinparam defaultTextAlignment center
+skinparam TitleFontSize 19
+skinparam TitleFontColor #10435E
+skinparam NoteBackgroundColor #FFF2CD
+skinparam NoteBorderColor #A36F08
+skinparam SequenceLifeLineBorderColor #46889B
+skinparam SequenceGroupBackgroundColor #E1F2F1
+skinparam Padding 4
+skinparam StateBackgroundColor #E1F3F1
+skinparam StateBorderColor #166666
+skinparam ParticipantBackgroundColor #E1F3F1
+skinparam ParticipantBorderColor #166666
+skinparam ActorBackgroundColor #E1F3F1
+skinparam ActorBorderColor #166666
+skinparam ComponentBackgroundColor #E1F3F1
+skinparam ComponentBorderColor #166666
+skinparam DatabaseBackgroundColor #E1F3F1
+skinparam DatabaseBorderColor #166666
+skinparam ClassBackgroundColor #E1F3F1
+skinparam ClassBorderColor #166666
+skinparam ActivityBackgroundColor #E1F3F1
+skinparam ActivityBorderColor #166666
+skinparam NodeBackgroundColor #E1F3F1
+skinparam NodeBorderColor #166666
+skinparam InterfaceBackgroundColor #E1F3F1
+skinparam InterfaceBorderColor #166666
+skinparam RectangleBackgroundColor #E1F3F1
+skinparam RectangleBorderColor #166666
+skinparam PackageBackgroundColor #E1F3F1
+skinparam PackageBorderColor #166666
+title SwitchPost  /  11   Two queues and one final answer
+participant "Submission queue" as SQ
+participant "Submission delivery" as D
+participant "Egress input" as R
+participant "Egress queue" as EQ
+D -> SQ : claim open recipients
+D -> R : authenticate and offer envelope
+R --> D : admission per recipient
+D -> SQ : update refused recipients
+opt At least one admitted
+ D -> R : stream content
+ D -> SQ : persist risk before irreversible end
+ D -> R : finish transfer
+ R -> EQ : publish admitted set
+ alt Durable acceptance and reply received
+  EQ --> R : committed
+  R --> D : final success
+  D -> SQ : complete admitted recipients
+ else Temporary failure with publication excluded
+  R --> D : temporary refusal
+  D -> SQ : defer admitted recipients
+ else No conclusive response
+  D -> SQ : record uncertainty and reconcile locally
+ end
+end
+@enduml

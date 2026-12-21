@@ -1,0 +1,636 @@
+package receive
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/credfile"
+	"github.com/croessner/switchpost/internal/dkim2"
+	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/metrics"
+	"github.com/croessner/switchpost/internal/nauthilus"
+	"github.com/croessner/switchpost/internal/worker"
+	"github.com/croessner/switchpost/smtp"
+)
+
+// CleanupSocket is the cleanup role's socket in the runtime directory.
+const CleanupSocket = "cleanup.sock"
+
+// probeInterval spaces readiness probes of cleanup.
+const probeInterval = time.Second
+
+// replyBusy refuses a connection over a connection limit. It is written
+// in plaintext, also on an implicit-TLS listener: no session started, and
+// a client that expects TLS just sees a failed handshake.
+const replyBusy = "421 4.3.2 Service not available, closing connection\r\n"
+
+// RoleOptions start the receive role.
+type RoleOptions struct {
+	Instance string
+	Config   config.Instance
+	// TLS holds the global TLS profiles the listeners reference.
+	TLS map[string]config.TLSProfile
+	// Nauthilus holds the authentication profiles.
+	Nauthilus map[string]config.NauthilusProfile
+	// Routes are routing.routes; receive reads which of them write
+	// X-Original-To (M4.1 WP-3).
+	Routes map[string]config.Route
+	Log    *slog.Logger
+	// Ready is called once every listener accepts connections.
+	Ready func()
+	// Listen opens a listener; default net.Listen. Tests use port 0.
+	Listen func(network, address string) (net.Listener, error)
+	// Bound receives each listener's address after it was opened.
+	Bound func(name string, addr net.Addr)
+	// Metrics receives the role's metric families (M4.5 WP-4b); nil
+	// records none.
+	Metrics *metrics.Registry
+
+	// Reload offers a new configuration; Candidates returns it. A
+	// candidate that cannot be built, or that changes what only a
+	// restart can change, is refused and the active generation stays.
+	Reload <-chan struct{}
+	// Activated runs after a candidate became the active generation,
+	// for settings outside the role such as the log level.
+	Activated func(Candidate)
+	// verifyBudget is the role's one DKIM2 verification budget, shared
+	// by every generation: dkim2.working_set_bytes is restart-only, and
+	// transactions of an older generation still hold from it.
+	verifyBudget *dkim2.Budget
+	// closed lets tests observe when a generation closed its clients.
+	closed func(id uint64)
+	// built lets tests inspect a generation once it is complete.
+	built func(g *generation)
+	// Gen is the compiled generation of Config, if known.
+	Gen        *config.Generation
+	Candidates func() (Candidate, error)
+	// Reloaded reports each reload attempt: the active generation's ID
+	// and the refusal, nil on success.
+	Reloaded func(id uint64, err error)
+
+	// authHook lets tests replace the Nauthilus paths.
+	authHook func(*authService)
+	// testPolicy lets tests adjust a compiled generation policy, such as
+	// binding a test adapter into a stage list.
+	testPolicy func(*Policy)
+}
+
+// openListeners binds every address of every listener; on a failure it
+// closes those already bound.
+func openListeners(o RoleOptions) ([]listener, error) {
+	ic := o.Config
+
+	var lns []listener
+
+	for _, name := range sortedNames(ic.Listeners) {
+		lc := ic.Listeners[name]
+
+		for _, a := range lc.Addresses {
+			l, err := o.Listen("tcp", net.JoinHostPort(a, strconv.FormatInt(lc.Port, 10)))
+			if err != nil {
+				for _, x := range lns {
+					_ = x.l.Close()
+				}
+
+				return nil, fmt.Errorf("listener %s: %w", name, err)
+			}
+
+			if o.Bound != nil {
+				o.Bound(name, l.Addr())
+			}
+
+			limit := lc.MaxConnections
+			if limit <= 0 {
+				limit = ic.MaxConnections
+			}
+
+			lns = append(lns, listener{name: name, cfg: lc, l: l, slots: make(chan struct{}, limit)})
+		}
+	}
+
+	return lns, nil
+}
+
+// rolePolicy opens the lookup clients and compiles the rules.
+func rolePolicy(o RoleOptions) (*Policy, *lookups, error) {
+	lk, err := openLookups(o.Instance, o.Config, o.TLS)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	p := policy(o.Instance, o.Config)
+	p.OriginalTo = originalTo(o.Routes)
+	p.Rules = compileRules(o.Config, lk, o.Log)
+
+	if p.DKIM2, err = openVerifier(o.Config, o.Log, o.verifyBudget); err != nil {
+		lk.close()
+
+		return nil, nil, err
+	}
+
+	return p, lk, nil
+}
+
+// openVerifier builds the daemon client of an instance that verifies
+// (M3.5 WP-7c3); nil without verification. The capability file holds
+// the daemon's 32 raw bytes.
+func openVerifier(ic config.Instance, log *slog.Logger, budget *dkim2.Budget) (*Verifier, error) {
+	d := ic.DKIM2
+	if !d.Enabled || !d.Verify {
+		return nil, nil //nolint:nilnil // no verification is no error
+	}
+
+	capability, err := credfile.ReadPEM(d.ProcessCapability.FilePath())
+	if err != nil {
+		return nil, fmt.Errorf("dkim2.process_capability: %w", err)
+	}
+
+	c, err := dkim2.New(dkim2.Config{Endpoint: d.Endpoint, Timeout: d.Timeout.Std(), Capabilities: map[dkim2.Route]dkim2.Capability{dkim2.RouteProcess: capability}})
+	if err != nil {
+		return nil, fmt.Errorf("dkim2.daemon: %w", err)
+	}
+
+	return &Verifier{
+		Processor: c, Tenant: d.Tenant, AuthservID: strings.ToLower(cmp.Or(d.AuthservID, ic.Hostname)),
+		MessageBytes: d.MessageBytes, Budget: cmp.Or(budget, dkim2.NewBudget(d.WorkingSetBytes)), Log: log,
+	}, nil
+}
+
+// RunRole serves the instance's listeners until ctx ends. Listeners open
+// only after cleanup answers a probe; in M1 only loopback addresses are
+// served (design D3).
+func RunRole(ctx context.Context, o RoleOptions) error {
+	ic := o.Config
+	if ic.RuntimeDirectory == "" {
+		return errors.New("core.runtime_directory is required to run the receive role")
+	}
+
+	if err := loopbackOnly(ic); err != nil {
+		return err
+	}
+
+	if err := clearSpool(filepath.Join(ic.RuntimeDirectory, SpoolDirectory)); err != nil {
+		return fmt.Errorf("receive spool: %w", err)
+	}
+
+	o.verifyBudget = dkim2.NewBudget(ic.DKIM2.WorkingSetBytes)
+
+	first, err := buildGeneration(o, 1)
+	if err != nil {
+		return err
+	}
+
+	r := &role{o: o, tel: NewTelemetry(o.Metrics), adm: newAdmission(), gens: &gens{cur: first}, instance: make(chan struct{}, ic.MaxConnections)}
+	defer r.gens.stop()
+
+	if waitForCleanup(ctx, first.p, o.Log); ctx.Err() != nil {
+		return nil // stopped before cleanup became ready
+	}
+
+	if o.Listen == nil {
+		o.Listen = net.Listen
+	}
+
+	lns, err := openListeners(o)
+	if err != nil {
+		return err
+	}
+
+	if o.Ready != nil {
+		o.Ready()
+	}
+
+	o.Log.Info("receive role ready", "instance", o.Instance, "listeners", len(lns))
+
+	var wg sync.WaitGroup
+
+	for i := range lns {
+		wg.Go(func() { r.accept(ctx, &lns[i], &wg) })
+	}
+
+	r.reloadLoop(ctx)
+
+	for _, l := range lns {
+		_ = l.l.Close()
+	}
+
+	wg.Wait()
+	o.Log.Info("receive role stopped", "instance", o.Instance)
+
+	return nil
+}
+
+// prepare reads the TLS and authentication files the listeners need.
+func prepare(o RoleOptions) (map[string]*listenerTLS, *authService, error) {
+	tlsByListener, err := buildTLS(o.Config.Listeners, o.TLS)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	warnCertificates(tlsByListener, time.Now(), o.Log)
+
+	auth, err := buildAuth(o.Config, o.Nauthilus, o.TLS, o.Log)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if auth != nil && o.authHook != nil {
+		o.authHook(auth)
+	}
+
+	return tlsByListener, auth, nil
+}
+
+type listener struct {
+	name  string
+	cfg   config.Listener
+	l     net.Listener
+	slots chan struct{}
+}
+
+type role struct {
+	tel      *Telemetry
+	adm      *admission
+	o        RoleOptions
+	gens     *gens
+	instance chan struct{}
+}
+
+// reloadLoop serves reload requests until ctx ends.
+func (r *role) reloadLoop(ctx context.Context) {
+	var next uint64 = 2
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.o.Reload:
+			err := r.reload(next)
+			if err == nil {
+				next++
+			}
+
+			id := r.gens.current()
+			if err != nil {
+				r.o.Log.Error("reload refused, keeping the active generation", "generation", id, "error", err)
+			} else {
+				r.o.Log.Info("reload activated", "generation", id)
+			}
+
+			if r.o.Reloaded != nil {
+				r.o.Reloaded(id, err)
+			}
+		}
+	}
+}
+
+// reload builds and activates a candidate; the active generation stays
+// on any failure (POLICY "Preserve the last valid generation").
+func (r *role) reload(id uint64) error {
+	if r.o.Candidates == nil {
+		return errors.New("no configuration source for reload")
+	}
+
+	c, err := r.o.Candidates()
+	if err != nil {
+		return err
+	}
+
+	bound := restartBound(r.o, c)
+	if r.o.Gen != nil && c.Gen != nil {
+		bound = append(bound, config.RestartChanges(r.o.Gen, c.Gen, "receive", r.o.Instance)...)
+	}
+
+	if len(bound) > 0 {
+		return fmt.Errorf("changes need a restart: %s", strings.Join(bound, ", "))
+	}
+
+	o := r.o
+	o.Config, o.TLS, o.Nauthilus, o.Routes = c.Config, c.TLS, c.Nauthilus, c.Routes
+
+	g, err := buildGeneration(o, id)
+	if err != nil {
+		return err
+	}
+
+	r.gens.swap(g)
+
+	if r.o.Activated != nil {
+		r.o.Activated(c)
+	}
+
+	return nil
+}
+
+// accept admits connections within the listener and instance limits
+// before a session starts.
+func (r *role) accept(ctx context.Context, l *listener, wg *sync.WaitGroup) {
+	for {
+		c, err := l.l.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+				return
+			}
+
+			r.o.Log.Warn("accept failed", "listener", l.name, "error", err)
+			time.Sleep(100 * time.Millisecond)
+
+			continue
+		}
+
+		if !admit(l.slots) {
+			busy(c, func() { r.tel.busy(l.name) })
+
+			continue
+		}
+
+		if !admit(r.instance) {
+			<-l.slots
+
+			busy(c, func() { r.tel.busy(l.name) })
+
+			continue
+		}
+
+		wg.Go(func() {
+			defer func() { <-r.instance; <-l.slots }()
+			defer c.Close()
+
+			r.serve(ctx, l, c)
+		})
+	}
+}
+
+func admit(slots chan struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// refusers bounds the goroutines that answer refused connections, so
+// that the accept loop never waits on a client.
+var refusers = make(chan struct{}, 32)
+
+// busy answers a connection over the limit with 421 and closes it; when
+// too many refusals are pending it closes at once.
+func busy(c net.Conn, sent func()) {
+	if !admit(refusers) {
+		_ = c.Close()
+
+		return
+	}
+
+	go func() {
+		defer func() { <-refusers }()
+
+		_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+		if _, err := c.Write([]byte(replyBusy)); err == nil {
+			sent()
+		}
+
+		_ = c.Close()
+	}()
+}
+
+func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
+	client := ""
+	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+		client = ap.Addr().Unmap().String()
+	}
+
+	g := r.gens.acquire()
+	defer r.gens.release(g)
+
+	ic := g.cfg
+	lc := ic.Listeners[l.name]
+	lmtp := l.cfg.Protocol == "lmtp"
+	sess := newSession(g.p, client, lmtp)
+	sess.gens = r.gens
+	sess.tel = r.tel
+	sess.adm, sess.admLimits, sess.admExempt = r.adm, ic.Admission, rcptExempt(client, ic.Admission.RcptExemptClientIPs)
+
+	defer r.tel.connected(l.name)()
+
+	lt := g.tls[l.name]
+	sess.tlsInfo = lt
+	sess.listener, sess.ingress = l.name, l.cfg.Protocol
+
+	sess.milterService, sess.removeBcc = lc.MilterService, lc.RemoveBcc
+
+	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+		sess.hooks.conn.clientPort = ap.Port()
+	}
+
+	if ap, err := netip.ParseAddrPort(c.LocalAddr().String()); err == nil {
+		sess.hooks.conn.server = ap
+	}
+
+	defer sess.milters.close()
+
+	defer sess.releaseTransaction()
+	defer sess.closeCleanup()
+
+	cfg := smtp.ServerConfig{
+		Hostname: ic.Hostname, LMTP: lmtp, EightBitMIME: true, SMTPUTF8: true, RequireTLS: true, DSN: true,
+		MaxMessageBytes: ic.Limits.MaxMessageBytes, MaxRecipients: int(ic.Limits.MaxAcceptedRecipients),
+		MaxMessages: int(ic.Limits.MaxSessionMessages), MaxDataLine: int(ic.Limits.MaxDataLineBytes),
+		MaxPipelined: int(ic.Limits.MaxPipelinedCommands), CommandDiscard: int(ic.Limits.MaxCommandBufferBytes),
+		MaxErrors: int(ic.Admission.MaxSessionErrors), MaxNonProgress: int(ic.Admission.MaxNonprogressCommands),
+		MinDataRate: ic.Admission.MinDataBytesPerSecond, ProgressGrace: ic.Admission.ProgressGrace.Std(),
+		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
+		OnPanic: func(v any) { r.o.Log.Error("session handler panic", "listener", l.name, "type", fmt.Sprintf("%T", v)) },
+		OnReply: sess.replied,
+	}
+
+	// RCPTMAX names the DKIM2 verification ceiling when it applies
+	// (rcptLimit).
+	cfg.RcptLimit = func() int {
+		if sess.verifies() {
+			return dkim2.MaxRecipients
+		}
+
+		return 0
+	}
+
+	if lt != nil {
+		cfg.TLS, cfg.ImplicitTLS, cfg.TLSRequired = lt.cfg, lt.implicit, lt.required
+	}
+
+	release, ok := r.admit(sess, c, client, ic.Admission, &cfg)
+	if !ok {
+		return
+	}
+	defer release()
+
+	// The connect list decides before the greeting (RFC 5321 §3.1),
+	// unless admission already refused the connection.
+	if g.p.Rules != nil && cfg.Refuse.Code == 0 {
+		res := g.p.Rules.connect.decide(ctx, g.p.Rules, sess.stageFacts(), extRequest{})
+		sess.noFooterFor(res)
+		cfg.Refuse = sess.finish(phaseConnect, res.replyFor(replyConnectDenied, replyConnectDefer))
+	}
+
+	// A submission listener accepts no transaction without a login (RFC
+	// 6409 §4.3).
+	cfg.AuthRequired = l.cfg.Protocol == "submission"
+
+	if g.auth != nil && len(lc.AuthMechanisms) > 0 {
+		cfg.MaxAuthAttempts = g.auth.attempts
+		sess.auth = &sessionAuth{svc: g.auth, listener: l.name, mechs: lc.AuthMechanisms, proxies: lc.AuthProxyAccounts, domains: lc.AuthProxyDomains, facts: connFacts(c)}
+	}
+
+	err := worker.Protect("receive", "session", func() error { return cfg.Serve(ctx, c, sess) })
+	_ = worker.Protect("receive", "disconnect", func() error { sess.disconnected(err); return nil })
+
+	if err != nil && !errors.Is(err, smtp.ErrShutdown) {
+		r.o.Log.Info("session ended", "listener", l.name, "reason", err)
+	}
+}
+
+// connFacts are the addresses Nauthilus receives with a password check.
+func connFacts(c net.Conn) nauthilus.Facts {
+	f := nauthilus.Facts{SessionID: newSessionID()}
+
+	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+		f.ClientIP, f.ClientPort = ap.Addr().Unmap().String(), strconv.Itoa(int(ap.Port()))
+	}
+
+	if ap, err := netip.ParseAddrPort(c.LocalAddr().String()); err == nil {
+		f.LocalIP, f.LocalPort = ap.Addr().Unmap().String(), strconv.Itoa(int(ap.Port()))
+	}
+
+	return f
+}
+
+// originalTo names the routes whose copies carry X-Original-To.
+func originalTo(routes map[string]config.Route) map[string]bool {
+	out := map[string]bool{}
+
+	for name, r := range routes {
+		if r.DeliveryHeaders.XOriginalTo {
+			out[name] = true
+		}
+	}
+
+	return out
+}
+
+func policy(name string, ic config.Instance) *Policy {
+	p := &Policy{
+		Instance: name, Hostname: ic.Hostname, Domains: map[string]string{}, Postmaster: ic.Postmaster, MaxFinal: int(ic.MaxFinalRecipient), SoftBounce: ic.SoftBounce,
+		SessionTimeout: ic.Timeouts.Session.Std(), HandoffTimeout: ic.HandoffTimeout.Std(),
+		CleanupSocket: filepath.Join(ic.RuntimeDirectory, CleanupSocket), SpoolDir: filepath.Join(ic.RuntimeDirectory, SpoolDirectory), CleanupUID: ipc.ServerUID(ic.IPC.CleanupUID), DialTimeout: 5 * time.Second,
+	}
+
+	for _, d := range ic.InboundDomains {
+		p.Domains[config.DomainKey(d.Domain)] = string(d.Route)
+	}
+
+	p.Footers = map[string]string{}
+	for _, f := range ic.RejectFooters {
+		p.Footers[f.ReplyKey] = f.Text
+	}
+
+	p.Disclosure, p.Dispositions = ic.UnknownRecipientReply, map[string]string{}
+	for _, r := range ic.RejectPolicy {
+		p.Dispositions[r.ReplyKey] = r.Disposition
+	}
+
+	return p
+}
+
+// loopbackOnly refuses listener addresses outside loopback: the serving
+// roles are not qualified for public networks yet.
+func loopbackOnly(ic config.Instance) error {
+	for name, l := range ic.Listeners {
+		for _, a := range l.Addresses {
+			ip, err := netip.ParseAddr(a)
+			if err != nil || !ip.Unmap().IsLoopback() {
+				return fmt.Errorf("listener %s: only loopback addresses are served in this build", name)
+			}
+		}
+	}
+
+	return nil
+}
+
+// waitForCleanup probes cleanup until it answers the handshake: receive
+// accepts no connection it could not hand on.
+func waitForCleanup(ctx context.Context, p *Policy, log *slog.Logger) {
+	for warned := false; ; {
+		c, err := dialCleanup(ctx, p)
+		if err == nil {
+			_ = c.Close()
+
+			return
+		}
+
+		if !warned {
+			log.Warn("waiting for cleanup", "error", err)
+
+			warned = true
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(probeInterval):
+		}
+	}
+}
+
+func sortedNames(m map[string]config.Listener) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
+// admit applies admission before the greeting: the client's open
+// connections, connection starts and, on an implicit TLS port, TLS
+// starts. Without TLS a refusal is a 421 greeting; before an implicit
+// handshake nothing can be said, so the connection is closed and ok is
+// false. release ends the connection's place.
+func (r *role) admit(sess *session, c net.Conn, client string, a config.Admission, cfg *smtp.ServerConfig) (release func(), ok bool) {
+	release, limit := r.adm.connect(client, a)
+	if limit == "" && cfg.ImplicitTLS {
+		if limit = r.adm.tlsStart(client, a); limit != "" {
+			release()
+		}
+	}
+
+	if limit == "" {
+		return release, true
+	}
+
+	// Counted, and logged at debug level only: a flood of refused
+	// connections must not become a flood of log lines.
+	sess.tel.admission(sess.listener, limit)
+	sess.logger().Debug("connection refused by admission limit", "listener", sess.listener, "limit", limit)
+
+	if cfg.ImplicitTLS {
+		_ = c.Close()
+
+		return nil, false
+	}
+
+	cfg.Refuse = replyConnections
+	if limit == limitClientEntries {
+		cfg.Refuse = replyTableFull
+	}
+
+	return func() {}, true
+}

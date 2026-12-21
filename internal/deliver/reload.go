@@ -1,0 +1,156 @@
+package deliver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+)
+
+// reloader builds and activates candidates; the active generation stays
+// on any failure (POLICY "Preserve the last valid generation").
+type reloader struct {
+	o       RoleOptions
+	svc     *Service
+	budgets *Budgets
+	// active are the routes of the active generation.
+	active map[string]Route
+	next   uint64
+}
+
+func (r *reloader) loop(ctx context.Context) {
+	r.next = 2
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.o.Reload:
+			err := r.reload()
+			if err == nil {
+				r.next++
+			}
+
+			id := r.svc.Generation()
+			if err != nil {
+				r.o.Log.Error("reload refused, keeping the active generation", "generation", id, "error", err)
+			} else {
+				r.o.Log.Info("reload activated", "generation", id)
+			}
+
+			if r.o.Reloaded != nil {
+				r.o.Reloaded(id, err)
+			}
+		}
+	}
+}
+
+func (r *reloader) reload() error {
+	if r.o.Candidates == nil {
+		return errors.New("no configuration source for reload")
+	}
+
+	c, err := r.o.Candidates()
+	if err != nil {
+		return err
+	}
+
+	ic, ok := c.Config.Instances[r.o.Instance]
+	if !ok {
+		return errors.New("deliver: unknown instance")
+	}
+
+	var bound []string
+	// Restart-class values compare with the start generation, not the
+	// active one: only a restart can change them.
+	if r.o.Gen != nil && c.Gen != nil {
+		bound = config.RestartChanges(r.o.Gen, c.Gen, "deliver", r.o.Instance)
+	}
+
+	routes, err := buildRoutes(c.Config, ic)
+	if err != nil {
+		return err
+	}
+
+	horizon, err := routeLimits(c.Config, ic, routes)
+	if err != nil {
+		return err
+	}
+
+	bound = append(bound, sharedChanges(r.active, routes)...)
+
+	if horizon > r.horizon() {
+		bound = append(bound, "smtp.destination_limit_map (a window beyond the open egress budgets)")
+	}
+
+	if len(bound) > 0 {
+		slices.Sort(bound)
+
+		return fmt.Errorf("changes need a restart: %s", strings.Join(slices.Compact(bound), ", "))
+	}
+
+	regs, err := openHooks(ic, c.Config.TLS)
+	if err != nil {
+		return err
+	}
+
+	lua, err := openLua(r.o.Instance, ic, r.o.Log)
+	if err != nil {
+		closeHooks(0, gen{hooks: regs})
+
+		return err
+	}
+
+	r.svc.cfg.Telemetry.prime(routes)
+	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: routeSelection(ic), Hooks: regs, LocalName: localName(ic), Lua: lua})
+	r.active = routes
+
+	if r.o.Activated != nil {
+		r.o.Activated(c)
+	}
+
+	return nil
+}
+
+// horizon is the longest window the open egress budgets keep.
+func (r *reloader) horizon() time.Duration {
+	if r.budgets == nil {
+		return 0
+	}
+
+	return r.budgets.horizon
+}
+
+// sharedChanges lists route changes the queue manager also holds: it
+// does not reload, so they need a restart of queue and deliver. The
+// queue leases one domain per mx route, keeps the copies of final routes
+// from forwarding and binds recipients to the egress identity
+// (internal/queue/role), and gives a route with per-recipient headers
+// one recipient per lease.
+func sharedChanges(old, next map[string]Route) []string {
+	var out []string
+
+	for name, o := range old {
+		n, ok := next[name]
+
+		switch {
+		case !ok:
+			out = append(out, "routing.routes."+name+" (removed; shared with the queue)")
+		case o.MX != n.MX, o.FinalDelivery != n.FinalDelivery, o.LMTP != n.LMTP, o.Binding != n.Binding,
+			o.Headers.PerRecipient() != n.Headers.PerRecipient():
+			out = append(out, "routing.routes."+name+" (next hop kind, final delivery, per-recipient headers or egress identity; shared with the queue)")
+		}
+	}
+
+	for name := range next {
+		if _, ok := old[name]; !ok {
+			out = append(out, "routing.routes."+name+" (added; shared with the queue)")
+		}
+	}
+
+	return out
+}

@@ -1,0 +1,145 @@
+// Package cleanupwire defines the messages on the cleanup role's socket
+// (client: receive). One connection carries one message at a time:
+//
+//	receive                         cleanup
+//	Recipients (batches)     ->     (no reply)
+//	Begin                    ->
+//	                         <-     Ready (queue ID) | Error
+//	content frames, End      ->
+//	                         <-     Released (queue ID) | Aborted | Error
+//
+// Begin happens before the 354 reply, so a capacity refusal is a 452
+// before any content. Cleanup publishes only after receive's End frame;
+// EOF or an error is never the end of content. Receive answers the client
+// 250 only for Released and 451 only for Aborted. Without an answer, or
+// on any connection failure after End, receive closes the SMTP connection
+// without a reply: publication may have happened.
+package cleanupwire
+
+import (
+	"time"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+)
+
+// RoleReceive is the client role in the handshake.
+const RoleReceive = "receive"
+
+// RoleQueue is the queue manager submitting a report it generated; cleanup
+// accepts it only from the configured queue user (M3.5 WP-2).
+const RoleQueue = "queue"
+
+// Operations.
+const (
+	OpRecipients = "recipients" // a batch of the next Begin's recipients; no reply
+	OpBegin      = "begin"      // Begin → Ready or Error
+	OpReady      = "ready"      // reply
+	OpEnd        = "end"        // closes content
+	OpCancel     = "cancel"     // receive gives up before End → Aborted
+	OpReleased   = "released"   // reply: durably published
+	OpAborted    = "aborted"    // reply: durably not published
+	OpError      = "error"      // reply
+)
+
+// Error codes.
+const (
+	CodeBusy        = "busy"        // admission saturated: try later
+	CodeFull        = "full"        // queue or staging capacity reached
+	CodeUnavailable = "unavailable" // queue not reachable or stopped
+	CodeContent     = "content"     // content refused by a check: Reason holds the catalog key
+	CodeProtocol    = "protocol"    // malformed or unexpected request
+)
+
+// Recipient is one accepted envelope recipient with the received RCPTs
+// it serves.
+type Recipient struct {
+	Original  string          `json:"original"`
+	Effective string          `json:"effective"`
+	Route     string          `json:"route"`
+	Via       []queuewire.Via `json:"via,omitempty"`
+}
+
+// MaxRecipientsPerFrame bounds a Recipients batch so that it fits one
+// control frame; Begin appends its own list to the batches before it.
+const MaxRecipientsPerFrame = 50
+
+// Recipients carries a batch of the next Begin's recipients.
+type Recipients struct {
+	Recipients []Recipient `json:"recipients"`
+}
+
+// Begin opens one message after the last accepted RCPT, before 354.
+type Begin struct {
+	// ClientAddress is the client's IP address in text form.
+	ClientAddress string `json:"client_address"`
+	// Helo is the validated EHLO, HELO or LHLO name.
+	Helo string `json:"helo"`
+	// Protocol is the hello's protocol: SMTP, ESMTP or LMTP. Cleanup
+	// derives the Received "with" keyword from it and TLS (RFC 3848).
+	Protocol string `json:"protocol"`
+	// Ingress is the listener's protocol: smtp, submission or lmtp; empty
+	// from an older receive.
+	Ingress string `json:"ingress,omitempty"`
+	// TLS is the negotiated TLS of the session, nil without.
+	TLS *TLS `json:"tls,omitempty"`
+	// Account is the account ID Nauthilus confirmed for the session, empty
+	// without a login. It travels to the queue and never into Received.
+	Account string `json:"account,omitempty"`
+	From    string `json:"from"`
+	// Sender is the canonical reverse-path; empty means From.
+	Sender     string      `json:"sender,omitempty"`
+	Recipients []Recipient `json:"recipients"`
+	EightBit   bool        `json:"eight_bit,omitempty"`
+	// SMTPUTF8 records the MAIL parameter SMTPUTF8 (RFC 6531); the paths
+	// may then hold UTF-8. An older cleanup refuses it as unknown.
+	SMTPUTF8 bool `json:"smtputf8,omitempty"`
+	// RequireTLS records the MAIL parameter REQUIRETLS (RFC 8689); an
+	// older cleanup refuses it as an unknown field.
+	RequireTLS bool `json:"require_tls,omitempty"`
+	// Ret and EnvID are the MAIL parameters RET (FULL or HDRS) and ENVID
+	// as received, in xtext (RFC 3461 §4.3, §4.4); empty without them.
+	// An older cleanup refuses them as unknown fields.
+	Ret   string `json:"ret,omitempty"`
+	EnvID string `json:"envid,omitempty"`
+	// NoBcc marks a copy whose Bcc fields receive removed
+	// (smtpd.remove_bcc): cleanup refuses a before_queue change that adds
+	// one (M4.2 WP-1). An older cleanup refuses the
+	// field as unknown.
+	NoBcc bool `json:"no_bcc,omitempty"`
+	// Report, on the queue role only, links the generated report to the
+	// original job's recipients; such a message has origin system and no
+	// session facts (M3.5 WP-2).
+	Report *queuewire.ReportOf `json:"report_of,omitempty"`
+	// Deadline is when receive stops waiting for the outcome.
+	Deadline time.Time `json:"deadline"`
+}
+
+// TLS describes a session's TLS for the Received field: Go's names of
+// the version and the cipher suite. No certificate data.
+type TLS struct {
+	Version string `json:"version"`
+	Cipher  string `json:"cipher"`
+}
+
+// Ready answers Begin: content may follow.
+type Ready struct {
+	QueueID string `json:"queue_id"`
+}
+
+// End closes the content as receive read it: the octets after DATA with
+// dot transparency removed and without the terminator.
+type End struct {
+	Length int64  `json:"length"`
+	SHA256 string `json:"sha256"`
+}
+
+// Released answers End when the message is durably published.
+type Released struct {
+	QueueID string `json:"queue_id"`
+}
+
+// Error answers a request that failed.
+type Error struct {
+	Code   string `json:"code"`
+	Reason string `json:"reason,omitempty"`
+}

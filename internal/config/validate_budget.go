@@ -1,0 +1,121 @@
+package config
+
+import (
+	"net/netip"
+	"strings"
+
+	"golang.org/x/net/idna"
+)
+
+// validateBudgets checks the egress budgets (M3.4 WP-8, ARCHITECTURE
+// "Local delivery rates per source IP and recipient domain"): profile
+// references, static destination maps whose hits name profiles, source
+// addresses as keys, and a counter directory wherever a budget applies.
+func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
+	maps := validateRouteBudgets(c, fail)
+
+	for _, name := range sortedKeys(c.Instances) {
+		in, ip := c.Instances[name], Path{"core.instances", name}
+		limited := len(in.SourceIPLimits) > 0
+
+		for _, m := range sortedKeys(in.Maps) {
+			if !maps[m] {
+				continue
+			}
+
+			limited = true
+
+			validateDestinationMap(c, in.Maps[m], ip.Child("lookup.maps").Child(m), fail)
+		}
+
+		for _, a := range sortedKeys(in.SourceIPLimits) {
+			if p, err := netip.ParseAddr(a); err != nil || p.Zone() != "" || p.Is4In6() || p.String() != a {
+				fail(CodeInvalidValue, ip.Child("smtp.source_ip_limits").Child(a), "a source address in canonical form")
+			}
+		}
+
+		if limited && in.RateStateDirectory == "" {
+			fail(CodeRequired, ip.Child("smtp.rate_state_directory"), "a directory for the durable egress counters")
+		}
+	}
+}
+
+// validateDestinationMap requires a static map whose every hit names a
+// rate profile; dynamic sources are not implemented yet.
+func validateDestinationMap(c *Config, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
+	if m.ConnectionRef != "" {
+		fail(CodeValueNotImplemented, mp.Child("lookup.connection_ref"), "a static map; destination limits from a lookup service are not implemented")
+
+		return
+	}
+
+	seen := map[string]string{}
+
+	for _, k := range sortedKeys(m.Entries) {
+		v := m.Entries[k]
+
+		// One domain in two spellings would pick a profile at random.
+		// The spelling deliver counts in: A-labels, lower case, no
+		// trailing dot.
+		norm := strings.TrimSuffix(k, ".")
+		if a, err := idna.Lookup.ToASCII(norm); err == nil {
+			norm = a
+		}
+
+		norm = strings.ToLower(norm)
+		if other, dup := seen[norm]; dup {
+			fail(CodeConflict, mp.Child("lookup.entries").Child(k), "one entry per domain; "+other+" names the same domain")
+
+			continue
+		}
+
+		seen[norm] = k
+
+		if len(v) != 1 {
+			fail(CodeInvalidValue, mp.Child("lookup.entries").Child(k), "exactly one smtp.rate_limits profile name")
+
+			continue
+		}
+
+		if _, ok := c.RateLimits[v[0]]; !ok {
+			fail(CodeUnknownReference, mp.Child("lookup.entries").Child(k), "the name of a smtp.rate_limits entry")
+		}
+	}
+}
+
+// validateRouteBudgets checks the routes' profile and map references and
+// returns the names of the maps used as destination maps.
+func validateRouteBudgets(c *Config, fail func(Code, Path, string, ...Source)) map[string]bool {
+	maps := map[string]bool{}
+
+	for _, name := range sortedKeys(c.Routes) {
+		r, rp := c.Routes[name], Path{"routing.routes", name}
+
+		if _, ok := c.RateLimits[string(r.DefaultDestinationLimit)]; r.DefaultDestinationLimit != "" && !ok {
+			fail(CodeUnknownReference, rp.Child("smtp.default_destination_limit_ref"), "the name of a smtp.rate_limits entry")
+		}
+
+		if r.DestinationLimitMap == "" {
+			continue
+		}
+
+		maps[r.DestinationLimitMap] = true
+
+		if r.DefaultDestinationLimit == "" {
+			fail(CodeRequired, rp.Child("smtp.default_destination_limit_ref"), "the profile for domains the destination map does not list")
+		}
+
+		found := false
+
+		for _, in := range c.Instances {
+			_, ok := in.Maps[r.DestinationLimitMap]
+			found = found || ok
+		}
+
+		if !found {
+			fail(CodeUnknownReference, rp.Child("smtp.destination_limit_map_ref"), "the name of a lookup.maps entry of the instances that use the route")
+		}
+	}
+
+	return maps
+}

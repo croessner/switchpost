@@ -1,0 +1,44 @@
+# The same settings as valid.yaml in nested spelling.
+logging:
+  format: json
+
+routing:
+  routes:
+    mailbox:
+      routing:
+        transport: lmtp
+      smtp:
+        next_hop: "unix:/run/switchpost-test/lmtp.sock"
+        final_delivery: true
+    "relay.example.test":
+      routing.transport: smtp
+      smtp.next_hop: "[2001:db8::25]:2525"
+
+core:
+  postmaster: "postmaster@example.test"
+  instances:
+    "mx.Kunde.example":
+      core.hostname: "mx.example.test"
+      smtpd:
+        listeners:
+          test:
+            smtpd.protocol: smtp
+            smtpd.addresses: ["127.0.0.1", "::1"]
+            smtpd.port: 2525
+            smtpd.max_connections: 20
+        limits:
+          smtpd.max_message_bytes: 1048576
+        inbound_domains:
+          - smtpd.domain: "example.test"
+            smtpd.route_ref: mailbox
+          - smtpd.domain: "relay.example.test"
+            smtpd.route_ref: "relay.example.test"
+      cleanup.staging:
+        cleanup.directory: "/var/spool/switchpost-test/staging"
+      queue:
+        store:
+          queue.type: file
+          queue.directory: "/var/spool/switchpost-test/queue"
+        retry:
+          queue.initial_interval: "1m"
+      smtp.ehlo_name: "mx.example.test"

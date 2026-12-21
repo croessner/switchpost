@@ -1,0 +1,359 @@
+package receive
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/queue/filestore"
+	"github.com/croessner/switchpost/smtp"
+)
+
+// TestOriginsInJob: every accepted RCPT is an origin; two RCPTs to one
+// mailbox share one recipient that keeps both origins; the postmaster
+// fallback is its own generating rule (M3.2 WP-5).
+func TestOriginsInJob(t *testing.T) {
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.Maps = map[string]config.LookupMap{"dir": {Type: "static", Entries: map[string][]string{
+			"user@example.test": {"u-user"}, "admin@example.test": {"u-admin"},
+		}}}
+		ic.InboundDomains[0].RecipientsMap = "dir"
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<PostMaster@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354")
+
+	got := c.cmd(content + ".")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, ok := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+	if !ok || len(j.Env.Recipients) != 2 {
+		t.Fatalf("job %+v", j.Env.Recipients)
+	}
+
+	user, pm := j.Env.Recipients[0], j.Env.Recipients[1]
+	if len(user.Via) != 2 || user.Via[0].Origin != 0 || user.Via[1].Origin != 2 || user.Via[0].Address != "user@example.test" || user.Via[0].Rule != "" {
+		t.Fatalf("merged recipient: %+v", user)
+	}
+
+	if pm.Original != "PostMaster@example.test" || pm.Effective != "admin@example.test" || pm.Route != "mailbox" ||
+		len(pm.Via) != 1 || pm.Via[0].Origin != 1 || pm.Via[0].Rule != "postmaster" {
+		t.Fatalf("postmaster fallback: %+v", pm)
+	}
+}
+
+// TestLMTPRepliesPerRCPT: LMTP answers once per accepted RCPT, also when
+// two RCPTs share one recipient (RFC 2033 §4.2).
+func TestLMTPRepliesPerRCPT(t *testing.T) {
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.Listeners["lm"] = config.Listener{Protocol: "lmtp", Addresses: []string{"127.0.0.1"}, Port: 24, MaxConnections: 10}
+	}, nil)
+
+	c := dial(t, addrs["lm"])
+	expect(t, c.cmd("LHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354")
+	expect(t, c.cmd(content+"."), "250 ")
+	expect(t, c.reply(), "250 ")
+}
+
+// TestAddRecipient: differing DSN parameters keep two RCPTs to one
+// mailbox apart, because one outbound RCPT carries one ORCPT and NOTIFY.
+func TestAddRecipient(t *testing.T) {
+	s := &session{}
+	r := cleanupwire.Recipient{Original: "a@example.test", Effective: "a@example.test", Route: "mailbox"}
+
+	s.addRecipient(r, queuewire.Via{Origin: 0, Address: "a@example.test", Notify: "FAILURE"})
+	s.addRecipient(r, queuewire.Via{Origin: 1, Address: "a@example.test", Notify: "FAILURE"})
+	s.addRecipient(r, queuewire.Via{Origin: 2, Address: "a@example.test", Notify: "NEVER"})
+	s.addRecipient(r, queuewire.Via{Origin: 3, Address: "a@example.test", Notify: "FAILURE", ORCPT: "rfc822;b@example.test"})
+
+	if len(s.rcpts) != 3 || len(s.rcpts[0].Via) != 2 || s.origins != 4 {
+		t.Fatalf("recipients: %+v", s.rcpts)
+	}
+}
+
+// TestAddRecipientOriginalTo (M4.1 WP-3): on a route whose copies carry
+// X-Original-To, two received addresses of one mailbox stay two
+// recipients; one address with another domain case and other routes
+// still merge, a local part in another case does not (RFC 5321 §2.4).
+func TestAddRecipientOriginalTo(t *testing.T) {
+	s := &session{p: &Policy{OriginalTo: map[string]bool{"mailbox": true}}}
+	add := func(orig, route string, origin int) {
+		s.addRecipient(cleanupwire.Recipient{Original: orig, Effective: "box@example.test", Route: route},
+			queuewire.Via{Origin: origin, Address: orig, Notify: "FAILURE"})
+	}
+
+	add("a@example.test", "mailbox", 0)
+	add("b@example.test", "mailbox", 1)
+	add("a@EXAMPLE.test", "mailbox", 2)
+	add("A@example.test", "mailbox", 5)
+	add("a@example.test", "plain", 3)
+	add("b@example.test", "plain", 4)
+
+	if len(s.rcpts) != 4 || len(s.rcpts[0].Via) != 2 || len(s.rcpts[1].Via) != 1 || len(s.rcpts[2].Via) != 1 || len(s.rcpts[3].Via) != 2 {
+		t.Fatalf("recipients: %+v", s.rcpts)
+	}
+}
+
+// aliasPipeline serves example.test (mailboxes user, admin, anna) and
+// other.test (mailbox ben), with the given aliases.
+func aliasPipeline(t *testing.T, entries map[string][]string, mutate func(*config.Instance)) (string, *filestore.Store) {
+	t.Helper()
+
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.Maps = map[string]config.LookupMap{
+			"dir": {Type: "static", Entries: map[string][]string{
+				"user@example.test": {"u"}, "admin@example.test": {"u"}, "anna@example.test": {"u"}, "ben@other.test": {"u"},
+			}},
+			"aliases": {Type: "static", Entries: entries},
+		}
+		ic.InboundDomains = []config.InboundDomain{
+			{Domain: "example.test", Route: "mailbox", RecipientsMap: "dir"},
+			{Domain: "other.test", Route: "lmtp-b", RecipientsMap: "dir"},
+		}
+		ic.AliasMap = "aliases"
+		ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
+
+		if mutate != nil {
+			mutate(ic)
+		}
+	}, nil)
+
+	return addrs["mx"], st
+}
+
+// TestAliasExpansion: an alias expands recursively into mailboxes at the
+// served domains, each with its own route; a leaf also reached by
+// another RCPT keeps both origins; a forward needs its domain listed
+// (docs/addresses-and-provenance.md, acceptance 1-2 without DSN).
+func TestAliasExpansion(t *testing.T) {
+	addr, st := aliasPipeline(t, map[string][]string{
+		"team@example.test": {"Crew@example.test", "ben@other.test"},
+		"crew@example.test": {"user@example.test", "anna@example.test", "fwd@partner.test"},
+	}, func(ic *config.Instance) {
+		ic.AliasForwardDomains = []string{"partner.test"}
+		ic.RoutingDefaults.RelayHost = "smarthost"
+	})
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<Team@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<anna@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354")
+
+	got := c.cmd(content + ".")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+
+	want := map[string]string{"user@example.test": "mailbox", "anna@example.test": "mailbox", "fwd@partner.test": "smarthost", "ben@other.test": "lmtp-b"}
+	if len(j.Env.Recipients) != len(want) {
+		t.Fatalf("recipients: %+v", j.Env.Recipients)
+	}
+
+	for _, r := range j.Env.Recipients {
+		if want[r.Effective] != r.Route || r.Original != "Team@example.test" || r.Via[0].Rule != "alias" || r.Via[0].Origin != 0 {
+			t.Fatalf("recipient %+v", r)
+		}
+
+		switch r.Effective {
+		case "anna@example.test":
+			if len(r.Via) != 2 || r.Via[1].Origin != 1 || r.Via[1].Rule != "" || len(r.Via[0].Path) != 1 || r.Via[0].Path[0] != "Crew@example.test" {
+				t.Fatalf("shared leaf %+v", r.Via)
+			}
+		case "ben@other.test":
+			if len(r.Via[0].Path) != 0 {
+				t.Fatalf("direct target path %+v", r.Via)
+			}
+		}
+	}
+}
+
+// TestAliasFailures: a loop, an exceeded limit, an external target
+// outside the forwarding domains and a target without a mailbox defer
+// the RCPT with 451 4.3.0; nothing is truncated or bounced.
+func TestAliasFailures(t *testing.T) {
+	fanout := make([]string, 11)
+	for i := range fanout {
+		fanout[i] = "user@example.test"
+	}
+
+	addr, _ := aliasPipeline(t, map[string][]string{
+		"loop@example.test":    {"loop2@example.test"},
+		"loop2@example.test":   {"user@example.test", "LOOP@example.test"},
+		"deep@example.test":    {"d1@example.test"},
+		"d1@example.test":      {"d2@example.test"},
+		"d2@example.test":      {"d3@example.test"},
+		"d3@example.test":      {"d4@example.test"},
+		"d4@example.test":      {"user@example.test"},
+		"wide@example.test":    fanout,
+		"out@example.test":     {"someone@elsewhere.test"},
+		"ghost@example.test":   {"nobody@example.test"},
+		"diamond@example.test": {"loop3@example.test", "loop3@example.test"},
+		"loop3@example.test":   {"user@example.test"},
+	}, nil)
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+
+	for _, rcpt := range []string{"loop", "deep", "wide", "out", "ghost"} {
+		expect(t, c.cmd("RCPT TO:<"+rcpt+"@example.test>"), "451 4.3.0")
+	}
+
+	// Two paths to one target are no loop.
+	expect(t, c.cmd("RCPT TO:<diamond@example.test>"), "250 ")
+	// An address that is neither alias nor mailbox stays unknown.
+	expect(t, c.cmd("RCPT TO:<nobody@example.test>"), "550 5.0.0 Recipient unavailable")
+}
+
+// TestMergeBounds: a recipient stops merging at MaxVias or its size
+// budget; the next origin opens a second entry for the same mailbox and
+// every batch still fits.
+func TestMergeBounds(t *testing.T) {
+	s := &session{}
+	r := cleanupwire.Recipient{Original: "a@example.test", Effective: "a@example.test", Route: "mailbox"}
+
+	for i := range queuewire.MaxVias + 1 {
+		s.addRecipient(r, queuewire.Via{Origin: i, Address: "a@example.test"})
+	}
+
+	if len(s.rcpts) != 2 || len(s.rcpts[0].Via) != queuewire.MaxVias || !queuewire.ValidVias(s.rcpts[0].Via) {
+		t.Fatalf("count bound: %d recipients", len(s.rcpts))
+	}
+
+	long := make([]string, queuewire.MaxPath)
+	for i := range long {
+		long[i] = strings.Repeat("p", 240) + "@example.test"
+	}
+
+	s = &session{p: &Policy{}}
+	for range 20 {
+		s.addLeaves(smtp.RcptTo{}, "x@example.test", "x@example.test", []leaf{{address: "a@example.test", route: "mailbox", path: append([]string{"x@example.test"}, long...)}})
+	}
+
+	if len(s.rcpts) < 2 {
+		t.Fatalf("size bound: %d recipients", len(s.rcpts))
+	}
+
+	if _, err := ipc.Batch(s.rcpts, cleanupwire.MaxRecipientsPerFrame); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+
+	vias := make([][]queuewire.Via, len(s.rcpts))
+	for i, r := range s.rcpts {
+		vias[i] = r.Via
+	}
+
+	if !queuewire.ConsistentOrigins(vias) {
+		t.Fatal("split origins inconsistent")
+	}
+}
+
+// TestAliasBounds: a chain at the largest max_depth publishes with a
+// path the wire accepts; leaves past max_final_recipients get
+// 452 4.5.3 at RCPT and leave the transaction unchanged (E2); case
+// variants of one mailbox are one leaf (E4).
+func TestAliasBounds(t *testing.T) {
+	entries := map[string][]string{
+		"wide@example.test": {"user@example.test", "anna@example.test", "admin@example.test"},
+		"case@example.test": {"Anna@example.test", "anna@example.test"},
+	}
+
+	prev := "user@example.test"
+
+	for i := 15; i >= 0; i-- {
+		name := "c" + strconv.Itoa(i) + "@example.test"
+		entries[name] = []string{prev}
+		prev = name
+	}
+
+	addr, st := aliasPipeline(t, entries, func(ic *config.Instance) {
+		ic.AliasLimits.MaxDepth = 16
+		ic.MaxFinalRecipient = 2
+	})
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<wide@example.test>"), "452 4.5.3")
+	expect(t, c.cmd("RCPT TO:<c0@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<case@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354")
+
+	got := c.cmd(content + ".")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+	if len(j.Env.Recipients) != 2 || len(j.Env.Recipients[0].Via[0].Path) != 15 || j.Env.Recipients[1].Effective != "Anna@example.test" ||
+		j.Env.Recipients[0].Via[0].Origin != 0 || j.Env.Recipients[1].Via[0].Origin != 1 {
+		t.Fatalf("recipients: %+v", j.Env.Recipients)
+	}
+}
+
+// TestOriginalTo: only routes with smtp.x_original_to keep received
+// addresses apart.
+func TestOriginalTo(t *testing.T) {
+	got := originalTo(map[string]config.Route{
+		"o": {DeliveryHeaders: config.DeliveryHeaders{XOriginalTo: true}}, "d": {DeliveryHeaders: config.DeliveryHeaders{DeliveredTo: true}}, "plain": {},
+	})
+
+	if !got["o"] || got["d"] || got["plain"] {
+		t.Fatalf("original-to routes %v", got)
+	}
+}
+
+// TestAliasOriginalTo (M4.1 WP-3, ARCHITECTURE "Isolated copies"): two
+// aliases of one mailbox give one recipient, and two when its route
+// writes X-Original-To, each with its own received address.
+func TestAliasOriginalTo(t *testing.T) {
+	for _, split := range []bool{false, true} {
+		addrs, st := pipelineOpts(t, func(ic *config.Instance) {
+			ic.Maps = map[string]config.LookupMap{
+				"dir":     {Type: "static", Entries: map[string][]string{"anna@example.test": {"u"}}},
+				"aliases": {Type: "static", Entries: map[string][]string{"team@example.test": {"anna@example.test"}, "crew@example.test": {"anna@example.test"}}},
+			}
+			ic.InboundDomains = []config.InboundDomain{{Domain: "example.test", Route: "mailbox", RecipientsMap: "dir"}}
+			ic.AliasMap = "aliases"
+			ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
+		}, func(o *RoleOptions) {
+			o.Routes = map[string]config.Route{"mailbox": {DeliveryHeaders: config.DeliveryHeaders{XOriginalTo: split}}}
+		})
+
+		c := dial(t, addrs["mx"])
+		expect(t, c.cmd("EHLO client.example.test"), "250 ")
+		expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<team@example.test>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<crew@example.test>"), "250 ")
+		expect(t, c.cmd("DATA"), "354")
+
+		got := c.cmd(content + ".")
+		expect(t, got, "250 2.0.0 Queued as ")
+
+		j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+
+		want := 1
+		if split {
+			want = 2
+		}
+
+		if len(j.Env.Recipients) != want || (split && j.Env.Recipients[0].Original == j.Env.Recipients[1].Original) {
+			t.Fatalf("split %v: recipients %+v", split, j.Env.Recipients)
+		}
+	}
+}

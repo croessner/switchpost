@@ -1,0 +1,108 @@
+// SwitchPost lookup contract (ARCHITECTURE "Proposed gRPC contract").
+// Implementing it in M3.2 fixes version v1: later changes are additive.
+// A provider checks the mTLS service identity against instance,
+// operation and map; the instance field alone grants nothing.
+syntax = "proto3";
+
+package switchpost.lookup.v1;
+
+option go_package = "github.com/croessner/switchpost/internal/lookup/lookupv1";
+
+message LookupContext {
+  string instance = 1;
+  string map_name = 2;
+}
+
+service MapService {
+  rpc Lookup(LookupRequest) returns (LookupResponse);
+}
+
+message LookupRequest {
+  string instance = 1;
+  string map_name = 2;
+  bytes key = 3;
+  LookupContext context = 4;
+}
+
+message LookupResponse {
+  oneof result {
+    bytes value = 1;
+    Miss miss = 2;
+  }
+}
+
+message Miss {}
+
+service AccessService {
+  rpc CheckAccess(AccessRequest) returns (AccessResponse);
+}
+
+message AccessRequest {
+  LookupContext context = 1;
+  bytes key = 2;
+}
+
+enum AccessAction {
+  UNSPECIFIED = 0;
+  DUNNO = 1;
+  PERMIT = 2;
+  REJECT = 3;
+  DEFER = 4;
+}
+
+message AccessResponse {
+  oneof result {
+    AccessAction action = 1;
+    Miss miss = 2;
+  }
+}
+
+// Optional service providing a consistent view of the domain and recipient.
+service RecipientService {
+  rpc ResolveRecipient(ResolveRecipientRequest) returns (ResolveRecipientResponse);
+}
+
+message ResolveRecipientRequest {
+  string instance = 1;
+  string recipient = 2;
+  LookupContext context = 3;
+}
+
+message ResolveRecipientResponse {
+  enum Status {
+    UNSPECIFIED = 0;
+    DOMAIN_NOT_SERVED = 1;
+    UNKNOWN_RECIPIENT = 2;
+    VALID = 3;
+    ALIAS = 4;
+  }
+  Status status = 1;
+  optional string route_id = 2;
+  AliasExpansion alias = 3;
+}
+
+message AliasExpansion {
+  repeated string targets = 1;
+}
+
+// Optional check of a single account and sender address pair.
+service SenderService {
+  rpc CheckSender(CheckSenderRequest) returns (CheckSenderResponse);
+}
+
+message CheckSenderRequest {
+  string instance = 1;
+  string account_id = 2;
+  string envelope_sender = 3;
+  LookupContext context = 4;
+}
+
+message CheckSenderResponse {
+  enum Result {
+    UNSPECIFIED = 0;
+    ALLOWED = 1;
+    DENIED = 2;
+    UNLISTED = 3;
+  }
+  Result result = 1;
+}

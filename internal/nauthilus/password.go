@@ -1,0 +1,227 @@
+package nauthilus
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"errors"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/status"
+
+	"github.com/croessner/switchpost/internal/nauthilus/authv1"
+)
+
+// PasswordConfig configures the gRPC password path.
+type PasswordConfig struct {
+	// Endpoint is host:port of the Nauthilus gRPC listener.
+	Endpoint string
+	// TLS verifies the server; it must not be nil.
+	TLS *tls.Config
+	// Basic or Bearer authenticates SwitchPost itself; exactly one is set.
+	BasicUser, BasicPassword string
+	Bearer                   string
+	// UniqueUserID selects unique_user_id_field instead of account_field
+	// as the name of the attribute that holds the account ID.
+	UniqueUserID bool
+}
+
+// Facts are the session facts Nauthilus receives with a password check.
+type Facts struct {
+	ClientIP, ClientPort string
+	LocalIP, LocalPort   string
+	SessionID            string
+	Method               string // "plain" or "login"
+	TLSProtocol          string // such as "TLSv1.3"
+	TLSCipher            string
+	ClientVerify         string // "SUCCESS", "FAILED" or "NONE"
+	Attempt              uint32
+}
+
+// Password checks PLAIN and LOGIN credentials.
+type Password struct {
+	conn   *grpc.ClientConn
+	client authv1.AuthServiceClient
+	unique bool
+}
+
+// NewPassword prepares the connection; it does not dial until the first
+// check, so an unreachable service does not stop the role.
+func NewPassword(c PasswordConfig) (*Password, error) {
+	if c.TLS == nil {
+		return nil, errors.New("nauthilus: the password path needs TLS")
+	}
+
+	var header string
+
+	switch {
+	case c.Bearer != "" && c.BasicUser == "" && c.BasicPassword == "":
+		header = "Bearer " + c.Bearer
+	case c.Bearer == "" && c.BasicUser != "" && c.BasicPassword != "" && !strings.Contains(c.BasicUser, ":"):
+		header = "Basic " + base64.StdEncoding.EncodeToString([]byte(c.BasicUser+":"+c.BasicPassword))
+	default:
+		return nil, errors.New("nauthilus: exactly one service credential (basic without ':' in the user name, or bearer) is required")
+	}
+
+	conn, err := grpc.NewClient("passthrough:///"+c.Endpoint,
+		grpc.WithTransportCredentials(credentials.NewTLS(c.TLS.Clone())),
+		grpc.WithPerRPCCredentials(serviceAuth{header: header}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxResponseBytes)),
+		grpc.WithUserAgent("switchpost"),
+		// No proxy from the environment; a silently vanished peer is
+		// noticed by keepalive, not by the kernel minutes later.
+		grpc.WithNoProxy(),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 30 * time.Second, Timeout: 10 * time.Second}),
+		// Reconnect within seconds once Nauthilus is back; grpc's default
+		// backoff waits up to two minutes.
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff:           backoff.Config{BaseDelay: 250 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: maxReconnectDelay},
+			MinConnectTimeout: 5 * time.Second,
+		}),
+	)
+	if err != nil {
+		return nil, errors.New("nauthilus: invalid gRPC endpoint")
+	}
+
+	return &Password{conn: conn, client: authv1.NewAuthServiceClient(conn), unique: c.UniqueUserID}, nil
+}
+
+// maxReconnectDelay bounds the wait between connection attempts.
+const maxReconnectDelay = 3 * time.Second
+
+// maxResponseBytes bounds one AuthResponse.
+const maxResponseBytes = 1 << 20
+
+// Close releases the connection.
+func (p *Password) Close() error { return p.conn.Close() }
+
+// Check verifies username and password. ctx bounds the call.
+func (p *Password) Check(ctx context.Context, username, password string, f Facts) Verdict {
+	req := &authv1.AuthRequest{
+		Username: username, Password: password,
+		ClientIp: f.ClientIP, ClientPort: f.ClientPort, LocalIp: f.LocalIP, LocalPort: f.LocalPort,
+		ExternalSessionId: f.SessionID, Protocol: "smtp", Method: f.Method,
+		SslProtocol: f.TLSProtocol, SslCipher: f.TLSCipher, SslClientVerify: f.ClientVerify,
+		AuthLoginAttempt: f.Attempt,
+	}
+	if f.TLSProtocol != "" {
+		req.Ssl = "on"
+	}
+
+	resp, err := p.client.Authenticate(ctx, req)
+	if err != nil {
+		return callError(ctx, err)
+	}
+
+	return p.decide(resp)
+}
+
+// Lookup resolves username to its account without a password, for a
+// service that already logged in and names this user as its
+// authorization identity (RFC 4616 §2; M4.2 WP-2). An unknown user is
+// Invalid.
+func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict {
+	req := &authv1.LookupIdentityRequest{
+		Username: username,
+		ClientIp: f.ClientIP, ClientPort: f.ClientPort, LocalIp: f.LocalIP, LocalPort: f.LocalPort,
+		ExternalSessionId: f.SessionID, Protocol: "smtp", Method: f.Method,
+		SslProtocol: f.TLSProtocol, SslCipher: f.TLSCipher, SslClientVerify: f.ClientVerify,
+	}
+	if f.TLSProtocol != "" {
+		req.Ssl = "on"
+	}
+
+	resp, err := p.client.LookupIdentity(ctx, req)
+	if err != nil {
+		return callError(ctx, err)
+	}
+
+	return p.decide(resp)
+}
+
+// callError maps a failed call. Unauthenticated and PermissionDenied
+// concern SwitchPost's own credential, never the user's password.
+func callError(ctx context.Context, err error) Verdict {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return unavailable(CauseTimeout)
+	}
+
+	switch status.Code(err) {
+	case codes.Unauthenticated, codes.PermissionDenied:
+		return unavailable(CauseServiceAuth)
+	case codes.DeadlineExceeded:
+		return unavailable(CauseTimeout)
+	default:
+		return unavailable(CauseUnavailable)
+	}
+}
+
+// decide maps the decision. OK must agree with ok=true and name an
+// account; anything else contradictory is a contract error (454).
+func (p *Password) decide(r *authv1.AuthResponse) Verdict {
+	switch r.GetDecision() {
+	case authv1.AuthDecision_AUTH_DECISION_OK:
+		if !r.GetOk() {
+			return unavailable(CauseContract)
+		}
+
+		field := r.GetAccountField()
+		if p.unique {
+			field = r.GetUniqueUserIdField()
+		}
+
+		account, ok := single(r, field)
+		if !ok {
+			return unavailable(CauseContract)
+		}
+
+		return Verdict{Result: OK, Account: account, Cause: CauseOK}
+	case authv1.AuthDecision_AUTH_DECISION_FAIL:
+		if r.GetOk() {
+			return unavailable(CauseContract)
+		}
+
+		return invalid(CauseRefused)
+	case authv1.AuthDecision_AUTH_DECISION_TEMPFAIL:
+		return unavailable(CauseTempFail)
+	default:
+		return unavailable(CauseContract)
+	}
+}
+
+// single returns the one value of the named attribute; a missing field,
+// several distinct values or an invalid value is no account.
+func single(r *authv1.AuthResponse, field string) (string, bool) {
+	if field == "" {
+		return "", false
+	}
+
+	vals := r.GetAttributes()[field].GetValues()
+	if len(vals) == 0 {
+		return "", false
+	}
+
+	for _, v := range vals[1:] {
+		if v != vals[0] {
+			return "", false
+		}
+	}
+
+	return vals[0], validAccount(vals[0])
+}
+
+// serviceAuth sends SwitchPost's credential with every call, only over
+// TLS.
+type serviceAuth struct{ header string }
+
+func (s serviceAuth) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return map[string]string{"authorization": s.header}, nil
+}
+
+func (serviceAuth) RequireTransportSecurity() bool { return true }

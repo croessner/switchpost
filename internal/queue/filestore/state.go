@@ -1,0 +1,561 @@
+package filestore
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/croessner/switchpost/internal/queue"
+)
+
+// Record types. Replaying the journal once, in order, gives the state the
+// records produced when they were written. Lease records count (attempts,
+// cursor) and release records add bytes, so a record must never be applied
+// twice: recovery starts from the checkpoint's segment.
+const (
+	recPrepare  = "prepare"
+	recRelease  = "release"
+	recAbort    = "abort"
+	recLease    = "lease"
+	recRenew    = "renew"
+	recRisk     = "risk"
+	recUpdate   = "update"
+	recContent  = "content_released"
+	recDeleted  = "content_deleted"
+	recForget   = "forget"
+	recHold     = "hold"
+	recUnhold   = "unhold"
+	recSnapshot = "segment_start"
+	// recDelay records delay notice obligations (M3.5 WP-3b).
+	recDelay = "delay"
+	// recDrop ends report obligations without a publication (M3.5 WP-4).
+	recDrop = "drop"
+)
+
+type record struct {
+	T          string          `json:"t"`
+	Acc        string          `json:"acc,omitempty"`
+	QID        string          `json:"qid,omitempty"`
+	Deadline   time.Time       `json:"deadline,omitzero"`
+	Env        *queue.Envelope `json:"env,omitempty"`
+	Len        int64           `json:"len,omitempty"`
+	Sum        string          `json:"sum,omitempty"`
+	AcceptedAt time.Time       `json:"accepted_at,omitzero"`
+	Expires    time.Time       `json:"expires,omitzero"`
+	MaxAttempt int64           `json:"max_attempts,omitempty"`
+	Token      string          `json:"token,omitempty"`
+	Attempt    int64           `json:"attempt,omitempty"`
+	FixedEnd   time.Time       `json:"fixed_end,omitzero"`
+	Rcpts      []int           `json:"rcpts,omitempty"`
+	Retry      bool            `json:"retry,omitempty"`
+	// Binding of a lease record: the egress identity for recipients
+	// that have none yet (M3.4 WP-6b).
+	Binding string   `json:"binding,omitempty"`
+	Updates []update `json:"updates,omitempty"`
+	// Lock and At belong to hold and unhold records. A hold record
+	// without them comes from before M2.3 (legacyHold).
+	Lock string    `json:"lock,omitempty"`
+	At   time.Time `json:"at,omitzero"`
+	// Delays of a delay record: the recipients per job whose delay notice
+	// obligation it records, in one journal write (M3.5 WP-3b).
+	Delays []delayMark `json:"delays,omitempty"`
+	// Charges of a release record: its admission quota contribution,
+	// recorded with the release (M3.4 WP-8b).
+	Charges []queue.Charge `json:"charges,omitempty"`
+	// Expand of a release record: the recipients that carry an expanded
+	// report obligation, decided at publication (M3.5 WP-3c).
+	Expand []int `json:"expand,omitempty"`
+	// Drop of a drop record: the obligations it ends (M3.5 WP-4).
+	Drop *queue.ReportOf `json:"drop,omitempty"`
+	// Report of a prepare record: a generated report's acceptance (M3.5
+	// WP-4b).
+	Report bool `json:"report,omitempty"`
+}
+
+// delayMark names the recipients of one job a delay record marks.
+type delayMark struct {
+	QID   string `json:"qid"`
+	Rcpts []int  `json:"rcpts"`
+}
+
+// discharge clears the obligations a published report covers: a delay
+// notice's, an expanded report's or the final ones.
+func (s *state) discharge(rep *queue.ReportOf) {
+	if rep == nil {
+		return
+	}
+
+	o := s.Jobs[string(rep.QueueID)]
+	if o == nil {
+		return
+	}
+
+	for _, i := range rep.Recipients {
+		switch {
+		case i < 0 || i >= len(o.Rcpts):
+		case rep.Delayed:
+			o.Rcpts[i].DelayPending = false
+		case rep.Expanded:
+			o.Rcpts[i].ExpandPending = false
+		default:
+			o.Rcpts[i].ReportPending = false
+		}
+	}
+}
+
+// update sets the complete state of one recipient.
+type update struct {
+	R             int           `json:"r"`
+	State         queue.State   `json:"state"`
+	Attempts      int64         `json:"attempts"`
+	Failures      int64         `json:"failures"`
+	Due           time.Time     `json:"due,omitzero"`
+	Base          time.Duration `json:"base,omitempty"`
+	Code          int           `json:"code,omitempty"`
+	Enhanced      string        `json:"enhanced,omitempty"`
+	Reason        string        `json:"reason,omitempty"`
+	ReportPending bool          `json:"report_pending,omitempty"`
+	// DelayAt reschedules a delay notice not yet recorded (M3.5 WP-7).
+	DelayAt time.Time `json:"delay_at,omitzero"`
+	// Selected binds the recipient's route; Route is a new one, which
+	// also drops the egress identity of the old (M3.4 WP-9a).
+	Selected bool   `json:"selected,omitempty"`
+	Route    string `json:"route,omitempty"`
+}
+
+// Job is queue.Job.
+type Job = queue.Job
+
+// RecipientInfo is queue.RecipientInfo.
+type RecipientInfo = queue.RecipientInfo
+
+// Lease is queue.Lease.
+type Lease = queue.Lease
+
+// Acceptance is the durable state of one acceptance ID.
+type Acceptance struct {
+	State    queue.Clarification `json:"state"`
+	QID      string              `json:"qid"`
+	Deadline time.Time           `json:"deadline"`
+	Len      int64               `json:"len,omitempty"`
+	Sum      string              `json:"sum,omitempty"`
+	EnvSum   string              `json:"env_sum,omitempty"`
+	// Report marks a generated report's acceptance, which may use the
+	// report headroom (M3.5 WP-4b).
+	Report bool `json:"report,omitempty"`
+}
+
+// state is the in-memory image of the journal. Checkpoints serialize it.
+type state struct {
+	Accs    map[string]*Acceptance `json:"accs"`
+	Jobs    map[string]*Job        `json:"jobs"`
+	Leases  map[string]*Lease      `json:"leases"`
+	Cursor  int64                  `json:"cursor"`
+	Attempt int64                  `json:"attempt"`
+	Bytes   int64                  `json:"bytes"`
+	// Pending holds released content not yet deleted; its bytes still
+	// count in Bytes until the reclaimer removes the file (M2.5).
+	Pending map[string]*Deletion `json:"pending,omitempty"`
+	// Quota holds the admission charges per key within
+	// queue.QuotaHorizon (M3.4 WP-8b).
+	Quota map[string][]queue.QuotaEvent `json:"quota,omitempty"`
+	// Routes marks state whose results bind routes (M3.4 WP-9a); state
+	// from an older build binds its attempted recipients once at
+	// recovery.
+	Routes bool `json:"routes,omitempty"`
+	// Events holds each job's recorded recipient outcomes, at most
+	// queue.MaxEvents per recipient (M4.5 WP-2c).
+	// Keyed by queue ID, then recipient.
+	Events map[string]map[int][]queue.Event `json:"events,omitempty"`
+}
+
+// Deletion is released content marked for deletion.
+type Deletion struct {
+	Bytes int64     `json:"bytes"`
+	At    time.Time `json:"at"`
+}
+
+func newState() *state {
+	return &state{Accs: map[string]*Acceptance{}, Jobs: map[string]*Job{}, Leases: map[string]*Lease{}, Pending: map[string]*Deletion{}, Routes: true}
+}
+
+// bindAttempted binds every recipient with an attempt or a risk marker
+// to its route: an older build bound none with its results.
+func (s *state) bindAttempted() {
+	for _, j := range s.Jobs {
+		for i := range j.Rcpts {
+			if r := &j.Rcpts[i]; r.Attempts > 0 || r.Risk {
+				r.Selected = true
+			}
+		}
+	}
+
+	s.Routes = true
+}
+
+// apply changes the state by one record. Operations validate before they
+// write, so an error here means the journal contradicts itself.
+func (s *state) apply(r *record) error {
+	switch r.T {
+	case recPrepare:
+		s.Accs[r.Acc] = &Acceptance{State: queue.ClarifyPrepared, QID: r.QID, Deadline: r.Deadline, Report: r.Report}
+	case recRelease:
+		return s.applyRelease(r)
+	case recAbort:
+		s.applyAbort(r)
+	case recLease:
+		return s.applyLease(r)
+	case recRenew:
+		return s.applyRenew(r)
+	case recRisk:
+		return s.applyRisk(r)
+	case recUpdate:
+		return s.applyUpdate(r)
+	case recContent:
+		s.applyContent(r)
+	case recDeleted, recDrop, recForget:
+		s.applyRemoval(r)
+	case recHold, recUnhold:
+		return s.applyHold(r)
+	case recDelay:
+		return s.applyDelay(r)
+	case recSnapshot:
+	default:
+		return fmt.Errorf("%w: unknown record type", ErrCorrupt)
+	}
+
+	return nil
+}
+
+// applyRemoval applies the records that only remove state: deleted
+// content, dropped report obligations (M3.5 WP-4) and a forgotten job.
+func (s *state) applyRemoval(r *record) {
+	switch r.T {
+	case recDeleted:
+		if p := s.Pending[r.QID]; p != nil {
+			s.Bytes -= p.Bytes
+			delete(s.Pending, r.QID)
+		}
+	case recDrop:
+		s.discharge(r.Drop)
+	case recForget:
+		delete(s.Accs, r.Acc)
+		delete(s.Jobs, r.QID)
+		delete(s.Events, r.QID)
+	}
+}
+
+// applyDelay records the delay notice obligation of open recipients
+// (M3.5 WP-3b); a final recipient keeps none.
+func (s *state) applyDelay(r *record) error {
+	for _, m := range r.Delays {
+		j := s.Jobs[m.QID]
+		if j == nil {
+			return fmt.Errorf("%w: delay for an unknown job", ErrCorrupt)
+		}
+
+		for _, i := range m.Rcpts {
+			if i < 0 || i >= len(j.Rcpts) {
+				return fmt.Errorf("%w: delay for an unknown recipient", ErrCorrupt)
+			}
+
+			j.Rcpts[i].DelayDone = true
+			j.Rcpts[i].DelayPending = !j.Rcpts[i].State.Final()
+		}
+	}
+
+	return nil
+}
+
+// applyContent marks released content for deletion. A record without a
+// time comes from before M2.5, when the file went in the same step.
+func (s *state) applyContent(r *record) {
+	j := s.Jobs[r.QID]
+	if j == nil || j.ContentReleased {
+		return
+	}
+
+	j.ContentReleased = true
+
+	if r.At.IsZero() {
+		s.Bytes -= j.Len
+	} else {
+		s.Pending[r.QID] = &Deletion{Bytes: j.Len, At: r.At}
+	}
+}
+
+// applyHold sets or removes a lock on the record's recipients; their
+// changes were validated before the record was written.
+func (s *state) applyHold(r *record) error {
+	j := s.Jobs[r.QID]
+	if j == nil {
+		return fmt.Errorf("%w: hold for an unknown job", ErrCorrupt)
+	}
+
+	if r.Lock == "" {
+		legacyHold(j)
+
+		return nil
+	}
+
+	for _, i := range r.Rcpts {
+		if i < 0 || i >= len(j.Rcpts) {
+			return fmt.Errorf("%w: hold for an unknown recipient", ErrCorrupt)
+		}
+
+		if r.T == recUnhold {
+			j.Rcpts[i].Release(r.Lock, r.At)
+		} else if _, err := j.Rcpts[i].Hold(r.Lock, r.At); err != nil {
+			return fmt.Errorf("%w: %w", ErrCorrupt, err)
+		}
+	}
+
+	return nil
+}
+
+// legacyHold converts the job-wide integrity hold of a journal or
+// checkpoint written before M2.3: its pause start was not recorded, so the
+// open recipients are locked as of the job's lifetime end and resume with
+// no remaining budget. No production spool predates M2.3.
+func legacyHold(j *Job) {
+	for i := range j.Rcpts {
+		_, _ = j.Rcpts[i].Hold(queue.LockIntegrity, j.Expires)
+	}
+
+	j.Held = false
+}
+
+// upgrade fills the per-recipient lifetime of a checkpoint written before
+// M2.3 and converts its job-wide hold.
+func (s *state) upgrade() {
+	if s.Pending == nil {
+		s.Pending = map[string]*Deletion{}
+	}
+
+	for _, j := range s.Jobs {
+		for i := range j.Rcpts {
+			if r := &j.Rcpts[i]; r.Expires.IsZero() && len(r.Locks) == 0 {
+				r.Expires = j.Expires
+			}
+		}
+
+		if j.Held {
+			legacyHold(j)
+		}
+	}
+}
+
+func (s *state) applyAbort(r *record) {
+	a := s.Accs[r.Acc]
+	if a == nil {
+		a = &Acceptance{Deadline: r.Deadline}
+		s.Accs[r.Acc] = a
+	}
+
+	a.State = queue.ClarifyAborted
+}
+
+func (s *state) applyRenew(r *record) error {
+	l := s.Leases[r.Token]
+	if l == nil {
+		return fmt.Errorf("%w: renew of an unknown lease", ErrCorrupt)
+	}
+
+	l.Deadline = r.Deadline
+
+	return nil
+}
+
+func (s *state) applyRisk(r *record) error {
+	j := s.Jobs[r.QID]
+	if j == nil {
+		return fmt.Errorf("%w: risk for an unknown job", ErrCorrupt)
+	}
+
+	for _, i := range r.Rcpts {
+		if i < 0 || i >= len(j.Rcpts) {
+			return fmt.Errorf("%w: risk for an unknown recipient", ErrCorrupt)
+		}
+
+		// A possible handoff binds the route (ARCHITECTURE "Required stable mapping").
+		j.Rcpts[i].Risk, j.Rcpts[i].Selected = true, true
+	}
+
+	return nil
+}
+
+func (s *state) applyRelease(r *record) error {
+	a := s.Accs[r.Acc]
+	if a == nil || r.Env == nil {
+		return fmt.Errorf("%w: release without prepare", ErrCorrupt)
+	}
+
+	a.State, a.Len, a.Sum, a.EnvSum = queue.ClarifyReleased, r.Len, r.Sum, envSum(r.Env)
+
+	j := &Job{
+		QID: r.QID, Acc: r.Acc, Env: *r.Env, Len: r.Len, Sum: r.Sum,
+		AcceptedAt: r.AcceptedAt, Expires: r.Expires, MaxAttempts: r.MaxAttempt,
+		Rcpts: make([]RecipientInfo, len(r.Env.Recipients)),
+	}
+
+	for i := range j.Rcpts {
+		j.Rcpts[i] = RecipientInfo{State: queue.StateReady, Due: r.AcceptedAt, Expires: r.Expires}
+	}
+
+	for _, i := range r.Expand {
+		if i < 0 || i >= len(j.Rcpts) {
+			return fmt.Errorf("%w: expanded report for an unknown recipient", ErrCorrupt)
+		}
+
+		j.Rcpts[i].ExpandPending = true
+	}
+
+	s.Jobs[r.QID] = j
+	s.Bytes += r.Len
+
+	// A generated report discharges the obligations it covers in the same
+	// record (M3.5 WP-2).
+	s.discharge(r.Env.Report)
+
+	for _, c := range r.Charges {
+		if s.Quota == nil {
+			s.Quota = map[string][]queue.QuotaEvent{}
+		}
+
+		s.Quota[c.Key] = queue.Record(s.Quota[c.Key], c, r.AcceptedAt)
+	}
+
+	return nil
+}
+
+// pruneQuota drops keys whose charges are all beyond the horizon.
+func (s *state) pruneQuota(now time.Time) {
+	cut := now.Add(-queue.QuotaHorizon)
+
+	for k, ev := range s.Quota {
+		if len(ev) == 0 || !ev[len(ev)-1].At.After(cut) {
+			delete(s.Quota, k)
+		}
+	}
+}
+
+func (s *state) applyLease(r *record) error {
+	j := s.Jobs[r.QID]
+	if j == nil {
+		return fmt.Errorf("%w: lease for an unknown job", ErrCorrupt)
+	}
+
+	s.Leases[r.Token] = &Lease{QID: r.QID, Token: r.Token, Attempt: r.Attempt, Deadline: r.Deadline, FixedEnd: r.FixedEnd, Rcpts: r.Rcpts}
+	s.Attempt = max(s.Attempt, r.Attempt)
+	s.Cursor++
+
+	for _, i := range r.Rcpts {
+		if i < 0 || i >= len(j.Rcpts) {
+			return fmt.Errorf("%w: lease for an unknown recipient", ErrCorrupt)
+		}
+
+		ri := &j.Rcpts[i]
+		ri.Doubt = ri.Doubt || ri.State == queue.StateUncertain
+		ri.State, ri.Token, ri.Risk = queue.StateActive, r.Token, false
+		ri.Attempts++
+
+		if ri.Binding == "" {
+			ri.Binding = r.Binding
+		}
+	}
+
+	return nil
+}
+
+// record keeps an update's outcomes as events: with its lease's attempt
+// ID for a result or an expired lease, attempt 0 for a lifetime end. A
+// record written before M4.5 WP-2c carries no time; its events have none.
+func (s *state) record(r *record, j *Job) {
+	var attempt int64
+	if l := s.Leases[r.Token]; l != nil {
+		attempt = l.Attempt
+	}
+
+	if s.Events == nil {
+		s.Events = map[string]map[int][]queue.Event{}
+	}
+
+	ev := s.Events[r.QID]
+	if ev == nil {
+		ev = map[int][]queue.Event{}
+		s.Events[r.QID] = ev
+	}
+
+	for _, u := range r.Updates {
+		ev[u.R] = queue.AppendEvent(ev[u.R], queue.Event{
+			Recipient: u.R, Attempt: attempt, At: r.At, Route: j.RouteOf(u.R),
+			State: u.State, Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason,
+		})
+	}
+}
+
+// applyUpdate sets recipient states and ends their part of the lease.
+func (s *state) applyUpdate(r *record) error {
+	j := s.Jobs[r.QID]
+	if j == nil {
+		return fmt.Errorf("%w: update for an unknown job", ErrCorrupt)
+	}
+
+	for _, u := range r.Updates {
+		if u.R < 0 || u.R >= len(j.Rcpts) {
+			return fmt.Errorf("%w: update for an unknown recipient", ErrCorrupt)
+		}
+
+		old := j.Rcpts[u.R]
+		j.Rcpts[u.R] = RecipientInfo{
+			State: u.State, Attempts: u.Attempts, Failures: u.Failures, Due: u.Due, Base: u.Base,
+			Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason, ReportPending: u.ReportPending,
+			// A delay notice stays owed while the recipient is open and is
+			// recorded once (M3.5 WP-3b).
+			DelayPending: old.DelayPending && !u.State.Final(), DelayDone: old.DelayDone, DelayAt: old.DelayAt,
+			// An expanded report is owed whatever the result (M3.5 WP-3c).
+			ExpandPending: old.ExpandPending,
+			// A result never changes the lifetime or the hold.
+			Expires: old.Expires, Locks: old.Locks, PausedAt: old.PausedAt, Remaining: old.Remaining,
+			Binding: old.Binding, Route: old.Route, Selected: old.Selected || u.Selected,
+			// A possible handoff stays in doubt (finding F1).
+			Doubt: old.Doubt,
+		}
+
+		if !u.DelayAt.IsZero() && !old.DelayDone {
+			// A hook's nextDsnAt moves a notice not yet recorded.
+			j.Rcpts[u.R].DelayAt = u.DelayAt
+		}
+
+		if u.Route != "" && u.Route != j.RouteOf(u.R) {
+			j.Rcpts[u.R].Route, j.Rcpts[u.R].Binding = u.Route, ""
+		}
+	}
+
+	s.record(r, j)
+
+	if l := s.Leases[r.Token]; l != nil {
+		l.Rcpts = remaining(l.Rcpts, r.Updates)
+		if len(l.Rcpts) == 0 {
+			delete(s.Leases, r.Token)
+		}
+	}
+
+	return nil
+}
+
+func remaining(rcpts []int, ups []update) []int {
+	done := map[int]bool{}
+	for _, u := range ups {
+		done[u.R] = true
+	}
+
+	out := rcpts[:0:0]
+
+	for _, i := range rcpts {
+		if !done[i] {
+			out = append(out, i)
+		}
+	}
+
+	return out
+}

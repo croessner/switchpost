@@ -1,0 +1,129 @@
+# MTA Hooks draft-03: completeness
+
+[Developer guide](README.md) · [Architecture](../../ARCHITECTURE.md#full-adapter-for-revision--03) · [Draft](https://datatracker.ietf.org/doc/html/draft-degennaro-mta-hooks-03)
+
+These tables record how the inbound adapter of M3.3 WP-5 and the outbound adapter of WP-7a cover [draft-degennaro-mta-hooks-03](https://datatracker.ietf.org/doc/html/draft-degennaro-mta-hooks-03). Section numbers refer to the draft. **Done** means implemented and tested. **Gap** means the configuration refuses the feature at load, so it is never silently ignored. **Deviation** means SwitchPost behaves differently on purpose. The outbound tables are at the end; route selection by name followed in M3.4 WP-9a.
+
+Code: `internal/hooks` (state, JSON Pointer and Patch, grants, validation, client), `internal/receive/hookentry.go` (binding), `internal/config/validate_hooks.go` (load checks). Tests: `internal/hooks/*_test.go`, `TestHookStages` and `TestHookFailures` in receive, `TestHookRegistrations` in config, and `TestHookScanner` in the e2e suite (real roles, HTTPS scanner found by discovery).
+
+## Transport, discovery and registration
+
+| Section | Rule | Status | Evidence |
+|---|---|---|---|
+| §2.2 | JSON serialization | Done | All requests and replies |
+| §2.2 | CBOR serialization | Gap | The client offers and accepts only `application/json`; a scanner that confirms CBOR is a contract error |
+| §3 | Discovery document, version 1.0, same-origin registration URL | Done | `TestClientConfirmation` (version 2.0), `TestHookScanner` |
+| §4.1 | Registration request with name, label, timeoutMs, expiresAt and subscriptions | Done | `TestClientInvoke`, `TestClientConfirmation` |
+| §4.1 | Label syntax, not `mta` | Done | `TestHookRegistrations` (`label mta`), `hooks.New` |
+| §4.1 | First matching subscription per stage | Done | `hookEntry.call`, `TestHookStages` |
+| §4.1.1 | Filter conditions envelopeFrom, envelopeTo, clientIp, serverPort, tls, authenticated, authLogin | Done | `TestFilter` |
+| §4.1.1 | An unavailable fact makes its condition false; NOT then matches | Done | `TestFilter` |
+| §4.1.1 | AND, OR, NOT operators | Done in `internal/hooks`; Gap in configuration | The configuration offers one FilterCondition per subscription |
+| §4.1.1 | RFC 8621 Email filter conditions | Gap | Not offered in the configuration |
+| §4.1.2 | Grant path covers its subtree; most specific path wins; literal segment before `*` | Done | `TestCheck` (`specific max`, `literal beats star`, `star applies`) |
+| §4.1.2 | `values` with `*` patterns, `max` as number or serialized size | Done | `TestCheck` |
+| §4.1.2 | A narrower grant also applies when a patch adds, removes or retypes its ancestor in one operation | Done | `TestCheck` (`parent bypasses values`, `parent bypasses max`, `appended address`) |
+| §4.1.2 | `relax` | Done in `internal/hooks`; Gap in configuration | `TestCheck` (`relax granted`); `hooks.relax: true` is refused at load, because a reached entry starts from accept (§6.3 below) |
+| §4.2 | 201 with Location of the same origin; other origins only when configured | Done | `TestClientConfirmation`; `hooks.origins` must be bare origins (`TestHookRegistrations`), and TLS verifies each request's own host |
+| §4.2 | No redirects | Done | `TestClientFailures` (`redirect`) |
+| §4.2 | A confirmation may only remove properties and grants, never a grant that restricts part of a kept one | Done | `TestClientConfirmation` (`grant widened`, `grant added`, `restriction dropped`, `stage removed`, `filter changed`) |
+| §4.3 | Bearer token on every request but discovery; TLS client certificate | Done | `TestClientInvoke`, `TestHookScanner`; the client certificate comes from `hooks.tls_profile_ref` |
+| §4.3 | Requests always authenticated | Done | `TestHookRegistrations` (`no credential`) |
+| §4.4 | Renewal before expiry, deletion of the replaced registration | Done | `TestClientRegistrationLifecycle` |
+| §4.4 | 404 means register again and repeat the invocation once | Done | `TestClientRegistrationLifecycle` |
+| §4.4 | Registration failures and unusable lifetimes | Done | A failed registration backs off from 1 s to 1 min before the next try; a lifetime under 30 s is a contract error; renewal starts `hooks.renew_before` ahead, at the latest halfway (`TestClientRegistrationBackoff`). Deviation: a confirmation SwitchPost refuses is not deleted and expires at the scanner |
+| §4.4 | Deletion when the registration is no longer used | Done | A generation's clients delete their registrations when it closes (`TestHookScanner`) |
+| §7.1 | TLS 1.2 or later; plain HTTP only to loopback when configured | Done | `TestClientConfirmation`, `TestHookRegistrations` (`plain http`, `loopback no flag`); TLS 1.3 is negotiated where both sides offer it |
+| §7.1 | HTTP/2 | Done | Negotiated by ALPN over TLS |
+| §7.1 | HTTP/3 | Gap | Not offered |
+
+## Requests
+
+| Section | Rule | Status | Evidence |
+|---|---|---|---|
+| §5.1 | MTA-Hooks-Registration, MTA-Hooks-Request-Id (stable across retries), MTA-Hooks-Context (session ID) | Done | `TestClientInvoke`, `TestClientFailures`, `TestHookScanner` |
+| §5.2 | stage, timestamp, timeoutMs always; action, decidedBy, response at inbound stages; others only when covered | Done | `TestClientInvoke`, `TestHookStages` |
+| §5.2 | timeoutMs at most the registered value, reduced by the stage budget and by earlier attempts | Done | `hooks.timeout` bounds the whole invocation, retries included (`TestClientTimeout`) |
+| §5.2 | traceId | Deviation | Always null; a grant on `/traceId` is refused, because SwitchPost does not carry one across MTAs yet |
+| §5.3 | Session: id, startedAt, client ip, port and ehlo, server name, ip and port, tls version and cipher, auth login and method | Done | `TestHookStages` |
+| §5.3 | ptr, asn, country, activeConnections, proxy, counters, peerCertificate | Gap | Sent as null or empty |
+| §5.3 | Implicit TLS: connect after the handshake | Deviation | The connect list runs before the handshake, so `tls` is null at connect on an implicit TLS listener; a `hooks.tls` filter on a connect subscription is refused at load |
+| §5.4 | Envelope from and to; RCPTs in order with status, including rejected and deferred ones; the current one `pending` | Done | `TestHookStages` |
+| §5.4 | ESMTP parameters, expansion | Gap | `parameters` is empty; `expansion` is not sent |
+| §5.5 | `message.headers` in raw form and `message.size` | Done | `TestHookStages` |
+| §5.5 | Other Email properties, body parts, `rawMessage` | Gap | Refused as properties |
+| §5.6, §5.7 | senderAuth, queue | Gap | Refused as properties |
+| §5.8 | ext: namespaces written before MAIL are copied into each transaction | Done | `TestHookStages`, `TestHookScanner` |
+| §5.10 | capabilities at ehlo | Gap | Not sent; a grant on `/capabilities` is refused (validation of withholding exists in `internal/hooks`) |
+
+## Responses and validation
+
+| Section | Rule | Status | Evidence |
+|---|---|---|---|
+| §6.1 | 200 with a JSON Patch or 204 | Done | `TestClientFailures` |
+| §6.2 | Patch applies to the MTA's copy all or nothing; a failed test fails it | Done | `TestPatchRFC6902`, `TestPatchFailures` |
+| §6.2 | test, copy and move read only visible properties | Done | `TestCheck` (`test unseen`, `copy unseen`) |
+| §6.2 | Every change covered by a grant with values and max | Done | `TestCheck` |
+| §6.2 | stage, timestamp, timeoutMs, decidedBy unchangeable; traceId only while null | Done | `TestCheck` |
+| §6.2 | Types and protocol validity of the result | Done | `TestCheck` (response, headers, ext, recipients) |
+| §6.3 | Action ordering and relax | Done | `TestCheck` (`relax missing`, `relax granted`) |
+| §6.3 | Initial action that a scanner may relax | Deviation | A reached hook entry always starts from accept: an earlier terminal list result ends the list and is never handed to a hook; `hooks.relax` is therefore refused at load |
+| §6.4 | accept, reject and disconnect at connect, ehlo, rcpt and data | Done | `TestHookStages` |
+| §6.4 | reject at connect is permanent | Done | `hookAction` |
+| §6.4 | quarantine and discard | Gap | Refused in grant values; an unconfined `/action` grant that receives them makes the patch invalid |
+| §6.4 | /response and delayMs | Deviation for the text, Done for the delay | SwitchPost sends its own reply for the result: a reject with a 4xx code defers, otherwise it rejects; disconnect answers 421 and closes. The delay is honored up to the `max` of an exact `/response/delayMs` grant, which every grant covering the delay requires (at most 60 s) |
+| §6.4 | mail stage with accept, reject and disconnect | Done | `smtpd.mail_from_rules` with `smtpd.mta_hook_ref` (`TestHookMailStage`, `TestMailHook`); extension data written at mail belongs to the transaction; an envelope sender filter is known there, a recipient filter is refused |
+| §6.4 | mail stage and Canonical | Deviation | The scanner decides the sender the client sent; the canonical form is checked again by the static and Lua rules only, so the scanner is not asked twice (`TestMailLuaPermitKeepsHooks`). A Lua permit never skips a later hook entry |
+| §6.5 | Recipients never removed; added only at data as accepted; data may discard | Done (M3.4 WP-9c); discard Gap | Grants on `/envelope/from/address` and `/envelope/to/*` in a data-only subscription: a changed sender address sets the outbound sender, recipients appended with status accepted, an address and no parameters are added; the changed envelope is resolved again like a Lua change, and a later entry sees it. Sender parameters, a changed or discarded existing recipient and an appended recipient with parameters or a response are not carried out and make the result invalid (`TestHookEnvelopeChanges`) |
+| §6.5 | Header changes through `/message/headers`, untouched fields kept octet for octet | Done | `TestHookStages`, `TestHookScanner` |
+| §6.5 | New or changed fields valid, ASCII, lines of at most 998 octets; received fields not judged again | Done | `TestCheck` (`header 8-bit added`, `header long line`, `received field kept`) |
+| §6.5 | Header section over 1 MiB | Done | Refused with a permanent reply, so onFailure continue cannot skip the scanner (`TestHookOversizedHeader`) |
+| §6.5 | Derived message properties unchangeable | Done | `TestCheck` (`subject derived`) |
+| §6.9 | 401 and 403 credentials, 429 pause with Retry-After (60 s without one), 5xx retried | Done | `TestClientFailures`, `TestClientRateLimit` |
+| §6.2 | An invalid patch is logged with its request identifier | Done | `invalid_patch (request …)`, never the patch or scanner text |
+
+## Failures and chains
+
+| Section | Rule | Status | Evidence |
+|---|---|---|---|
+| §7.2 | Retries after a network error or 5xx with jittered back-off within timeoutMs | Done | `TestClientFailures` (`retry 5xx`, `retries exhausted`) |
+| §7.3 | onFailure continue and tempfail; an invalid patch is a failure | Done | `TestHookFailures` |
+| §7.3 | Stop calling a scanner that keeps failing | Deviation | Only the 429 pause and the registration back-off; each invocation of a reachable but failing scanner is tried within its timeout |
+| Load | A subscribed inbound stage must be named by the matching list | Done | `TestHookRegistrations` (`stage not called`): otherwise the scanner would never be asked |
+| §7.3 | tempfail answers 421 4.3.0 at connect and ehlo, 451 4.3.0 otherwise | Deviation | SwitchPost uses its stage replies: 421 4.7.0 at connect and EHLO, 450 4.7.1 at RCPT, 451 4.7.1 at the end of DATA |
+| §2.4 | Chains: each scanner sees the changes of the previous ones | Done | Hook and Milter entries in one list see the pending header section of earlier entries, so a Milter's index-based change addresses the field it saw (`TestHookThenMilter`); the body a later entry sees is the received one |
+| §9.7 | Header injection refused | Done | `TestCheck` (`header injection`, `header bad name`) |
+| Observation | An observed hook entry changes nothing | Done | `TestHookFailures` (`observed rejected`) |
+
+## Outbound stages (WP-7a)
+
+Code: `internal/deliver/hooks.go` (chain, requests, results), `internal/hookhost` (registrations shared with receive), `internal/hooks/validate.go` (`checkOutbound`), `internal/config/validate_hooks.go` (`validateOutboundSub`, `validateOutboundHooks`), the queue stores (`OutcomeDiscarded`, `Result.NotBefore`, `hook.skipped`). Tests: `TestOutboundHookStages`, `TestOutboundHookTempfail`, `TestOutboundHookUncertainHidden` in deliver, `TestCheckOutbound` in hooks, `TestOutboundHooks` in config, and the store contract cases `a hook's discard and next attempt time` and `a transaction a hook skipped is no attempt`.
+
+| Section | Rule | Status | Evidence |
+|---|---|---|---|
+| §2.3 | route before the connection, transmit for the final envelope of one transaction, delivery after it | Done | `TestOutboundHookStages` |
+| §2.4 | Ordered chain; each registration sees the changes of the previous ones | Done | `smtp.outbound_hooks` orders the registrations; deliver opens them at start (restart to change) |
+| §2.5 | A recipient that left accepted or deferred is not offered again in the attempt | Done | `TestOutboundHookStages` (transmit and RCPT see only the rest) |
+| §4.1 | First matching subscription per registration: per recipient at route and delivery, per transaction at transmit | Done | `stageHooks`, `TestOutboundHookStages` |
+| §4.1.1 | Envelope filter conditions at outbound stages; session conditions refused | Done | `TestOutboundHooks` (`session filter`) |
+| §5.2 | timeoutMs, stage, timestamp; MTA-Hooks-Context is the queue ID | Done | `TestOutboundHookStages` |
+| §5.4 | Recipients with address, status, decidedBy, response (code and enhanced code only), originalRecipient, attempts, route name | Done | `TestOutboundHookStages` |
+| §5.4 | ESMTP parameters, lastAttempt, nextAttemptAt and nextDsnAt before a change | Gap | Sent as empty or null; the queue does not hand them to deliver yet (an earlier scanner's value in the same attempt is shown to the next) |
+| §5.4 | Peer reply text in `response.message` | Deviation | Always empty: peer text never reaches a scanner (POLICY "Trust and scope") |
+| §5.7 | queue id and expiresAt | Done | `TestOutboundHookStages`; expiresAt is null while a recipient is held |
+| §6.5, Table 5 | Status transitions per stage; 4xx with deferred, 5xx with failed; delivery may discard a failure | Done | `TestCheckOutbound` |
+| §6.5 | nextAttemptAt at route and delivery while deferred; the queue schedules it, capped by the lifetime | Done | `TestCheckOutbound`, `TestOutboundHookStages`, store contract; at least `queue.retry` initial interval away, so a scanner cannot drive a tight retry loop |
+| §6.5 | A deferral a scanner decides at route counts as an attempt | Decision | A scanner that always defers stays bounded by the attempt cap as well as the lifetime, and the final report carries its 4xx; a rate-limiting scanner therefore ends in a bounce after the cap. Only a tempfail skip is no attempt |
+| §6.5 | discarded: final without a report | Done | `OutcomeDiscarded` maps to failed without `ReportPending`; the grant must name `discarded` explicitly (`TestOutboundHooks`, `status default`) |
+| §6.5, §6.6 | route name | Done (M3.4 WP-9a) | `/envelope/to/*/route/name` in a route-only subscription with the permitted routes as values, placed in `smtp.route_selection`; only for an unbound recipient no earlier entry decided, else the whole patch is invalid; the choice is bound for good (`TestRouteSelectionHook`, storetest "route selection binds a recipient to its route") |
+| §6.6 | direct route fields | Gap | `nextHop`, `port`, `mxLookup`, `sourceIp` and `tls` are refused at load |
+| §6.5 | nextDsnAt at route and delivery while deferred | Done (M3.5 WP-7a) | Grant `/envelope/to/*/nextDsnAt` in a route or delivery subscription, refused with transmit. The queue keeps it per recipient as the due time of a delay notice not yet recorded. The time may be earlier or later than `dsn.after` and never changes the lifetime. A later deferral without a time keeps it, and a recorded notice ignores it. A time alone, for a recipient already deferred, is no decision: the attempt and its own result stand. A stored time cannot be withdrawn; a later scanner can only set another one. Every change is logged with `next_dsn_at` (`TestOutboundHooks`, `TestOutboundHookStages`, `TestResultsDelayAt`, store contract "a hook reschedules a delay notice") |
+| §6.6, §6.7 | dsn stage | Done (M3.5 WP-7b) | A report the queue manager generated passes the dsn stage alone, before each attempt, matched and reconciled as a whole; route, transmit and delivery never see it. An administrative double-bounce alert is no report here and passes the ordinary stages (`TestWireLeaseReport`). `queue.id` names the reported original and `expiresAt` is null; the report's own queue ID stays the request context. Each recipient is shown as accepted, and a grant in a dsn-only subscription may only discard one, which is final without a report. Under tempfail a failing scanner holds the report back without counting an attempt (`TestOutboundHookDSN`, `TestHookStateReport`, `TestOutboundHooks`) |
+| §5.2, §6.7 | dsn content and content changes | Gap | The report's content and kind are not shown and cannot be changed or signed, as at transmit; outbound properties stay `/queue` and `/envelope`. A discard grant therefore suppresses every report kind alike, a final failure report included |
+| §7.3 | tempfail at route or transmit keeps the recipients deferred without counting an attempt; failure at delivery loses the changes | Done | `TestOutboundHookTempfail`, store contract (`hook.skipped`, which keeps the last reply); the failure count still lengthens the retry delay; the lifetime ends repeated skips |
+| §7.3 | An invalid patch is a failure | Done | Under `continue` the mail goes on unchanged; under `tempfail` at route or transmit the recipients are skipped; at delivery the transaction's outcomes stand |
+| Automatic copies | Automatic blind copies are never shown to an outbound scanner and are sent and reported as without hooks | Done | `TestOutboundHookHiddenCopy`; receive hides them from inbound entries likewise, so no scanner can drop a compliance copy |
+| Control suppression | An uncertain handoff is never shown at delivery, so no scanner can fail or discard it | Done | `TestOutboundHookUncertainHidden` |
+| §6.5 | Every change is logged with registration and recipient | Done | `outbound hook changed recipient`; never patch or scanner text |
+| Load | Inbound and outbound stages in separate registrations, checked per registration; every outbound registration listed in `smtp.outbound_hooks` | Done | `TestOutboundHooks` (`mixed`, `mixed registration`, `not listed`) |
+| Least privilege | Deliver receives only what outbound hooks need | Gap | `tls.profiles` and `hooks.registrations` reach deliver whole (paths, not secret values); narrowing the view to the profiles and registrations named by `smtp.outbound_hooks` is open |

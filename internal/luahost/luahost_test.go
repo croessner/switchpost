@@ -1,0 +1,112 @@
+package luahost
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/luaapi"
+	"github.com/croessner/switchpost/internal/luareg"
+)
+
+func fields(lines ...string) []Field {
+	out := make([]Field, len(lines))
+
+	for i, l := range lines {
+		name, _, _ := strings.Cut(l, ":")
+		out[i] = Field{Name: strings.TrimSpace(name), Raw: []byte(l)}
+	}
+
+	return out
+}
+
+func raw(fs []Field) string {
+	var b strings.Builder
+
+	for _, f := range fs {
+		b.Write(f.Raw)
+	}
+
+	return b.String()
+}
+
+// TestApply pins the semantics both roles share: granted, unprotected
+// fields only, all or nothing, IDs from the snapshot.
+func TestApply(t *testing.T) {
+	in := fields("Subject: s\r\n", "X-Drop: 1\r\n", "Received : x\r\n", "X-Keep: k\r\n")
+	granted := []string{"Subject", "x-drop", "Received", "X-New"}
+
+	for name, tc := range map[string]struct {
+		changes []luaapi.Change
+		want    string // empty: refused
+	}{
+		"add":               {[]luaapi.Change{{Op: "add_header", Name: "X-New", Value: "v"}}, "Subject: s\r\nX-Drop: 1\r\nReceived : x\r\nX-Keep: k\r\nX-New: v\r\n"},
+		"remove granted":    {[]luaapi.Change{{Op: "remove_header", ID: "h2"}}, "Subject: s\r\nReceived : x\r\nX-Keep: k\r\n"},
+		"replace granted":   {[]luaapi.Change{{Op: "replace_header", ID: "h1", Value: "t"}}, "Subject: t\r\nX-Drop: 1\r\nReceived : x\r\nX-Keep: k\r\n"},
+		"protected trimmed": {[]luaapi.Change{{Op: "remove_header", ID: "h3"}}, ""},
+		"not granted":       {[]luaapi.Change{{Op: "remove_header", ID: "h4"}}, ""},
+		"twice":             {[]luaapi.Change{{Op: "remove_header", ID: "h2"}, {Op: "remove_header", ID: "h2"}}, ""},
+		"unknown id":        {[]luaapi.Change{{Op: "remove_header", ID: "h5"}}, ""},
+		"leading zero":      {[]luaapi.Change{{Op: "remove_header", ID: "h02"}}, ""},
+		"add protected":     {[]luaapi.Change{{Op: "add_header", Name: "Received", Value: "v"}}, ""},
+		"line break value":  {[]luaapi.Change{{Op: "add_header", Name: "X-New", Value: "a\r\nb"}}, ""},
+		"one bad, all fail": {[]luaapi.Change{{Op: "remove_header", ID: "h2"}, {Op: "remove_header", ID: "h3"}}, ""},
+	} {
+		out, err := Apply(granted, in, tc.changes)
+
+		switch {
+		case tc.want == "" && !errors.Is(err, ErrChange):
+			t.Errorf("%s: %q, %v; want refused", name, raw(out), err)
+		case tc.want != "" && (err != nil || raw(out) != tc.want):
+			t.Errorf("%s: %q, %v; want %q", name, raw(out), err, tc.want)
+		}
+	}
+
+	if raw(in) != "Subject: s\r\nX-Drop: 1\r\nReceived : x\r\nX-Keep: k\r\n" {
+		t.Fatalf("Apply changed its input: %q", raw(in))
+	}
+}
+
+// TestSnapshot: IDs follow the order, values are unfolded, also after a
+// bare LF, and invalid UTF-8 is replaced.
+func TestSnapshot(t *testing.T) {
+	got := Snapshot(fields("Subject: a\r\n b\r\n", "X-LF: c\n d\n", "X-Bin: \xff\r\n"))
+
+	want := []map[string]any{
+		{"id": "h1", "name": "Subject", "value": "a b"},
+		{"id": "h2", "name": "X-LF", "value": "c d"},
+		{"id": "h3", "name": "X-Bin", "value": "\uFFFD"},
+	}
+
+	for i, w := range want {
+		g, _ := got[i].(map[string]any)
+		for k, v := range w {
+			if g[k] != v {
+				t.Errorf("field %d %s: %q, want %q", i, k, g[k], v)
+			}
+		}
+	}
+}
+
+// TestOpenRole: a runtime takes only the bindings of its role's stages.
+func TestOpenRole(t *testing.T) {
+	saved := Program
+
+	t.Cleanup(func() { Program = saved })
+
+	errProgram := errors.New("no worker in this test")
+	Program = func() (string, error) { return "", errProgram }
+
+	receiveOnly := config.Instance{LuaBindings: map[string]config.LuaBinding{
+		"rcpt": {Stage: "inbound.rcpt", Mode: "enforce"},
+	}}
+
+	if rt, err := Open("mx1", receiveOnly, luareg.RoleCleanup); rt != nil || err != nil {
+		t.Fatalf("cleanup opened a receive binding: %v %v", rt, err)
+	}
+
+	if _, err := Open("mx1", receiveOnly, luareg.RoleReceive); !errors.Is(err, errProgram) {
+		t.Fatalf("receive skipped its own binding: %v", err)
+	}
+}

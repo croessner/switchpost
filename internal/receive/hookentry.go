@@ -1,0 +1,579 @@
+package receive
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/hookhost"
+	"github.com/croessner/switchpost/internal/hooks"
+)
+
+// hookReg is a compiled inbound registration of a generation.
+type hookReg struct {
+	*hookhost.Reg
+
+	data bool // a subscription for the data stage
+}
+
+// hookLimits are what SwitchPost carries out at inbound stages; other
+// actions make a patch invalid (configuration refuses their grants).
+var hookLimits = hooks.Limits{Actions: map[string]bool{hooks.ActionAccept: true, hooks.ActionReject: true, hooks.ActionDisconnect: true}}
+
+// openHooks builds the registrations of an instance.
+func openHooks(_ string, ic config.Instance, tlsProfiles map[string]config.TLSProfile) (map[string]*hookReg, []func(), error) {
+	out := map[string]*hookReg{}
+
+	var closers []func()
+
+	fail := func(name string, err error) (map[string]*hookReg, []func(), error) {
+		for _, c := range closers {
+			c()
+		}
+
+		return nil, nil, fmt.Errorf("hooks registration %s: %w", name, err)
+	}
+
+	for name, h := range ic.HookRegistrations {
+		if !inbound(h) {
+			continue // deliver registers the outbound stages
+		}
+
+		hr, err := hookhost.Open(ic.Hostname, name, h, tlsProfiles)
+		if err != nil {
+			return fail(name, err)
+		}
+
+		r := &hookReg{Reg: hr, data: hr.Subscribes(hooks.StageData)}
+		out[name] = r
+
+		closers = append(closers, r.Close)
+	}
+
+	return out, closers, nil
+}
+
+// inbound reports a registration for inbound stages; configuration keeps
+// inbound and outbound stages in separate registrations.
+func inbound(h config.HookRegistration) bool {
+	for _, s := range h.Subscriptions {
+		for _, st := range s.Stages {
+			if hooks.Inbound(st) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func containsStage(stages []string, s string) bool {
+	for _, x := range stages {
+		if x == s {
+			return true
+		}
+	}
+
+	return false
+}
+
+// hookStage maps a SwitchPost stage list to its MTA Hooks stage.
+func hookStage(stage string) string {
+	switch stage {
+	case "connect":
+		return hooks.StageConnect
+	case "helo":
+		return hooks.StageEHLO
+	case "mail_from":
+		return hooks.StageMail
+	case "rcpt":
+		return hooks.StageRcpt
+	case "end_of_message":
+		return hooks.StageData
+	}
+
+	return ""
+}
+
+// hookSession is what a session keeps for its hook entries: extension
+// data (§5.8) and the recipients of the transaction with their outcome
+// (§5.4).
+type hookSession struct {
+	sessionExt map[string]any // written before MAIL
+	txnExt     map[string]any // copied from sessionExt at MAIL; nil before
+	rcpts      []any          // Recipient objects of the RCPT commands so far
+	decider    string         // label of a hook that decided the current RCPT
+	conn       hookConn
+}
+
+// hookConn are the connection facts a Session object carries.
+type hookConn struct {
+	clientPort uint16
+	server     netip.AddrPort
+	started    time.Time
+}
+
+// reset ends a transaction.
+func (h *hookSession) reset() {
+	if h != nil {
+		h.txnExt, h.rcpts, h.decider = nil, nil, ""
+	}
+}
+
+// ext returns the extension data a stage reads and writes.
+func (h *hookSession) ext(stage string) map[string]any {
+	if stage == hooks.StageConnect || stage == hooks.StageEHLO {
+		if h.sessionExt == nil {
+			h.sessionExt = map[string]any{}
+		}
+
+		return h.sessionExt
+	}
+
+	if h.txnExt == nil {
+		h.txnExt, _ = hooks.Clone(h.sessionExt).(map[string]any)
+		if h.txnExt == nil {
+			h.txnExt = map[string]any{}
+		}
+	}
+
+	return h.txnExt
+}
+
+func (h *hookSession) setExt(stage string, ext map[string]any) {
+	if stage == hooks.StageConnect || stage == hooks.StageEHLO {
+		h.sessionExt = ext
+
+		return
+	}
+
+	h.txnExt = ext
+}
+
+// recordRcpt notes the outcome of an RCPT command for later requests.
+func (h *hookSession) recordRcpt(addr string, code int) {
+	if h == nil {
+		return
+	}
+
+	status := "accepted"
+
+	switch {
+	case code >= 500:
+		status = "failed"
+	case code >= 400:
+		status = "deferred"
+	}
+
+	by := "mta"
+	if h.decider != "" {
+		by = h.decider
+	}
+
+	h.decider = ""
+	h.rcpts = append(h.rcpts, map[string]any{"address": addr, "parameters": map[string]any{}, "status": status, "decidedBy": by, "response": nil})
+}
+
+// hookEntry is an smtpd.mta_hook_ref list entry. Extension data and
+// header changes are session state, so it runs inline even when
+// observed; an observed entry drops its changes.
+type hookEntry struct{ r *hookReg }
+
+func (h *hookEntry) kind() string       { return "mta_hook" }
+func (h *hookEntry) needsContent() bool { return h.r.data }
+func (h *hookEntry) inline() bool       { return true }
+
+// hookExt is the entry for smtpd.mta_hook_ref, or nil.
+func hookExt(ref string, lk *lookups) *extEntry {
+	if ref == "" {
+		return nil
+	}
+
+	return &extEntry{ext: &hookEntry{r: lk.hooks[ref]}}
+}
+
+// errHookFailed is a scanner failure under onFailure tempfail; the entry
+// maps it to defer (§7.3).
+var errHookFailed = errors.New("mta hook failed")
+
+func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error) {
+	hs := req.facts.hooks
+	stage := hookStage(req.stage)
+
+	if hs == nil || stage == "" {
+		return extResult{}, errors.New("mta hook: no session")
+	}
+
+	facts := h.facts(stage, req, hs)
+
+	// §4.1: the first subscription for the stage whose filter matches.
+	// Confirmed subscriptions keep the stages and filters requested.
+	idx := -1
+
+	for i, s := range h.r.Subs {
+		if containsStage(s.Stages, stage) && s.Filter.Match(facts) {
+			idx = i
+
+			break
+		}
+	}
+
+	if idx < 0 {
+		return extResult{action: "continue"}, nil
+	}
+
+	state, orig, err := h.state(stage, req, hs)
+	if errors.Is(err, errHeaderTooLarge) {
+		// The client chose the size: refusing it keeps a sender from
+		// skipping a continue scanner.
+		return extResult{action: "reject"}, nil
+	} else if err != nil {
+		return h.failed(idx, "content", err)
+	}
+
+	id := rand.Text()
+
+	patch, sub, err := h.r.Client.Invoke(ctx, hooks.Invocation{Sub: idx, State: state, Context: req.facts.sid, RequestID: id})
+	if err != nil {
+		return h.failed(idx, "", err)
+	}
+
+	res, err := sub.Check(stage, orig, patch, hookLimits)
+	if err != nil {
+		// §6.2: an invalid patch is logged with its request identifier.
+		return h.failed(idx, hooks.CauseInvalidPatch+" (request "+id+")", err)
+	}
+
+	hooks.MarkDecided(orig, res, h.r.Label)
+
+	root, _ := res.(map[string]any)
+	action, _ := root["action"].(string)
+
+	if !req.observe {
+		if err := h.apply(ctx, stage, req, hs, orig, root); err != nil {
+			return h.failed(idx, hooks.CauseInvalidPatch, err)
+		}
+	}
+
+	return extResult{action: hookAction(stage, action, root["response"])}, nil
+}
+
+// failed applies the subscription's onFailure (§7.3) and logs a fixed
+// cause, never scanner text.
+func (h *hookEntry) failed(idx int, cause string, err error) (extResult, error) {
+	var he *hooks.Error
+	if errors.As(err, &he) {
+		cause = he.Cause
+	}
+
+	if cause == "" {
+		cause = hooks.CauseUnavailable
+	}
+
+	if h.r.Subs[idx].OnFailure == "continue" {
+		return extResult{}, fmt.Errorf("%w: mta hook %s: %s", errContinue, h.r.Name, cause)
+	}
+
+	return extResult{}, fmt.Errorf("%w: %s: %s", errHookFailed, h.r.Name, cause)
+}
+
+// hookAction maps the resulting action and the class of its response to
+// a stage result; SwitchPost sends its own reply for the result. A reject with a 4xx response defers; at connect a reject
+// is always permanent (§6.4).
+func hookAction(stage, action string, response any) string {
+	switch action {
+	case hooks.ActionReject:
+		r, _ := response.(map[string]any)
+		if n, ok := r["code"].(json.Number); ok && strings.HasPrefix(n.String(), "4") && stage != hooks.StageConnect {
+			return "defer"
+		}
+
+		return "reject"
+	case hooks.ActionDisconnect:
+		return "disconnect"
+	default:
+		return "continue"
+	}
+}
+
+// apply carries out the effects of a valid result: extension data, the
+// decider of an RCPT, header changes at data, and the reply delay.
+func (h *hookEntry) apply(ctx context.Context, stage string, req extRequest, hs *hookSession, orig any, root map[string]any) error {
+	// The data changes are checked first: an invalid result leaves no
+	// extension data behind.
+	if stage == hooks.StageData {
+		if err := h.applyData(req, orig, root); err != nil {
+			return err
+		}
+	}
+
+	if ext, ok := root["ext"].(map[string]any); ok {
+		hs.setExt(stage, ext)
+	}
+
+	if stage == hooks.StageRcpt && hooks.Get2(orig, "decidedBy") != root["decidedBy"] {
+		hs.decider = h.r.Label
+	}
+
+	r, _ := root["response"].(map[string]any)
+	if n, ok := r["delayMs"].(json.Number); ok {
+		if ms, err := strconv.ParseUint(n.String(), 10, 32); err == nil && ms > 0 {
+			t := time.NewTimer(time.Duration(ms) * time.Millisecond)
+			defer t.Stop()
+
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+			}
+		}
+	}
+
+	return nil
+}
+
+// applyData stages the header and envelope changes of a valid data
+// result; an envelope it cannot carry out makes the result invalid.
+func (h *hookEntry) applyData(req extRequest, orig any, root map[string]any) error {
+	envelope, err := hookEnvelope(hooks.Get2(orig, "envelope"), root["envelope"])
+	if err != nil {
+		return err
+	}
+
+	if len(envelope) > 0 {
+		if req.facts.milters == nil {
+			return errors.New("no session")
+		}
+
+		if _, err := envelopeView(req.facts).apply(envelope); err != nil {
+			return err
+		}
+	}
+
+	if msg, ok := root["message"].(map[string]any); ok && !hooks.Equal(hooks.Get2(orig, "message"), msg) {
+		if err := h.editHeaders(req, msg); err != nil {
+			return err
+		}
+	}
+
+	if len(envelope) > 0 {
+		req.facts.milters.edits = append(req.facts.milters.edits, milterEdits{filter: "hook " + h.r.Name, envelope: envelope, decider: h.r.Label})
+	}
+
+	return nil
+}
+
+// facts are what the subscription filters see.
+// At data they show the staged envelope changes, as the state does.
+func (h *hookEntry) facts(stage string, req extRequest, hs *hookSession) hooks.Facts {
+	f := req.facts
+
+	x := hooks.Facts{
+		HaveEnvelope: f.inMail, From: f.sender, ClientIP: f.client, ServerPort: hs.conn.server.Port(),
+		TLS: f.tlsVersion != "", Authenticated: f.account != "", AuthLogin: f.account,
+	}
+
+	if f.inMail {
+		for _, r := range hs.rcpts {
+			if m, _ := r.(map[string]any); m["status"] == "accepted" {
+				x.To = append(x.To, fmt.Sprint(m["address"]))
+			}
+		}
+
+		if req.rcpt != "" {
+			x.To = append(x.To, req.rcpt)
+		}
+
+		if stage == hooks.StageData {
+			v := envelopeView(f)
+			if v.senderChanged {
+				x.From = v.sender
+			}
+
+			x.To = append(x.To, v.added...)
+		}
+	}
+
+	return x
+}
+
+// defaultResponse is the reply SwitchPost sends for an accepted command.
+func defaultResponse(stage, hostname string) map[string]any {
+	code, enh, msg := "250", "2.0.0", "OK"
+
+	switch stage {
+	case hooks.StageConnect:
+		code, enh, msg = "220", "", hostname+" ESMTP"
+	case hooks.StageEHLO:
+		enh, msg = "", hostname
+	case hooks.StageMail:
+		enh = "2.1.0"
+	case hooks.StageRcpt:
+		enh = "2.1.5"
+	}
+
+	r := map[string]any{"code": json.Number(code), "message": msg, "delayMs": nil, "enhancedCode": nil}
+	if enh != "" {
+		r["enhancedCode"] = enh
+	}
+
+	return r
+}
+
+// state builds the hook state of a stage (§5.2): every property
+// SwitchPost provides; the client sends only what the subscription
+// covers. orig is a copy to validate the patch against.
+func (h *hookEntry) state(stage string, req extRequest, hs *hookSession) (map[string]any, any, error) {
+	f := req.facts
+
+	st := map[string]any{
+		"stage": stage, "action": hooks.ActionAccept, "decidedBy": "mta",
+		"timestamp": time.Now().UTC().Format(time.RFC3339), "timeoutMs": json.Number("0"),
+		"traceId": nil, "response": defaultResponse(stage, f.hostname),
+		"session": h.session(f, hs), "ext": hooks.Clone(hs.ext(stage)),
+	}
+
+	if f.inMail && stage != hooks.StageConnect && stage != hooks.StageEHLO {
+		var from any
+		if f.sender != "" {
+			from = f.sender
+		}
+
+		to := hooks.Clone(hs.rcpts).([]any)
+		if to == nil {
+			to = []any{}
+		}
+
+		if stage == hooks.StageRcpt {
+			to = append(to, map[string]any{"address": req.rcpt, "parameters": map[string]any{}, "status": "pending", "decidedBy": "mta", "response": nil})
+		}
+
+		// At data the envelope shows the changes of earlier entries
+		// (M3.4 WP-9c): the outbound sender and the added recipients.
+		if stage == hooks.StageData {
+			v := envelopeView(f)
+			if v.senderChanged {
+				from = v.sender
+			}
+
+			for i, a := range v.added {
+				to = append(to, map[string]any{"address": a, "parameters": map[string]any{}, "status": "accepted", "decidedBy": v.addedBy[i], "response": nil})
+			}
+		}
+
+		st["envelope"] = map[string]any{"from": map[string]any{"address": from, "parameters": map[string]any{}}, "to": to}
+	}
+
+	if stage == hooks.StageData && req.content != nil {
+		fields, _, err := currentFields(req.content, req.size, f.edits())
+		if err != nil {
+			return nil, nil, err
+		}
+
+		list := make([]any, 0, len(fields))
+		for _, fl := range fields {
+			list = append(list, map[string]any{"name": fl.name, "value": fl.rawValue()})
+		}
+
+		st["message"] = map[string]any{"headers": list, "size": json.Number(strconv.FormatInt(req.size, 10))}
+	}
+
+	return st, hooks.Clone(st), nil
+}
+
+func (h *hookEntry) session(f stageFacts, hs *hookSession) map[string]any {
+	var helo any
+	if f.helo != "" {
+		helo = f.helo
+	}
+
+	s := map[string]any{
+		"id": f.sid, "startedAt": hs.conn.started.UTC().Format(time.RFC3339),
+		"client": map[string]any{"ip": addrString(f), "port": json.Number(strconv.Itoa(int(hs.conn.clientPort))), "ptr": nil, "ehlo": helo},
+		"tls":    nil, "auth": nil, "counters": map[string]any{},
+	}
+
+	if hs.conn.server.IsValid() {
+		s["server"] = map[string]any{"name": f.hostname, "ip": hs.conn.server.Addr().Unmap().String(), "port": json.Number(strconv.Itoa(int(hs.conn.server.Port())))}
+	}
+
+	if f.tlsVersion != "" {
+		s["tls"] = map[string]any{"version": strings.Replace(f.tlsVersion, "TLS ", "TLSv", 1), "cipher": f.tlsCipher, "peerCertificate": nil}
+	}
+
+	if f.account != "" {
+		var method any
+		if f.mech != "" {
+			method = f.mech
+		}
+
+		s["auth"] = map[string]any{"login": f.account, "method": method}
+	}
+
+	return s
+}
+
+// editHeaders records the resulting header section as an edit; the
+// stage applies it with the Milter changes once it permits. Fields the
+// scanner left as they were keep their octets (§5.5).
+func (h *hookEntry) editHeaders(req extRequest, msg map[string]any) error {
+	d := req.facts.milters
+	if d == nil {
+		return errors.New("no session")
+	}
+
+	before, _, err := currentFields(req.content, req.size, d.edits)
+	if err != nil {
+		return err
+	}
+
+	list, _ := msg["headers"].([]any)
+	used := make([]bool, len(before))
+	out := make([]headerField, 0, len(list))
+
+	for _, e := range list {
+		m, _ := e.(map[string]any)
+		name, _ := m["name"].(string)
+		value, _ := m["value"].(string)
+
+		field := headerField{name: name, raw: []byte(name + ":" + value + "\r\n")}
+
+		for i, b := range before {
+			if !used[i] && b.name == name && b.rawValue() == value {
+				used[i], field = true, b
+
+				break
+			}
+		}
+
+		out = append(out, field)
+	}
+
+	d.edits = append(d.edits, milterEdits{filter: "hook " + h.r.Name, header: out, replace: true})
+
+	return nil
+}
+
+// rawValue is the field value as received, after the colon and before
+// the last line end, folding kept (RFC 8621 §4.1.2.1 Raw).
+func (h headerField) rawValue() string {
+	v := h.raw[bytes.IndexByte(h.raw, ':')+1:]
+
+	return string(bytes.TrimSuffix(v, []byte("\r\n")))
+}
+
+// edits are the session's pending content changes, or nil.
+func (f stageFacts) edits() []milterEdits {
+	if f.milters == nil {
+		return nil
+	}
+
+	return f.milters.edits
+}

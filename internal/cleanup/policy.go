@@ -1,0 +1,491 @@
+package cleanup
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"mime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/luaapi"
+	"github.com/croessner/switchpost/internal/luahost"
+	"github.com/croessner/switchpost/internal/luareg"
+)
+
+// Policy is the local before_queue stage of an instance and its
+// committed notices (ARCHITECTURE "Pre-queue cleanup", step 4, and
+// "cleanup.committed"). A nil Policy streams every message straight to
+// the queue.
+type Policy struct {
+	rules     []rule
+	def       string
+	lua       *luahost.Runtime
+	committed []luaapi.Binding
+	log       *slog.Logger
+	notices   chan func()
+	stop      chan struct{}
+	done      sync.WaitGroup
+	closeOnce sync.Once
+}
+
+// rule is one cleanup.before_queue_rules entry.
+type rule struct {
+	id, mode, action string
+	when             config.CleanupCondition
+	lua              *luaapi.Binding
+}
+
+// noticeQueue bounds the committed notices waiting for a worker; a full
+// queue drops one with a warning.
+const noticeQueue = 256
+
+// NewPolicy compiles the instance's before_queue list and committed calls
+// over the role's Lua runtime, which may be nil without bindings. It
+// returns nil when the stage has nothing to do.
+func NewPolicy(ic config.Instance, rt *luahost.Runtime, log *slog.Logger) *Policy {
+	p := &Policy{def: ic.BeforeQueueDefault, lua: rt, log: log}
+	if p.def == "" {
+		p.def = "permit"
+	}
+
+	for i, r := range ic.BeforeQueueRules {
+		c := rule{id: cmp.Or(r.ID, "before_queue/"+strconv.Itoa(i)), mode: cmp.Or(r.Mode, "enforce"), action: r.Action, when: r.When}
+
+		if r.LuaRef != "" {
+			if rt == nil {
+				// Validation makes this unreachable; a rule without its
+				// runtime defers rather than passing.
+				c.action = "defer"
+			} else if b, ok := rt.Bindings[r.LuaRef]; ok {
+				c.lua = &b
+				c.mode = b.Mode
+			} else {
+				c.action = "defer"
+			}
+		}
+
+		p.rules = append(p.rules, c)
+	}
+
+	for _, call := range ic.LuaCalls {
+		if call.Stage != "cleanup.committed" || rt == nil {
+			continue
+		}
+
+		if b, ok := rt.Bindings[call.BindingRef]; ok {
+			p.committed = append(p.committed, b)
+		}
+	}
+
+	if len(p.rules) == 0 && p.def == "permit" && len(p.committed) == 0 {
+		return nil
+	}
+
+	if len(p.committed) > 0 {
+		p.notices, p.stop = make(chan func(), noticeQueue), make(chan struct{})
+		p.done.Go(p.notify)
+	}
+
+	return p
+}
+
+// stages reports whether the before_queue list runs. A Policy with
+// committed notices only still stages, so the notice knows the message
+// kind.
+func (p *Policy) stages() bool {
+	return p != nil && (len(p.rules) > 0 || p.def != "permit")
+}
+
+// Close stops the notice worker and the Lua runtime.
+func (p *Policy) Close() {
+	if p == nil {
+		return
+	}
+
+	p.closeOnce.Do(func() {
+		if p.stop != nil {
+			close(p.stop)
+			p.done.Wait()
+		}
+
+		p.lua.Close()
+	})
+}
+
+// facts is what the before_queue stage may see of one message.
+type facts struct {
+	sender      string
+	recipients  []string
+	headers     []luahost.Field
+	sectionOK   bool // the header section ends with an empty line
+	size        int64
+	ingress     string
+	messageKind string
+	// origin is external for receive's messages and system for the queue
+	// manager's reports (ARCHITECTURE "Origin of reports").
+	origin string
+}
+
+// outcome is the stage's decision: the action and the header section to
+// seal when changes were granted.
+type outcome struct {
+	action  string // permit, reject or defer
+	headers []luahost.Field
+	edited  bool
+	// late: a call failed after the list bound shortened its deadline.
+	late bool
+}
+
+// budget counts one message's Lua calls and time
+// (lua.max_message_calls, lua.max_message_cpu).
+type budget struct {
+	calls int64
+	spent time.Duration
+	late  bool
+}
+
+var errBudget = errors.New("lua: message budget spent")
+
+// lateMargin is how close to the list bound a failed call must end to
+// count as running out of time.
+const lateMargin = 50 * time.Millisecond
+
+// decide runs the list in order: the first terminal result of an enforced
+// rule wins, an observed rule only logs, edits accumulate; the default
+// applies at the normal end of the list.
+func (p *Policy) decide(ctx context.Context, f facts) (out outcome) {
+	out = outcome{action: p.def, headers: f.headers}
+
+	var b budget
+
+	defer func() { out.late = b.late }()
+
+	for i := range p.rules {
+		r := &p.rules[i]
+		if !r.matches(f) {
+			continue
+		}
+
+		action := r.action
+
+		if r.lua != nil {
+			var changed []luahost.Field
+
+			action, changed = p.callRule(ctx, r, f, out.headers, &b)
+			if changed != nil {
+				out.headers, out.edited = changed, true
+			}
+		}
+
+		switch {
+		case action == "continue":
+			continue
+		case r.mode == "observe":
+			p.log.Info("cleanup rule observed", "stage", "before_queue", "rule", r.id, "index", i, "intended", action)
+
+			continue
+		}
+
+		p.log.Info("cleanup rule", "stage", "before_queue", "rule", r.id, "index", i, "result", action)
+
+		out.action = action
+
+		return out
+	}
+
+	return out
+}
+
+// callRule calls one Lua rule on the section as changed so far; it
+// returns the action and a changed section, or nil.
+func (p *Policy) callRule(ctx context.Context, r *rule, f facts, current []luahost.Field, b *budget) (string, []luahost.Field) {
+	res, err := p.call(ctx, *r.lua, f, current, b)
+	if err != nil {
+		p.log.Warn("stage entry failed", "stage", "before_queue", "rule", r.id, "kind", "lua", "error", err)
+
+		if r.mode == "observe" {
+			return "continue", nil
+		}
+
+		return onError(*r.lua), nil
+	}
+
+	switch res.Action {
+	case "reject", "defer":
+		action, _ := luareg.ReplyAction(r.lua.Stage, res.Action, res.ReplyKey)
+
+		return action, nil
+	case "edit":
+		if r.mode == "observe" {
+			return "continue", nil
+		}
+
+		if !f.sectionOK {
+			p.log.Warn("stage entry failed", "stage", "before_queue", "rule", r.id, "kind", "lua", "error", "no header section to change")
+
+			return onError(*r.lua), nil
+		}
+
+		changed, err := luahost.Apply(r.lua.HeaderNames, current, res.Changes)
+		if err != nil {
+			p.log.Warn("stage entry failed", "stage", "before_queue", "rule", r.id, "kind", "lua", "error", err)
+
+			return onError(*r.lua), nil
+		}
+
+		return "continue", changed
+	default:
+		return res.Action, nil
+	}
+}
+
+// call runs a binding with the granted fields of f; a required field the
+// stage cannot provide fails the call.
+func (p *Policy) call(ctx context.Context, bd luaapi.Binding, f facts, current []luahost.Field, b *budget) (luaapi.Result, error) {
+	in := map[string]any{}
+
+	for _, k := range bd.Read {
+		if v := f.field(k, current); v != nil {
+			in[k] = v
+		}
+	}
+
+	for _, k := range bd.Required {
+		if _, ok := in[k]; !ok {
+			return luaapi.Result{}, errors.New("lua: required field unavailable: " + k)
+		}
+	}
+
+	in["meta"] = p.lua.Meta(ctx, bd, "", bd.Mode == "observe")
+
+	observed := bd.Mode == "observe"
+	if !observed && (b.calls >= p.lua.MaxCalls || (p.lua.MaxTime > 0 && b.spent >= p.lua.MaxTime)) {
+		return luaapi.Result{}, errBudget
+	}
+
+	// A deadline below the binding's own comes from the list bound. A
+	// failure means the list ran out of time only when the call lasted
+	// to that deadline (the worker may report its own timeout slightly
+	// early); a script error before it keeps its error policy, so an
+	// observed binding never changes the mail flow.
+	dl, ok := ctx.Deadline()
+	bounded := ok && time.Until(dl) < time.Duration(bd.Timeout)*time.Millisecond
+
+	raw, spent, err := p.lua.Call(ctx, bd, in)
+	if err != nil && bounded && time.Until(dl) < lateMargin {
+		b.late = true
+	}
+
+	if !observed {
+		b.calls++
+		b.spent += spent
+	}
+
+	if err != nil {
+		return luaapi.Result{}, err
+	}
+
+	return luaapi.Check(bd, raw)
+}
+
+// field is one ctx field of the before_queue stage, or nil.
+func (f facts) field(k string, current []luahost.Field) any {
+	switch k {
+	case "sender":
+		return luahost.UTF8(f.sender)
+	case "recipients":
+		list := make([]any, len(f.recipients))
+		for i, r := range f.recipients {
+			list[i] = luahost.UTF8(r)
+		}
+
+		return list
+	case "headers":
+		if !f.sectionOK {
+			return nil
+		}
+
+		return luahost.Snapshot(current)
+	case "message_bytes":
+		return f.size
+	case "ingress":
+		if f.ingress == "" {
+			return nil
+		}
+
+		return f.ingress
+	case "origin":
+		return f.origin
+	case "message_kind":
+		return f.messageKind
+	default:
+		return nil
+	}
+}
+
+// matches reports whether the condition holds for f: a message from
+// receive is external, a report from the queue manager system (M3.5
+// WP-2).
+func (r *rule) matches(f facts) bool {
+	w := r.when
+
+	return (len(w.Origins) == 0 || slices.Contains(w.Origins, f.origin)) &&
+		(len(w.MessageKinds) == 0 || slices.Contains(w.MessageKinds, f.messageKind)) &&
+		(len(w.Ingress) == 0 || slices.Contains(w.Ingress, f.ingress))
+}
+
+// committedNotice queues the cleanup.committed calls of a released
+// message; they never change the result and never hold up the reply.
+func (p *Policy) committedNotice(kind string, recipients int, at time.Time) {
+	if p == nil || len(p.committed) == 0 {
+		return
+	}
+
+	in := map[string]any{"origin": "external", "message_kind": kind, "recipient_count": int64(recipients), "commit_time": at.UTC().Format(time.RFC3339)}
+
+	for _, b := range p.committed {
+		job := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(b.Timeout)*time.Millisecond+time.Second)
+			defer cancel()
+
+			call := map[string]any{"meta": p.lua.Meta(ctx, b, "", true)}
+			for _, k := range b.Read {
+				if v, ok := in[k]; ok {
+					call[k] = v
+				}
+			}
+
+			raw, _, err := p.lua.Call(ctx, b, call)
+			if err == nil {
+				_, err = luaapi.Check(b, raw)
+			}
+
+			if err != nil {
+				p.log.Warn("stage entry failed", "stage", "committed", "rule", b.ID, "kind", "lua", "error", err)
+
+				return
+			}
+
+			p.log.Info("stage entry observed", "stage", "committed", "rule", b.ID, "kind", "lua")
+		}
+
+		select {
+		case p.notices <- job:
+		default:
+			p.log.Warn("observation call dropped", "stage", "committed", "rule", b.ID, "kind", "lua")
+		}
+	}
+}
+
+func (p *Policy) notify() {
+	for {
+		select {
+		case <-p.stop:
+			// Notices queued before the stop still run: a reload closes a
+			// generation right after its last message published. The drain as a whole is bounded, so a
+			// slow runtime cannot stall the release path.
+			p.drain(time.Now().Add(noticeDrain))
+
+			return
+		case job := <-p.notices:
+			job()
+		}
+	}
+}
+
+// noticeDrain bounds the time a closing policy spends on queued notices.
+const noticeDrain = 2 * time.Second
+
+// drain runs queued notices until none is left or the deadline passed;
+// the rest are dropped with one warning.
+func (p *Policy) drain(deadline time.Time) {
+	for {
+		select {
+		case job := <-p.notices:
+			if time.Now().After(deadline) {
+				p.log.Warn("committed notices dropped at close", "count", len(p.notices)+1)
+
+				return
+			}
+
+			job()
+		default:
+			return
+		}
+	}
+}
+
+// splitHeader splits a header section into fields; folded lines stay with
+// their field. ok is false when no empty line ends the section, unless
+// whole says b is the entire content and it consists of complete field
+// lines (a message without a body).
+func splitHeader(b []byte, whole bool) (fields []luahost.Field, end int, ok bool) {
+	for pos := 0; pos < len(b); {
+		nl := bytes.IndexByte(b[pos:], '\n')
+		if nl < 0 {
+			return fields, len(b), false
+		}
+
+		line := b[pos : pos+nl+1]
+
+		switch {
+		case len(bytes.TrimRight(line, "\r\n")) == 0:
+			return fields, pos, true
+		case (line[0] == ' ' || line[0] == '\t') && len(fields) > 0:
+			last := &fields[len(fields)-1]
+			last.Raw = append(last.Raw, line...)
+		default:
+			name, _, found := bytes.Cut(line, []byte(":"))
+			if !found {
+				return fields, pos, false
+			}
+
+			fields = append(fields, luahost.Field{Name: string(bytes.TrimSpace(name)), Raw: slices.Clone(line)})
+		}
+
+		pos += nl + 1
+	}
+
+	// A message of complete field lines without a body is a header
+	// section that ends with the content (RFC 5322 §3.5: the body is
+	// optional); an added field goes at its end.
+	return fields, len(b), whole && len(fields) > 0
+}
+
+// messageKind classifies a message as dsn when its top-level type is a
+// delivery-status report (RFC 3464 §2, RFC 6522 §3); the classification
+// alone establishes no trust.
+func messageKind(fields []luahost.Field) string {
+	for _, h := range fields {
+		if !strings.EqualFold(h.Name, "Content-Type") {
+			continue
+		}
+
+		_, v, _ := strings.Cut(string(h.Raw), ":")
+
+		mt, params, err := mime.ParseMediaType(luahost.Unfold(strings.TrimSpace(v)))
+		if err == nil && mt == "multipart/report" && strings.EqualFold(params["report-type"], "delivery-status") {
+			return "dsn"
+		}
+
+		return "message"
+	}
+
+	return "message"
+}
+
+// onError is the result of an enforced binding that failed.
+func onError(b luaapi.Binding) string {
+	if b.OnError == "continue" {
+		return "continue"
+	}
+
+	return "defer"
+}

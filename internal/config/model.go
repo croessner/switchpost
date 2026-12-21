@@ -1,0 +1,1435 @@
+package config
+
+// SchemaVersion identifies the configuration schema in config show and in
+// the JSON output. It changes when a field's meaning or form changes.
+const SchemaVersion = "m1.3-1"
+
+// Config is the subset of the configuration format implemented in this
+// build: what the local receive, cleanup, FileQueueStore and SMTP/LMTP
+// delivery path of milestone M1 needs. Every other documented module or
+// field is reported as not implemented, never ignored.
+type Config struct {
+	Postmaster string `cfg:"core.postmaster,format=address,maxlen=320,reload=next_session,view=receive"`
+
+	LogFormat string `cfg:"logging.format,env,flag=log-format,enum=text|json,default=text,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
+	LogLevel  string `cfg:"logging.level,draft,env,flag=log-level,enum=debug|info|warn|error,default=info,reload=next_session,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
+
+	Routes map[string]Route `cfg:"routing.routes,reload=next_attempt,view=queue|deliver"`
+	// RoutingDefaults selects the route of external recipients; an
+	// instance's own value replaces it.
+	RoutingDefaults RoutingDefaults `cfg:"routing.defaults,reload=next_transaction,view=receive|queue"`
+
+	PostgreSQL map[string]PostgreSQLProfile `cfg:"postgresql.profiles,reload=restart,view=queue|lookup"`
+
+	// Prometheus holds the scrape settings every role shares (M4.5 WP-4).
+	Prometheus Prometheus `cfg:"prometheus.scrape,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+
+	// OTLP export (M4.5 WP-4d, telemetry contract "Configuration
+	// design"): every role pushes its registry over OTLP/HTTP with
+	// Protobuf to otel.endpoint, independent of scraping. Trace and log
+	// export follow in M7.1; otel.traces and otel.logs accept false only.
+	OTelServiceName string            `cfg:"otel.service_name,maxlen=64,default=switchpost,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelResource    map[string]string `cfg:"otel.resource,maxlen=256,max=16,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelMetrics     bool              `cfg:"otel.metrics,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelTraces      bool              `cfg:"otel.traces,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelLogs        bool              `cfg:"otel.logs,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelInterval    Duration          `cfg:"otel.interval,min=1s,max=1h,default=30s,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	// OTelEndpoint is the collector's full OTLP/HTTP metrics URL, such as
+	// https://collector.example.net:4318/v1/metrics.
+	OTelEndpoint string  `cfg:"otel.endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelTLS      OTelTLS `cfg:"otel.tls,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	// OTelCredentials is a bearer token sent as Authorization, read again
+	// at every export.
+	OTelCredentials Secret `cfg:"otel.credentials,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+
+	// TLS holds the named TLS profiles; listeners reference them (M3.1:
+	// server profiles of the receive role).
+	TLS map[string]TLSProfile `cfg:"tls.profiles,reload=restart,view=receive|deliver|tlsrpt|queue"`
+
+	// DNS holds the resolver profiles (M3.4 WP-2b); mx routes resolve
+	// through the instance's dns.profile_ref.
+	DNS map[string]DNSProfile `cfg:"dns.profiles,reload=restart,view=deliver|tlsrpt"`
+
+	// TLSRPT holds the reporting organizations (M3.4 WP-7a): deliver
+	// hands its TLS findings as partial aggregates to the organization's
+	// reporting service.
+	TLSRPT map[string]TLSRPTOrganization `cfg:"tlsrpt.organizations,reload=restart,view=deliver|tlsrpt"`
+	// TLSRPTService is the reporting service (switchpost-tlsrpt, M3.4
+	// WP-7b): it accepts the organizations' batches, merges them per UTC
+	// day and sends the reports.
+	TLSRPTService TLSRPTService `cfg:"tlsrpt.service,reload=restart,view=tlsrpt"`
+	// LookupHelper is the optional lookup program switchpost-lookup
+	// (M4.4 WP-1, ARCHITECTURE "Confirmed roles" of lookups): a Socketmap
+	// server whose maps run fixed queries with the key as data. Only this
+	// program holds the directory's database access.
+	LookupHelper LookupHelper `cfg:"lookup.helper,reload=restart,view=lookup"`
+	// RateLimits are the egress budget profiles per source address and
+	// recipient domain (M3.4 WP-8, ARCHITECTURE "Local delivery rates per
+	// source IP and recipient domain"). Each egress counts locally.
+	RateLimits map[string]RateProfile `cfg:"smtp.rate_limits,reload=restart,view=deliver"`
+	// InboundRateLimits are the admission quota profiles (M3.4 WP-8b,
+	// ARCHITECTURE "Sliding-window rate limits for inbound mail and
+	// submission"). The queue store keeps their counters, shared by all
+	// listeners and pods of an instance, and charges them with the
+	// publication.
+	InboundRateLimits map[string]InboundRateProfile `cfg:"smtpd.rate_limits,reload=restart,view=queue"`
+	// DSNTemplates are the named texts of generated reports (M3.5 WP-5b,
+	// ARCHITECTURE "Optional templates for failures and delays"); an
+	// instance selects one with dsn.template_ref.
+	DSNTemplates map[string]DSNTemplate `cfg:"dsn.templates,max=64,reload=next_attempt,view=queue"`
+
+	// Nauthilus holds the authentication services of submission (M3.1).
+	Nauthilus map[string]NauthilusProfile `cfg:"nauthilus.profiles,reload=restart,view=receive"`
+
+	Instances map[string]Instance `cfg:"core.instances,required,nonempty,reload=restart,view=receive|cleanup|queue|deliver"`
+
+	// AdminRoles grant local operators rights on the management socket
+	// each instance's queue manager serves (M4.5 WP-2, ARCHITECTURE "CLI
+	// and access"). Without a role the socket admits nobody.
+	AdminRoles map[string]AdminRole `cfg:"admin.roles,max=32,reload=restart,view=queue"`
+
+	// AdminRemote opts an instance's queue manager into remote
+	// administration over mutual TLS (M4.5 WP-2d), keyed by instance:
+	// operators are identified by their verified client certificate and
+	// get the rights of the roles that name it, limited to the entry's
+	// permissions.
+	AdminRemote map[string]AdminRemote `cfg:"admin.remote,max=64,reload=restart,view=queue"`
+}
+
+// AdminRemote is one instance's remote management listener.
+type AdminRemote struct {
+	// Listen is host:port of the HTTPS listener.
+	Listen string `cfg:"admin.listen,required,format=hostport,reload=restart"`
+	// TLSProfile names a tls.profiles entry with a server certificate and
+	// tls.client_auth: require_and_verify.
+	TLSProfile Ref `cfg:"admin.tls_profile_ref,required,ref=tls_profiles,reload=restart"`
+	// Permissions caps what a remote peer may do, whatever its roles
+	// grant; empty means inspect only.
+	Permissions []string `cfg:"admin.permissions,enum=inspect|queue_mutate|simulate|activate,max=4,reload=restart"`
+}
+
+// AdminRole is a set of rights for local users on named instances.
+type AdminRole struct {
+	// Permissions are the granted rights: inspect reads queue state and
+	// lists jobs, queue_mutate holds and releases recipients, simulate
+	// plans the configuration candidate on disk and activate activates
+	// it (M4.5 WP-2b).
+	Permissions []string `cfg:"admin.permissions,required,nonempty,enum=inspect|queue_mutate|simulate|activate,max=4,reload=restart"`
+	// Users are local user names or numeric user IDs, resolved when the
+	// queue manager starts; the socket identifies a peer by its user ID.
+	Users []string `cfg:"admin.users,max=64,maxlen=32,reload=restart"`
+	// Principals are client certificate names (subject common name or a
+	// DNS name) of remote operators (M4.5 WP-2d). A role needs users,
+	// principals or both.
+	Principals []string `cfg:"admin.principals,max=64,maxlen=253,reload=restart"`
+	// Instances limits the role to these instances; empty grants all.
+	Instances []string `cfg:"admin.instances,max=64,maxlen=64,reload=restart"`
+}
+
+// Route is one transport and one logical next hop.
+type Route struct {
+	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp,later=grpc,reload=next_attempt"`
+	// NextHop is a fixed host:port, a Unix socket, or mx: the recipient
+	// domain's mail exchangers on port 25 (M3.4 WP-2b).
+	NextHop       string `cfg:"smtp.next_hop,required,format=nexthop,reload=next_attempt"`
+	FinalDelivery bool   `cfg:"smtp.final_delivery,default=false,reload=next_attempt"`
+	// DeliveryHeaders are the fields deliver adds to the outbound copy
+	// (M4.1 WP-1, ARCHITECTURE "Final delivery and delivery headers per
+	// route").
+	DeliveryHeaders DeliveryHeaders `cfg:"smtp.delivery_headers,reload=next_attempt"`
+	// TLSPolicy governs STARTTLS to a TCP next hop (M3.4 WP-2a): none
+	// sends in cleartext, may uses TLS when offered without verifying,
+	// encrypt requires TLS, verify requires TLS and the next hop's name
+	// in a certificate the profile's CA (or the system roots) issued.
+	// Empty is may for a TCP next hop and none for a Unix socket. On an
+	// mx route DANE applies under every policy, none included (M3.4
+	// WP-3); dane names that, and dane_only delivers only to exchangers
+	// that usable TLSA records authenticate.
+	TLSPolicy  string `cfg:"smtp.tls_policy,enum=none|may|encrypt|verify|dane|dane_only,later=fingerprint,reload=next_attempt"`
+	TLSProfile Ref    `cfg:"smtp.tls_profile_ref,ref=tls_profiles,reload=next_attempt"`
+	// EHLOName, BindIPv4 and BindIPv6 override the instance's values one
+	// by one (M3.4 WP-6); an absent field inherits. A binding is auto
+	// (the operating system picks the source), disabled, or a local
+	// address of its family. Their reload class is the target state:
+	// deliver reads routes at start until it gains generations.
+	EHLOName string `cfg:"smtp.ehlo_name,format=hostname,reload=next_attempt"`
+	BindIPv4 string `cfg:"smtp.bind_ipv4,maxlen=64,reload=next_attempt"`
+	BindIPv6 string `cfg:"smtp.bind_ipv6,maxlen=64,reload=next_attempt"`
+	// DestinationLimitMap names a static lookup.maps entry of the using
+	// instance whose hit names a smtp.rate_limits profile for the
+	// recipient domain; a miss takes DefaultDestinationLimit (M3.4 WP-8).
+	DestinationLimitMap     string `cfg:"smtp.destination_limit_map_ref,maxlen=64,reload=restart"`
+	DefaultDestinationLimit Ref    `cfg:"smtp.default_destination_limit_ref,ref=rate_limits,reload=restart"`
+	// Auth is the service login to a fixed relay host (M4.4 WP-3b,
+	// ARCHITECTURE "Outbound SMTP AUTH for a fixed relay host"). The
+	// password is read when deliver activates the generation.
+	Auth RouteAuth `cfg:"smtp.auth,reload=next_attempt"`
+}
+
+// RouteAuth is the service account of a fixed relay host.
+type RouteAuth struct {
+	Mechanism string `cfg:"smtp.mechanism,enum=plain,reload=next_attempt"`
+	Username  string `cfg:"smtp.username,maxlen=256,reload=next_attempt"`
+	Password  Secret `cfg:"smtp.password,reload=next_attempt"`
+	// present records the key itself, so an empty block is refused
+	// rather than read as no login.
+	present bool `cfg:"-"`
+}
+
+// Set reports whether the block is configured, also an empty one.
+func (a RouteAuth) Set() bool {
+	return a.present || a.Mechanism != "" || a.Username != "" || a.Password.IsSet()
+}
+
+func (a *RouteAuth) markPresent() { a.present = true }
+
+// DeliveryHeaders correspond to the flags D, O and R of Postfix
+// smtp/lmtp(8). DeliveredTo and XOriginalTo give every recipient a copy
+// of its own.
+type DeliveryHeaders struct {
+	DeliveredTo bool `cfg:"smtp.delivered_to,default=false,reload=next_attempt"`
+	// XOriginalTo is in receive's view too: receive keeps two received
+	// addresses of one mailbox apart on such a route (M4.1 WP-3).
+	XOriginalTo bool `cfg:"smtp.x_original_to,default=false,reload=next_attempt,view=receive|queue|deliver"`
+	ReturnPath  bool `cfg:"smtp.return_path,default=false,reload=next_attempt"`
+}
+
+// PerRecipient reports whether every recipient needs a copy of its own.
+func (h DeliveryHeaders) PerRecipient() bool { return h.DeliveredTo || h.XOriginalTo }
+
+// InboundRateProfile is an admission quota per key value: the
+// authenticated account or the verified client address.
+type InboundRateProfile struct {
+	Key     string              `cfg:"smtpd.key,required,enum=authenticated_account|client_ip,reload=restart"`
+	Windows []InboundRateWindow `cfg:"smtpd.windows,required,nonempty,max=8,reload=restart"`
+}
+
+// InboundRateWindow bounds what accepted messages contribute within a
+// sliding Window; a zero limit is not checked, but one must be set.
+type InboundRateWindow struct {
+	Window             Duration `cfg:"smtpd.window,required,min=1s,max=744h,reload=restart"`
+	MaxMessages        int64    `cfg:"smtpd.max_messages,min=1,max=100000000,reload=restart"`
+	MaxAcceptedRcpts   int64    `cfg:"smtpd.max_accepted_recipients,min=1,max=1000000000,reload=restart"`
+	MaxFinalRecipients int64    `cfg:"smtpd.max_final_recipients,min=1,max=1000000000,reload=restart"`
+}
+
+// RateProfile is an egress budget: every window must have room.
+type RateProfile struct {
+	Windows []RateWindow `cfg:"smtp.windows,required,nonempty,max=8,reload=restart"`
+}
+
+// RateWindow allows MaxRecipientAttempts RCPT commands sent in any
+// sliding Window.
+type RateWindow struct {
+	Window               Duration `cfg:"smtp.window,required,min=1s,max=24h,reload=restart"`
+	MaxRecipientAttempts int64    `cfg:"smtp.max_recipient_attempts,required,min=1,max=100000000,reload=restart"`
+}
+
+// Instance owns its listeners, queue, namespace and policy context.
+type Instance struct {
+	Hostname   string `cfg:"core.hostname,required,format=hostname,reload=restart"`
+	Postmaster string `cfg:"core.postmaster,format=address,maxlen=320,reload=next_session,view=receive|queue"`
+
+	// SoftBounce answers local permanent policy refusals temporarily and
+	// retries permanent delivery failures within the lifetime and the
+	// attempt cap (M3.5 WP-6b, ARCHITECTURE "SMTP reject footers and
+	// soft bounce").
+	SoftBounce bool `cfg:"core.soft_bounce,default=false,reload=next_transaction,view=receive|queue"`
+
+	// DoubleBounceRecipient receives the administrative alert for a
+	// generated report that failed; empty uses core.postmaster (M3.5
+	// WP-4, ARCHITECTURE "Administrative double-bounce alert").
+	DoubleBounceRecipient string `cfg:"dsn.double_bounce_recipient,format=address,maxlen=320,reload=next_attempt,view=queue"`
+
+	// DelayNotice is the delay notice (M3.5 WP-3b, ARCHITECTURE "Delay
+	// notices, success reports and undeliverable bounces").
+	DelayNotice DelayNotice `cfg:"dsn.delay_notice,reload=next_attempt,view=queue"`
+
+	// FailureReport selects what a generated failure report returns of
+	// the original (M3.5 WP-5a, ARCHITECTURE "Returning the original
+	// message in locally generated failure reports").
+	FailureReport FailureReport `cfg:"dsn.failure_report,reload=next_attempt,view=queue"`
+
+	// TemplateRef selects a dsn.templates entry; empty keeps the built-in
+	// English texts (M3.5 WP-5b).
+	TemplateRef Ref `cfg:"dsn.template_ref,ref=dsn_templates,reload=next_attempt,view=queue"`
+
+	MaxConnections int64               `cfg:"smtpd.max_connections,min=1,max=1000000,default=100,reload=restart,view=receive"`
+	Listeners      map[string]Listener `cfg:"smtpd.listeners,required,nonempty,reload=restart,view=receive"`
+	Limits         SessionLimits       `cfg:"smtpd.limits,reload=next_session,view=receive"`
+	// Admission bounds what one client may try across its sessions and
+	// the instance's listeners (M4.5f, ARCHITECTURE "SMTP framing and
+	// admission safeguards", "Work before acceptance").
+	Admission      Admission       `cfg:"smtpd.admission,reload=next_session,view=receive"`
+	Timeouts       SessionTimeouts `cfg:"smtpd.timeouts,draft,reload=next_session,view=receive"`
+	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,required,nonempty,reload=next_transaction,view=receive|cleanup|queue"`
+	RelayDefault   string          `cfg:"smtpd.relay_default,enum=reject,later=permit,default=reject,reload=next_transaction,view=receive"`
+	// RelayRules decide each recipient before it is accepted; the first
+	// matching rule applies, else RelayDefault. Without rules an instance
+	// permits its served domains on every listener (M1 behavior).
+	RelayRules []RelayRule `cfg:"smtpd.relay_rules,max=256,reload=next_transaction,view=receive"`
+	// MailFromRules decide MAIL FROM in order; MailFromDefault applies at
+	// the end of the list.
+	MailFromDefault string         `cfg:"smtpd.mail_from_default,enum=permit|reject,default=permit,reload=next_transaction,view=receive"`
+	MailFromRules   []MailFromRule `cfg:"smtpd.mail_from_rules,max=256,reload=next_transaction,view=receive"`
+	// RcptRules decide each recipient after the relay check and the
+	// recipient directory, which no rule can skip; RcptDefault applies
+	// when the list ends without a terminal result.
+	RcptDefault string `cfg:"smtpd.rcpt_default,enum=permit|reject,default=permit,reload=next_transaction,view=receive"`
+	// RejectPolicy chooses temporary or permanent rejection for the
+	// configurable reasons of the status catalog; UnknownRecipientReply
+	// how much an unknown-recipient reply discloses (M3.5 WP-6c,
+	// ARCHITECTURE "Rejection policy by reason").
+	RejectPolicy          []RejectPolicy `cfg:"smtpd.reject_policy,max=16,reload=next_transaction,view=receive"`
+	UnknownRecipientReply string         `cfg:"smtpd.unknown_recipient_reply,enum=generic|reason|address,default=generic,reload=next_transaction,view=receive"`
+	// RejectFooters append one footer to an eligible local refusal,
+	// selected by its catalog key (M3.5 WP-6c2, ARCHITECTURE "SMTP
+	// reject footers and soft bounce").
+	RejectFooters []RejectFooter `cfg:"smtpd.reject_footers,max=32,reload=next_transaction,view=receive"`
+	RcptRules     []RcptRule     `cfg:"smtpd.rcpt_rules,max=256,reload=next_transaction,view=receive"`
+	// Stage lists (ARCHITECTURE "Rule evaluation per stage"): static
+	// rules in list order, the first terminal result wins, the default
+	// applies when no rule decides. Connect is decided per session from
+	// the session's generation, EHLO too.
+	ConnectDefault      string      `cfg:"smtpd.connect_default,enum=permit|reject,default=permit,reload=next_session,view=receive"`
+	ConnectRules        []StageRule `cfg:"smtpd.connect_rules,max=256,reload=next_session,view=receive"`
+	HeloDefault         string      `cfg:"smtpd.helo_default,enum=permit|reject,default=permit,reload=next_session,view=receive"`
+	HeloRules           []StageRule `cfg:"smtpd.helo_rules,max=256,reload=next_session,view=receive"`
+	BeforeDataDefault   string      `cfg:"smtpd.before_data_default,enum=permit|reject,default=permit,reload=next_transaction,view=receive"`
+	BeforeDataRules     []StageRule `cfg:"smtpd.before_data_rules,max=256,reload=next_transaction,view=receive"`
+	EndOfMessageDefault string      `cfg:"smtpd.end_of_message_default,enum=permit|reject,default=permit,reload=next_transaction,view=receive"`
+	EndOfMessageRules   []StageRule `cfg:"smtpd.end_of_message_rules,max=256,reload=next_transaction,view=receive"`
+	// EndOfHeadersRules run once the header section is complete
+	// (ARCHITECTURE "Confirmed visible sender check"); only
+	// header_sender_login is implemented, and permit is the only default.
+	EndOfHeadersDefault string       `cfg:"smtpd.end_of_headers_default,enum=permit,later=reject,default=permit,reload=next_transaction,view=receive"`
+	EndOfHeadersRules   []HeaderRule `cfg:"smtpd.end_of_headers_rules,max=256,reload=next_transaction,view=receive"`
+	// Maps are the instance's lookup maps: static entries or a named
+	// data set of a connection.
+	Maps        map[string]LookupMap        `cfg:"lookup.maps,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	Connections map[string]LookupConnection `cfg:"lookup.connections,reload=next_transaction,view=receive"`
+	// PolicyServices are Postfix SMTP access policy delegation servers
+	// that stage lists name with smtpd.policy_service_ref.
+	PolicyServices map[string]PolicyService `cfg:"policy.services,reload=next_transaction,view=receive"`
+	// NauthilusPolicies are Nauthilus Generic Policy API targets that
+	// rules name with smtpd.nauthilus_ref (M3.3 WP-3).
+	NauthilusPolicies map[string]NauthilusPolicy `cfg:"nauthilus.policies,reload=next_transaction,view=receive"`
+	// MilterFilters are Sendmail Milter protocol 6 filters that rules
+	// name with smtpd.milter_ref (M3.3 WP-4).
+	MilterFilters map[string]MilterFilter `cfg:"milter.filters,reload=next_transaction,view=receive"`
+	// HookRegistrations are MTA Hooks registrations (draft-03) that
+	// rules name with smtpd.mta_hook_ref (M3.3 WP-5).
+	HookRegistrations map[string]HookRegistration `cfg:"hooks.registrations,reload=next_transaction,view=receive|deliver"`
+	// Lua policy scripts (ARCHITECTURE "SwitchPost Lua policy API v1"):
+	// the administrator-controlled script root, the worker processes,
+	// the invocation budget and the named bindings. Rule lists name a
+	// binding with smtpd.lua_ref; lua.calls holds call sites without a
+	// list.
+	// Cleanup reads them too and, like every role but receive, takes
+	// them at start.
+	LuaRoot     string                `cfg:"lua.root,format=abspath,maxlen=4096,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	LuaPlatform LuaPlatform           `cfg:"lua.platform,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	LuaWorker   LuaWorker             `cfg:"lua.worker,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	LuaBudget   LuaBudget             `cfg:"lua.budget,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	LuaBindings map[string]LuaBinding `cfg:"lua.bindings,max=256,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	LuaCalls    []LuaCall             `cfg:"lua.calls,max=256,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	// LookupParallel bounds concurrent external lookups of the instance;
+	// LookupWaiting more wait at most LookupWait for a slot.
+	LookupParallel int64    `cfg:"lookup.max_parallel,min=1,max=10000,default=64,reload=next_transaction,view=receive"`
+	LookupWaiting  int64    `cfg:"lookup.max_waiting,min=0,max=10000,default=32,reload=next_transaction,view=receive"`
+	LookupWait     Duration `cfg:"lookup.wait_timeout,min=1ms,max=10s,default=200ms,reload=next_transaction,view=receive"`
+	// AliasMap names the lookup.maps entry that expands addresses at
+	// served domains into direct targets (docs/addresses-and-provenance.md).
+	AliasMap    string      `cfg:"lookup.alias_map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
+	AliasLimits AliasLimits `cfg:"lookup.alias_limits,draft,reload=next_transaction,view=receive"`
+	// AliasForwardDomains are the external domains an alias may forward
+	// to (proposal); an external target elsewhere is a broken mapping.
+	AliasForwardDomains []string `cfg:"lookup.alias_forward_domains,draft,format=hostname,max=1024,reload=next_transaction,view=receive"`
+	// Canonical rewrites envelope addresses one to one
+	// (ARCHITECTURE "Canonical rewriting and automatic blind copies").
+	CanonicalClasses   []string `cfg:"canonical.classes,draft,enum=envelope_sender|envelope_recipient,later=header_sender|header_recipient,max=2,reload=next_transaction,view=receive"`
+	CanonicalSenderMap string   `cfg:"canonical.sender_map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
+	CanonicalRcptMap   string   `cfg:"canonical.recipient_map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
+	CanonicalMap       string   `cfg:"canonical.map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
+	// BccRules add hidden automatic copies (ARCHITECTURE "Canonical
+	// rewriting and automatic blind copies").
+	BccRules        []BccRule       `cfg:"bcc.rules,draft,max=64,reload=next_transaction,view=receive"`
+	RoutingDefaults RoutingDefaults `cfg:"routing.defaults,reload=next_transaction,view=receive|queue"`
+
+	// Authentication selects the service that checks SMTP AUTH; the
+	// capability fields narrow the mechanisms a listener offers.
+	Authentication     Authentication   `cfg:"smtpd.authentication,reload=next_session,view=receive"`
+	AuthDefaultMechs   []string         `cfg:"smtpd.auth_capabilities_default_mechanisms,enum=OAUTHBEARER|XOAUTH2|PLAIN|LOGIN,later=EXTERNAL,max=4,reload=next_session,view=receive"`
+	AuthCapabilityRule []AuthCapability `cfg:"smtpd.auth_capabilities_rules,max=64,reload=next_session,view=receive"`
+
+	Staging           Staging  `cfg:"cleanup.staging,required,reload=restart,view=cleanup"`
+	CleanupParallel   int64    `cfg:"cleanup.max_parallel,min=1,max=10000,default=16,reload=restart,view=cleanup"`
+	CleanupWaiting    int64    `cfg:"cleanup.max_waiting,min=0,max=10000,default=8,reload=restart,view=cleanup"`
+	CleanupWait       Duration `cfg:"cleanup.wait_timeout,min=10ms,max=1m,default=500ms,reload=next_session,view=receive|cleanup"`
+	MaxFinalRecipient int64    `cfg:"cleanup.max_final_recipients,min=1,max=100000,default=1000,reload=next_transaction,view=receive|cleanup"`
+	// BeforeQueueRules run in cleanup once the whole message is staged,
+	// before it is sealed (ARCHITECTURE "Pre-queue cleanup", step 4);
+	// BeforeQueueDefault applies at the normal end of the list.
+	BeforeQueueDefault string        `cfg:"cleanup.before_queue_default,enum=permit|reject|defer,default=permit,reload=next_transaction,view=cleanup"`
+	BeforeQueueRules   []CleanupRule `cfg:"cleanup.before_queue_rules,max=256,reload=next_transaction,view=cleanup"`
+
+	Store          QueueStore  `cfg:"queue.store,required,reload=restart,view=queue"`
+	HandoffTimeout Duration    `cfg:"queue.handoff_timeout,min=1s,max=10m,default=10s,reload=next_transaction,view=receive|cleanup|queue"`
+	Retry          Retry       `cfg:"queue.retry,reload=next_attempt,view=queue"`
+	Concurrency    Concurrency `cfg:"queue.concurrency,reload=next_attempt,view=queue"`
+
+	EHLOName string `cfg:"smtp.ehlo_name,format=hostname,reload=next_attempt,view=queue|deliver"`
+	// BindIPv4 and BindIPv6 bind outbound connections per family: auto
+	// (default), disabled or a local address (M3.4 WP-6).
+	// SourceIPLimits bound the RCPT commands sent from one source
+	// address in total; RateStateDirectory holds this egress's durable
+	// counters, owned exclusively (M3.4 WP-8).
+	SourceIPLimits     map[string]RateWindow `cfg:"smtp.source_ip_limits,max=256,reload=restart,view=deliver"`
+	RateStateDirectory string                `cfg:"smtp.rate_state_directory,format=abspath,reload=restart,view=deliver"`
+	// RateLimitsRef activates admission quota profiles, at most one per
+	// key type; OnRateLimitExceeded is defer (M3.4 WP-8b).
+	RateLimitsRef       []string `cfg:"smtpd.rate_limits_ref,max=2,maxlen=64,reload=restart,view=queue"`
+	OnRateLimitExceeded string   `cfg:"smtpd.on_rate_limit_exceeded,enum=defer,default=defer,reload=restart,view=queue"`
+	BindIPv4            string   `cfg:"smtp.bind_ipv4,maxlen=64,reload=next_attempt,view=queue|deliver"`
+	BindIPv6            string   `cfg:"smtp.bind_ipv6,maxlen=64,reload=next_attempt,view=queue|deliver"`
+	MaxParallel         int64    `cfg:"smtp.max_parallel,min=1,max=10000,default=32,reload=restart,view=deliver"`
+	// OutboundHooks are the registrations called at the outbound stages
+	// route, transmit and delivery, in this order (MTA Hooks -03 §2.4;
+	// M3.3 WP-7). Deliver takes them at start.
+	OutboundHooks []string `cfg:"smtp.outbound_hooks,maxlen=255,max=16,reload=restart,view=deliver"`
+	// DKIM2 is the DKIM2 daemon of the instance (M3.5 WP-7c2): deliver
+	// signs submitted mail through it. Other operations follow.
+	DKIM2 DKIM2Daemon `cfg:"dkim2.daemon,reload=restart,view=receive|deliver|queue"`
+	// RouteSelection chooses the route of an unbound recipient before
+	// its first attempt, entry by entry; the first concrete choice wins
+	// and is bound for good (ARCHITECTURE "Recipient and sender routing
+	// sequence"; M3.4 WP-9a).
+	RouteSelection []RouteChoice `cfg:"smtp.route_selection,max=32,reload=restart,view=deliver"`
+	// DNSProfile names the resolver profile of mx routes (M3.4 WP-2b).
+	DNSProfile Ref `cfg:"dns.profile_ref,ref=dns_profiles,reload=restart,view=deliver"`
+	// TLSRPTOrganization names the reporting organization whose service
+	// receives this instance's TLS findings; empty records none (M3.4
+	// WP-7a).
+	TLSRPTOrganization Ref `cfg:"tlsrpt.organization_ref,ref=tlsrpt_organizations,reload=restart,view=deliver"`
+	// SelfEndpoints name this instance as a mail exchanger by host name
+	// or address; with core.hostname they prune the
+	// own MX level and every worse one (M3.4 WP-2b). Only port 25
+	// entries apply to mx routes.
+	SelfEndpoints []string `cfg:"smtp.self_endpoints,format=hostport,max=64,reload=restart,view=deliver"`
+	// MXLimits bound one delivery pass over the mail exchangers.
+	MXLimits MXLimits `cfg:"smtp.mx_limits,reload=restart,view=deliver"`
+	// TargetOutage pauses an endpoint after consecutive connection or
+	// handshake failures; the queue manager applies it (M2.4).
+	TargetOutage TargetOutage `cfg:"smtp.target_outage,draft,reload=restart,view=queue"`
+
+	RuntimeDirectory string   `cfg:"core.runtime_directory,draft,format=abspath,reload=restart,view=receive|cleanup|queue|deliver"`
+	IPC              IPCPeers `cfg:"core.ipc,draft,reload=restart,view=receive|cleanup|queue|deliver"`
+	// MetricsFile is where the queue role writes its bounded metrics for
+	// a Prometheus textfile collector (M1), an alternative to scraping.
+	MetricsFile string `cfg:"prometheus.textfile,draft,format=abspath,reload=restart,view=queue"`
+	// Prometheus names each role's scrape listener (M4.5 WP-4); a role
+	// without one serves no metrics over HTTP.
+	Prometheus PrometheusListeners `cfg:"prometheus.listeners,reload=restart,view=receive|cleanup|queue|deliver"`
+}
+
+// Prometheus configures the scrape listeners: the path, the time one
+// scrape may take and, optionally, mutual TLS (telemetry contract,
+// "Configuration design").
+type Prometheus struct {
+	Path          string   `cfg:"prometheus.path,format=abspath,maxlen=64,default=/metrics,reload=restart"`
+	ScrapeTimeout Duration `cfg:"prometheus.scrape_timeout,min=100ms,max=1m,default=3s,reload=restart"`
+	// TLSProfile, when set, serves HTTPS and requires a verified client
+	// certificate (tls.client_auth: require_and_verify).
+	TLSProfile Ref `cfg:"prometheus.tls_profile_ref,ref=tls_profiles,reload=restart"`
+}
+
+// OTelTLS selects the client TLS profile of OTLP export: its CA file
+// verifies the collector, and its first certificate, if any, is the
+// client certificate.
+type OTelTLS struct {
+	TLSProfile Ref `cfg:"otel.tls_profile_ref,ref=tls_profiles,reload=restart"`
+}
+
+// PrometheusListeners are the scrape listeners of one instance's roles,
+// host:port each, so every role process serves its own metrics.
+type PrometheusListeners struct {
+	Receive string `cfg:"prometheus.receive,format=hostport,reload=restart,view=receive"`
+	Cleanup string `cfg:"prometheus.cleanup,format=hostport,reload=restart,view=cleanup"`
+	Queue   string `cfg:"prometheus.queue,format=hostport,reload=restart,view=queue"`
+	Deliver string `cfg:"prometheus.deliver,format=hostport,reload=restart,view=deliver"`
+}
+
+// IPCPeers lists, per socket, the user IDs that may connect. An empty list
+// allows only the serving role's own user.
+type IPCPeers struct {
+	Cleanup      []int64 `cfg:"core.cleanup_peer_uids,max=64,reload=restart,view=cleanup"`
+	QueueIngest  []int64 `cfg:"core.queue_ingest_peer_uids,max=64,reload=restart,view=queue"`
+	QueueDeliver []int64 `cfg:"core.queue_deliver_peer_uids,max=64,reload=restart,view=queue"`
+	// CleanupUID and QueueUID are the users that serve the cleanup and the
+	// queue sockets. A client connects only to a server of that user; -1
+	// means the client's own user. The queue view carries QueueUID for the
+	// management commands, which check who serves the admin socket.
+	CleanupUID int64 `cfg:"core.cleanup_uid,min=-1,max=4294967295,default=-1,reload=restart,view=receive|queue"`
+	QueueUID   int64 `cfg:"core.queue_uid,min=-1,max=4294967295,default=-1,reload=restart,view=cleanup|queue|deliver"`
+}
+
+// Listener is one SMTP, submission or LMTP listener of an instance.
+type Listener struct {
+	Protocol  string   `cfg:"smtpd.protocol,required,enum=smtp|submission|lmtp,reload=restart"`
+	Addresses []string `cfg:"smtpd.addresses,required,nonempty,max=16,format=ip,reload=restart"`
+	Port      int64    `cfg:"smtpd.port,required,min=1,max=65535,reload=restart"`
+	// MaxConnections defaults to the instance smtpd.max_connections.
+	MaxConnections int64 `cfg:"smtpd.max_connections,min=1,max=1000000,reload=restart"`
+	// TLSProfile names a tls.profiles entry; TLSMode selects how it is
+	// used (RFC 3207 STARTTLS, or implicit TLS per RFC 8314 §3.3).
+	TLSProfile Ref    `cfg:"smtpd.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	TLSMode    string `cfg:"smtpd.tls_mode,enum=none|starttls|starttls_required|implicit,default=none,reload=restart"`
+	// AuthMechanisms are the SASL mechanisms a submission listener offers
+	// after TLS, in EHLO order, before the capability rules narrow them.
+	AuthMechanisms []string `cfg:"smtpd.auth_mechanisms,enum=OAUTHBEARER|XOAUTH2|PLAIN|LOGIN,later=EXTERNAL,max=4,reload=next_session"`
+	// MilterService is the Milter macro {daemon_name}; without it the
+	// instance host name applies. It names the service and grants no
+	// right.
+	MilterService string `cfg:"smtpd.milter_service,maxlen=64,reload=restart"`
+	// RemoveBcc removes every Bcc field from messages of this submission
+	// listener before cleanup, for a JMAP service that relays its
+	// EmailSubmission copies here (RFC 8621 §7.5; M4.2 WP-1).
+	RemoveBcc bool `cfg:"smtpd.remove_bcc,reload=next_session"`
+	// AuthProxyAccounts are the account IDs of services that may name
+	// another user as PLAIN authorization identity on this listener; the
+	// user is resolved with Nauthilus and the job carries the user's
+	// account (RFC 4616 §2; M4.2 WP-2).
+	AuthProxyAccounts []string `cfg:"smtpd.auth_proxy_accounts,max=16,maxlen=256,reload=next_session"`
+	// AuthProxyDomains bounds whom those services may name: the
+	// authorization identity's domain must be one of them. Required with AuthProxyAccounts.
+	AuthProxyDomains []string `cfg:"smtpd.auth_proxy_domains,max=64,format=hostname,reload=next_session"`
+}
+
+// Authentication names the instance's authentication service.
+type Authentication struct {
+	Provider   string   `cfg:"smtpd.provider,enum=nauthilus,default=nauthilus,reload=next_session"`
+	ProfileRef Ref      `cfg:"smtpd.auth_profile_ref,ref=nauthilus.profiles,reload=next_session"`
+	Timeout    Duration `cfg:"smtpd.timeout,min=100ms,max=1m,default=5s,reload=next_session"`
+	// MaxAttempts bounds the checks of one session; the next AUTH closes
+	// it with 421.
+	MaxAttempts int64 `cfg:"smtpd.max_attempts_per_session,min=1,max=20,default=3,reload=next_session"`
+}
+
+// AuthCapability narrows the offered mechanisms for matching sessions. The
+// first rule whose conditions all hold applies; without one the instance
+// default mechanisms apply.
+type AuthCapability struct {
+	When  AuthCondition `cfg:"smtpd.when,required,reload=next_session"`
+	Allow []string      `cfg:"smtpd.allow_mechanisms,required,nonempty,enum=OAUTHBEARER|XOAUTH2|PLAIN|LOGIN,later=EXTERNAL,max=4,reload=next_session"`
+}
+
+// AuthCondition is a conjunction; an absent field does not constrain.
+type AuthCondition struct {
+	Listeners []string `cfg:"smtpd.listener_in_ref,max=64,reload=next_session"`
+	// ClientIPs are CIDR prefixes of the client's socket address.
+	ClientIPs []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_session"`
+	// CertVerified true requires a client certificate that verified
+	// against the listener's tls.client_ca_file; false does not constrain.
+	CertVerified bool `cfg:"smtpd.tls_client_cert_verified,default=false,reload=next_session"`
+}
+
+// NauthilusProfile is one Nauthilus deployment: the gRPC password path
+// and the OAuth 2.0 introspection path. Each path is present when its
+// endpoint is set.
+type NauthilusProfile struct {
+	Password NauthilusPassword `cfg:"nauthilus.password,reload=restart"`
+	OAuth    NauthilusOAuth    `cfg:"nauthilus.oauth,reload=restart"`
+}
+
+// NauthilusPassword checks PLAIN and LOGIN credentials with
+// nauthilus.auth.v1.AuthService/Authenticate over TLS.
+type NauthilusPassword struct {
+	Protocol    string               `cfg:"nauthilus.protocol,enum=grpc,default=grpc,reload=restart"`
+	Endpoint    string               `cfg:"nauthilus.endpoint,format=hostport,reload=restart"`
+	TLSProfile  Ref                  `cfg:"nauthilus.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	ServiceAuth NauthilusServiceAuth `cfg:"nauthilus.service_auth,reload=restart"`
+	// AccountIDSource names the response field that names the attribute
+	// holding the stable account ID; the typed name is never used.
+	AccountIDSource string `cfg:"nauthilus.account_id_source,enum=account_field|unique_user_id_field,default=account_field,reload=restart"`
+}
+
+// NauthilusServiceAuth is SwitchPost's own credential at Nauthilus.
+// Its fields take the class of the field that holds it: restart for
+// the password path, next_transaction for a policy target.
+type NauthilusServiceAuth struct {
+	Method   string `cfg:"nauthilus.method,enum=basic|bearer,reload=parent"`
+	Username Secret `cfg:"nauthilus.username,reload=parent"`
+	Password Secret `cfg:"nauthilus.password,reload=parent"`
+	Token    Secret `cfg:"nauthilus.token,reload=parent"`
+}
+
+// NauthilusPolicy is one nauthilus.policies entry: a target of
+// nauthilus.policy.v1 PolicyDecisionService/Evaluate (grpc) or POST
+// /api/v1/policy/decisions (https), always over TLS with SwitchPost's
+// own credential. The subject (the account after a login) and the
+// resource (the recipient at RCPT) always go out; of the input
+// attributes only those listed, which the Nauthilus client profile must
+// allow.
+type NauthilusPolicy struct {
+	Protocol    string               `cfg:"nauthilus.protocol,enum=grpc|https,default=grpc,reload=next_transaction"`
+	Endpoint    string               `cfg:"nauthilus.endpoint,required,maxlen=4096,reload=next_transaction"`
+	TLSProfile  Ref                  `cfg:"nauthilus.tls_profile_ref,required,ref=tls_profiles,reload=next_transaction"`
+	ServiceAuth NauthilusServiceAuth `cfg:"nauthilus.service_auth,reload=next_transaction"`
+	Namespace   string               `cfg:"nauthilus.namespace,required,maxlen=128,reload=next_transaction"`
+	Action      string               `cfg:"nauthilus.action,required,maxlen=128,reload=next_transaction"`
+	Timeout     Duration             `cfg:"nauthilus.timeout,min=10ms,max=30s,default=2s,reload=next_transaction"`
+	Attributes  []string             `cfg:"nauthilus.attributes,enum=stage|listener|client_ip|helo_name|sender|recipient|recipient_count|authenticated|account|tls_version|size,max=11,reload=next_transaction"`
+}
+
+// NauthilusOAuth checks XOAUTH2 and OAUTHBEARER bearer tokens with
+// OAuth 2.0 token introspection (RFC 7662).
+type NauthilusOAuth struct {
+	IntrospectionURL string              `cfg:"nauthilus.introspection_url,format=httpsurl,reload=restart"`
+	TLSProfile       Ref                 `cfg:"nauthilus.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	ServiceAuth      IntrospectionClient `cfg:"nauthilus.service_auth,reload=restart"`
+	AccountClaim     string              `cfg:"nauthilus.account_claim,maxlen=64,reload=restart"`
+	Issuer           string              `cfg:"nauthilus.issuer,maxlen=512,reload=restart"`
+	Audience         string              `cfg:"nauthilus.audience,maxlen=512,reload=restart"`
+	Scope            string              `cfg:"nauthilus.scope,maxlen=128,reload=restart"`
+}
+
+// IntrospectionClient is SwitchPost's client credential at the
+// introspection endpoint (RFC 6749 §2.3.1).
+type IntrospectionClient struct {
+	Method       string `cfg:"nauthilus.method,enum=client_secret_basic,default=client_secret_basic,reload=restart"`
+	ClientID     Secret `cfg:"nauthilus.client_id,reload=restart"`
+	ClientSecret Secret `cfg:"nauthilus.client_secret,reload=restart"`
+}
+
+// TLSProfile is a TLS profile: a listener uses its certificates and
+// client authentication, a client its CA file and, if present, its first
+// certificate. Files are read by the role that uses them, at its start.
+type TLSProfile struct {
+	MinVersion   string           `cfg:"tls.min_version,enum=1.2|1.3,default=1.2,reload=restart"`
+	Certificates []TLSCertificate `cfg:"tls.certificates,max=8,reload=restart"`
+	// ClientAuth: verify_if_given requests a certificate and records
+	// whether it verified; only require_and_verify fails the handshake.
+	ClientAuth   string `cfg:"tls.client_auth,enum=none|verify_if_given|require_and_verify,default=none,reload=restart"`
+	ClientCAFile string `cfg:"tls.client_ca_file,format=abspath,reload=restart"`
+	// CAFile verifies servers when the profile is used by a client; the
+	// system roots apply without it.
+	CAFile string `cfg:"tls.ca_file,format=abspath,reload=restart"`
+	// VerifyServer must stay true: a client always verifies the server.
+	VerifyServer bool `cfg:"tls.verify_server,default=true,reload=restart"`
+}
+
+// TLSCertificate is a certificate chain and its private key.
+type TLSCertificate struct {
+	Chain      Secret `cfg:"tls.chain,required,reload=restart"`
+	PrivateKey Secret `cfg:"tls.private_key,required,reload=restart"`
+}
+
+// DelayNotice configures the one delay notice per eligible recipient
+// still pending After acceptance.
+type DelayNotice struct {
+	Enabled bool     `cfg:"dsn.enabled,default=true,reload=next_attempt"`
+	After   Duration `cfg:"dsn.after,min=1s,max=744h,default=4h,reload=next_attempt"`
+}
+
+// FailureReport is the scope of the returned original in a generated
+// report with a final failure: DefaultReturn applies without RET, and a
+// complete return is limited to MaxFullMessageBytes.
+type FailureReport struct {
+	DefaultReturn       string `cfg:"dsn.default_return,enum=headers|full,default=headers,reload=next_attempt"`
+	MaxFullMessageBytes int64  `cfg:"dsn.max_full_message_bytes,min=1,max=16777216,default=1048576,reload=next_attempt"`
+}
+
+// DSNTemplate overrides the human-readable text of failure and delay
+// reports; a missing type or field keeps the English default.
+type DSNTemplate struct {
+	Failure DSNText `cfg:"dsn.failure,reload=next_attempt"`
+	Delay   DSNText `cfg:"dsn.delay,reload=next_attempt"`
+}
+
+// DSNText is one report type's subject and per-recipient paragraph. The
+// subject may use {queue_id}; the body also {recipient}, {reason} and
+// {status_code} (ValidateDSNText).
+type DSNText struct {
+	Subject string `cfg:"dsn.subject,maxlen=150,reload=next_attempt"`
+	Body    string `cfg:"dsn.body,format=text,maxlen=4000,reload=next_attempt"`
+}
+
+// SessionLimits bound the work of one SMTP session.
+type SessionLimits struct {
+	MaxMessageBytes       int64 `cfg:"smtpd.max_message_bytes,min=1024,max=1099511627776,default=52428800,reload=next_session"`
+	MaxAcceptedRecipients int64 `cfg:"smtpd.max_accepted_recipients,min=1,max=100000,default=100,reload=next_session"`
+	MaxDataLineBytes      int64 `cfg:"smtpd.max_data_line_bytes,draft,min=1000,max=65536,default=1000,reload=next_session"`
+	MaxSessionMessages    int64 `cfg:"smtpd.max_session_messages,draft,min=1,max=10000,default=50,reload=next_session"`
+	MaxCommandBufferBytes int64 `cfg:"smtpd.max_command_buffer_bytes,draft,min=512,max=1048576,default=16384,reload=next_session"`
+	MaxPipelinedCommands  int64 `cfg:"smtpd.max_pipelined_commands,draft,min=1,max=1000,default=32,reload=next_session"`
+}
+
+// Admission holds the process-local abuse counters of an instance, per
+// client address (an IPv6 client by its /64) across listeners and
+// reconnects, in sliding windows of Window. Only unauthenticated
+// sessions count recipients: an account is bounded by its quotas. Every
+// limit has a finite default, so a missing block still bounds the work
+// (ARCHITECTURE "Guard settings").
+type Admission struct {
+	Window Duration `cfg:"smtpd.window,min=1s,max=1h,default=1m,reload=next_session"`
+	// MaxConnectionsPerIP bounds the client's open connections,
+	// MaxConnectionStarts its new connections, MaxTLSStarts its TLS
+	// handshakes (STARTTLS and implicit TLS) and MaxAuthAttempts its AUTH
+	// exchanges, failed ones included, each checked before the work.
+	MaxConnectionsPerIP int64 `cfg:"smtpd.max_connections_per_ip,min=1,max=1000000,default=50,reload=next_session"`
+	MaxConnectionStarts int64 `cfg:"smtpd.max_connection_starts,min=1,max=10000000,default=600,reload=next_session"`
+	MaxTLSStarts        int64 `cfg:"smtpd.max_tls_starts,min=1,max=10000000,default=600,reload=next_session"`
+	MaxAuthAttempts     int64 `cfg:"smtpd.max_auth_attempts,min=1,max=10000000,default=120,reload=next_session"`
+	// MaxRcptAttempts bounds RCPT commands, refused ones included.
+	MaxRcptAttempts int64 `cfg:"smtpd.max_rcpt_attempts,min=1,max=10000000,default=3000,reload=next_session"`
+	// MaxRcptRejections bounds recipients refused as unknown or as relay
+	// denied: the recipient harvesting defense.
+	MaxRcptRejections int64 `cfg:"smtpd.max_rcpt_rejections,min=1,max=10000000,default=30,reload=next_session"`
+	// RcptExemptClientIPs are CIDR prefixes of clients whose recipients
+	// are not counted, such as a backup MX or an internal relay that
+	// forwards recipients it cannot check; their connection, TLS and AUTH
+	// limits still apply.
+	RcptExemptClientIPs []string `cfg:"smtpd.rcpt_exempt_client_ip_in,format=cidr,max=256,reload=next_session"`
+	// MaxClientEntries bounds the tracked clients; when every entry is in
+	// use, a new client's counted work is refused temporarily.
+	MaxClientEntries int64 `cfg:"smtpd.max_client_entries,min=100,max=10000000,default=50000,reload=next_session"`
+	// MaxSessionErrors and MaxNonprogressCommands bound one session:
+	// failed commands, and commands without a completed message, before
+	// it is closed with 421; an accepted message resets both.
+	MaxSessionErrors int64 `cfg:"smtpd.max_session_errors,min=1,max=1000,default=10,reload=next_session"`
+	// MinDataBytesPerSecond requires message content to arrive at this
+	// average rate over the time receive waits for it, after
+	// ProgressGrace of such time (below smtpd.timeouts.data).
+	MinDataBytesPerSecond  int64    `cfg:"smtpd.min_data_bytes_per_second,min=1,max=1000000000,default=100,reload=next_session"`
+	ProgressGrace          Duration `cfg:"smtpd.progress_grace,min=1s,max=2h,default=30s,reload=next_session"`
+	MaxNonprogressCommands int64    `cfg:"smtpd.max_nonprogress_commands,min=1,max=10000,default=20,reload=next_session"`
+}
+
+// SessionTimeouts bound the phases of one SMTP session.
+type SessionTimeouts struct {
+	Greeting Duration `cfg:"smtpd.greeting,min=1s,max=10m,default=30s,reload=next_session"`
+	Command  Duration `cfg:"smtpd.command,min=10s,max=1h,default=5m,reload=next_session"`
+	Data     Duration `cfg:"smtpd.data,min=10s,max=2h,default=10m,reload=next_session"`
+	// Session is at most 6h: a prepared acceptance lives at most 6h in
+	// the queue, and the content of a session must fit into it.
+	Session Duration `cfg:"smtpd.session,min=1m,max=6h,default=1h,reload=next_session"`
+}
+
+// InboundDomain is a served domain and the route that owns its recipients.
+type InboundDomain struct {
+	Domain string `cfg:"smtpd.domain,required,format=hostname,reload=next_transaction"`
+	Route  Ref    `cfg:"smtpd.route_ref,required,ref=routes,reload=next_transaction"`
+	// RecipientsMap names the lookup.maps entry that lists the domain's
+	// recipients: a miss rejects with rcpt.unknown, an error defers with
+	// rcpt.lookup_unavailable. Without it every local part is accepted.
+	RecipientsMap string `cfg:"smtpd.recipients_map_ref,maxlen=255,reload=next_transaction"`
+}
+
+// Staging is the cleanup role's spool for messages before publication.
+type Staging struct {
+	Directory     string `cfg:"cleanup.directory,required,format=abspath,reload=restart"`
+	MaxBytes      int64  `cfg:"cleanup.max_bytes,min=1048576,max=1125899906842624,default=10737418240,reload=next_transaction"`
+	MaxConcurrent int64  `cfg:"cleanup.max_concurrent_messages,min=1,max=100000,default=100,reload=next_transaction"`
+}
+
+// PostgreSQLProfile is a database endpoint (M2.1: a local Unix socket,
+// no password, no TLS).
+type PostgreSQLProfile struct {
+	// Endpoint is the server's socket file, such as
+	// /run/postgresql/.s.PGSQL.5432; a host:port endpoint is documented
+	// but not implemented.
+	Endpoint         string   `cfg:"postgresql.endpoint,required,reload=restart"`
+	Database         string   `cfg:"postgresql.database,required,maxlen=63,reload=restart"`
+	Username         string   `cfg:"postgresql.username,required,maxlen=63,reload=restart"`
+	ConnectTimeout   Duration `cfg:"postgresql.connect_timeout,min=100ms,max=1m,default=2s,reload=restart"`
+	StatementTimeout Duration `cfg:"postgresql.statement_timeout,min=100ms,max=10m,default=3s,reload=restart"`
+	PoolSize         int64    `cfg:"postgresql.pool_size,min=2,max=1000,default=8,reload=restart"`
+	Durability       string   `cfg:"postgresql.durability,enum=local,later=remote_write|remote_apply,default=local,reload=restart"`
+}
+
+// QueueStore selects and bounds the instance's queue store.
+type QueueStore struct {
+	Type string `cfg:"queue.type,required,enum=file|postgresql,later=redis,reload=restart"`
+	// Directory is the file store's directory.
+	Directory string `cfg:"queue.directory,format=abspath,reload=restart"`
+	// ProfileRef and Namespace select the PostgreSQL store's database and
+	// its logical queue.
+	ProfileRef  Ref    `cfg:"queue.profile_ref,ref=postgresql.profiles,reload=restart"`
+	Namespace   string `cfg:"queue.namespace,maxlen=63,reload=restart"`
+	MaxBytes    int64  `cfg:"queue.max_bytes,draft,min=1048576,max=1125899906842624,default=107374182400,reload=next_transaction"`
+	MaxMessages int64  `cfg:"queue.max_messages,draft,min=1,max=100000000,default=100000,reload=next_transaction"`
+}
+
+// Retry controls delivery retry timing.
+type Retry struct {
+	InitialInterval Duration `cfg:"queue.initial_interval,min=1s,max=24h,default=5m,reload=next_attempt"`
+	MaxInterval     Duration `cfg:"queue.max_interval,min=1m,max=168h,default=4h,reload=next_attempt"`
+	JitterPercent   int64    `cfg:"queue.jitter_percent,min=0,max=100,default=10,reload=next_attempt"`
+	MaxAttempts     int64    `cfg:"queue.max_attempts,min=1,max=10000,default=64,reload=next_attempt"`
+	MaxAge          Duration `cfg:"queue.max_age,min=1h,max=720h,default=120h,reload=next_attempt"`
+	// DSNMaxAge is the lifetime of a generated report or alert from its
+	// own publication; zero inherits MaxAge (M3.5 WP-4).
+	DSNMaxAge Duration `cfg:"queue.dsn_max_age,min=1h,max=720h,reload=next_attempt"`
+}
+
+// TargetOutage controls the pause of a failing endpoint (ARCHITECTURE
+// "Target outage control"). Until MX routing (M3.4) an endpoint is a
+// route's fixed next hop, so the table holds at most one entry per route.
+type TargetOutage struct {
+	FailureThreshold int64    `cfg:"smtp.failure_threshold,min=1,max=1000,default=3,reload=restart"`
+	Pause            Duration `cfg:"smtp.pause,min=1s,max=24h,default=1m,reload=restart"`
+	MaxProbes        int64    `cfg:"smtp.max_probes,min=1,max=100,default=1,reload=restart"`
+	MaxTargets       int64    `cfg:"smtp.max_targets,min=1,max=1000000,default=10000,reload=restart"`
+}
+
+// DNSProfile is a trusted validating resolver (docs/status.md
+// "Configurable DNS resolvers"). UDP and TCP serve only resolvers on
+// loopback; any other resolver is reached over TLS.
+type DNSProfile struct {
+	Servers    []string `cfg:"dns.servers,required,nonempty,max=8,format=ip,reload=restart"`
+	Port       int64    `cfg:"dns.port,min=1,max=65535,reload=restart"`
+	Transport  string   `cfg:"dns.transport,enum=udp|tcp|tls,default=tls,reload=restart"`
+	ServerName string   `cfg:"dns.server_name,format=hostname,reload=restart"`
+	TLSProfile Ref      `cfg:"dns.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	DNSSEC     string   `cfg:"dns.dnssec,enum=trusted_validator,later=local_validator,default=trusted_validator,reload=restart"`
+	Attempts   int64    `cfg:"dns.attempts,min=1,max=8,default=2,reload=restart"`
+	Timeout    Duration `cfg:"dns.timeout,min=100ms,max=30s,default=5s,reload=restart"`
+}
+
+// TLSRPTOrganization is the delivery side of a reporting organization
+// (ARCHITECTURE "Separate TLS-RPT service"): where its batches go and
+// how they are bounded. The service side (sender, transports, storage,
+// retention, window) belongs to the reporting service (WP-7b).
+type TLSRPTOrganization struct {
+	// Endpoint is the reporting service, host:port, reached over HTTPS
+	// with the client certificate of TLSProfile.
+	Endpoint        string   `cfg:"tlsrpt.endpoint,required,format=hostport,reload=restart"`
+	TLSProfile      Ref      `cfg:"tlsrpt.tls_profile_ref,required,ref=tls_profiles,reload=restart"`
+	BatchInterval   Duration `cfg:"tlsrpt.batch_interval,min=1s,max=1h,default=1m,reload=restart"`
+	MaxBatchBytes   int64    `cfg:"tlsrpt.max_batch_bytes,min=4096,max=16777216,default=1048576,reload=restart"`
+	MaxEntries      int64    `cfg:"tlsrpt.max_entries,min=1,max=100000,default=1000,reload=restart"`
+	MaxPendingBytes int64    `cfg:"tlsrpt.max_pending_bytes,min=65536,max=1073741824,default=67108864,reload=restart"`
+	Timeout         Duration `cfg:"tlsrpt.timeout,min=100ms,max=1m,default=5s,reload=restart"`
+
+	// The service side (WP-7b). Sender is the report's contact-info; its
+	// domain is the submitter. Sources are the client certificate names
+	// allowed to report for the organization.
+	Sender      string   `cfg:"tlsrpt.sender,format=address,maxlen=320,reload=restart"`
+	Sources     []string `cfg:"tlsrpt.sources,max=1024,maxlen=255,reload=restart"`
+	Storage     string   `cfg:"tlsrpt.storage,enum=local,later=postgresql,default=local,reload=restart"`
+	Directory   string   `cfg:"tlsrpt.directory,format=abspath,reload=restart"`
+	Retention   Duration `cfg:"tlsrpt.retention,min=48h,max=8760h,default=168h,reload=restart"`
+	RetryWindow Duration `cfg:"tlsrpt.retry_window,min=1h,max=72h,default=24h,reload=restart"`
+	Transports  []string `cfg:"tlsrpt.transports,enum=https,later=mailto,max=2,reload=restart"`
+}
+
+// TLSRPTService is the listener and resolver of the reporting service.
+type TLSRPTService struct {
+	// Listen is host:port of the batch endpoint, HTTPS with the server
+	// certificate and client CA of TLSProfile; empty means no service.
+	Listen string `cfg:"tlsrpt.listen,format=hostport,reload=restart"`
+	// MetricsListen is the service's Prometheus scrape listener (M4.5
+	// WP-4).
+	MetricsListen string `cfg:"tlsrpt.metrics_listen,format=hostport,reload=restart"`
+	TLSProfile    Ref    `cfg:"tlsrpt.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	// DNSProfile discovers the report targets (_smtp._tls) and resolves
+	// their hosts.
+	DNSProfile Ref `cfg:"tlsrpt.dns_profile_ref,ref=dns_profiles,reload=restart"`
+	// FollowUp waits after a UTC day ends for late batches before the
+	// day's reports are fixed (ARCHITECTURE "Send externally").
+	FollowUp Duration `cfg:"tlsrpt.follow_up,min=1s,max=12h,default=1h,reload=restart"`
+}
+
+// LookupHelper serves Socketmap on a Unix socket. Socket is empty when
+// the program is not used.
+type LookupHelper struct {
+	Socket string `cfg:"lookup.socket,format=abspath,reload=restart"`
+	// PeerUIDs may connect; empty allows only the helper's own user.
+	PeerUIDs        []int64                   `cfg:"lookup.peer_uids,max=64,reload=restart"`
+	MaxQueryBytes   int64                     `cfg:"lookup.max_query_bytes,min=16,max=1048576,default=10000,reload=restart"`
+	MaxReplyBytes   int64                     `cfg:"lookup.max_reply_bytes,min=16,max=1048576,default=100000,reload=restart"`
+	MaxLengthDigits int64                     `cfg:"lookup.max_length_digits,min=1,max=10,default=10,reload=restart"`
+	IdleTimeout     Duration                  `cfg:"lookup.idle_timeout,min=1s,max=1h,default=1m,reload=restart"`
+	MaxConnections  int64                     `cfg:"lookup.max_connections,min=1,max=10000,default=64,reload=restart"`
+	Providers       map[string]LookupProvider `cfg:"lookup.providers,max=1000,reload=restart"`
+}
+
+// LookupProvider is one map of the helper: the Socketmap map name is its
+// key. Query is fixed text with the key as its only parameter $1; the
+// non-NULL values of the first column of every row form the result,
+// joined by commas.
+type LookupProvider struct {
+	Type       string   `cfg:"lookup.type,required,enum=postgresql,later=ldap|mysql|mariadb|redis,reload=restart"`
+	ProfileRef Ref      `cfg:"lookup.profile_ref,ref=postgresql.profiles,reload=restart"`
+	Query      string   `cfg:"lookup.query,required,maxlen=4096,reload=restart"`
+	Timeout    Duration `cfg:"lookup.timeout,min=10ms,max=1m,default=3s,reload=restart"`
+	MaxRows    int64    `cfg:"lookup.max_rows,min=1,max=10000,default=100,reload=restart"`
+}
+
+// MXLimits bound distinct addresses (failed connections included) and
+// SMTP sessions per delivery pass (ARCHITECTURE "MX ordering and
+// budgets").
+type MXLimits struct {
+	MaxAddresses int64 `cfg:"smtp.max_addresses,min=2,max=100,default=10,reload=restart"`
+	MaxSessions  int64 `cfg:"smtp.max_sessions,min=2,max=100,default=5,reload=restart"`
+}
+
+// Concurrency bounds parallel deliveries.
+type Concurrency struct {
+	MaxActive       int64 `cfg:"queue.max_active_deliveries,min=1,max=100000,default=200,reload=next_attempt"`
+	PerRecipientDom int64 `cfg:"queue.max_per_recipient_domain,min=1,max=100000,default=10,reload=next_attempt"`
+	PerNextHop      int64 `cfg:"queue.max_per_next_hop,min=1,max=100000,default=25,reload=next_attempt"`
+}
+
+// RoutingDefaults names default routes by destination role.
+type RoutingDefaults struct {
+	// RelayHost is the route of recipients outside the served domains;
+	// MX routing without it is not implemented.
+	RelayHost Ref `cfg:"routing.relayhost_ref,ref=routing.routes,reload=next_transaction"`
+}
+
+// DKIM2Daemon is dkim2.daemon: the loopback endpoint of the pinned
+// dkim2d (v0.5.0, draft -11), the tenant and the route capabilities.
+// Deliver signs mail an authenticated account submitted before it
+// leaves (ARCHITECTURE "DKIM2 adapter qualification").
+type DKIM2Daemon struct {
+	Enabled  bool     `cfg:"dkim2.enabled,default=false,reload=restart"`
+	Endpoint string   `cfg:"dkim2.endpoint,maxlen=64,reload=restart"`
+	Timeout  Duration `cfg:"dkim2.timeout,min=100ms,max=30s,default=3s,reload=restart"`
+	// MessageBytes is the largest copy deliver signs: the daemon's
+	// server.message_bytes (default 32 MiB, at most 128 MiB). A larger
+	// submitted message fails without being read.
+	MessageBytes int64 `cfg:"dkim2.message_bytes,min=1,max=134217728,default=33554432,reload=restart"`
+	// WorkingSetBytes bounds what deliver holds for signing at once:
+	// four times each copy's length, from the read to the attempt's end.
+	// An attempt waits for room.
+	WorkingSetBytes int64 `cfg:"dkim2.working_set_bytes,min=1048576,max=68719476736,default=536870912,reload=restart"`
+	// Tenant is the daemon's administrative tenant for every request.
+	Tenant string `cfg:"dkim2.tenant,maxlen=128,reload=restart"`
+	// Sign enables originator signing with SignCapability, a protected
+	// file of exactly 32 random bytes.
+	Sign           bool   `cfg:"dkim2.sign,default=false,reload=restart"`
+	SignCapability Secret `cfg:"dkim2.sign_capability,reload=restart"`
+	// Verify has receive process every message no account submitted
+	// through the daemon before anything changes it, with
+	// ProcessCapability, a protected file of 32 random bytes (M3.5
+	// WP-7c3). AuthservID names the Authentication-Results authority;
+	// empty is core.hostname.
+	Verify            bool   `cfg:"dkim2.verify,default=false,reload=restart"`
+	ProcessCapability Secret `cfg:"dkim2.process_capability,reload=restart"`
+	AuthservID        string `cfg:"dkim2.authserv_id,format=hostname,maxlen=253,reload=restart"`
+	// SignReports has deliver sign the failure, delay and expansion
+	// reports SwitchPost generates with DSNCapability, the daemon's
+	// SwitchPost DSN capability in its own protected file (M3.5
+	// WP-7c4a).
+	SignReports   bool   `cfg:"dkim2.sign_reports,default=false,reload=restart"`
+	DSNCapability Secret `cfg:"dkim2.dsn_capability,reload=restart"`
+	// Forward has deliver revise a one-to-one forwarded copy of mail
+	// nobody submitted with ReviseCapability, the daemon's revise
+	// capability; the copy leaves with ForwardReturn, a local part, at
+	// the received recipient's domain (M3.5 WP-7c4b).
+	Forward          bool   `cfg:"dkim2.forward,default=false,reload=restart"`
+	ReviseCapability Secret `cfg:"dkim2.revise_capability,reload=restart"`
+	ForwardReturn    string `cfg:"dkim2.forward_return,maxlen=64,reload=restart"`
+	// BatchReviseCapability, the daemon's batch revise capability, has
+	// deliver revise a fan-out's forwarded copies together (M3.5
+	// WP-7c4c); without it they leave unrevised.
+	BatchReviseCapability Secret `cfg:"dkim2.batch_revise_capability,reload=restart"`
+}
+
+// RejectPolicy sets the disposition of one configurable reason. Reasons
+// whose check this build does not have are documented but refused.
+type RejectPolicy struct {
+	ReplyKey    string `cfg:"smtpd.reply_key,required,enum=rcpt.unknown|rcpt.relay_denied,later=connect.unknown_client|helo.unknown_domain|mail.unknown_domain|rcpt.unknown_domain|rcpt.unknown_relay_recipient|rcpt.unknown_virtual_alias|rcpt.unknown_virtual_mailbox|connect.dnsbl_listed,reload=next_transaction"`
+	Disposition string `cfg:"smtpd.disposition,required,enum=temporary|permanent,reload=next_transaction"`
+}
+
+// RejectFooter is the footer of one eligible catalog key, or of every
+// eligible key without an exact entry ("*").
+type RejectFooter struct {
+	ReplyKey string `cfg:"smtpd.reply_key,required,enum=*|connect.denied|connect.deferred|hello.denied|hello.deferred|mail.sender_denied|mail.sender_deferred|rcpt.unknown|rcpt.relay_denied|rcpt.relay_deferred|rcpt.denied|rcpt.deferred|rcpt.lookup_unavailable|rcpt.no_route|data.denied|data.deferred|message.denied|message.deferred|header.denied|header.deferred,reload=next_transaction"`
+	Text     string `cfg:"smtpd.text,required,maxlen=400,reload=next_transaction"`
+}
+
+// RelayRule permits, rejects or defers a recipient. Relay rules always
+// enforce: observation would accept mail the relay check refuses.
+type RelayRule struct {
+	When   RelayCondition `cfg:"smtpd.when,reload=next_transaction"`
+	Action string         `cfg:"smtpd.action,enum=permit|reject|defer,reload=next_transaction"`
+	Mode   string         `cfg:"smtpd.mode,enum=enforce,default=enforce,reload=next_transaction"`
+	// LuaRef names an inbound.relay binding instead of an action; its
+	// mode is the binding's.
+	LuaRef string `cfg:"smtpd.lua_ref,maxlen=255,reload=next_transaction"`
+}
+
+// RelayCondition is a conjunction; an absent field does not constrain.
+type RelayCondition struct {
+	Listeners []string `cfg:"smtpd.listener_in_ref,max=64,reload=next_transaction"`
+	// Authenticated true requires a login in the session.
+	Authenticated bool `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
+	// Destinations: final is a served domain. Recipients elsewhere are
+	// external and match only rules without this field.
+	Destinations []string `cfg:"smtpd.destination_in,enum=final,later=relay,max=2,reload=next_transaction"`
+	ClientIPs    []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
+}
+
+// MailFromRule is a static rule with an action, or a built-in check
+// selected by Use.
+type MailFromRule struct {
+	ID string `cfg:"smtpd.id,maxlen=64,reload=next_transaction"`
+	// Mode observe logs the intended result and continues.
+	Mode   string        `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
+	When   MailCondition `cfg:"smtpd.when,reload=next_transaction"`
+	Action string        `cfg:"smtpd.action,enum=permit|reject|defer,reload=next_transaction"`
+	// Use sender_login requires a map entry for the envelope sender that
+	// lists the session's account.
+	// Use access_map looks up the sender address, then its domain.
+	Use    string `cfg:"smtpd.use,enum=sender_login|access_map,reload=next_transaction"`
+	MapRef string `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
+	// LuaRef names an inbound.mail_from binding instead of an action or
+	// a check.
+	LuaRef string `cfg:"smtpd.lua_ref,maxlen=255,reload=next_transaction"`
+	// HookRef names an MTA Hooks registration for the mail stage (M3.3).
+	HookRef string `cfg:"smtpd.mta_hook_ref,maxlen=255,reload=next_transaction"`
+}
+
+// BccRule is one automatic copy rule: a fixed target (source always) or a
+// map lookup of the sender or of each accepted recipient, bound to one
+// route and an explicit destination allowlist.
+type BccRule struct {
+	ID             string   `cfg:"bcc.id,required,maxlen=64,reload=next_transaction"`
+	Source         string   `cfg:"bcc.source,required,enum=always|sender|recipient,reload=next_transaction"`
+	Key            string   `cfg:"bcc.key,enum=canonical|original,default=canonical,reload=next_transaction"`
+	Target         string   `cfg:"bcc.target,maxlen=256,reload=next_transaction"`
+	MapRef         string   `cfg:"bcc.map_ref,maxlen=255,reload=next_transaction"`
+	AllowedDomains []string `cfg:"bcc.allowed_domains,required,format=hostname,max=256,reload=next_transaction"`
+	Route          Ref      `cfg:"bcc.route_ref,required,ref=routing.routes,reload=next_transaction"`
+	// Archive marks the archive profile (M4.3 WP-2): a recipient rule
+	// keys on the original recipient, a sender rule on the effective
+	// sender, and the route serves archive copies only.
+	Archive bool `cfg:"bcc.archive,reload=next_transaction"`
+}
+
+// StageRule is a rule of a stage list: a condition and either a static
+// action or an external entry with its overrides.
+type StageRule struct {
+	ID               string          `cfg:"smtpd.id,maxlen=64,reload=parent"`
+	Mode             string          `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=parent"`
+	When             StageCondition  `cfg:"smtpd.when,reload=parent"`
+	Action           string          `cfg:"smtpd.action,enum=permit|reject|defer,reload=parent"`
+	PolicyServiceRef string          `cfg:"smtpd.policy_service_ref,maxlen=255,reload=parent"`
+	NauthilusRef     string          `cfg:"smtpd.nauthilus_ref,maxlen=255,reload=parent"`
+	MilterRef        string          `cfg:"smtpd.milter_ref,maxlen=255,reload=parent"`
+	HookRef          string          `cfg:"smtpd.mta_hook_ref,maxlen=255,reload=parent"`
+	Overrides        PolicyOverrides `cfg:"smtpd.overrides,reload=parent"`
+	// OnError maps a failed external entry: defer, or continue for an
+	// entry whose failure the operator accepts.
+	OnError string `cfg:"smtpd.on_error,enum=defer|continue,reload=parent"`
+	LuaRef  string `cfg:"smtpd.lua_ref,maxlen=255,reload=parent"`
+}
+
+// MilterFilter is one milter.filters entry. The protocol does not
+// authenticate the peer, so the endpoint is a Unix socket or loopback
+// TCP. Each change right is off unless granted.
+type MilterFilter struct {
+	Endpoint    string            `cfg:"milter.endpoint,required,maxlen=4096,reload=next_transaction"`
+	Protocol    int64             `cfg:"milter.protocol,min=6,max=6,default=6,reload=next_transaction"`
+	Macros      MilterMacros      `cfg:"milter.macros,reload=next_transaction"`
+	Permissions MilterPermissions `cfg:"milter.permissions,reload=next_transaction"`
+	Timeouts    MilterTimeouts    `cfg:"milter.timeouts,reload=next_transaction"`
+}
+
+// MilterMacros add macros per event to the standard set.
+type MilterMacros struct {
+	Connect      map[string]MilterMacro `cfg:"milter.connect,max=32,reload=next_transaction"`
+	Helo         map[string]MilterMacro `cfg:"milter.helo,max=32,reload=next_transaction"`
+	Mail         map[string]MilterMacro `cfg:"milter.mail,max=32,reload=next_transaction"`
+	Rcpt         map[string]MilterMacro `cfg:"milter.rcpt,max=32,reload=next_transaction"`
+	Data         map[string]MilterMacro `cfg:"milter.data,max=32,reload=next_transaction"`
+	EndOfHeaders map[string]MilterMacro `cfg:"milter.end_of_headers,max=32,reload=next_transaction"`
+	EndOfMessage map[string]MilterMacro `cfg:"milter.end_of_message,max=32,reload=next_transaction"`
+}
+
+// MilterMacro is an approved context field or a fixed value; secrets,
+// passwords and tokens are no context field.
+type MilterMacro struct {
+	From  string `cfg:"milter.from,enum=session.id|listener.name|instance.name|client.address|helo.name|auth.account|auth.mechanism|message.id,reload=next_transaction"`
+	Value string `cfg:"milter.value,maxlen=255,reload=next_transaction"`
+}
+
+// MilterPermissions are the five change rights. ChangeSender sets the
+// outbound sender, ChangeRecipients adds recipients (M3.4 WP-9c);
+// deleting a recipient is refused when sent.
+type MilterPermissions struct {
+	AddHeaders       bool `cfg:"milter.add_headers,reload=next_transaction"`
+	ChangeHeaders    bool `cfg:"milter.change_headers,reload=next_transaction"`
+	ChangeBody       bool `cfg:"milter.change_body,reload=next_transaction"`
+	ChangeSender     bool `cfg:"milter.change_sender,reload=next_transaction"`
+	ChangeRecipients bool `cfg:"milter.change_recipients,reload=next_transaction"`
+}
+
+// MilterTimeouts bound dialling and negotiation, each event with its
+// reply, and the end of message with all replies.
+// The 30 s stage budget caps every deadline, so none may be longer.
+type MilterTimeouts struct {
+	Connect      Duration `cfg:"milter.connect,min=10ms,max=30s,default=2s,reload=next_transaction"`
+	Command      Duration `cfg:"milter.command,min=10ms,max=30s,default=5s,reload=next_transaction"`
+	EndOfMessage Duration `cfg:"milter.end_of_message,min=10ms,max=30s,default=30s,reload=next_transaction"`
+}
+
+// HookRegistration is one hooks.registrations entry: the registration
+// SwitchPost makes with one scanner (draft-degennaro-mta-hooks-03 §4).
+// Exactly one of the registration and discovery URLs is set.
+type HookRegistration struct {
+	Label           string   `cfg:"hooks.label,maxlen=64,reload=next_transaction"`
+	RegistrationURL string   `cfg:"hooks.registration_url,maxlen=4096,reload=next_transaction"`
+	DiscoveryURL    string   `cfg:"hooks.discovery_url,maxlen=4096,reload=next_transaction"`
+	Origins         []string `cfg:"hooks.origins,format=httpsurl,max=16,reload=next_transaction"`
+	TLSProfile      Ref      `cfg:"hooks.tls_profile_ref,ref=tls_profiles,reload=next_transaction"`
+	Bearer          Secret   `cfg:"hooks.bearer,reload=next_transaction"`
+	// LoopbackPlaintext permits http:// to a loopback address (§7.1).
+	LoopbackPlaintext bool      `cfg:"hooks.loopback_plaintext,default=false,reload=next_transaction"`
+	Timeout           Duration  `cfg:"hooks.timeout,min=100ms,max=30s,default=3s,reload=next_transaction"`
+	TTL               Duration  `cfg:"hooks.registration_ttl,min=1m,max=720h,default=1h,reload=next_transaction"`
+	RenewBefore       Duration  `cfg:"hooks.renew_before,min=1s,max=24h,default=5m,reload=next_transaction"`
+	MaxReplyBytes     int64     `cfg:"hooks.max_reply_bytes,min=1024,max=16777216,default=65536,reload=next_transaction"`
+	MaxRetries        int64     `cfg:"hooks.max_retries,min=0,max=5,default=1,reload=next_transaction"`
+	RetryInterval     Duration  `cfg:"hooks.retry_interval,min=10ms,max=10s,default=200ms,reload=next_transaction"`
+	Subscriptions     []HookSub `cfg:"hooks.subscriptions,required,max=16,reload=next_transaction"`
+}
+
+// RouteChoice is one smtp.route_selection entry: a static transport map,
+// a condition with a route, or an outbound hook registration whose route
+// grant may name a route. A Lua selector is owed by M4.4.
+type RouteChoice struct {
+	Use      string    `cfg:"smtp.use,enum=transport_map,reload=restart"`
+	MapRef   string    `cfg:"smtp.map_ref,maxlen=64,reload=restart"`
+	When     RouteWhen `cfg:"smtp.when,reload=restart"`
+	RouteRef Ref       `cfg:"smtp.route_ref,ref=routing.routes,reload=restart"`
+	HookRef  string    `cfg:"smtp.mta_hook_ref,maxlen=255,reload=restart"`
+	LuaRef   string    `cfg:"smtp.lua_ref,maxlen=255,reload=restart"`
+}
+
+// RouteWhen holds the predicates of a condition; all set must match the
+// effective envelope sender and recipient.
+type RouteWhen struct {
+	EnvelopeSender  string `cfg:"smtp.envelope_sender,maxlen=320,reload=restart"`
+	RecipientDomain string `cfg:"smtp.recipient_domain,format=hostname,reload=restart"`
+}
+
+// HookSub is one requested subscription (§4.1).
+type HookSub struct {
+	Stages     []string    `cfg:"hooks.stages,required,enum=connect|ehlo|mail|rcpt|data|route|transmit|delivery|dsn,max=9,reload=next_transaction"`
+	Filter     HookFilter  `cfg:"hooks.filter,reload=next_transaction"`
+	Properties []string    `cfg:"hooks.properties,maxlen=255,max=32,reload=next_transaction"`
+	Grants     []HookGrant `cfg:"hooks.grants,max=32,reload=next_transaction"`
+	OnFailure  string      `cfg:"hooks.on_failure,enum=continue|tempfail,default=tempfail,reload=next_transaction"`
+}
+
+// HookFilter is one FilterCondition (§4.1.1); every field set must
+// match. Operators and the Email conditions of RFC 8621 are not offered.
+type HookFilter struct {
+	EnvelopeFrom  string `cfg:"hooks.envelope_from,maxlen=255,reload=next_transaction"`
+	EnvelopeTo    string `cfg:"hooks.envelope_to,maxlen=255,reload=next_transaction"`
+	ClientIP      string `cfg:"hooks.client_ip,format=cidr,reload=next_transaction"`
+	ServerPort    int64  `cfg:"hooks.server_port,min=0,max=65535,default=0,reload=next_transaction"`
+	TLS           string `cfg:"hooks.tls,enum=required|absent,reload=next_transaction"`
+	Authenticated string `cfg:"hooks.authenticated,enum=required|absent,reload=next_transaction"`
+	AuthLogin     string `cfg:"hooks.auth_login,maxlen=255,reload=next_transaction"`
+}
+
+// HookGrant is one requested grant (§4.1.2); Max -1 sets no maximum.
+type HookGrant struct {
+	Path   string   `cfg:"hooks.path,required,maxlen=255,reload=next_transaction"`
+	Values []string `cfg:"hooks.values,maxlen=255,max=64,reload=next_transaction"`
+	Max    int64    `cfg:"hooks.max,min=-1,max=1073741824,default=-1,reload=next_transaction"`
+	Relax  bool     `cfg:"hooks.relax,default=false,reload=next_transaction"`
+}
+
+// PolicyService is one policy.services entry. The protocol does not
+// authenticate the peer, so the endpoint is a Unix socket or loopback
+// TCP, like a Socketmap connection.
+type PolicyService struct {
+	Endpoint       string   `cfg:"policy.endpoint,required,maxlen=4096,reload=next_transaction"`
+	Timeout        Duration `cfg:"policy.timeout,min=10ms,max=30s,default=2s,reload=next_transaction"`
+	ConnectTimeout Duration `cfg:"policy.connect_timeout,min=10ms,max=30s,default=1s,reload=next_transaction"`
+	IdleTimeout    Duration `cfg:"policy.idle_timeout,min=1s,max=1h,default=10s,reload=next_transaction"`
+	MaxAge         Duration `cfg:"policy.max_connection_age,min=1s,max=24h,default=100s,reload=next_transaction"`
+	MaxReplyBytes  int64    `cfg:"policy.max_reply_bytes,min=64,max=65536,default=4096,reload=next_transaction"`
+	// Context is sent as policy_context, so one server can tell its
+	// callers apart.
+	Context string `cfg:"policy.context,maxlen=255,reload=next_transaction"`
+}
+
+// PolicyOverrides maps Policy Service responses to other stage results
+// (ARCHITECTURE "Regular RCPT rule chain"); an absent key keeps the
+// adapter default: OK permit, DUNNO continue, REJECT reject, DEFER defer,
+// DEFER_IF_PERMIT and DEFER_IF_REJECT their conditional defer.
+type PolicyOverrides struct {
+	OK            string `cfg:"smtpd.ok,enum=permit|continue|reject|defer,reload=parent"`
+	Dunno         string `cfg:"smtpd.dunno,enum=permit|continue|reject|defer,reload=parent"`
+	Reject        string `cfg:"smtpd.reject,enum=permit|continue|reject|defer,reload=parent"`
+	Defer         string `cfg:"smtpd.defer,enum=permit|continue|reject|defer,reload=parent"`
+	DeferIfPermit string `cfg:"smtpd.defer_if_permit,enum=continue|defer,reload=parent"`
+	DeferIfReject string `cfg:"smtpd.defer_if_reject,enum=continue|defer,reload=parent"`
+	// Prepend maps PREPEND; the header is dropped (no stage edits
+	// headers yet), and without this override the result defers.
+	Prepend string `cfg:"smtpd.prepend,enum=permit|continue|reject|defer,reload=parent"`
+	// Nauthilus effects; defaults PERMIT and NOT_APPLICABLE continue,
+	// DENY reject. INDETERMINATE and any failure always defer.
+	Permit        string `cfg:"smtpd.permit,enum=permit|continue,reload=parent"`
+	Deny          string `cfg:"smtpd.deny,enum=reject|defer,reload=parent"`
+	NotApplicable string `cfg:"smtpd.not_applicable,enum=permit|continue|reject|defer,reload=parent"`
+}
+
+// policyServiceSet and nauthilusSet report which family of keys is used.
+func (o PolicyOverrides) policyServiceSet() bool {
+	return o.OK != "" || o.Dunno != "" || o.Reject != "" || o.Defer != "" || o.DeferIfPermit != "" || o.DeferIfReject != "" || o.Prepend != ""
+}
+
+func (o PolicyOverrides) nauthilusSet() bool {
+	return o.Permit != "" || o.Deny != "" || o.NotApplicable != ""
+}
+
+// IsSet reports whether any override is given.
+func (o PolicyOverrides) IsSet() bool { return o != PolicyOverrides{} }
+
+// StageCondition selects sessions and transactions for a stage rule;
+// every given part must match. A condition a stage cannot know, such as
+// the sender at connect, is refused at load.
+type StageCondition struct {
+	Listeners []string `cfg:"smtpd.listener_in_ref,max=64,reload=parent"`
+	// PeerIPs is the connecting address (smtpd.peer_ip_in); ClientIPs
+	// the same address for the later stages (smtpd.client_ip_in).
+	PeerIPs       []string `cfg:"smtpd.peer_ip_in,format=cidr,max=256,reload=parent"`
+	ClientIPs     []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=parent"`
+	HeloNameKind  string   `cfg:"smtpd.helo_name_kind,enum=single_label|address_literal,reload=parent"`
+	HeloNames     []string `cfg:"smtpd.helo_name_in,maxlen=255,max=256,reload=parent"`
+	Authenticated bool     `cfg:"smtpd.authenticated,default=false,reload=parent"`
+	SenderIsNull  bool     `cfg:"smtpd.sender_is_null,default=false,reload=parent"`
+	// AcceptedRcptGT matches more than this many accepted RCPTs; -1
+	// (the default) never applies.
+	AcceptedRcptGT int64 `cfg:"smtpd.accepted_rcpt_count_gt,min=-1,max=100000,default=-1,reload=parent"`
+}
+
+// HeaderRule is an end_of_headers rule: header_sender_login checks each
+// From mailbox and the Sender mailbox against the session's account.
+type HeaderRule struct {
+	ID     string   `cfg:"smtpd.id,maxlen=64,reload=next_transaction"`
+	Mode   string   `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
+	Use    string   `cfg:"smtpd.use,enum=header_sender_login,later=access_map,reload=next_transaction"`
+	MapRef string   `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
+	Fields []string `cfg:"smtpd.fields,enum=from|sender,max=2,reload=next_transaction"`
+	LuaRef string   `cfg:"smtpd.lua_ref,maxlen=255,reload=next_transaction"`
+}
+
+// RcptRule is a static rule with an action, an access map, or an
+// external entry (Policy Service, Nauthilus policy or Milter).
+type RcptRule struct {
+	ID     string        `cfg:"smtpd.id,maxlen=64,reload=next_transaction"`
+	Mode   string        `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
+	When   RcptCondition `cfg:"smtpd.when,reload=next_transaction"`
+	Action string        `cfg:"smtpd.action,enum=permit|reject|defer,reload=next_transaction"`
+	// Use access_map looks up the recipient address, then its domain.
+	Use              string          `cfg:"smtpd.use,enum=access_map,reload=next_transaction"`
+	MapRef           string          `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
+	PolicyServiceRef string          `cfg:"smtpd.policy_service_ref,maxlen=255,reload=next_transaction"`
+	NauthilusRef     string          `cfg:"smtpd.nauthilus_ref,maxlen=255,reload=next_transaction"`
+	MilterRef        string          `cfg:"smtpd.milter_ref,maxlen=255,reload=next_transaction"`
+	HookRef          string          `cfg:"smtpd.mta_hook_ref,maxlen=255,reload=next_transaction"`
+	Overrides        PolicyOverrides `cfg:"smtpd.overrides,reload=next_transaction"`
+	OnError          string          `cfg:"smtpd.on_error,enum=defer|continue,reload=next_transaction"`
+	LuaRef           string          `cfg:"smtpd.lua_ref,maxlen=255,reload=next_transaction"`
+}
+
+// RcptCondition is a conjunction; an absent field does not constrain.
+type RcptCondition struct {
+	Listeners        []string `cfg:"smtpd.listener_in_ref,max=64,reload=next_transaction"`
+	Ingress          []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
+	Authenticated    bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
+	ClientIPs        []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
+	RecipientDomains []string `cfg:"smtpd.recipient_domain_in,format=hostname,max=1024,reload=next_transaction"`
+}
+
+// MailCondition is a conjunction; an absent field does not constrain.
+type MailCondition struct {
+	Listeners []string `cfg:"smtpd.listener_in_ref,max=64,reload=next_transaction"`
+	// Ingress is the listener's protocol: smtp, submission or lmtp.
+	Ingress         []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
+	SenderIsNull    bool     `cfg:"smtpd.sender_is_null,default=false,reload=next_transaction"`
+	SenderAddresses []string `cfg:"smtpd.sender_address_in,format=address,max=1024,reload=next_transaction"`
+	SenderDomains   []string `cfg:"smtpd.sender_domain_in,format=hostname,max=1024,reload=next_transaction"`
+	Authenticated   bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
+	ClientIPs       []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
+}
+
+// LookupMap is a named lookup source: static entries, or with
+// ConnectionRef the data set Name of a connection.
+type LookupMap struct {
+	Type string `cfg:"lookup.type,enum=static,later=lmdb|cdb,default=static,reload=next_transaction"`
+	// ConnectionRef names a lookup.connections entry; Name is the
+	// external map name, sent unchanged.
+	ConnectionRef string `cfg:"lookup.connection_ref,maxlen=64,reload=restart"`
+	Name          string `cfg:"lookup.name,maxlen=256,reload=restart"`
+	// Service selects the switchpost.lookup.v1 service of a gRPC
+	// connection (proposal): map (MapService), access (AccessService) or
+	// sender (SenderService). Socketmap has only maps.
+	Service string `cfg:"lookup.service,enum=map|access|sender,later=recipient,default=map,reload=restart"`
+	// Entries map a key to its values; for sender_login an address to
+	// the accounts that may use it.
+	Entries map[string][]string `cfg:"lookup.entries,scalar,max=100000,maxlen=320,reload=next_transaction"`
+}
+
+// AliasLimits bound one RCPT's alias expansion; exceeding one defers the
+// RCPT, never truncates it.
+type AliasLimits struct {
+	MaxDepth         int64    `cfg:"lookup.max_depth,min=1,max=16,default=12,reload=next_transaction"`
+	MaxDirectTargets int64    `cfg:"lookup.max_direct_targets,min=1,max=10000,default=100,reload=next_transaction"`
+	MaxReferences    int64    `cfg:"lookup.max_references,min=1,max=100000,default=4096,reload=next_transaction"`
+	MaxCalls         int64    `cfg:"lookup.max_calls,min=1,max=10000,default=512,reload=next_transaction"`
+	Timeout          Duration `cfg:"lookup.timeout,min=10ms,max=60s,default=5s,reload=next_transaction"`
+}
+
+// LookupConnection is one external lookup service (ARCHITECTURE "Common
+// lookup interface for gRPC and Socketmap"). Receive opens its clients
+// at start; until receive reloads, a change needs a restart.
+type LookupConnection struct {
+	Type string `cfg:"lookup.type,required,enum=socketmap|grpc,reload=next_transaction"`
+	// Endpoint is "unix:/path" or "host:port" for socketmap, "host:port"
+	// for grpc.
+	Endpoint        string   `cfg:"lookup.endpoint,required,maxlen=4096,reload=next_transaction"`
+	MaxQueryBytes   int64    `cfg:"lookup.max_query_bytes,min=16,max=1048576,default=10000,reload=next_transaction"`
+	MaxReplyBytes   int64    `cfg:"lookup.max_reply_bytes,min=16,max=1048576,default=100000,reload=next_transaction"`
+	MaxLengthDigits int64    `cfg:"lookup.max_length_digits,min=1,max=10,default=10,reload=next_transaction"`
+	ConnectTimeout  Duration `cfg:"lookup.connect_timeout,min=10ms,max=1m,default=1s,reload=next_transaction"`
+	WriteTimeout    Duration `cfg:"lookup.write_timeout,min=10ms,max=1m,default=1s,reload=next_transaction"`
+	ReadTimeout     Duration `cfg:"lookup.read_timeout,min=10ms,max=1m,default=5s,reload=next_transaction"`
+	LookupTimeout   Duration `cfg:"lookup.lookup_timeout,min=10ms,max=1m,default=6s,reload=next_transaction"`
+	IdleTimeout     Duration `cfg:"lookup.idle_timeout,min=1s,max=1h,default=10s,reload=next_transaction"`
+	MaxAge          Duration `cfg:"lookup.max_connection_age,min=1s,max=24h,default=100s,reload=next_transaction"`
+	// MTLS authenticates both sides of a grpc connection.
+	MTLS LookupMTLS `cfg:"lookup.mtls,reload=next_transaction"`
+}
+
+// LookupMTLS is the mutual TLS of a gRPC lookup connection: the provider
+// is verified against CAFile and ServerName, SwitchPost presents Chain.
+type LookupMTLS struct {
+	ServerName string `cfg:"lookup.server_name,format=hostname,reload=next_transaction"`
+	CAFile     string `cfg:"lookup.ca_file,format=abspath,reload=next_transaction"`
+	Chain      Secret `cfg:"lookup.chain,reload=next_transaction"`
+	PrivateKey Secret `cfg:"lookup.private_key,reload=next_transaction"`
+}
+
+// LuaPlatform holds the engine bounds of the Lua 5.1 interpreter
+// profile. JIT is not offered.
+type LuaPlatform struct {
+	JIT             bool     `cfg:"lua.jit,default=false,reload=next_transaction"`
+	WorkerGrace     Duration `cfg:"lua.worker_grace,min=1ms,max=5s,default=50ms,reload=next_transaction"`
+	MaxMessageCalls int64    `cfg:"lua.max_message_calls,min=1,max=100000,default=256,reload=next_transaction"`
+	StackFrames     int64    `cfg:"lua.stack_frames,min=16,max=4096,default=128,reload=next_transaction"`
+	Registers       int64    `cfg:"lua.registers,min=256,max=1048576,default=4096,reload=next_transaction"`
+	MaxCodeBytes    int64    `cfg:"lua.max_code_bytes,min=4096,max=67108864,default=1048576,reload=next_transaction"`
+	CPUTimeout      Duration `cfg:"lua.cpu_timeout,min=1ms,max=30s,default=20ms,reload=next_transaction"`
+	MaxMessageCPU   Duration `cfg:"lua.max_message_cpu,min=1ms,max=5m,default=500ms,reload=next_transaction"`
+	MaxIPCBytes     int64    `cfg:"lua.max_ipc_bytes,min=4096,max=16777216,default=131072,reload=next_transaction"`
+}
+
+// LuaWorker sizes the restricted worker processes of an instance.
+type LuaWorker struct {
+	Processes      int64    `cfg:"lua.processes,min=1,max=64,default=2,reload=next_transaction"`
+	MaxWaiting     int64    `cfg:"lua.max_waiting,min=0,max=4096,default=16,reload=next_transaction"`
+	MemoryBytes    int64    `cfg:"lua.memory_bytes,min=16777216,max=17179869184,default=134217728,reload=next_transaction"`
+	MaxSourceBytes int64    `cfg:"lua.max_source_bytes,min=1024,max=4194304,default=262144,reload=next_transaction"`
+	CompileTimeout Duration `cfg:"lua.compile_timeout,min=100ms,max=30s,default=1s,reload=next_transaction"`
+	MaxRestarts    int64    `cfg:"lua.max_restarts,min=1,max=1000,default=3,reload=next_transaction"`
+	RestartWindow  Duration `cfg:"lua.restart_window,min=1s,max=24h,default=1m,reload=next_transaction"`
+}
+
+// LuaBudget bounds one invocation of an instance's bindings.
+type LuaBudget struct {
+	Timeout        Duration `cfg:"lua.timeout,min=1ms,max=30s,default=25ms,reload=next_transaction"`
+	MaxInputBytes  int64    `cfg:"lua.max_input_bytes,min=1024,max=16777216,default=65536,reload=next_transaction"`
+	MaxOutputBytes int64    `cfg:"lua.max_output_bytes,min=256,max=1048576,default=8192,reload=next_transaction"`
+	MaxDepth       int64    `cfg:"lua.max_depth,min=1,max=64,default=8,reload=next_transaction"`
+	MaxLookups     int64    `cfg:"lua.max_lookups,min=0,max=256,default=8,reload=next_transaction"`
+}
+
+// LuaBindingBudget lowers the instance budget for one binding; an
+// absent field inherits it.
+type LuaBindingBudget struct {
+	Timeout        Duration `cfg:"lua.timeout,max=30s,reload=next_transaction"`
+	MaxInputBytes  int64    `cfg:"lua.max_input_bytes,min=0,max=16777216,default=0,reload=next_transaction"`
+	MaxOutputBytes int64    `cfg:"lua.max_output_bytes,min=0,max=1048576,default=0,reload=next_transaction"`
+	MaxDepth       int64    `cfg:"lua.max_depth,min=0,max=64,default=0,reload=next_transaction"`
+	MaxLookups     int64    `cfg:"lua.max_lookups,min=-1,max=256,default=-1,reload=next_transaction"`
+}
+
+// LuaBinding is one lua.bindings entry: a script export bound to one
+// registry stage with its mode, error policy and grants (ARCHITECTURE
+// "Binding and grants"). An omitted grant is empty.
+type LuaBinding struct {
+	APIVersion int64    `cfg:"lua.api_version,required,min=1,max=1,reload=next_transaction"`
+	Language   string   `cfg:"lua.language,required,enum=lua51,reload=next_transaction"`
+	File       string   `cfg:"lua.file,required,maxlen=1024,reload=next_transaction"`
+	SHA256     string   `cfg:"lua.sha256,maxlen=64,reload=next_transaction"`
+	Stage      string   `cfg:"lua.stage,required,maxlen=64,reload=next_transaction"`
+	Mode       string   `cfg:"lua.mode,required,enum=observe|enforce,reload=next_transaction"`
+	OnError    string   `cfg:"lua.on_error,required,enum=continue|defer|disable_auth|block_activation|unavailable,reload=next_transaction"`
+	Read       []string `cfg:"lua.read,maxlen=64,max=64,reload=next_transaction"`
+	Required   []string `cfg:"lua.required,maxlen=64,max=64,reload=next_transaction"`
+	Actions    []string `cfg:"lua.actions,maxlen=64,max=16,reload=next_transaction"`
+	ReplyKeys  []string `cfg:"lua.reply_keys,maxlen=64,max=64,reload=next_transaction"`
+	ReasonKeys []string `cfg:"lua.reason_keys,maxlen=64,max=256,reload=next_transaction"`
+	Operations []string `cfg:"lua.operations,maxlen=32,max=6,reload=next_transaction"`
+	// HeaderNames restricts additions and changes of existing fields.
+	HeaderNames  []string `cfg:"lua.header_names,maxlen=998,max=256,reload=next_transaction"`
+	Maps         []string `cfg:"lua.map_allowlist_ref,maxlen=255,max=64,reload=next_transaction"`
+	Routes       []string `cfg:"lua.route_allowlist_ref,maxlen=64,max=256,reload=next_transaction"`
+	Classes      []string `cfg:"lua.class_allowlist_ref,maxlen=64,max=256,reload=next_transaction"`
+	RetryProfile []string `cfg:"lua.retry_profile_allowlist_ref,maxlen=64,max=256,reload=next_transaction"`
+	Categories   []string `cfg:"lua.categories,maxlen=64,max=256,reload=next_transaction"`
+	Findings     []string `cfg:"lua.findings,maxlen=64,max=256,reload=next_transaction"`
+	Explanations []string `cfg:"lua.explanations,maxlen=64,max=256,reload=next_transaction"`
+
+	ParamSchema map[string]LuaParam `cfg:"lua.param_schema,max=64,reload=next_transaction"`
+	// Params are written as strings and read by the schema's type.
+	Params map[string][]string `cfg:"lua.params,scalar,max=64,maxlen=4096,reload=next_transaction"`
+	Budget LuaBindingBudget    `cfg:"lua.budget,reload=next_transaction"`
+}
+
+// LuaParam declares one free parameter of a binding.
+type LuaParam struct {
+	Type     string   `cfg:"lua.type,required,enum=string|integer|boolean|strings|integers|booleans,reload=next_transaction"`
+	Required bool     `cfg:"lua.required,default=false,reload=next_transaction"`
+	Min      int64    `cfg:"lua.min,min=-9007199254740991,max=9007199254740991,default=0,reload=next_transaction"`
+	Max      int64    `cfg:"lua.max,min=-9007199254740991,max=9007199254740991,default=0,reload=next_transaction"`
+	Allowed  []string `cfg:"lua.allowed,maxlen=4096,max=256,reload=next_transaction"`
+}
+
+// CleanupRule is one cleanup.before_queue_rules entry: a Lua binding at
+// cleanup.before_queue, or a static action, under a condition.
+type CleanupRule struct {
+	ID     string           `cfg:"cleanup.id,maxlen=64,reload=next_transaction"`
+	Mode   string           `cfg:"cleanup.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
+	When   CleanupCondition `cfg:"cleanup.when,reload=next_transaction"`
+	Action string           `cfg:"cleanup.action,enum=permit|reject|defer,reload=next_transaction"`
+	LuaRef string           `cfg:"cleanup.lua_ref,maxlen=255,reload=next_transaction"`
+	// HookRef names a local hook adapter for this stage (not
+	// implemented: no adapter contract supports before_queue yet).
+	HookRef string `cfg:"cleanup.hook_ref,maxlen=255,reload=next_transaction"`
+}
+
+// CleanupCondition is a conjunction; an absent field does not constrain.
+// Origin system is a core-generated report (none in this build); every
+// message receive accepts is external.
+type CleanupCondition struct {
+	Origins      []string `cfg:"cleanup.origin_in,enum=external|system,max=2,reload=next_transaction"`
+	MessageKinds []string `cfg:"cleanup.message_kind_in,enum=message|dsn,max=2,reload=next_transaction"`
+	Ingress      []string `cfg:"cleanup.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
+}
+
+// LuaCall is a call site without a rule list.
+type LuaCall struct {
+	Stage      string `cfg:"lua.stage,required,maxlen=64,reload=next_transaction"`
+	BindingRef string `cfg:"lua.binding_ref,required,maxlen=255,reload=next_transaction"`
+}

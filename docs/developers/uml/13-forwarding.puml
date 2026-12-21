@@ -1,0 +1,62 @@
+@startuml
+skinparam backgroundColor #FCFEFF
+skinparam defaultFontName SansSerif
+skinparam defaultFontSize 15
+skinparam defaultFontColor #12334A
+skinparam shadowing false
+skinparam roundcorner 9
+skinparam ArrowColor #24516D
+skinparam ArrowFontColor #173E55
+skinparam defaultTextAlignment center
+skinparam TitleFontSize 19
+skinparam TitleFontColor #10435E
+skinparam NoteBackgroundColor #FFF2CD
+skinparam NoteBorderColor #A36F08
+skinparam SequenceLifeLineBorderColor #46889B
+skinparam SequenceGroupBackgroundColor #E1F2F1
+skinparam Padding 4
+skinparam StateBackgroundColor #E1F3F1
+skinparam StateBorderColor #166666
+skinparam ParticipantBackgroundColor #E1F3F1
+skinparam ParticipantBorderColor #166666
+skinparam ActorBackgroundColor #E1F3F1
+skinparam ActorBorderColor #166666
+skinparam ComponentBackgroundColor #E1F3F1
+skinparam ComponentBorderColor #166666
+skinparam DatabaseBackgroundColor #E1F3F1
+skinparam DatabaseBorderColor #166666
+skinparam ClassBackgroundColor #E1F3F1
+skinparam ClassBorderColor #166666
+skinparam ActivityBackgroundColor #E1F3F1
+skinparam ActivityBorderColor #166666
+skinparam NodeBackgroundColor #E1F3F1
+skinparam NodeBorderColor #166666
+skinparam InterfaceBackgroundColor #E1F3F1
+skinparam InterfaceBorderColor #166666
+skinparam RectangleBackgroundColor #E1F3F1
+skinparam RectangleBorderColor #166666
+skinparam PackageBackgroundColor #E1F3F1
+skinparam PackageBorderColor #166666
+title SwitchPost  /  13   Forwarding without queue access
+participant "Queue owner" as Q
+participant "LMTP adapter" as L
+participant "Mailbox and Sieve" as M
+participant "Forwarding provider" as F
+participant "Prepared egress" as E
+Q -> L : scoped branch and attempt
+L -> M : envelope and exact bytes
+M --> L : per-recipient result and action evidence
+L -> Q : bind receipt, staged actions and end marker
+Q -> Q : preserve local result independently
+alt Closed plan and authorized external redirect
+ Q -> F : push manifest and necessary streams
+ F --> Q : sealed plan receipt
+ Q -> F : grant one prepared branch
+ F -> E : scoped copy and envelope
+ E -> E : check grant and publish with receipt
+ E --> F : branch result
+ F --> Q : reconcile branch state
+else Incomplete evidence
+ Q -> Q : keep disputed work pending and alert
+end
+@enduml

@@ -1,0 +1,150 @@
+package receive
+
+import (
+	"strings"
+
+	"github.com/croessner/switchpost/smtp"
+)
+
+// The reply catalog's decision order at RCPT (M3.5 WP-6c; ARCHITECTURE
+// "Rejection policy by reason" and "Disclosure to the submitting peer",
+// docs/status.md): the reason's key, then the catalog default or the
+// instance's smtpd.reject_policy, then core.soft_bounce, then the
+// disclosure mode. A temporary reply never accepts the recipient.
+
+// Catalog keys with a configurable disposition that this build decides.
+const (
+	keyUnknown     = "rcpt.unknown"
+	keyRelayDenied = "rcpt.relay_denied"
+)
+
+// The temporary half of the relay-denied pair; the permanent half is
+// replyRelayDenied.
+var replyRelayDeniedTemp = smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7}, Lines: []string{"Relaying denied"}}
+
+// Disclosure modes of smtpd.unknown_recipient_reply.
+const (
+	discloseGeneric = "generic"
+	discloseReason  = "reason"
+	discloseAddress = "address"
+)
+
+// rcptReply decides the reply to an RCPT refusal.
+func (s *session) rcptReply(rp smtp.Reply, to smtp.RcptTo) smtp.Reply {
+	var (
+		key string
+		out smtp.Reply
+	)
+
+	switch {
+	case sameReply(rp, replyUnknownRecipient):
+		key = keyUnknown
+		d := s.disposition(key)
+		out = s.unknownRecipient(to, d.permanent)
+		s.logDecision(key, rp, out, d)
+
+		if s.p.Disclosure != discloseReason && s.p.Disclosure != discloseAddress {
+			// generic: no footer, so no footer tells reasons apart.
+			return out
+		}
+	case sameReply(rp, replyRelayDenied):
+		key = keyRelayDenied
+		d := s.disposition(key)
+
+		out = replyRelayDeniedTemp
+		if d.permanent {
+			out = rp
+		}
+
+		s.logDecision(key, rp, out, d)
+	default:
+		key = catalogKey(phaseRcpt, rp)
+		out = s.soft(phaseRcpt, rp)
+	}
+
+	return s.footer(phaseRcpt, key, out)
+}
+
+// decision is the disposition of a key: the configured or catalog value,
+// where it came from, whether soft bounce changed it, and the result.
+type decision struct {
+	disposition, source string
+	soft, permanent     bool
+}
+
+// disposition applies the catalog default (permanent for both keys), an
+// override, and soft bounce, which always wins over a permanent
+// disposition.
+func (s *session) disposition(key string) decision {
+	d := decision{disposition: "permanent", source: "catalog"}
+	if v, ok := s.p.Dispositions[key]; ok {
+		d.disposition, d.source = v, "override"
+	}
+
+	d.soft = d.disposition == "permanent" && s.p.SoftBounce
+	d.permanent = d.disposition == "permanent" && !d.soft
+
+	return d
+}
+
+// logDecision records each step of the decision order separately: the
+// key, the original catalog reply with its text, the disposition and its
+// source, the soft-bounce effect and the effective codes. It names no
+// address; the effective text is left out, since address mode adds one.
+func (s *session) logDecision(key string, orig, out smtp.Reply, d decision) {
+	s.p.logger().Info("reply decision", "session", s.sid, "key", key,
+		"original_code", orig.Code, "original_enhanced", orig.Enhanced.String(), "original_text", strings.Join(orig.Lines, " "),
+		"disposition", d.disposition, "source", d.source, "soft_bounce", d.soft, "disclosure", s.p.Disclosure,
+		"code", out.Code, "enhanced", out.Enhanced.String())
+}
+
+// unknownRecipient renders an unknown-mailbox reply in the instance's
+// disclosure mode. Only "address" names a mailbox, and only the one this
+// RCPT carried before any rewriting, when it fits as printable ASCII.
+func (s *session) unknownRecipient(to smtp.RcptTo, perm bool) smtp.Reply {
+	rp := smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4}}
+	if perm {
+		rp = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}}
+	}
+
+	switch s.p.Disclosure {
+	case discloseReason, discloseAddress:
+		text := "No such mailbox"
+
+		if s.p.Disclosure == discloseAddress {
+			enhanced := rp.Enhanced
+			if s.plain(phaseRcpt) {
+				enhanced = smtp.EnhancedCode{}
+			}
+
+			if addr := to.Path.String(); printable(addr) && smtp.RenderedLen(enhanced, text+" "+addr, true) <= maxReplyLine {
+				text += " " + addr
+			}
+		}
+
+		rp.Lines = []string{text}
+	default:
+		// generic: one reply for every unknown-recipient reason.
+		if perm {
+			rp.Enhanced = smtp.EnhancedCode{Class: 5}
+		}
+
+		rp.Lines = []string{"Recipient unavailable"}
+	}
+
+	return rp
+}
+
+// maxReplyLine is the reply line limit with CRLF (RFC 5321 §4.5.3.1.5).
+const maxReplyLine = 512
+
+// printable reports printable ASCII without controls.
+func printable(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
+}

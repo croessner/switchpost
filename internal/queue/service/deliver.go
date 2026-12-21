@@ -1,0 +1,589 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/queue"
+)
+
+// deliver serves one request from a deliver worker.
+func (s *Service) deliver(c *ipc.Conn, m ipc.Message) error {
+	switch m.Op {
+	case queuewire.OpReserve:
+		l, ok, err := s.reserve()
+		if err == nil && !ok {
+			return c.WriteMessage(queuewire.OpIdle, queuewire.Idle{RetryAfter: s.cfg.IdleRetry})
+		}
+
+		return s.reply(c, queuewire.OpLease, l, err)
+	case queuewire.OpFetch:
+		var req queuewire.Fetch
+		if err := ipc.DecodeBody(m, &req); err != nil {
+			return s.reply(c, "", nil, err)
+		}
+
+		return s.fetch(c, queue.Token(req.Token))
+	case queuewire.OpRenew:
+		var req queuewire.Renew
+		if err := ipc.DecodeBody(m, &req); err != nil {
+			return s.reply(c, "", nil, err)
+		}
+
+		ctx, cancel := s.decide()
+		defer cancel()
+
+		d, err := s.cfg.Store.Renew(ctx, queue.Token(req.Token))
+
+		return s.reply(c, queuewire.OpRenewed, queuewire.Renewed{Deadline: d}, err)
+	case queuewire.OpRisk:
+		var req queuewire.Risk
+		if err := ipc.DecodeBody(m, &req); err != nil {
+			return s.reply(c, "", nil, err)
+		}
+
+		ctx, cancel := s.decide()
+		defer cancel()
+
+		return s.reply(c, queuewire.OpRiskOK, nil, s.cfg.Store.MarkRisk(ctx, queue.Token(req.Token), req.Recipients))
+	case queuewire.OpReport:
+		return s.report(c, m)
+	default:
+		return s.reply(c, "", nil, ipc.ErrMalformed)
+	}
+}
+
+// report stores a worker's results and tells the role about them.
+func (s *Service) report(c *ipc.Conn, m ipc.Message) error {
+	var req queuewire.Report
+	if err := ipc.DecodeBody(m, &req); err != nil {
+		return s.reply(c, "", nil, err)
+	}
+
+	ctx, cancel := s.decide()
+	defer cancel()
+
+	res, err := results(req.Results)
+	if err == nil {
+		info, known, ierr := s.cfg.Store.LeaseInfo(ctx, queue.Token(req.Token))
+
+		// The store gets the effective outcome; the outage table and
+		// the log see what the peer answered (M3.5 WP-6b).
+		stored, soft := s.soften(res)
+		if err = s.cfg.Store.Report(ctx, queue.Token(req.Token), stored); err == nil && known && ierr == nil {
+			s.out.report(info.Route, queue.Token(req.Token), res, s.cfg.Clock.Now())
+			s.reported(ctx, info, res, soft)
+		}
+	}
+
+	return s.reply(c, queuewire.OpReported, nil, err)
+}
+
+// soften stores a permanent failure as a deferral under soft bounce: the
+// recipient is retried with the peer's reply as its last reply, so the
+// lifetime or the attempt cap ends it with that reply as the diagnostic
+// (ARCHITECTURE "SMTP reject footers and soft bounce", docs/status.md
+// "Outbound soft bounce"). A success, a discard and a possible handoff
+// stay as they are. The result slice of the worker is not changed.
+func (s *Service) soften(res []queue.Result) ([]queue.Result, []bool) {
+	if !s.live().SoftBounce || !slices.ContainsFunc(res, func(r queue.Result) bool { return r.Outcome == queue.OutcomeFailed }) {
+		return res, nil
+	}
+
+	out, soft := slices.Clone(res), make([]bool, len(res))
+
+	for i := range out {
+		if out[i].Outcome == queue.OutcomeFailed {
+			out[i].Outcome, soft[i] = queue.OutcomeDeferred, true
+		}
+	}
+
+	return out, soft
+}
+
+func results(in []queuewire.Result) ([]queue.Result, error) {
+	out := make([]queue.Result, len(in))
+
+	for i, r := range in {
+		switch r.Outcome {
+		case queuewire.OutcomeDelivered, queuewire.OutcomeRelayed, queuewire.OutcomeDeferred,
+			queuewire.OutcomeFailed, queuewire.OutcomeUncertain, queuewire.OutcomeDiscarded:
+		default:
+			return nil, ipc.ErrMalformed
+		}
+
+		if (!r.NotBefore.IsZero() || !r.DelayAt.IsZero()) && r.Outcome != queuewire.OutcomeDeferred {
+			return nil, ipc.ErrMalformed
+		}
+
+		// A route binds a recipient; a change of route is a deferral
+		// (M3.4 WP-9a).
+		if !field(r.Route, queuewire.MaxRoute, true) || (r.Reason == queue.ReasonRouteSelected && (r.Route == "" || r.Outcome != queuewire.OutcomeDeferred)) {
+			return nil, ipc.ErrMalformed
+		}
+
+		// Results are reply codes and catalog keys, never peer text.
+		if (r.Code != 0 && (r.Code < 200 || r.Code > 599)) || !enhanced(r.Enhanced) || !reasonKey(r.Reason) {
+			return nil, ipc.ErrMalformed
+		}
+
+		out[i] = queue.Result{Recipient: r.Recipient, Outcome: queue.Outcome(r.Outcome), Code: r.Code, Enhanced: r.Enhanced, Reason: r.Reason, NotBefore: r.NotBefore, DelayAt: r.DelayAt, Route: r.Route, DSN: r.DSN}
+	}
+
+	return out, nil
+}
+
+// enhanced accepts an empty value or class.subject.detail (RFC 3463).
+func enhanced(v string) bool {
+	if v == "" {
+		return true
+	}
+
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 || (parts[0] != "2" && parts[0] != "4" && parts[0] != "5") {
+		return false
+	}
+
+	for _, p := range parts[1:] {
+		if p == "" || len(p) > 3 || strings.Trim(p, "0123456789") != "" {
+			return false
+		}
+	}
+
+	return true
+}
+
+// reasonKey accepts a catalog key: at most 64 of [a-z0-9_.].
+func reasonKey(v string) bool {
+	return len(v) <= 64 && strings.Trim(v, "abcdefghijklmnopqrstuvwxyz0123456789_.") == ""
+}
+
+// fetch streams the content of a lease's message. The queue verifies
+// length and checksum while it reads; on a mismatch it sends an error
+// instead of the end frame, so the worker never completes a corrupted
+// message.
+func (s *Service) fetch(c *ipc.Conn, token queue.Token) error {
+	ctx, cancel := s.decide()
+	defer cancel()
+
+	rc, length, sum, err := s.cfg.Store.OpenContent(ctx, token)
+	if err != nil {
+		return s.reply(c, "", nil, err)
+	}
+	defer rc.Close()
+
+	h := sha256.New()
+	buf := make([]byte, ipc.MaxContent)
+
+	var n int64
+
+	for {
+		k, rerr := rc.Read(buf)
+		if k > 0 {
+			n += int64(k)
+			_, _ = h.Write(buf[:k])
+
+			s.progress(c)
+
+			if err := c.WriteContent(buf[:k]); err != nil {
+				return err
+			}
+		}
+
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+
+		if rerr != nil {
+			return c.WriteMessage(queuewire.OpError, queuewire.Error{Code: queuewire.CodeInternal})
+		}
+	}
+
+	if n != length || hex.EncodeToString(h.Sum(nil)) != sum {
+		// Retrying cannot repair the stored content: hold the job and
+		// tell the operator (queue ID only, never content).
+		qid, err := s.cfg.Store.Hold(ctx, token)
+		if errors.Is(err, queue.ErrFailed) {
+			s.failed(err)
+		}
+
+		s.cfg.OnError("integrity", fmt.Errorf("queue %s: stored content fails its checksum; job held", qid))
+
+		return c.WriteMessage(queuewire.OpError, queuewire.Error{Code: queuewire.CodeIntegrity})
+	}
+
+	return c.WriteMessage(queuewire.OpEnd, queuewire.End{Length: n, SHA256: sum})
+}
+
+// reserve leases one bundle of due work within the limits. New work and
+// retries alternate 3:1 by the durable cursor; when the preferred class
+// has nothing that fits, the other class is used.
+func (s *Service) reserve() (queuewire.Lease, bool, error) {
+	s.pick.Lock()
+	defer s.pick.Unlock()
+
+	if s.draining.Load() {
+		return queuewire.Lease{}, false, nil
+	}
+
+	st := s.cfg.Store
+	lim := s.cfg.Limits
+
+	ctx, cancel := s.decide()
+	defer cancel()
+
+	active, err := st.Active(ctx)
+	if err != nil {
+		return queuewire.Lease{}, false, err
+	}
+
+	if lim.MaxActive > 0 && len(active) >= lim.MaxActive {
+		return queuewire.Lease{}, false, nil
+	}
+
+	perRoute, perDomain := inUse(active)
+
+	if err := s.reclaimProbes(ctx); err != nil {
+		return queuewire.Lease{}, false, err
+	}
+
+	now := s.cfg.Clock.Now()
+
+	// The cursor's class goes first; the other class runs when the first
+	// has nothing executable, so neither starves (ARCHITECTURE §5).
+	cursor, err := st.Cursor(ctx)
+	if err != nil {
+		return queuewire.Lease{}, false, err
+	}
+
+	wantRetry := retryTurn(cursor)
+
+	for _, retry := range []bool{wantRetry, !wantRetry} {
+		keep := func(c *queue.Candidate) bool {
+			// A paused endpoint is skipped here, before Lease, so it costs
+			// no attempt and no cursor step.
+			if c.Retry != retry || (lim.PerRoute > 0 && perRoute[c.Route] >= lim.PerRoute) || !s.out.allow(c.Route, now) {
+				return false
+			}
+
+			s.sameBinding(c)
+			withinDomains(c, perDomain, lim.PerDomain)
+
+			if s.cfg.OneDomain[c.Route] {
+				firstDomain(c)
+			}
+
+			return true
+		}
+
+		if l, ok, err := s.leaseFirst(ctx, keep, now); ok || err != nil {
+			return l, ok, err
+		}
+	}
+
+	return queuewire.Lease{}, false, nil
+}
+
+// leaseFirst leases the first selected candidate that is still due.
+func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bool, now time.Time) (queuewire.Lease, bool, error) {
+	st := s.cfg.Store
+
+	cands, err := st.Select(ctx, leaseTries, keep)
+	if err != nil {
+		return queuewire.Lease{}, false, err
+	}
+
+	for _, c := range cands {
+		c.Binding = s.cfg.Bindings[c.Route]
+
+		// The lease must fit one control frame; recipients beyond the
+		// budget stay due for a later lease.
+		j, ok, err := st.Job(ctx, c.QID)
+		if err != nil {
+			return queuewire.Lease{}, false, err
+		}
+
+		if !ok {
+			continue
+		}
+
+		fitFrame(j, &c)
+
+		sign := s.signed(j, c)
+		if sign || s.cfg.OneRecipient[c.Route] {
+			oneRecipient(&c)
+		}
+
+		rev := s.revision(j, &c)
+
+		l, err := st.Lease(ctx, c)
+		if errors.Is(err, queue.ErrNotDue) {
+			continue
+		}
+
+		if err != nil {
+			return queuewire.Lease{}, false, err
+		}
+
+		s.out.granted(c.Route, queue.Token(l.Token), now)
+
+		// Read again: the lease changed attempts and bindings.
+		if j, _, err = st.Job(ctx, c.QID); err != nil {
+			return queuewire.Lease{}, false, err
+		}
+
+		w := wireLease(j, c, l)
+		w.Sign, w.Revise = sign, rev
+
+		return w, true, nil
+	}
+
+	return queuewire.Lease{}, false, nil
+}
+
+// signed reports a lease deliver signs: mail an authenticated account
+// submitted, never a generated report or alert and never automatic
+// copies, which leave with the null reverse-path (M3.5 WP-7c2).
+func (s *Service) signed(j queue.Job, c queue.Candidate) bool {
+	return s.cfg.SignSubmitted && j.Env.Account != "" && j.Env.Report == nil && !c.Hidden
+}
+
+// oneRecipient keeps the candidate's first recipient; the others stay
+// due for later leases. Each signed copy names only its own recipient
+// in rt=, because the envelope cannot prove which recipients are blind
+// (draft-ietf-dkim-dkim2-spec-11 §10.6; dkim2d signs one recipient per
+// copy for the same reason).
+func oneRecipient(c *queue.Candidate) {
+	if len(c.Rcpts) <= 1 {
+		return
+	}
+
+	c.Rcpts, c.Addrs = c.Rcpts[:1], c.Addrs[:1]
+
+	if len(c.Selected) > 1 {
+		c.Selected = c.Selected[:1]
+	}
+
+	if len(c.Bound) > 1 {
+		c.Bound = c.Bound[:1]
+	}
+}
+
+// inUse counts the active leases per route and per recipient domain.
+func inUse(active []queue.ActiveLease) (perRoute, perDomain map[string]int) {
+	perRoute, perDomain = map[string]int{}, map[string]int{}
+
+	for _, a := range active {
+		perRoute[a.Route]++
+
+		for _, d := range a.Domains {
+			perDomain[d]++
+		}
+	}
+
+	return perRoute, perDomain
+}
+
+// leaseTries bounds the candidates one reservation tries to lease; the
+// selection itself considers all due work.
+const leaseTries = 8
+
+// retryTurn reports whether the cursor's position takes a retry:
+// positions 0-2 of every four assignments take new work, position 3 a
+// retry (ARCHITECTURE §5 "Delivery slots").
+func retryTurn(cursor int64) bool {
+	return cursor%int64(queue.NewDeliveryWeight+queue.RetryDeliveryWeight) >= int64(queue.NewDeliveryWeight)
+}
+
+// withinDomains keeps the recipients whose domain has room; a lease counts
+// once per distinct domain.
+func withinDomains(c *queue.Candidate, perDomain map[string]int, limit int) {
+	if limit <= 0 {
+		return
+	}
+
+	rcpts, addrs := c.Rcpts[:0:0], c.Addrs[:0:0]
+
+	for k, i := range c.Rcpts {
+		if perDomain[queue.Domain(c.Addrs[k])] < limit {
+			rcpts, addrs = append(rcpts, i), append(addrs, c.Addrs[k])
+		}
+	}
+
+	c.Rcpts, c.Addrs = rcpts, addrs
+}
+
+// sameBinding drops the recipients bound to another egress identity
+// than their route has now: they wait without a lease, an attempt or a
+// cursor step (ARCHITECTURE "Required stable mapping"). Each such job is logged once per process.
+func (s *Service) sameBinding(c *queue.Candidate) {
+	want := s.cfg.Bindings[c.Route]
+	rcpts, addrs := c.Rcpts[:0:0], c.Addrs[:0:0]
+
+	for k, i := range c.Rcpts {
+		if k < len(c.Bound) && c.Bound[k] != "" && c.Bound[k] != want {
+			if s.firstBindWait(string(c.QID)+"/"+c.Route) && s.cfg.OnBindingWait != nil {
+				s.cfg.OnBindingWait(string(c.QID), c.Route, c.Bound[k], want)
+			}
+
+			continue
+		}
+
+		rcpts, addrs = append(rcpts, i), append(addrs, c.Addrs[k])
+	}
+
+	// Bound is not kept in step by later filters.
+	c.Rcpts, c.Addrs, c.Bound = rcpts, addrs, nil
+}
+
+// maxBindWarned bounds the remembered binding waits.
+const maxBindWarned = 10000
+
+// firstBindWait reports whether key has not been reported yet.
+func (s *Service) firstBindWait(key string) bool {
+	s.bindMu.Lock()
+	defer s.bindMu.Unlock()
+
+	if s.bindWarned[key] {
+		return false
+	}
+
+	if s.bindWarned == nil || len(s.bindWarned) >= maxBindWarned {
+		s.bindWarned = map[string]bool{}
+	}
+
+	s.bindWarned[key] = true
+
+	return true
+}
+
+// firstDomain keeps the recipients of the candidate's first domain; the
+// others stay due for a later lease.
+func firstDomain(c *queue.Candidate) {
+	if len(c.Rcpts) == 0 {
+		return
+	}
+
+	d := queue.Domain(c.Addrs[0])
+	rcpts, addrs := c.Rcpts[:0:0], c.Addrs[:0:0]
+
+	for k, i := range c.Rcpts {
+		if queue.Domain(c.Addrs[k]) == d {
+			rcpts, addrs = append(rcpts, i), append(addrs, c.Addrs[k])
+		}
+	}
+
+	c.Rcpts, c.Addrs = rcpts, addrs
+}
+
+func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
+	w := queuewire.Lease{
+		Token: l.Token, QueueID: string(c.QID), Route: c.Route, Deadline: l.Deadline, FixedEnd: l.FixedEnd,
+		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
+	}
+
+	// An administrative alert is no DSN: it passes the ordinary
+	// outbound stages, and no dsn grant can suppress it (ARCHITECTURE "Double bounce").
+	if j.Env.Report != nil && !j.Env.Report.Alert {
+		w.Report, w.ReportKind, w.ReportReturn = string(j.Env.Report.QueueID), reportKindName(j.Env.Report), j.Env.Report.Return
+	}
+
+	// Outbound MAIL FROM is the canonical sender; reports still go to From.
+	if j.Env.Sender != "" {
+		w.From = j.Env.Sender
+	}
+
+	// A lease of automatic copies (never mixed with visible recipients)
+	// leaves with the null reverse-path, whatever the next hop offers:
+	// NOTIFY=NEVER binds only DSN-capable hops, and a later hop could
+	// still report a copy to the sender (RFC 3461 §5.2.7.4, blind-copy isolation).
+	if c.Hidden {
+		w.From = ""
+	}
+
+	splits := splitOrigins(j.Env)
+
+	for _, i := range l.Rcpts {
+		r := j.Env.Recipients[i]
+
+		var info queue.RecipientInfo
+		if i < len(j.Rcpts) {
+			info = j.Rcpts[i]
+		}
+
+		lr := queuewire.LeaseRecipient{
+			Index: i, Address: r.Effective, Attempts: max(info.Attempts-1, 0),
+			Code: info.Code, Enhanced: info.Enhanced, Expires: info.Expires, Hidden: r.Hidden(), Binding: info.Binding,
+			Selected: info.Selected,
+		}
+
+		if r.Original != r.Effective {
+			lr.Original = r.Original
+		}
+
+		lr.Notify, lr.ORCPT = forwardDSN(j.Env, splits, i)
+
+		w.Recipients = append(w.Recipients, lr)
+	}
+
+	return w
+}
+
+// reported tells the role about a durable report.
+func (s *Service) reported(ctx context.Context, info queue.ActiveLease, res []queue.Result, soft []bool) {
+	j, ok, err := s.cfg.Store.Job(ctx, info.QID)
+	if !ok || err != nil {
+		return
+	}
+
+	r := Reported{QID: info.QID, Route: info.Route, Attempt: info.Attempt, Results: res, Age: s.cfg.Clock.Now().Sub(j.AcceptedAt), Softened: soft}
+	for _, x := range res {
+		ri := j.Rcpts[x.Recipient]
+		ri.Token = "" // never leaves the store
+
+		r.After = append(r.After, ri)
+		r.Copies = append(r.Copies, j.Env.Recipients[x.Recipient].Hidden())
+	}
+
+	s.cfg.OnReport(r)
+}
+
+// reclaimProbes frees the slot of every probe whose lease ended without a
+// report: a crashed worker or an expired lease (ARCHITECTURE "Target
+// outage control").
+func (s *Service) reclaimProbes(ctx context.Context) error {
+	for tok, route := range s.out.probing() {
+		_, known, err := s.cfg.Store.LeaseInfo(ctx, tok)
+		if err != nil {
+			return err
+		}
+
+		if !known {
+			s.out.lost(route, tok)
+		}
+	}
+
+	return nil
+}
+
+// reportKindName names a generated report for dsn.transmit: a delay notice,
+// an expanded report, or the final report of failures and successes.
+func reportKindName(r *queue.ReportOf) string {
+	switch {
+	case r.Delayed:
+		return "delay"
+	case r.Expanded:
+		return "expanded"
+	}
+
+	return "final"
+}

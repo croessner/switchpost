@@ -1,0 +1,595 @@
+package receive
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/smtp"
+)
+
+// Replies of the relay and sender rules (docs/status.md).
+var (
+	replyRelayDeferred = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Relaying temporarily refused"}}
+	replyNoRelayHost   = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 4, Detail: 0}, Lines: []string{"No route for this recipient"}}
+	replySenderDenied  = smtp.Reply{Code: 553, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Sender address not permitted"}}
+	replySenderDefer   = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Sender check unavailable, try again later"}}
+)
+
+// rules are an instance's relay and MAIL FROM rules, compiled once.
+type rules struct {
+	relayRules                              []relayRule // empty: served domains on every listener (M1)
+	relayHost                               string      // route of external recipients, empty without
+	mailRules                               []mailRule
+	mailOK                                  bool // smtpd.mail_from_default permit
+	rcptRules                               []rcptRule
+	rcptOK                                  bool               // smtpd.rcpt_default permit
+	dirs                                    map[string]rcptDir // served domain → recipient directory
+	aliases                                 *aliases           // nil without lookup.alias_map_ref
+	canonical                               *canonical         // nil without canonical.classes
+	bcc                                     []bccRule
+	headerRules                             []headerRule         // smtpd.end_of_headers_rules
+	headerLua                               bool                 // a Lua rule among them: scan every session
+	calls                                   map[string][]luaCall // lua.calls by stage
+	connect, helo, beforeData, endOfMessage stage
+	obs                                     *observer // observed external calls
+	log                                     *slog.Logger
+}
+
+type relayRule struct {
+	listeners     []string
+	authenticated bool
+	finalOnly     bool
+	clients       []netip.Prefix
+	action        string
+	id, mode      string    // a Lua rule: its index and the binding's mode
+	ext           *extEntry // a Lua rule's binding
+}
+
+type mailRule struct {
+	id, mode, action, use string
+	logins                lookup.Map           // sender_login: static by normalized key, or a connection map
+	access                lookup.Map           // access_map
+	checker               lookup.SenderChecker // sender_login through SenderService
+	ext                   *extEntry            // a Lua rule's binding or an MTA hook entry
+	lua, hook             bool                 // which kind ext is
+	mapName               string
+	listeners, ingress    []string
+	null, authenticated   bool
+	addresses, domains    []string // lower case
+	clients               []netip.Prefix
+}
+
+// sessionFacts are what a rule can see of the session.
+type sessionFacts struct {
+	listener, ingress, account string
+	client                     netip.Addr
+	form                       string // "canonical" while MAIL rules check the canonical sender
+	// stage returns the session as external entries see it; nil in
+	// tests that build facts by hand.
+	stage func() stageFacts
+	// milters are the session's Milter dialogues; nil in tests that
+	// build facts by hand.
+	milters *dialogues
+	// hooks is the session's MTA hook state; nil in tests that build
+	// facts by hand.
+	hooks *hookSession
+	// lua is the Lua budget of the current message; nil in tests that
+	// build facts by hand.
+	lua *luaUse
+}
+
+// formName names the sender form a MAIL rule saw, for observe lines.
+func (f sessionFacts) formName() string {
+	if f.form == "" {
+		return "original"
+	}
+
+	return f.form
+}
+
+func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
+	r := &rules{relayHost: string(ic.RoutingDefaults.RelayHost), mailOK: ic.MailFromDefault != "reject", log: log, obs: newObserver()}
+
+	for i, c := range ic.RelayRules {
+		rr := relayRule{
+			listeners: c.When.Listeners, authenticated: c.When.Authenticated,
+			finalOnly: slices.Contains(c.When.Destinations, "final"), clients: prefixes(c.When.ClientIPs), action: c.Action,
+			id: "relay-" + strconv.Itoa(i), mode: c.Mode,
+		}
+		rr.ext, rr.mode = luaExtMode(c.LuaRef, c.Mode, lk)
+		r.relayRules = append(r.relayRules, rr)
+	}
+
+	for _, c := range ic.MailFromRules {
+		m := mailRule{
+			id: c.ID, mode: c.Mode, action: c.Action, use: c.Use,
+			listeners: c.When.Listeners, ingress: c.When.Ingress, null: c.When.SenderIsNull, authenticated: c.When.Authenticated,
+			addresses: foldDomains(c.When.SenderAddresses), domains: lower(c.When.SenderDomains), clients: prefixes(c.When.ClientIPs),
+		}
+
+		if c.Use == "access_map" {
+			m.mapName, m.access = c.MapRef, accessMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+		}
+
+		if c.Use == "sender_login" {
+			m.mapName = c.MapRef
+			m.logins = senderMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+			m.checker = lk.senders[c.MapRef]
+		}
+
+		m.ext, m.mode = luaExtMode(c.LuaRef, c.Mode, lk)
+		m.lua = c.LuaRef != ""
+
+		if c.HookRef != "" {
+			m.ext, m.hook = hookExt(c.HookRef, lk), true
+		}
+
+		r.mailRules = append(r.mailRules, m)
+	}
+
+	compileRcpt(r, ic, lk)
+	compileAliases(r, ic, lk)
+	compileCanonical(r, ic, lk)
+	compileBcc(r, ic, lk)
+	compileHeaders(r, ic, lk)
+	compileLuaCalls(r, ic, lk)
+
+	r.connect = compileStage("connect", ic.ConnectDefault, ic.ConnectRules, ic, lk)
+	r.helo = compileStage("helo", ic.HeloDefault, ic.HeloRules, ic, lk)
+	r.beforeData = compileStage("before_data", ic.BeforeDataDefault, ic.BeforeDataRules, ic, lk)
+	r.endOfMessage = compileStage("end_of_message", ic.EndOfMessageDefault, ic.EndOfMessageRules, ic, lk)
+
+	return r
+}
+
+// senderMap is a sender_login map: a connection map as it is, a static
+// map with its keys normalized like the queried key.
+func senderMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
+	if m.ConnectionRef != "" {
+		return dynamic
+	}
+
+	s := lookup.Static{}
+
+	for k, v := range m.Entries {
+		if at := strings.LastIndexByte(k, '@'); at > 0 {
+			s[config.SenderKey(k[:at], k[at+1:])] = v
+		}
+	}
+
+	return s
+}
+
+func prefixes(cidrs []string) []netip.Prefix {
+	var out []netip.Prefix
+
+	for _, c := range cidrs {
+		if p, err := netip.ParsePrefix(c); err == nil {
+			out = append(out, p.Masked())
+		}
+	}
+
+	return out
+}
+
+func lower(v []string) []string {
+	out := make([]string, len(v))
+	for i, s := range v {
+		out[i] = config.DomainKey(s)
+	}
+
+	return out
+}
+
+// foldDomain lower-cases the domain of an address and keeps the local
+// part exact (ARCHITECTURE "Address and preview contract"); only sender
+// key maps fold the local part.
+func foldDomain(a string) string {
+	at := strings.LastIndexByte(a, '@')
+	if at < 0 {
+		return a
+	}
+
+	return a[:at] + "@" + config.DomainKey(a[at+1:])
+}
+
+func foldDomains(v []string) []string {
+	out := make([]string, len(v))
+	for i, a := range v {
+		out[i] = foldDomain(a)
+	}
+
+	return out
+}
+
+// within reports whether a constrains nothing or contains v.
+func within(set []string, v string) bool { return len(set) == 0 || slices.Contains(set, v) }
+
+func inPrefixes(set []netip.Prefix, ip netip.Addr) bool {
+	if len(set) == 0 {
+		return true
+	}
+
+	ip = ip.Unmap()
+
+	return slices.ContainsFunc(set, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
+
+// relay decides one recipient (ARCHITECTURE "Relay check"): the first
+// matching rule applies; without a match smtpd.relay_default rejects.
+// A permitted external recipient takes the relay host's route.
+// With static set, external entries are skipped: an address an envelope
+// change added is decided by the static rules only (M3.4 WP-9b).
+func (r *rules) relay(ctx context.Context, f sessionFacts, final bool, rcpt string, static bool) (route string, rp smtp.Reply, ok bool) {
+	for i := range r.relayRules {
+		c := &r.relayRules[i]
+		if !c.applies(f, final, static) {
+			continue
+		}
+
+		action := c.action
+		if c.ext != nil {
+			req := extRequest{stage: "relay", rcpt: rcpt, destination: destinationOf(final)}
+			if action = r.entryAction(ctx, c.ext, c.mode, c.id, f, req); action == "continue" {
+				continue
+			}
+		}
+
+		switch action {
+		case "permit":
+			if final {
+				return "", smtp.Reply{}, true
+			}
+
+			if r.relayHost == "" {
+				return "", replyNoRelayHost, false // refused at load; a guard
+			}
+
+			return r.relayHost, smtp.Reply{}, true
+		case "defer":
+			return "", replyRelayDeferred, false
+		default:
+			return "", replyRelayDenied, false
+		}
+	}
+
+	return "", replyRelayDenied, false
+}
+
+// applies reports whether a relay rule runs for a recipient; static
+// skips external entries.
+func (c *relayRule) applies(f sessionFacts, final, static bool) bool {
+	return within(c.listeners, f.listener) && (!c.authenticated || f.account != "") && (!c.finalOnly || final) && inPrefixes(c.clients, f.client) && (!static || c.ext == nil)
+}
+
+// mail decides MAIL FROM: rules in order, observe rules only log, the
+// default applies at the normal end of the list.
+func (r *rules) mail(ctx context.Context, f sessionFacts, sender string, options []string) smtp.Reply {
+	// A Lua permit ends the list for the later Lua rules only: the
+	// static rules behind it still apply, so a script cannot bypass
+	// submission checks or empty reverse-path rules (ARCHITECTURE "inbound.mail_from").
+	luaPermitted := false
+
+	for i := range r.mailRules {
+		c := &r.mailRules[i]
+		if !c.applies(f, sender, luaPermitted) {
+			continue
+		}
+
+		action := r.mailAction(ctx, c, f, sender, options)
+		if action == "continue" {
+			continue
+		}
+
+		if c.mode == "observe" {
+			r.log.Info("mail rule observed", "rule", c.id, "index", i, "listener", f.listener, "form", f.formName(), "intended", action)
+
+			continue
+		}
+
+		switch {
+		case action == "permit" && c.lua:
+			luaPermitted = true
+		case action == "permit":
+			return r.requiredAfter(ctx, i+1, f, sender)
+		case action == "defer", action == "error":
+			return replySenderDefer
+		case action == "disconnect":
+			return replyDisconnect
+		default:
+			return replySenderDenied
+		}
+	}
+
+	if r.mailOK || luaPermitted {
+		return smtp.Reply{}
+	}
+
+	return replySenderDenied
+}
+
+// mailStatic decides a sender an envelope change set with the static
+// MAIL rules only (M3.4 WP-9b): external entries (Lua, MTA hooks, policy
+// services, Nauthilus, Milter) are not called again; sender
+// authorization, access maps and fixed actions apply in order.
+func (r *rules) mailStatic(ctx context.Context, f sessionFacts, sender string) smtp.Reply {
+	for i := range r.mailRules {
+		c := &r.mailRules[i]
+		if c.ext != nil || !c.matches(f, sender) {
+			continue
+		}
+
+		action := r.mailAction(ctx, c, f, sender, nil)
+		if action == "continue" || c.mode == "observe" {
+			continue
+		}
+
+		switch action {
+		case "permit":
+			return r.requiredAfter(ctx, i+1, f, sender)
+		case "defer", "error":
+			return replySenderDefer
+		case "disconnect":
+			return replyDisconnect
+		default:
+			return replySenderDenied
+		}
+	}
+
+	if r.mailOK {
+		return smtp.Reply{}
+	}
+
+	return replySenderDenied
+}
+
+// applies reports whether a MAIL rule runs: its condition matches, a
+// Lua rule after a Lua permit is skipped, and a hook scanner decides the
+// sender the client sent; the canonical form is checked by the rules
+// again, not sent to the scanner a second time.
+func (c *mailRule) applies(f sessionFacts, sender string, luaPermitted bool) bool {
+	return c.matches(f, sender) && (!c.lua || !luaPermitted) && (!c.hook || f.form == "")
+}
+
+// mailAction is one MAIL rule's result.
+func (r *rules) mailAction(ctx context.Context, c *mailRule, f sessionFacts, sender string, options []string) string {
+	switch {
+	case c.ext != nil:
+		return r.entryAction(ctx, c.ext, c.mode, c.id, f, extRequest{stage: "mail_from", sender: sender, options: options})
+	case c.use == "sender_login":
+		return r.senderLogin(ctx, c, f, sender)
+	case c.use == "access_map":
+		return r.accessCheck(ctx, c.id, c.mapName, c.access, accessKeys(sender))
+	default:
+		return c.action
+	}
+}
+
+// requiredAfter applies the enforced sender_login checks behind an
+// earlier permit and logs the observed ones: they are required validation at MAIL even where the
+// permit skips their list position (ARCHITECTURE "Static rule coverage
+// and precedence").
+func (r *rules) requiredAfter(ctx context.Context, from int, f sessionFacts, sender string) smtp.Reply {
+	for i := from; i < len(r.mailRules); i++ {
+		c := &r.mailRules[i]
+		if c.use != "sender_login" || !c.matches(f, sender) {
+			continue
+		}
+
+		action := r.senderLogin(ctx, c, f, sender)
+		if c.mode == "observe" {
+			if action != "continue" {
+				r.log.Info("mail rule observed", "rule", c.id, "index", i, "listener", f.listener, "form", f.formName(), "intended", action)
+			}
+
+			continue
+		}
+
+		switch action {
+		case "continue":
+		case "defer", "error":
+			return replySenderDefer
+		default:
+			return replySenderDenied
+		}
+	}
+
+	return smtp.Reply{}
+}
+
+func (c *mailRule) matches(f sessionFacts, sender string) bool {
+	if !within(c.listeners, f.listener) || !within(c.ingress, f.ingress) || (c.authenticated && f.account == "") || !inPrefixes(c.clients, f.client) {
+		return false
+	}
+
+	if c.null && sender != "" {
+		return false
+	}
+
+	// The null reverse-path matches no address or domain condition.
+	if len(c.addresses) > 0 && (sender == "" || !slices.Contains(c.addresses, foldDomain(sender))) {
+		return false
+	}
+
+	return len(c.domains) == 0 || (sender != "" && slices.Contains(c.domains, domainOf(sender)))
+}
+
+// senderLogin requires a positive mapping of the envelope sender to the
+// session's account (ARCHITECTURE "Optional sender authorization at
+// submission"): a listed account continues; an unknown address or an
+// unlisted account rejects; a missing account, a failed lookup, an empty
+// value or an invalid element defers (docs/lookup.md).
+func (r *rules) senderLogin(ctx context.Context, c *mailRule, f sessionFacts, sender string) string {
+	if f.account == "" {
+		return "defer"
+	}
+
+	at := strings.LastIndexByte(sender, '@')
+	if at <= 0 {
+		return "reject"
+	}
+
+	key := config.SenderKey(sender[:at], sender[at+1:])
+
+	// Every source sees the same normalized key, so changing the source
+	// never changes the decision.
+	if c.checker != nil {
+		return r.checkSender(ctx, c, f.account, key)
+	}
+
+	res := c.logins.Lookup(ctx, key)
+
+	switch {
+	case res.Kind == lookup.Miss:
+		return "reject"
+	case res.Failed():
+		r.lookupFailed(c.id, c.mapName, res)
+
+		return "error"
+	case res.Empty():
+		r.lookupFailed(c.id, c.mapName, lookup.Result{Kind: lookup.Contract, Detail: "empty value"})
+
+		return "error"
+	}
+
+	items := res.Items()
+	for _, a := range items {
+		if !queuewire.ValidAccount(a) {
+			r.lookupFailed(c.id, c.mapName, lookup.Result{Kind: lookup.Contract, Detail: "invalid account ID in the value"})
+
+			return "error"
+		}
+	}
+
+	if slices.Contains(items, f.account) {
+		return "continue"
+	}
+
+	return "reject"
+}
+
+// checkSender asks SenderService: only ALLOWED continues, DENIED and
+// UNLISTED reject, an error defers.
+func (r *rules) checkSender(ctx context.Context, c *mailRule, account, sender string) string {
+	v, res := c.checker.CheckSender(ctx, account, sender)
+
+	switch {
+	case res.Failed():
+		r.lookupFailed(c.id, c.mapName, res)
+
+		return "error"
+	case v == lookup.SenderAllowed:
+		return "continue"
+	default:
+		return "reject"
+	}
+}
+
+// lookupFailed logs a failed lookup without key or value; configuration
+// and permission errors log at error level as an alarm.
+func (r *rules) lookupFailed(rule, mapName string, res lookup.Result) {
+	level := slog.LevelWarn
+	if res.Alarm() {
+		level = slog.LevelError
+	}
+
+	r.log.Log(context.Background(), level, "lookup failed", "rule", rule, "map", mapName, "kind", res.Kind.String(), "detail", res.Detail)
+}
+
+// luaExtMode is a rule's Lua entry and mode: the binding's mode, or the
+// rule's without a Lua reference.
+func luaExtMode(ref, mode string, lk *lookups) (*extEntry, string) {
+	e, m := luaExt(ref, lk)
+
+	switch {
+	case e != nil:
+		return e, m
+	case ref != "":
+		// Validation makes this unreachable; a rule without its runtime
+		// defers rather than refusing.
+		return &extEntry{ext: luaUnavailable{}, onError: "defer"}, mode
+	default:
+		return nil, mode
+	}
+}
+
+// luaUnavailable is a Lua entry whose runtime is missing.
+type luaUnavailable struct{}
+
+func (luaUnavailable) kind() string       { return "lua" }
+func (luaUnavailable) needsContent() bool { return false }
+
+func (luaUnavailable) call(context.Context, extRequest) (extResult, error) {
+	return extResult{}, errLuaUnavailable
+}
+
+var errLuaUnavailable = errors.New("lua: runtime unavailable")
+
+// destinationOf is the destination class of a recipient, as
+// smtpd.destination_in names it.
+func destinationOf(final bool) string {
+	if final {
+		return "final"
+	}
+
+	return "relay"
+}
+
+// entryAction runs an external entry of a list without its own adapter
+// plumbing (MAIL FROM, relay, end of headers): enforced within the stage
+// budget, observed on the observation queue, which always continues.
+func (r *rules) entryAction(ctx context.Context, e *extEntry, mode, id string, f sessionFacts, req extRequest) string {
+	req = r.requestFacts(f, req)
+	b := newBudget()
+
+	if mode == "observe" {
+		// The header section is content: an observed end-of-headers
+		// entry runs on the session with its own budget instead of the
+		// queue, which never carries content.
+		if e.inline() || req.stage == "end_of_headers" {
+			e.observeInline(ctx, b, r.log, id, req)
+		} else {
+			r.obs.observe(r.log, id, e, req)
+		}
+
+		return "continue"
+	}
+
+	ctx, cancel := b.within(ctx)
+	defer cancel()
+
+	return e.run(ctx, r.log, id, req).action
+}
+
+// requestFacts fills the request's view of the session: the stage facts,
+// the sender a MAIL rule decides, the login an AUTH call decides.
+func (r *rules) requestFacts(f sessionFacts, req extRequest) extRequest {
+	if f.stage != nil {
+		req.facts = f.stage()
+	} else {
+		req.facts = stageFacts{sessionFacts: f}
+	}
+
+	if req.stage == "mail_from" {
+		// MAIL rules see the sender they decide, in the form they check.
+		req.facts.inMail, req.facts.sender, req.facts.effSender = true, req.sender, ""
+	}
+
+	if req.authAccount != "" {
+		req.facts.account, req.facts.mech = req.authAccount, req.authMech
+	}
+
+	if req.uncharged {
+		req.facts.lua = nil
+	}
+
+	return req
+}

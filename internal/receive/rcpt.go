@@ -1,0 +1,430 @@
+package receive
+
+import (
+	"context"
+	"net/netip"
+	"strings"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/smtp"
+)
+
+// Replies of the recipient directory and the RCPT rules (docs/status.md).
+var (
+	replyUnknownRecipient = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Lines: []string{"No such mailbox"}}
+	replyRcptDenied       = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Recipient address rejected"}}
+	replyRcptDeferred     = smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Recipient temporarily refused, try again later"}}
+)
+
+// rcptDir is the recipient directory of a served domain.
+type rcptDir struct {
+	name string
+	m    lookup.Map
+}
+
+type rcptRule struct {
+	id, mode, action, use, mapName string
+	access                         lookup.Map
+	listeners, ingress, domains    []string
+	authenticated                  bool
+	clients                        []netip.Prefix
+	ext                            *extEntry // a policy service instead of an action
+}
+
+func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
+	r.rcptOK = ic.RcptDefault != "reject"
+	r.dirs = map[string]rcptDir{}
+
+	for _, d := range ic.InboundDomains {
+		if d.RecipientsMap != "" {
+			r.dirs[config.DomainKey(d.Domain)] = rcptDir{name: d.RecipientsMap, m: directoryMap(ic.Maps[d.RecipientsMap], lk.maps[d.RecipientsMap])}
+		}
+	}
+
+	for _, c := range ic.RcptRules {
+		rr := rcptRule{
+			id: c.ID, mode: luaMode(c.Mode, c.LuaRef, lk), action: c.Action, use: c.Use, mapName: c.MapRef,
+			listeners: c.When.Listeners, ingress: c.When.Ingress, domains: lower(c.When.RecipientDomains),
+			authenticated: c.When.Authenticated, clients: prefixes(c.When.ClientIPs),
+			ext: ruleExt(config.StageRule{PolicyServiceRef: c.PolicyServiceRef, NauthilusRef: c.NauthilusRef, MilterRef: c.MilterRef, HookRef: c.HookRef, LuaRef: c.LuaRef, OnError: c.OnError, Overrides: c.Overrides}, ic, lk),
+		}
+
+		if c.Use == "access_map" {
+			rr.access = accessMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+		}
+
+		r.rcptRules = append(r.rcptRules, rr)
+	}
+}
+
+// addressMap is a map keyed by address or domain: a connection map as it
+// is, a static map with the domain of each key lower-cased like the
+// queried key (local parts stay exact).
+func addressMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
+	if m.ConnectionRef != "" {
+		return dynamic
+	}
+
+	s := lookup.Static{}
+
+	for k, v := range m.Entries {
+		if strings.Contains(k, "@") {
+			s[foldDomain(k)] = v
+		} else {
+			s[config.DomainKey(k)] = v
+		}
+	}
+
+	return s
+}
+
+// recipientKey is a recipient directory key: local part and domain
+// lower-cased like a sender key (a deviation from exact local parts, and a case variant must not bounce permanently).
+func recipientKey(addr string) string {
+	at := strings.LastIndexByte(addr, '@')
+
+	return config.SenderKey(addr[:at], addr[at+1:])
+}
+
+// directoryMap is a recipients map with static keys normalized like
+// recipientKey.
+func directoryMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
+	if m.ConnectionRef != "" {
+		return dynamic
+	}
+
+	s := lookup.Static{}
+
+	for k, v := range m.Entries {
+		if strings.LastIndexByte(k, '@') > 0 {
+			s[recipientKey(k)] = v
+		}
+	}
+
+	return s
+}
+
+// accessMap is an access map; its keys follow addressMap.
+func accessMap(m config.LookupMap, dynamic lookup.Map) lookup.Map { return addressMap(m, dynamic) }
+
+// accessKeys are the keys of an access map in order: the address with its
+// domain lower-cased, then the domain. The null sender has none.
+func accessKeys(addr string) []string {
+	at := strings.LastIndexByte(addr, '@')
+	if at <= 0 {
+		return nil
+	}
+
+	return []string{foldDomain(addr), domainOf(addr)}
+}
+
+// accessCheck searches an access map (ARCHITECTURE "Regular RCPT rule
+// chain"): a genuine miss tries the next key, a complete miss or DUNNO
+// continues the list, PERMIT, REJECT and DEFER decide, and any error,
+// empty value or other value is "error" without searching further.
+func (r *rules) accessCheck(ctx context.Context, rule, mapName string, m lookup.Map, keys []string) string {
+	for _, k := range keys {
+		res := m.Lookup(ctx, k)
+
+		switch {
+		case res.Kind == lookup.Miss:
+			continue
+		case res.Failed():
+			r.lookupFailed(rule, mapName, res)
+
+			return "error"
+		}
+
+		v := string(res.Value)
+		if res.List != nil {
+			if len(res.List) != 1 {
+				r.lookupFailed(rule, mapName, lookup.Result{Kind: lookup.Contract, Detail: "not one access action"})
+
+				return "error"
+			}
+
+			v = res.List[0]
+		}
+
+		action, ok := config.AccessAction(v)
+		if !ok {
+			r.lookupFailed(rule, mapName, lookup.Result{Kind: lookup.Contract, Detail: "not an access action"})
+
+			return "error"
+		}
+
+		return action
+	}
+
+	return "continue"
+}
+
+// directory checks a recipient at a served domain with a recipients
+// map: a hit accepts, a genuine miss is rcpt.unknown, an error or an
+// empty value rcpt.lookup_unavailable. No rule can skip it.
+func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
+	d, ok := r.dirs[domainOf(rcpt)]
+	if !ok {
+		return smtp.Reply{}, true
+	}
+
+	res := d.m.Lookup(ctx, recipientKey(rcpt))
+
+	switch {
+	case res.Kind == lookup.Miss:
+		return replyUnknownRecipient, false
+	case res.Failed():
+		r.lookupFailed("recipients", d.name, res)
+
+		return replyLookup, false
+	case res.Empty():
+		r.lookupFailed("recipients", d.name, lookup.Result{Kind: lookup.Contract, Detail: "empty value"})
+
+		return replyLookup, false
+	}
+
+	return smtp.Reply{}, true
+}
+
+// recipient applies the recipient directory to a recipient at a served
+// domain and then the RCPT rules, and returns the effective recipient.
+// postmaster at a served domain (ARCHITECTURE "Receiving mail for
+// Postmaster", RFC 5321 §4.5.1) is looked up like any address; on a
+// genuine miss it goes to the instance's postmaster target, whose own
+// lookup must hit (no recursive fallback); a directory failure defers.
+// The explicit RCPT rules still apply to it, only smtpd.rcpt_default
+// reject does not refuse it.
+func (r *rules) recipient(ctx context.Context, f sessionFacts, rcpt string, final bool, postmaster string) (string, smtp.Reply) {
+	eff, _, rp := r.recipientLeaves(ctx, f, rcpt, rcpt, final, postmaster, nil)
+
+	return eff, rp
+}
+
+// recipientLeaves is recipient with Canonical and alias expansion: target
+// is the canonical form of the received rcpt, and final says whether its
+// domain is served. An address at a served domain with a mapping in the
+// alias map returns its leaves and skips the directory, which confirms
+// each final mailbox instead. The RCPT rules and postmaster detection see
+// the received address (original admission).
+func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, target string, final bool, postmaster string, domains map[string]string) (string, []leaf, smtp.Reply) {
+	effective := target
+	// The role needs a received postmaster at a served domain; a relayed postmaster mapped into a served domain is an
+	// ordinary recipient.
+	_, receivedServed := domains[domainOf(rcpt)]
+	role := final && (receivedServed || rcpt == target) && strings.EqualFold(rcpt[:strings.LastIndexByte(rcpt, '@')], "postmaster")
+
+	if final && domains != nil {
+		leaves, rp := r.expand(ctx, target, domains)
+		if rp.Code != 0 {
+			return "", nil, rp
+		}
+
+		if leaves != nil {
+			return target, leaves, r.rcpt(ctx, f, rcpt, target, final, role)
+		}
+	}
+
+	if final {
+		rp, ok := r.directory(ctx, target)
+
+		switch {
+		case ok:
+		case role && rp.Code == replyUnknownRecipient.Code:
+			if postmaster == "" {
+				return "", nil, replyLookup // like the bare <Postmaster>: a configuration gap
+			}
+
+			if rp, ok := r.directory(ctx, postmaster); !ok {
+				if rp.Code == replyUnknownRecipient.Code {
+					return "", nil, replyLookup // configuration gap: the target has no mailbox
+				}
+
+				return "", nil, rp
+			}
+
+			effective = postmaster
+		default:
+			return "", nil, rp
+		}
+	}
+
+	return effective, nil, r.rcpt(ctx, f, rcpt, effective, final, role)
+}
+
+// resolveAdded resolves an address an envelope change added at a served
+// domain (final) without the RCPT rules and without postmaster
+// fallback: its alias leaves, or the directory's confirmation (M3.4
+// WP-9b). Nil leaves mean the address itself.
+func (r *rules) resolveAdded(ctx context.Context, addr string, final bool, domains map[string]string) ([]leaf, smtp.Reply) {
+	if !final {
+		return nil, smtp.Reply{}
+	}
+
+	leaves, rp := r.expand(ctx, addr, domains)
+	if rp.Code != 0 || leaves != nil {
+		return leaves, rp
+	}
+
+	rp, _ = r.directory(ctx, addr)
+
+	return nil, rp
+}
+
+// rcpt runs the RCPT rules for one recipient after the relay check and
+// the directory: the first terminal result applies, observe rules only
+// log, and smtpd.rcpt_default applies at the normal end of the list.
+func (r *rules) rcpt(ctx context.Context, f sessionFacts, rcpt, target string, final, role bool) smtp.Reply {
+	b := newBudget() // one budget per recipient
+
+	// defer_if_permit and defer_if_reject from a policy service turn a
+	// later permit or reject of this recipient into defer.
+	var cond condDefer
+
+	// A Milter entry the list does not reach never sees this RCPT later
+	// (ARCHITECTURE "Milter").
+	reached := map[int]bool{}
+	defer r.skipMilters(f, reached)
+
+	for i := range r.rcptRules {
+		c := &r.rcptRules[i]
+		if !c.matches(f, rcpt) {
+			continue
+		}
+
+		reached[i] = true
+
+		action := r.rcptAction(ctx, b, c, f, rcpt, target, final)
+		if action == "continue" || cond.note(action) {
+			continue
+		}
+
+		if c.mode == "observe" {
+			r.log.Info("rcpt rule observed", "rule", c.id, "index", i, "listener", f.listener, "intended", action)
+
+			continue
+		}
+
+		return rcptReply(cond.final(action))
+	}
+
+	// The role default is a permit too, so a conditional defer applies;
+	// a temporary answer keeps the role reachable.
+	switch {
+	case role, r.rcptOK:
+		return rcptReply(cond.final("permit"))
+	default:
+		return rcptReply(cond.final("reject"))
+	}
+}
+
+// rcptStatic runs the RCPT rules without their external entries for an
+// address an envelope change added (M3.4 WP-9b):
+// fixed actions and access maps apply in order, observe rules only
+// count, and smtpd.rcpt_default applies at the end.
+func (r *rules) rcptStatic(ctx context.Context, f sessionFacts, rcpt, target string, final bool) smtp.Reply {
+	b := newBudget()
+
+	for i := range r.rcptRules {
+		c := &r.rcptRules[i]
+		if c.ext != nil || !c.matches(f, rcpt) {
+			continue
+		}
+
+		action := r.rcptAction(ctx, b, c, f, rcpt, target, final)
+		if action == "continue" || c.mode == "observe" {
+			continue
+		}
+
+		return rcptReply(action)
+	}
+
+	if r.rcptOK {
+		return smtp.Reply{}
+	}
+
+	return rcptReply("reject")
+}
+
+// skipMilters marks the RCPT as offered to every Milter entry the list
+// did not reach.
+func (r *rules) skipMilters(f sessionFacts, reached map[int]bool) {
+	if f.milters == nil || f.stage == nil {
+		return
+	}
+
+	origin := f.stage().rcpts
+
+	for i, c := range r.rcptRules {
+		if m, ok := extOf(c.ext).(*milterEntry); ok && !reached[i] {
+			f.milters.skipRcpt(m.f, origin)
+		}
+	}
+}
+
+func extOf(e *extEntry) external {
+	if e == nil {
+		return nil
+	}
+
+	return e.ext
+}
+
+// rcptReply is the reply to a terminal RCPT result.
+func rcptReply(action string) smtp.Reply {
+	switch action {
+	case "permit":
+		return smtp.Reply{}
+	case "error":
+		return replyLookup
+	case "defer":
+		return replyRcptDeferred
+	case "disconnect":
+		return replyDisconnect
+	default:
+		return replyRcptDenied
+	}
+}
+
+// rcptAction is one rule's result for rcpt. An observed policy service
+// runs on the observation queue and continues here.
+func (r *rules) rcptAction(ctx context.Context, b *budget, c *rcptRule, f sessionFacts, rcpt, target string, final bool) string {
+	if c.ext == nil || c.mode != "observe" || !c.ext.inline() {
+		var cancel context.CancelFunc
+
+		ctx, cancel = b.within(ctx)
+		defer cancel()
+	}
+
+	switch {
+	case c.use == "access_map":
+		return r.accessCheck(ctx, c.id, c.mapName, c.access, accessKeys(rcpt))
+	case c.ext == nil:
+		return c.action
+	}
+
+	req := extRequest{stage: "rcpt", rcpt: rcpt, target: target, destination: destinationOf(final)}
+	if f.stage != nil {
+		req.facts = f.stage()
+	} else {
+		req.facts = stageFacts{sessionFacts: f}
+	}
+
+	switch {
+	case c.mode == "observe" && c.ext.inline():
+		c.ext.observeInline(ctx, b, r.log, c.id, req)
+
+		return "continue"
+	case c.mode == "observe":
+		r.obs.observe(r.log, c.id, c.ext, req)
+
+		return "continue"
+	}
+
+	return c.ext.run(ctx, r.log, c.id, req).action
+}
+
+func (c *rcptRule) matches(f sessionFacts, rcpt string) bool {
+	return within(c.listeners, f.listener) && within(c.ingress, f.ingress) && (!c.authenticated || f.account != "") &&
+		inPrefixes(c.clients, f.client) && within(c.domains, domainOf(rcpt))
+}

@@ -1,0 +1,102 @@
+package config
+
+import (
+	"net/netip"
+	"strings"
+)
+
+// validateBind checks the outbound source bindings of instances and
+// routes (M3.4 WP-6, ARCHITECTURE "Outbound SMTP with EHLO names and
+// source addresses"): auto, disabled or a local unicast address of the
+// field's family, and at least one usable family for every TCP route of
+// every instance after inheritance.
+func validateBind(c *Config, fail func(Code, Path, string, ...Source)) {
+	for _, name := range sortedKeys(c.Instances) {
+		in, ip := c.Instances[name], Path{"core.instances", name}
+		checkBind(in.BindIPv4, false, ip.Child("smtp.bind_ipv4"), fail)
+		checkBind(in.BindIPv6, true, ip.Child("smtp.bind_ipv6"), fail)
+	}
+
+	for _, rname := range sortedKeys(c.Routes) {
+		r, rp := c.Routes[rname], Path{"routing.routes", rname}
+		checkBind(r.BindIPv4, false, rp.Child("smtp.bind_ipv4"), fail)
+		checkBind(r.BindIPv6, true, rp.Child("smtp.bind_ipv6"), fail)
+
+		if strings.HasPrefix(r.NextHop, "unix:") {
+			if r.BindIPv4 != "" || r.BindIPv6 != "" {
+				fail(CodeConflict, rp.Child("smtp.next_hop"), "a TCP next hop for a source binding")
+			}
+
+			continue
+		}
+
+		literal, _ := netip.ParseAddrPort(r.NextHop)
+
+		for _, iname := range sortedKeys(c.Instances) {
+			in := c.Instances[iname]
+			no4, no6 := Inherit(r.BindIPv4, in.BindIPv4) == "disabled", Inherit(r.BindIPv6, in.BindIPv6) == "disabled"
+
+			switch a := literal.Addr().Unmap(); {
+			case no4 && no6:
+				fail(CodeConflict, rp.Child("smtp.bind_ipv4"), "at least one address family not disabled for instance "+iname)
+			case a.Is4() && no4, a.Is6() && no6:
+				// A literal next hop of a disabled family could never be
+				// reached.
+				fail(CodeConflict, rp.Child("smtp.next_hop"), "a next hop of an address family not disabled for instance "+iname)
+			}
+		}
+	}
+}
+
+// EgressIdentity is the egress identity of a route for an instance: its
+// name, effective EHLO name and source binding per family; the name keeps
+// a later change of route from passing as the same identity. The queue stores it
+// with each recipient at the first lease and deliver checks it before
+// every attempt (ARCHITECTURE "Required stable mapping", M3.4 WP-6b). A
+// Unix-socket next hop has none.
+func EgressIdentity(name string, r Route, in Instance) string {
+	if strings.HasPrefix(r.NextHop, "unix:") {
+		return ""
+	}
+
+	ehlo := r.EHLOName
+	if ehlo == "" {
+		ehlo = in.EHLOName
+	}
+
+	if ehlo == "" {
+		ehlo = in.Hostname
+	}
+
+	return "route=" + name + " ehlo=" + strings.ToLower(ehlo) + " v4=" + Inherit(r.BindIPv4, in.BindIPv4) + " v6=" + Inherit(r.BindIPv6, in.BindIPv6)
+}
+
+// Inherit returns a route's binding or, when absent, the instance's; auto
+// when neither is set.
+func Inherit(route, instance string) string {
+	switch {
+	case route != "":
+		return route
+	case instance != "":
+		return instance
+	}
+
+	return "auto"
+}
+
+func checkBind(v string, six bool, p Path, fail func(Code, Path, string, ...Source)) {
+	if v == "" || v == "auto" || v == "disabled" {
+		return
+	}
+
+	a, err := netip.ParseAddr(v)
+
+	family := "IPv4"
+	if six {
+		family = "IPv6"
+	}
+
+	if err != nil || a.Zone() != "" || a.Is4In6() || a.Is6() != six || !a.IsGlobalUnicast() && !a.IsPrivate() && !a.IsLoopback() {
+		fail(CodeInvalidValue, p, "auto, disabled or a local unicast "+family+" address")
+	}
+}

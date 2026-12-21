@@ -1,0 +1,567 @@
+package deliver
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/hooks"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+)
+
+// Choice is one smtp.route_selection entry of the deliver view (M3.4
+// WP-9a): a static transport map (Map), a condition (Sender and Domain,
+// either may be empty, with Route) or an outbound hook registration
+// (Hook) whose route name grant may choose, or an outbound.route Lua
+// binding (Lua, M4.4 WP-3b) whose select names a granted route.
+type Choice struct {
+	// Map holds lower-case lookup keys and the route each names.
+	Map            map[string]string
+	Sender, Domain string
+	Route          string
+	Hook           string
+	Lua            string
+	// Observe marks an observed Lua binding, which never decides; the
+	// preview walks past it.
+	Observe bool
+}
+
+// reasonRouteUnknown defers a recipient whose chosen route this
+// instance does not have; reasonRouteSelected (queue.ReasonRouteSelected)
+// binds a recipient to the other route it waits for.
+const (
+	reasonRouteUnknown  = "route.unknown"
+	reasonRouteSelected = "route.selected"
+	// reasonArchiveReserved defers visible recipients queued on a route
+	// that now serves archive copies only (M4.3 WP-2).
+	reasonArchiveReserved = "route.archive_reserved"
+	// reasonLimited (queue.ReasonLimited) marks a recipient the peer's
+	// LIMITS left out; the queue makes it due again at once.
+	reasonLimited = "limits.recipients"
+)
+
+// addrDomain is the domain of an address, lower case.
+func addrDomain(addr string) string {
+	if i := strings.LastIndexByte(addr, '@'); i >= 0 {
+		return strings.ToLower(addr[i+1:])
+	}
+
+	return ""
+}
+
+// eligible reports a recipient whose route selection may still choose:
+// not bound, not an automatic copy, and not on a final delivery route,
+// which is a fixed destination such as a mailbox (ARCHITECTURE
+// "Selection for an unbound recipient"). The queue binds a recipient
+// with its first result, also without a selection configured, and
+// with a risk marker before a possible handoff; a lease lost before
+// either leaves it unbound.
+func (a *run) eligible(k int) bool {
+	r := a.l.Recipients[k]
+	if r.Selected || r.Hidden || len(a.g.selection) == 0 {
+		return false
+	}
+
+	route, ok := a.g.routes[a.l.Route]
+
+	return ok && !route.FinalDelivery
+}
+
+// chooseStatic walks smtp.route_selection for recipient k from entry
+// from on, up to the next hook entry. It returns the chosen route, if
+// any, and where it stopped: the hook entry's index or len.
+//
+// A Lua entry runs its binding for the recipient on the way (M4.4
+// WP-3b): a select decides, a defer or failed call holds the recipient
+// unbound, anything else moves on.
+func (a *run) chooseStatic(k, from int) (string, int) {
+	for {
+		i, route := firstStatic(a.g.selection, a.l.From, a.l.Recipients[k].Address, from)
+		if route != "" {
+			return a.permitted(route), len(a.g.selection)
+		}
+
+		if i >= len(a.g.selection) || a.g.selection[i].Lua == "" {
+			return "", i
+		}
+
+		if a.hk != nil && !a.hk[k].sent() {
+			// A scanner decided the recipient's status: no script runs
+			// for it, and it stays unbound, so that the
+			// script runs at its next attempt.
+			a.sel.held[k] = true
+
+			return "", len(a.g.selection)
+		}
+
+		route, stop := a.luaRoute(k, a.g.selection[i].Lua)
+		if stop {
+			return a.permitted(route), len(a.g.selection)
+		}
+
+		from = i + 1
+	}
+}
+
+// permitted is a choice, or "" for one the route rules forbid: an
+// archive route or one that gains X-Original-To. It is checked when the
+// choice is made, so that no later scanner decision can bind it; the recipient keeps its route, as reroute decides.
+func (a *run) permitted(to string) string {
+	switch {
+	case to == "" || to == a.l.Route:
+		return to
+	case a.g.routes[to].Archive:
+		a.s.cfg.Log.Warn("route choice ignored: the chosen route is reserved for archive copies",
+			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
+
+		return ""
+	case gainsOriginalTo(a.g.routes, a.l.Route, to):
+		a.s.cfg.Log.Warn("route choice ignored: the chosen route writes X-Original-To and the recipient's route does not",
+			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
+
+		return ""
+	}
+
+	return to
+}
+
+// firstStatic returns the first entry of sel from from on that decides
+// for addr: a static choice that matches, with its route, or a hook or
+// Lua entry (route empty); len(sel) when none does. Delivery and the route preview
+// share it, so a preview names the entry an attempt would use.
+func firstStatic(sel []Choice, from, addr string, start int) (int, string) {
+	for i := start; i < len(sel); i++ {
+		c := sel[i]
+
+		switch {
+		case c.Hook != "" || c.Lua != "":
+			return i, ""
+		case c.Map != nil:
+			if r, ok := transportLookup(c.Map, addr); ok {
+				if r == "" {
+					// A hit without a route ends the walk without a
+					// choice, as before the shared chooser; validation
+					// excludes it.
+					return len(sel), ""
+				}
+
+				return i, r
+			}
+		case matches(c, from, addr):
+			return i, c.Route
+		}
+	}
+
+	return len(sel), ""
+}
+
+// matches compares a condition with the effective envelope sender and
+// recipient domain; a null reverse-path never matches a sender
+// (ARCHITECTURE "Comparison rules").
+func matches(c Choice, from, addr string) bool {
+	if c.Sender != "" && (from == "" || !sameMailbox(from, c.Sender)) {
+		return false
+	}
+
+	return c.Domain == "" || strings.EqualFold(budgetDomain(addrDomain(addr)), budgetDomain(c.Domain))
+}
+
+// sameMailbox compares two mailboxes: the local part exactly, the
+// domain without regard to case.
+func sameMailbox(a, b string) bool {
+	al, ad, _ := strings.Cut(a, "@")
+	bl, bd, _ := strings.Cut(b, "@")
+
+	return al == bl && strings.EqualFold(ad, bd)
+}
+
+// transportLookup searches a transport map in the Postfix transport(5)
+// order on the lower-cased address: the full address, the domain, its
+// parent domains as ".suffix" from longest to shortest, then "*". A
+// recipient delimiter is not configurable yet, so the address without
+// its extension is not tried.
+func transportLookup(m map[string]string, addr string) (string, bool) {
+	addr = mapKey(addr)
+
+	if r, ok := m[addr]; ok {
+		return r, true
+	}
+
+	d := addrDomain(addr)
+	if r, ok := m[d]; ok {
+		return r, true
+	}
+
+	for rest := d; ; {
+		_, parent, found := strings.Cut(rest, ".")
+		if !found || parent == "" {
+			break
+		}
+
+		if r, ok := m["."+parent]; ok {
+			return r, true
+		}
+
+		rest = parent
+	}
+
+	r, ok := m["*"]
+
+	return r, ok
+}
+
+// mapKey normalises a transport map key or a looked-up address the way
+// conditions compare domains (budgetDomain: no trailing dot, A-labels,
+// lower case), so a U-label or trailing-dot recipient hits the key of
+// its domain. The local part is lower-cased.
+func mapKey(k string) string {
+	switch {
+	case k == "*":
+		return k
+	case strings.HasPrefix(k, "."):
+		return "." + budgetDomain(k[1:])
+	}
+
+	if i := strings.LastIndexByte(k, '@'); i >= 0 {
+		return strings.ToLower(k[:i]) + "@" + budgetDomain(k[i+1:])
+	}
+
+	return budgetDomain(k)
+}
+
+// selection holds the route selection of one lease: per position the
+// chosen route ("" for none yet), whether the choice is closed, and
+// where the walk stopped; ran holds the registrations that have run at
+// route.
+type selection struct {
+	chosen []string
+	closed []bool
+	// held marks a recipient an outbound.route binding deferred: it
+	// waits unbound without an attempt (M4.4 WP-3b).
+	held []bool
+	next []int
+	ran  map[string]bool
+}
+
+// selectBefore runs the entries before the first hook entry, so that a
+// recipient they decide is not offered to a scanner as a choice
+// (ARCHITECTURE "Scope of precedence").
+func (a *run) selectBefore() {
+	n := len(a.l.Recipients)
+	a.sel = &selection{chosen: make([]string, n), closed: make([]bool, n), held: make([]bool, n), next: make([]int, n), ran: map[string]bool{}}
+
+	for k := range n {
+		if !a.eligible(k) {
+			a.sel.closed[k] = true
+
+			continue
+		}
+
+		a.sel.chosen[k], a.sel.next[k] = a.chooseStatic(k, 0)
+		// A walk that ended, also by a held or ignored choice, leaves no
+		// choice to a scanner.
+		a.sel.closed[k] = a.sel.chosen[k] != "" || a.sel.next[k] >= len(a.g.selection)
+	}
+}
+
+// open reports a recipient whose route a scanner may still name.
+func (a *run) openChoice(k int) bool {
+	return a.sel != nil && !a.sel.closed[k]
+}
+
+// routeName is the route shown to a scanner for recipient k.
+func (a *run) routeName(k int) string {
+	if a.sel != nil && a.sel.chosen[k] != "" {
+		return a.sel.chosen[k]
+	}
+
+	return a.l.Route
+}
+
+// ranRoute records that a registration has run at route and moves
+// the walk on, so that a later scanner sees the route already chosen
+// and may not name another.
+func (a *run) ranRoute(reg string) {
+	if a.sel == nil {
+		return
+	}
+
+	a.sel.ran[reg] = true
+	a.advance()
+}
+
+// advance continues the walk of every open recipient: a hook entry
+// whose registration has run takes its choice, the entries after it
+// run as before, and the walk waits at a hook entry whose registration
+// has not run yet.
+func (a *run) advance() {
+	for k := range a.l.Recipients {
+		for i := a.sel.next[k]; !a.sel.closed[k] && i < len(a.g.selection); {
+			c := a.g.selection[i]
+			if c.Hook != "" && !a.sel.ran[c.Hook] {
+				break
+			}
+
+			if a.hk != nil {
+				if r := a.hk[k].routes[c.Hook]; r != "" {
+					// A scanner's choice meets the same route rules.
+					a.sel.chosen[k], a.sel.closed[k] = a.permitted(r), true
+
+					break
+				}
+			}
+
+			a.sel.chosen[k], i = a.chooseStatic(k, i+1)
+			a.sel.next[k] = i
+			a.sel.closed[k] = a.sel.chosen[k] != "" || i >= len(a.g.selection)
+		}
+	}
+}
+
+// selectAfter finishes the walk: a registration that did not run, or
+// none at all, chooses nothing.
+func (a *run) selectAfter() {
+	if a.sel == nil {
+		return
+	}
+
+	for _, c := range a.g.selection {
+		if c.Hook != "" {
+			a.sel.ran[c.Hook] = true
+		}
+	}
+
+	a.advance()
+
+	for k := range a.sel.closed {
+		a.sel.closed[k] = true
+	}
+}
+
+// reroute is the result of a recipient whose selection chose another
+// route: it waits for it, bound to it, without an attempt. A scanner's
+// decision on its status comes first.
+func (a *run) reroute(k int) (queuewire.Result, bool) {
+	if a.sel == nil {
+		return queuewire.Result{}, false
+	}
+
+	if a.sel.held[k] && (a.hk == nil || a.hk[k].sent()) {
+		res := luaDeferFill([]queuewire.Result{{Recipient: a.l.Recipients[k].Index}}, []int{0})[0]
+
+		return res, true
+	}
+
+	to := a.sel.chosen[k]
+	if to == "" || to == a.l.Route || (a.hk != nil && !a.hk[k].sent()) {
+		return queuewire.Result{}, false
+	}
+
+	if a.g.routes[to].Archive {
+		// Only archive copies take an archive route, and those are never
+		// selected (ARCHITECTURE "Archive copies and role-specific
+		// controls").
+		a.s.cfg.Log.Warn("route choice ignored: the chosen route is reserved for archive copies",
+			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
+
+		// bind must not take the ignored choice after a deferral.
+		a.sel.chosen[k] = ""
+
+		return queuewire.Result{}, false
+	}
+
+	if gainsOriginalTo(a.g.routes, a.l.Route, to) {
+		// Receive kept received addresses apart only for the route it
+		// admitted the recipient on, so the choice is ignored.
+		a.s.cfg.Log.Warn("route choice ignored: the chosen route writes X-Original-To and the recipient's route does not",
+			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
+
+		a.sel.chosen[k] = ""
+
+		return queuewire.Result{}, false
+	}
+
+	res := queuewire.Result{Recipient: a.l.Recipients[k].Index, Outcome: queuewire.OutcomeDeferred, Reason: reasonRouteSelected, Route: to}
+
+	if _, ok := a.g.routes[to]; !ok {
+		res.Reason, res.Route = reasonRouteUnknown, ""
+	}
+
+	return res, true
+}
+
+// gainsOriginalTo reports a move from a route without X-Original-To to
+// one with it (M4.1 WP-3). Receive decides at admission whether two
+// received addresses of one mailbox stay apart, by the admission route,
+// so route selection cannot move a recipient onto such a route.
+func gainsOriginalTo(routes map[string]Route, from, to string) bool {
+	return routes[to].Headers.XOriginalTo && !routes[from].Headers.XOriginalTo
+}
+
+// bind marks every result of an unbound visible recipient with the
+// route it is bound to now, also without a selection configured: the
+// chosen one, also when a scanner deferred or ended the recipient,
+// else the lease's. A recipient a failed scanner
+// skipped, or whose chosen route is unknown, stays unbound: it saw no
+// attempt, and its selection runs again.
+func (a *run) bind(results []queuewire.Result) []queuewire.Result {
+	pos := make(map[int]int, len(a.l.Recipients))
+	for k, r := range a.l.Recipients {
+		pos[r.Index] = k
+	}
+
+	for i := range results {
+		k, ok := pos[results[i].Recipient]
+		if !ok {
+			continue
+		}
+
+		if !a.bindable(k, results[i]) {
+			continue
+		}
+
+		to := a.l.Route
+		if a.sel != nil && a.sel.chosen[k] != "" {
+			to = a.sel.chosen[k]
+		}
+
+		if _, known := a.g.routes[to]; known {
+			results[i].Route = to
+		}
+	}
+
+	return results
+}
+
+// bindable reports an unbound visible recipient whose result binds it:
+// not one whose chosen route is unknown or reserved, nor one a failed
+// scanner skipped or an outbound.route binding held.
+func (a *run) bindable(k int, res queuewire.Result) bool {
+	r := a.l.Recipients[k]
+
+	switch {
+	case r.Selected, r.Hidden, res.Route != "", res.Reason == reasonRouteUnknown, res.Reason == reasonArchiveReserved:
+		return false
+	case a.hk != nil && a.hk[k].skipped, a.sel != nil && a.sel.held[k]:
+		return false
+	}
+
+	return true
+}
+
+// routeChoices takes the route names a scanner chose in a valid result:
+// a changed name, or one the patch sets explicitly, so that a scanner
+// may confirm the route shown (ARCHITECTURE "Selection for an unbound recipient"). Only an open recipient may get
+// another route: a change for a bound recipient, or one an earlier
+// entry decided, makes the whole patch invalid, as a change outside the
+// grant does (ARCHITECTURE "Scope of precedence"; MTA Hooks -03 §6.6).
+// The grant's values already limit the names.
+func (a *run) routeChoices(reg string, ks []int, sub *hooks.Subscription, patch hooks.Patch, orig, res any) error {
+	ot, _ := hooks.Get(orig, hooks.Pointer{"envelope", "to"})
+	nt, _ := hooks.Get(res, hooks.Pointer{"envelope", "to"})
+	olds, _ := ot.([]any)
+	news, _ := nt.([]any)
+
+	choices := map[int]string{}
+
+	for i, k := range ks {
+		if i >= len(news) || i >= len(olds) {
+			continue
+		}
+
+		was, now := routeOf(olds[i]), routeOf(news[i])
+		if now == was {
+			if !setsRoute(patch, i) {
+				continue
+			}
+
+			// A confirmation is a choice: the grant's values apply as
+			// to a change.
+			if err := sub.CheckWrite(res, hooks.Pointer{"envelope", "to", strconv.Itoa(i), "route", "name"}); err != nil {
+				return err
+			}
+		}
+
+		if !a.openChoice(k) {
+			// A scanner cannot tell an open recipient from a decided one:
+			// naming the route shown again changes nothing, naming another one invalidates the patch.
+			if now == was {
+				continue
+			}
+
+			return fmt.Errorf("%w: route of a bound recipient", hooks.ErrInvalid)
+		}
+
+		choices[k] = now
+	}
+
+	for k, r := range choices {
+		if a.hk[k].routes == nil {
+			a.hk[k].routes = map[string]string{}
+		}
+
+		a.hk[k].routes[reg] = r
+
+		a.s.cfg.Log.Info("outbound hook chose route", "registration", reg, "queue_id", a.l.QueueID,
+			"recipient", a.l.Recipients[k].Address, "route", r)
+	}
+
+	return nil
+}
+
+// setsRoute reports a patch operation that writes the route name of
+// the recipient at position i, or its route object.
+func setsRoute(patch hooks.Patch, i int) bool {
+	idx := strconv.Itoa(i)
+
+	for _, o := range patch {
+		switch o.Op {
+		case "add", "replace", "copy", "move":
+		default:
+			continue
+		}
+
+		p := o.Path
+		if len(p) >= 4 && len(p) <= 5 && p[0] == "envelope" && p[1] == "to" && p[2] == idx && p[3] == "route" && (len(p) == 4 || p[4] == "name") {
+			return true
+		}
+	}
+
+	return false
+}
+
+func routeOf(rcpt any) string {
+	m, _ := rcpt.(map[string]any)
+	r, _ := m["route"].(map[string]any)
+	n, _ := r["name"].(string)
+
+	return n
+}
+
+// routeSelection builds the deliver view of smtp.route_selection; the load
+// checks ensured static maps whose hits each name one route.
+func routeSelection(ic config.Instance) []Choice {
+	out := make([]Choice, 0, len(ic.RouteSelection))
+
+	for _, e := range ic.RouteSelection {
+		switch {
+		case e.MapRef != "":
+			m := map[string]string{}
+			for k, v := range ic.Maps[e.MapRef].Entries {
+				m[mapKey(k)] = v[0]
+			}
+
+			out = append(out, Choice{Map: m})
+		case e.HookRef != "":
+			out = append(out, Choice{Hook: e.HookRef})
+		case e.LuaRef != "":
+			out = append(out, Choice{Lua: e.LuaRef, Observe: ic.LuaBindings[e.LuaRef].Mode == "observe"})
+		default:
+			out = append(out, Choice{Sender: e.When.EnvelopeSender, Domain: e.When.RecipientDomain, Route: string(e.RouteRef)})
+		}
+	}
+
+	return out
+}

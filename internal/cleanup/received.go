@@ -1,0 +1,171 @@
+package cleanup
+
+import (
+	"net/netip"
+	"strings"
+	"time"
+)
+
+// Trace describes the transaction for the Received field.
+type Trace struct {
+	Helo          string
+	ClientAddress string
+	Hostname      string
+	Protocol      string
+	// TLS names the negotiated version and cipher suite, empty without
+	// TLS. No certificate data and no account appear in the field.
+	TLS     string
+	QueueID string
+	// For is set only for a single recipient: naming one of several would
+	// disclose the others' existence to it (RFC 5321 §7.2).
+	For  string
+	Date time.Time
+	// Local renders the field of a message the system generated: no from
+	// and no with clause.
+	Local bool
+}
+
+// Received renders the trace field that cleanup prepends (RFC 5321 §4.4,
+// with-protocols per RFC 3848). Only validated values appear: the hello
+// name the session checked, the client address as a literal, the instance
+// hostname and the queue ID. The field is folded, every line ends with
+// CRLF.
+func Received(t Trace) string {
+	var b strings.Builder
+
+	// A report the queue manager generated was received from no one
+	// (RFC 5321 §4.4: the from clause names a connection).
+	if t.Local {
+		b.WriteString("Received: by ")
+		b.WriteString(t.Hostname)
+		b.WriteString(" id ")
+		b.WriteString(t.QueueID)
+		b.WriteString(";\r\n\t")
+		b.WriteString(t.Date.Format("Mon, 2 Jan 2006 15:04:05 -0700"))
+		b.WriteString("\r\n")
+
+		return b.String()
+	}
+
+	b.WriteString("Received: from ")
+	b.WriteString(t.Helo)
+	b.WriteString(" (")
+	b.WriteString(literal(t.ClientAddress))
+	b.WriteString(")\r\n\tby ")
+	b.WriteString(t.Hostname)
+	b.WriteString(" with ")
+	b.WriteString(t.Protocol)
+
+	if t.TLS != "" {
+		b.WriteString(" (")
+		b.WriteString(t.TLS)
+		b.WriteString(")")
+	}
+
+	b.WriteString(" id ")
+	b.WriteString(t.QueueID)
+
+	if t.For != "" {
+		b.WriteString("\r\n\tfor <")
+		b.WriteString(t.For)
+		b.WriteString(">")
+	}
+
+	b.WriteString(";\r\n\t")
+	b.WriteString(t.Date.Format("Mon, 2 Jan 2006 15:04:05 -0700"))
+	b.WriteString("\r\n")
+
+	return b.String()
+}
+
+// literal renders an address literal (RFC 5321 §4.1.3); anything that is
+// not an IP address becomes "unknown".
+func literal(addr string) string {
+	ip, err := netip.ParseAddr(addr)
+	if err != nil {
+		return "unknown"
+	}
+
+	ip = ip.Unmap()
+	if ip.Is6() {
+		return "[IPv6:" + ip.WithZone("").String() + "]"
+	}
+
+	return "[" + ip.String() + "]"
+}
+
+// maxHeaderSection bounds the header section of incoming content.
+const maxHeaderSection = 1 << 20
+
+// headerScanner tracks where the header section ends: at the first empty
+// line, or at the first line that is not a header field or continuation
+// (such a message has no header separator; the line starts the body).
+type headerScanner struct {
+	n       int64
+	first   bool // at the first octet of a line
+	done    bool
+	lineLen int
+	name    bool // still in the field name of the current line
+	valid   bool // the current line is a field or a continuation
+	started bool // at least one field seen
+	eight   bool // a non-ASCII octet in a header line
+	line8   bool // a non-ASCII octet in the current line, not yet known as a header line
+}
+
+func newHeaderScanner() *headerScanner { return &headerScanner{first: true} }
+
+// scan consumes content and reports whether the header section stayed
+// within its bound.
+func (h *headerScanner) scan(p []byte) bool {
+	for _, c := range p {
+		if h.done {
+			return true
+		}
+
+		h.n++
+		if h.n > maxHeaderSection {
+			return false
+		}
+
+		h.line8 = h.line8 || c >= 0x80
+
+		h.step(c)
+	}
+
+	return true
+}
+
+func (h *headerScanner) step(c byte) {
+	if h.first {
+		h.first, h.lineLen = false, 0
+
+		switch {
+		case c == '\r':
+			h.done = true // empty line: end of the header section
+
+			return
+		case (c == ' ' || c == '\t') && h.started:
+			h.name, h.valid = false, true
+		default:
+			h.name, h.valid = true, false
+		}
+	}
+
+	h.lineLen++
+
+	switch {
+	case c == '\n':
+		if !h.valid {
+			h.done = true // not a header line: the body starts here
+
+			return
+		}
+
+		// Only a field or continuation line marks the header section.
+		h.eight, h.line8, h.first = h.eight || h.line8, false, true
+	case h.name && c == ':' && h.lineLen > 1:
+		h.name, h.valid, h.started = false, true, true
+	case h.name && (c < 33 || c > 126):
+		h.name = false
+	}
+}

@@ -1,0 +1,2736 @@
+# SwitchPost | Full configuration reference | Architecture 0.2
+#
+# This single document is the master example for configuration design and fixtures.
+# It is not a deployable service. No SwitchPost schema, parser or daemon exists yet.
+# All hostnames, addresses, fingerprints, routes and capacities are illustrative.
+# Supply real files, approved services, mappings, identities and scripts separately.
+# Never put secret values here. File references stand for file CONTENT, not paths.
+#
+# Read in order or search for the numbered headings below.
+#   01 Sources and logging             06 Administration, metrics and reports
+#   02 TLS and authentication          07 ingress     Public MX and directory
+#   03 Storage and resolver profiles   08 submission Authenticated senders
+#   04 Admission and delivery rates    09 gateway    Trusted peers and pins
+#   05 Routes, defaults and DSNs       10 egress     Shared queue and Internet SMTP
+#   11 Substitutions and callback index (comments only)
+#   12 Mailstack migration overlay (draft, comments only)
+#   13 Canonical and automatic BCC (independent draft, comments only)
+#
+# Unmarked module fields use vocabulary from the architecture. A trailing
+# '# draft' identifies additional proposed configuration syntax, including
+# adapter definitions and operational settings. It is not an implemented option.
+# Draft containers also qualify the fields beneath them. Unprefixed names,
+# map data, parameters, DNS names and macros are literal. A *_ref names a block.
+# Empty include lists add no files. Reference lists must be nonempty.
+# Null clears an inherited routing default. Use dotted module keys throughout.
+# The compiler also accepts nested input for known fields, one spelling per
+# module in each mapping. Patch paths always use canonical segments.
+# Unspecified finite defaults and mandatory checks still apply.
+#
+# Mandatory behavior and acceptance tests | No enable/disable switches
+# Read the linked sections of ../ARCHITECTURE.md before implementing this fixture.
+# These checks apply even when a related block is absent or marked draft.
+# Thresholds are tunable. The core must enforce the rules independently of policy,
+# including after a permit, a hook change or a reload. YAML parsing drops comments.
+# Cover each case in executable tests in addition to checking schema coverage.
+#
+# ../ARCHITECTURE.md#smtp-framing-and-admission-safeguards
+# - Recognize only valid CRLF framing and the exact DATA terminator. Count BDAT
+#   octets separately. Never interpret leftover plaintext as commands after STARTTLS.
+#   Test split reads, premature input and ambiguous endings with independent wire
+#   fixtures. One accepted message must never become two on the next hop.
+# - Bound work before acceptance. Count failed attempts across reconnects using
+#   verified client identity. Test slow input and rejected RCPT floods without
+#   charging the accepted-mail quota. Enforce MIME and address parsing budgets
+#   without truncating recipients or treating incomplete checks as successful.
+#
+# ../ARCHITECTURE.md#receiving-mail-for-postmaster
+# - Accept the case-insensitive Postmaster role for served domains and the bare
+#   RCPT TO:<Postmaster> form. Test actual delivery and denial of unauthorized relay.
+#   Configuring an alert address alone does not fulfill this obligation.
+#
+# ../ARCHITECTURE.md#network-boundaries-and-mx-selection
+# - Check the actual dial address for public SMTP and MTA-STS fetches. Test DNS
+#   changes and denied private targets. Scope exceptions to verified fixed routes.
+#   Require TLS 1.2 or newer when negotiating outbound TLS. Test failed negotiation
+#   without downgrade. Preserve mandatory authentication and encryption rules.
+# - Prune self-MX loops before limiting candidates. Randomize otherwise equal MX
+#   hosts while retaining route and source binding. Test ties and budget exhaustion.
+# - Pause failing endpoints, bound recovery probes across workers and keep unrelated
+#   targets moving. Test that skipping a paused host consumes no attempt or RCPT budget
+#   and that a mailbox rejection never marks a host unavailable.
+#
+# Follow one message: submission authenticates, checks the envelope and headers,
+# commits locally, then hands off to egress-west. Egress commits to PostgreSQL
+# before acknowledging. Only egress sends external RCPTs for this path.
+# No automatic switch to a different relay on failure or lost acknowledgment.
+# Other path: ingress -> example.org mailbox -> ShardPost via final LMTP.
+# See ../ARCHITECTURE.md for authority and README.md for verification scenarios.
+---
+
+# 01 | Single file by default. Optional overlays may be absent. Add required files only when provisioned.
+core.env_ref: reference
+core.includes:
+  core.required: []
+  core.optional: ["sites/local.yaml"]
+  core.env:
+    reference:
+      core.required: []
+      core.optional: ["sites/reference.yaml"]
+core.postmaster: "postmaster@example.org"
+
+# The gateway replaces the network set locally and inherits the listener-name set.
+core.condition_sets:
+  core.networks:
+    internal_clients: ["10.20.0.0/16"]
+  core.strings:
+    internal_listeners: [internal-hub]
+core.drain_timeout: "5m"  # draft
+core.max_generations: 3  # draft
+core.reload_timeout: "30s"  # draft
+logging.format: text
+
+# Apply after the merged file tree. This explicit patch changes text to JSON. Never sample operational logs.
+core.patch:
+  - core.op: replace
+    core.path: ["logging.format"]
+    core.value: json
+logging.level: info  # draft
+logging.output: stderr  # draft
+logging.timing_unit: us  # draft
+
+# 02 | Listener chains and independent client trust profiles. Preserve SNI names as literal keys.
+# Rotate every locally valid key and chain atomically at the next handshake. Operators coordinate TLSA.
+tls.profiles:
+  public-mail:
+    tls.min_version: "1.2"
+    tls.reload:
+      tls.check_interval: "5m"
+    tls.certificates:
+      - tls.chain: "${file:/etc/switchpost/tls/mail.example.org/fullchain.pem}"
+        tls.private_key: "${file:/etc/switchpost/tls/mail.example.org/key.pem}"
+    tls.sni:
+      "smtp.customer.example":
+        tls.certificates:
+          - tls.chain: "${file:/etc/switchpost/tls/smtp.customer.example/fullchain.pem}"
+            tls.private_key: "${file:/etc/switchpost/tls/smtp.customer.example/key.pem}"
+  gateway_inbound:
+    tls.min_version: "1.2"
+    tls.certificates:
+      - tls.chain: "${file:/etc/switchpost/tls/gateway.example.org/fullchain.pem}"
+        tls.private_key: "${file:/etc/switchpost/tls/gateway.example.org/key.pem}"
+    tls.client_auth: require_and_verify
+    tls.client_ca_file: "/etc/switchpost/tls/partner-client-ca.pem"
+    tls.reload:
+      tls.check_interval: "5m"
+  relay-server:
+    tls.min_version: "1.2"
+    tls.reload:
+      tls.check_interval: "5m"
+    tls.certificates:
+      - tls.chain: "${file:/etc/switchpost/tls/egress-west.internal.example.org/fullchain.pem}"
+        tls.private_key: "${file:/etc/switchpost/tls/egress-west.internal.example.org/key.pem}"
+  nauthilus-client:
+    tls.min_version: "1.2"
+    tls.ca_file: "/etc/switchpost/tls/internal-ca.pem"  # draft
+    tls.verify_server: true  # draft
+  postgres-client:
+    tls.min_version: "1.2"
+    tls.ca_file: "/etc/switchpost/tls/internal-ca.pem"  # draft
+    tls.verify_server: true  # draft
+  redis-client:
+    tls.min_version: "1.2"
+    tls.ca_file: "/etc/switchpost/tls/internal-ca.pem"  # draft
+    tls.verify_server: true  # draft
+  service-client:
+    tls.min_version: "1.2"
+    tls.ca_file: "/etc/switchpost/tls/internal-ca.pem"  # draft
+    tls.verify_server: true  # draft
+    tls.certificates:
+      - tls.chain: "${file:/etc/switchpost/tls/service-client.internal.example.org/fullchain.pem}"
+        tls.private_key: "${file:/etc/switchpost/tls/service-client.internal.example.org/key.pem}"
+  admin-server:
+    tls.min_version: "1.2"
+    tls.reload:
+      tls.check_interval: "5m"
+    tls.certificates:
+      - tls.chain: "${file:/etc/switchpost/tls/admin.internal.example.org/fullchain.pem}"
+        tls.private_key: "${file:/etc/switchpost/tls/admin.internal.example.org/key.pem}"
+    tls.client_auth: require_and_verify
+    tls.client_ca_file: "/etc/switchpost/tls/admin-ca.pem"
+  submission-optional-cert:
+    tls.min_version: "1.2"
+    tls.reload:
+      tls.check_interval: "5m"
+    tls.certificates:
+      - tls.chain: "${file:/etc/switchpost/tls/mail.example.org/fullchain.pem}"
+        tls.private_key: "${file:/etc/switchpost/tls/mail.example.org/key.pem}"
+    tls.sni:
+      "smtp.customer.example":
+        tls.certificates:
+          - tls.chain: "${file:/etc/switchpost/tls/smtp.customer.example/fullchain.pem}"
+            tls.private_key: "${file:/etc/switchpost/tls/smtp.customer.example/key.pem}"
+    tls.client_auth: verify_if_given
+    tls.client_ca_file: "/etc/switchpost/tls/corporate-ca.pem"
+  internal-server:
+    tls.min_version: "1.2"
+    tls.reload:
+      tls.check_interval: "5m"
+    tls.certificates:
+      - tls.chain: "${file:/etc/switchpost/tls/internal-hub.example.org/fullchain.pem}"
+        tls.private_key: "${file:/etc/switchpost/tls/internal-hub.example.org/key.pem}"
+    tls.client_auth: require_and_verify
+    tls.client_ca_file: "/etc/switchpost/tls/internal-hub-client-ca.pem"
+  jmap-server:
+    tls.min_version: "1.2"
+    tls.reload:
+      tls.check_interval: "5m"
+    tls.certificates:
+      - tls.chain: "${file:/etc/switchpost/tls/submission.internal.example.org/fullchain.pem}"
+        tls.private_key: "${file:/etc/switchpost/tls/submission.internal.example.org/key.pem}"
+    tls.client_auth: require_and_verify
+    tls.client_ca_file: "/etc/switchpost/tls/jmap-service-ca.pem"
+  relay-client:
+    tls.min_version: "1.2"
+    tls.ca_file: "/etc/switchpost/tls/internal-ca.pem"  # draft
+    tls.verify_server: true  # draft
+
+# Only Nauthilus authenticates end users. Service credentials are separate from submitted credentials.
+# Require a verified stable account mapping across both methods. No fallback between methods.
+nauthilus.profiles:
+  mail-auth:
+    nauthilus.password:
+      nauthilus.protocol: grpc
+      nauthilus.endpoint: "auth.internal.example.org:9443"
+      nauthilus.tls_profile_ref: nauthilus-client
+      nauthilus.service_auth:
+        nauthilus.method: basic
+        nauthilus.username: "${file:/run/secrets/nauthilus-username}"
+        nauthilus.password: "${file:/run/secrets/nauthilus-password}"
+      nauthilus.account_id_source: unique_user_id_field
+    # Qualified against Nauthilus 9a100b26 as the identity provider (make nauthilus-qual): introspect as a
+    # resource server client whose token_introspection.clients lists the mail clients. XOAUTH2 user= and
+    # OAUTHBEARER a= must match the account claim or the RFC 7662 username member: map the login name into
+    # username (access_token_claims, a scope such as mail.submit that declares the claim). Nauthilus opaque
+    # access tokens carry no iss: set nauthilus.issuer only for JWT access tokens. The audience of a token
+    # without granted resources is the mail client's ID.
+    nauthilus.oauth:
+      nauthilus.introspection_url: "https://id.example.org/oidc/introspect"
+      nauthilus.service_auth:
+        nauthilus.method: client_secret_basic
+        nauthilus.client_id: "${file:/run/secrets/introspection-client-id}"
+        nauthilus.client_secret: "${file:/run/secrets/introspection-client-secret}"
+      nauthilus.issuer: "https://id.example.org"  # JWT access tokens only
+      nauthilus.audience: submission
+      nauthilus.scope: "mail.submit"
+      nauthilus.account_claim: sub
+      nauthilus.tenant: "example.org"
+
+# 03 | Preferred server store. Size pools per process. HA requires synchronous standbys, verified history and fencing.
+# M2.1 implements a local Unix socket endpoint only, without password or TLS, with durability local:
+#   mail-local:
+#     postgresql.endpoint: "/run/postgresql/.s.PGSQL.5432"
+#     postgresql.database: switchpost
+#     postgresql.username: switchpost-queue  # peer authentication on the socket
+#     postgresql.connect_timeout: "2s"
+#     postgresql.statement_timeout: "3s"
+#     postgresql.pool_size: 8
+#     postgresql.durability: local
+postgresql.profiles:
+  mail-primary:
+    postgresql.endpoint: "postgres-rw.internal.example.org:5432"
+    postgresql.database: switchpost
+    postgresql.username: switchpost-queue
+    postgresql.password: "${file:/run/secrets/postgresql-password}"
+    postgresql.tls_profile_ref: postgres-client
+    postgresql.connect_timeout: "2s"
+    postgresql.statement_timeout: "3s"
+    postgresql.pool_size: 16
+    postgresql.reserved_dispatch_connections: 4
+    postgresql.durability: remote_apply
+
+# Alternative only. This profile does not select a store. See section 11 for the replacement block.
+# Use one logical queue per hash slot, no eviction, shared immutable content and independent failover fencing.
+redis.profiles:
+  mail-cluster:
+    redis.mode: cluster
+    redis.addresses: ["redis-01.internal.example.org:6379", "redis-02.internal.example.org:6379", "redis-03.internal.example.org:6379"]
+    redis.username: switchpost-queue
+    redis.password: "${file:/run/secrets/redis-password}"
+    redis.tls_profile_ref: redis-client
+    redis.connect_timeout: "2s"
+    redis.read_timeout: "3s"
+    redis.write_timeout: "3s"
+    redis.pool_size: 16
+    redis.content_directory: "/mnt/switchpost-shared/redis-content"
+    redis.aof_local: 1
+    redis.aof_replicas: 1
+
+# Protect the resolver path. Share only one network and trust view. A timeout does not permit insecure fallback.
+dns.profiles:
+  validated:
+    dns.servers: ["192.0.2.53", "2001:db8::53"]
+    dns.transport: tls
+    dns.server_name: "resolver.internal.example.org"
+    dns.tls_profile_ref: service-client
+    dns.dnssec: trusted_validator
+    dns.attempts: 2
+    dns.timeout: "5s"
+
+# 04 | Inbound windows slide across all listeners and pods of an instance. Reserve atomically, charge once at commit.
+smtpd.rate_limits:
+  by-account:
+    smtpd.key: authenticated_account
+    smtpd.windows:
+      - smtpd.window: "1m"
+        smtpd.max_messages: 10
+      - smtpd.window: "1h"
+        smtpd.max_messages: 100
+        smtpd.max_final_recipients: 1500
+  by-client:
+    smtpd.key: client_ip
+    smtpd.windows:
+      - smtpd.window: "1h"
+        smtpd.max_messages: 500
+        smtpd.max_accepted_recipients: 2000
+
+# Each profile supplies limits for one source IP and final domain. No shared fleet-wide rate counter.
+smtp.rate_limits:
+  standard:
+    smtp.windows:
+      - smtp.window: "1m"
+        smtp.max_recipient_attempts: 100
+  slow:
+    smtp.windows:
+      - smtp.window: "1m"
+        smtp.max_recipient_attempts: 10
+
+# 05 | One transport and one logical next hop per route. Resolve route-local map references in the using instance.
+routing.routes:
+
+  # ShardPost must use server.lmtp_delivered_to: none and server.lmtp_return_path: true for this pairing.
+  # Split by recipient, check loops, and require proof of final storage before reporting delivered.
+  mailbox:
+    routing.transport: lmtp
+    smtp.next_hop: "unix:/run/shardpost/lmtp.sock"
+    smtp.final_delivery: true
+    smtp.delivery_headers:
+      smtp.delivered_to: true
+      smtp.x_original_to: true
+      smtp.return_path: false
+  customer-server:
+    routing.transport: smtp
+    smtp.next_hop: "mx.customer.example:25"
+    smtp.tls_policy: verify
+  # Alternative (M4.4 WP-3b): a fixed relay host with a service login. PLAIN only, only after verified
+  # STARTTLS and the second EHLO, before MAIL; never on mx, LMTP or a Unix socket. A refused login defers
+  # (smtp.auth) without MAIL and logs a warning; the password file is read again at every reload.
+  # provider:
+  #   routing.transport: smtp
+  #   smtp.next_hop: "smtp.provider.example:587"
+  #   smtp.tls_policy: verify
+  #   smtp.auth:
+  #     smtp.mechanism: plain
+  #     smtp.username: "versand@example.org"
+  #     smtp.password: "${file:/run/secrets/provider-password}"
+  company-hub:
+    routing.transport: smtp
+    smtp.next_hop: "hub.company.example:25"
+    smtp.tls_policy: verify
+    smtp.ehlo_name: "hub-client.example.org"
+    smtp.connection_reuse:
+      smtp.enabled: true
+      smtp.max_transactions: 50
+      smtp.idle_timeout: "2s"
+
+  # Only between different queues. Require verified server TLS and authenticate every RPC.
+  # Keepalive is bilateral. PING does not extend idle time, which starts after the last active RPC.
+  egress-west:
+    # Only this fixed internal peer may use these example networks. Verify its TLS identity.
+    routing.allowed_networks: ["10.20.0.0/24", "fd00:20::/64"]  # draft
+    routing.transport: grpc
+    grpc.endpoint: "egress-west.internal.example.org:9443"
+    grpc.auth:
+      grpc.method: shared_secret
+      grpc.service_id: submission-west
+      grpc.secret: "${file:/run/secrets/submission-west-v2}"
+    grpc.rpc_timeout: "30s"
+    grpc.idle_timeout: "15m"
+    grpc.keepalive:
+      grpc.interval: "5m"
+      grpc.timeout: "20s"
+      grpc.permit_without_stream: true
+    grpc.window: "1m"
+    grpc.max_rpc_attempts: 300
+    grpc.tls_profile_ref: relay-client  # draft
+
+  # Independent internal SMTP example. Never an automatic fallback for gRPC.
+  egress-east:
+    # Only this fixed internal peer may use these example networks. Verify its TLS identity.
+    routing.allowed_networks: ["10.20.0.0/24", "fd00:20::/64"]  # draft
+    routing.transport: smtp
+    smtp.next_hop: "egress-east.internal.example.org:25"
+    smtp.tls_policy: verify
+    smtp.connection_reuse:
+      smtp.enabled: true
+      smtp.max_transactions: 50
+      smtp.idle_timeout: "2s"
+    smtp.bind_ipv4: "192.0.2.10"
+    smtp.bind_ipv6: disabled
+    smtp.ehlo_name: "west.example.org"
+  test-system:
+    routing.transport: smtp
+    smtp.next_hop: "test.partner.example:25"
+    smtp.tls_policy: verify
+  partner-billing:
+    routing.transport: smtp
+    smtp.next_hop: "billing.partner.example:25"
+    smtp.tls_policy: verify
+  accounting:
+    routing.transport: smtp
+    smtp.next_hop: "accounting.company.example:25"
+    smtp.tls_policy: verify
+
+  # Only this fixed host may receive these credentials, after TLS identity verification. Even 535 defers and alerts.
+  provider:
+    routing.transport: smtp
+    smtp.next_hop: "smtp.provider.example:587"
+    smtp.tls_policy: verify
+    smtp.auth:
+      smtp.mechanism: plain
+      smtp.username: "submission@example.org"
+      smtp.password: "${file:/run/secrets/provider-password}"
+
+  # Only gateway supplies the TLS map below. A missing policy or bad pin defers. Never retry in plaintext.
+  partner-out:
+    routing.transport: smtp
+    smtp.next_hop: "relay.partner.example:25"
+    smtp.policy_map_ref: partner_tls
+
+  # Internet delivery. Both routes require egress-local destination_limits. IPv6 is disabled on these routes only.
+  # Reuse before QUIT only for immediately available compatible work. Zero seconds means no idle wait.
+  established:
+    routing.transport: smtp
+    smtp.next_hop: mx
+    smtp.bind_ipv4: "192.0.2.10"
+    smtp.bind_ipv6: disabled
+    smtp.destination_limit_map_ref: destination_limits
+    smtp.default_destination_limit_ref: standard
+    smtp.connection_reuse:
+      smtp.enabled: true
+      smtp.max_transactions: 50
+      smtp.idle_timeout: "0s"
+  new:
+    routing.transport: smtp
+    smtp.next_hop: mx
+    smtp.bind_ipv4: "192.0.2.11"
+    smtp.bind_ipv6: disabled
+    smtp.destination_limit_map_ref: destination_limits
+    smtp.default_destination_limit_ref: standard
+    smtp.connection_reuse:
+      smtp.enabled: true
+      smtp.max_transactions: 50
+      smtp.idle_timeout: "0s"
+
+# Field-wise inheritance. External relay, managed relay domain and local mailbox are independent.
+routing.defaults:
+  routing.relayhost_ref: company-hub
+  routing.relay_transport_ref: customer-server
+  routing.mailbox_transport_ref: mailbox
+
+# Only human-readable text. Missing customizations inherit English defaults. Never expose unrelated recipients.
+# The body is one paragraph per failed or delayed recipient. The subject may use only {queue_id}; the body also
+# {recipient}, {reason} and {status_code}. Braces are placeholders only. UTF-8 text is sent quoted-printable.
+dsn.templates:
+  customer-mail:
+    dsn.failure:
+      dsn.subject: "Delivery failed"
+      dsn.body: |-
+        Your message to {recipient} could not be delivered.
+        Reason: {reason} ({status_code})
+        Reference: {queue_id}
+    dsn.delay:
+      dsn.subject: "Delivery delayed"
+      dsn.body: |-
+        Delivery to {recipient} has been delayed.
+        Reason: {reason} ({status_code})
+        We will try again.
+
+# 06 | Peer-authenticated local administration. Each instance's queue manager serves <core.runtime_directory>/admin.sock;
+# the socket identifies a peer by its user ID, which needs a role here. The client trusts the socket only when
+# core.queue_uid serves it, so set core.queue_uid where operators are not the queue user. queue_mutate needs the
+# version inspect shows. Remote access is opt-in per instance (admin.remote, mutual TLS); see Q.
+admin.roles:
+  operations:
+    admin.permissions: [inspect, queue_mutate, simulate, activate]
+    admin.users: ["mailops"]
+  support:
+    admin.permissions: [inspect]
+    admin.users: ["2001"]
+    admin.instances: [ingress]
+
+# Local scrape (M4.5 WP-4). Each role process serves its own registry on the listener its instance
+# names under prometheus.listeners (below); these settings are shared. A scrape reads counters and
+# sampled inventories only. Labels stay bounded; full request metadata stays in the operational logs.
+# With prometheus.tls_profile_ref every listener serves HTTPS and requires a client certificate
+# (tls.client_auth: require_and_verify), as on a shared management network.
+prometheus.scrape:
+  prometheus.path: "/metrics"
+  prometheus.scrape_timeout: "3s"
+  # prometheus.tls_profile_ref: scrape-mtls
+metrics.series_budget: 10000  # draft
+metrics.buckets_seconds: [0.001, 0.01, 0.1, 1, 5, 30]  # draft
+
+# OTLP export (M4.5 WP-4d). Each role pushes its own registry over OTLP/HTTP with Protobuf, beside
+# scraping. Do not also scrape the same series into the same store. A failed export is logged and
+# retried at the next interval; it never blocks mail. otel.credentials is a bearer token file read at
+# every export. Trace and log export (otel.traces, otel.logs: true) follow in M7.1.
+otel.service_name: switchpost
+otel.resource:
+  "deployment.environment.name": reference
+otel.metrics: false
+otel.traces: false
+otel.logs: false
+otel.interval: "30s"
+otel.endpoint: "https://collector.example.net:4318/v1/metrics"
+otel.tls:
+  otel.tls_profile_ref: service-client
+# otel.credentials: "${file:/run/secrets/otlp-token}"
+# Trace export, M7.1 (not implemented; these keys are refused in this build):
+# otel.sampler: parentbased_traceidratio
+# otel.sample_rate: 0.01
+# otel.traces_batch:
+#   otel.buffer_spans: 2048
+#   otel.batch_spans: 256
+#   otel.interval: "2s"
+#   otel.timeout: "3s"
+
+# Separate reporting service. Only this organization may merge its batches. UTC buckets and outbound retry are separate.
+# Use a durable journal for one owner or PostgreSQL for replicas. This is unrelated to DSN lifetimes.
+tlsrpt.organizations:  # draft
+  example:
+    tlsrpt.sender: "reports@example.org"
+    tlsrpt.endpoint: "reports.internal.example.org:9443"
+    tlsrpt.tls_profile_ref: service-client
+    tlsrpt.batch_interval: "1m"
+    tlsrpt.max_batch_bytes: 1048576
+    tlsrpt.max_entries: 1000
+    tlsrpt.retention: "168h"
+    tlsrpt.retry_window: "24h"
+    tlsrpt.transports: [https, mailto]
+    tlsrpt.receive_reports: false
+    tlsrpt.storage: local
+    tlsrpt.directory: "/var/lib/switchpost/reports/example"
+    tlsrpt.max_pending_bytes: 67108864
+    tlsrpt.timeout: "5s"
+    tlsrpt.window: utc_day
+    # Instances allowed to report for it; each one's client certificate names the instance (CN or DNS SAN).
+    tlsrpt.sources: [egress]
+# The reporting service itself (switchpost-tlsrpt). It accepts batches over mutual TLS, waits follow_up after each
+# UTC day for late batches and then sends the reports to the https targets of _smtp._tls (mailto needs DKIM, M3.5).
+tlsrpt.service:
+  tlsrpt.listen: "[2001:db8::25]:9443"
+  # The service's own Prometheus scrape listener (M4.5 WP-4), with the shared prometheus.scrape settings.
+  tlsrpt.metrics_listen: "127.0.0.1:9468"
+  tlsrpt.tls_profile_ref: internal-server
+  tlsrpt.dns_profile_ref: validated
+  tlsrpt.follow_up: "1h"
+
+# Instances below own separate queues, namespaces, credentials and policy contexts.
+core.instances:
+
+  # 07 | Public MX. No AUTH. Check relay entitlement first, then evaluate RCPT rules independently per recipient.
+  ingress:
+    core.hostname: "mail.example.org"
+    # Sockets between the roles of this instance. Each socket admits only the listed peer user IDs
+    # (empty: the serving role's own user): cleanup.sock (receive), queue-ingest.sock (cleanup),
+    # queue-deliver.sock (deliver). The directory is private to one user, or root-owned 1770
+    # (sticky, group = the instance group) when the roles run as different users.
+    core.runtime_directory: "/run/switchpost/ingress"  # draft
+    # M1: the queue role writes its bounded metrics here every second for a node_exporter
+    # textfile collector (written atomically, mode 0644), an alternative to scraping it.
+    prometheus.textfile: "/var/lib/node_exporter/textfile/switchpost-ingress-queue.prom"  # draft
+    # M4.5 WP-4: one scrape listener per role process, each on its own address (load checks refuse
+    # an address another listener, SMTP included, binds). A role without one serves no metrics.
+    prometheus.listeners:
+      prometheus.receive: "127.0.0.1:9464"
+      prometheus.cleanup: "127.0.0.1:9465"
+      prometheus.queue: "127.0.0.1:9466"
+      prometheus.deliver: "127.0.0.1:9467"
+    core.ipc:  # draft
+      core.cleanup_peer_uids: [2501]
+      core.queue_ingest_peer_uids: [2502]
+      core.queue_deliver_peer_uids: [2504]
+      # Clients connect only to a socket served by this user (-1: their own).
+      # M3.5: the queue role (core.queue_uid) also connects to cleanup to submit the failure
+      # reports it generates; cleanup admits that uid in addition to core.cleanup_peer_uids
+      # and accepts the report role from it only. Receive and queue under one user cannot
+      # be told apart on cleanup's socket.
+      core.cleanup_uid: 2502
+      core.queue_uid: 2503
+    # M3.5 WP-6b: true answers local policy refusals temporarily: 421 at connect and hello,
+    # 451 4.7.0 at MAIL and DATA, and 450 at RCPT with the enhanced subject and detail kept.
+    # A refused login gets 454 4.7.0. Permanent delivery failures are retried until the
+    # lifetime or the attempt cap ends them (5.4.7). Protocol errors keep their replies.
+    # Receive applies a reload from the next transaction; the queue role reads it at start.
+    core.soft_bounce: false
+    core.condition_sets:
+      core.strings:
+        own_mx_names: ["mx1.example.org", "mx2.example.org", "mail.example.org"]
+    dns.profile_ref: validated
+    smtpd.max_connections: 800
+    smtpd.max_tls_handshakes: 40
+    # Inbound role mailbox fallback, distinct from the operational notification target.
+    # Provision this concrete mailbox in the example.org directory.
+    smtpd.postmaster_target: "mail-operations@example.org"  # draft
+    smtpd.listeners:
+      public-mx:
+        smtpd.milter_service: "MX"
+        smtpd.protocol: smtp
+        smtpd.addresses: ["192.0.2.25", "2001:db8::25"]
+        smtpd.port: 25
+        smtpd.tls_profile_ref: public-mail
+        smtpd.tls_mode: starttls
+        smtpd.max_connections: 600
+
+    # Capability ceiling only. Advertise only usable features for this listener and TLS state. CHUNKING and BINARYMIME are separate gates.
+    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft
+    smtpd.timeouts:  # draft
+      smtpd.greeting: "30s"
+      smtpd.command: "5m"
+      smtpd.data: "10m"
+      smtpd.tls_handshake: "30s"
+      smtpd.session: "1h"
+      smtpd.stage: "45s"
+      smtpd.end_of_message: "60s"
+      smtpd.before_queue: "10s"
+    # Pre-acceptance protection per client address (IPv6 per /64) across this process's instance listeners.
+    # Count attempted work, including rejects; check before the work. Accepted-mail quotas remain separate.
+    # Recipients count only in sessions without a login or from rcpt_exempt_client_ip_in. Every limit has a finite default.
+    smtpd.admission:
+      smtpd.window: "1m"
+      smtpd.max_connections_per_ip: 20
+      smtpd.max_connection_starts: 60
+      smtpd.max_tls_starts: 30
+      smtpd.max_auth_attempts: 20
+      smtpd.max_rcpt_attempts: 600
+      # Unknown and relay-denied recipients: the harvesting defense (default 30).
+      smtpd.max_rcpt_rejections: 30
+      # Clients whose recipients are not counted (a backup MX, an internal relay); other limits apply.
+      smtpd.rcpt_exempt_client_ip_in: ["192.0.2.0/28"]
+      smtpd.max_client_entries: 50000
+      smtpd.max_session_errors: 20
+      smtpd.max_nonprogress_commands: 30
+      smtpd.progress_grace: "30s"
+      smtpd.min_data_bytes_per_second: 500
+    smtpd.limits:
+      smtpd.max_address_tokens_per_header: 10000  # draft
+      smtpd.max_mime_depth: 32  # draft
+      smtpd.max_mime_parts: 1000  # draft
+      smtpd.max_mime_boundary_bytes: 256  # draft
+      smtpd.max_message_bytes: 52428800
+      smtpd.max_header_bytes: 262144
+      smtpd.max_header_fields: 500
+      smtpd.max_received_headers: 100
+      smtpd.max_accepted_recipients: 100
+      smtpd.max_data_line_bytes: 1000  # draft
+      smtpd.max_session_messages: 50  # draft
+      smtpd.max_recipients_per_domain: 100  # draft
+      smtpd.max_command_buffer_bytes: 16384  # draft
+      smtpd.max_pipelined_commands: 32  # draft
+    smtpd.rate_limits_ref: [by-client]
+    smtpd.on_rate_limit_exceeded: defer
+    smtpd.domain_checks:  # draft
+      smtpd.client_dns: false
+      smtpd.helo_dns: false
+      smtpd.sender_dns: false
+      smtpd.recipient_dns: false
+      smtpd.dnsbl_zones: []
+      smtpd.external_authentication:
+        smtpd.milter_ref: rspamd
+        smtpd.checks: [spf, dkim, dmarc]
+        smtpd.trust_individual_results: false
+        smtpd.dmarc_quarantine: continue
+        smtpd.arc_verify: false
+    smtpd.provenance:  # draft
+      smtpd.xclient: false
+      smtpd.xforward: false
+    smtpd.hold_sources: []  # draft
+    # M3.5 WP-6c: generic (default) | reason | address. Only rcpt.unknown and rcpt.relay_denied are
+    # implemented in smtpd.reject_policy; the other keys are refused until their checks exist.
+    smtpd.unknown_recipient_reply: generic
+
+    # Example override: unknown local mailbox is temporary here. Failure of a required lookup stays temporary independently.
+    smtpd.reject_policy:
+      - smtpd.reply_key: "connect.unknown_client"
+        smtpd.disposition: temporary
+      - smtpd.reply_key: "helo.unknown_domain"
+        smtpd.disposition: temporary
+      - smtpd.reply_key: "mail.unknown_domain"
+        smtpd.disposition: temporary
+      - smtpd.reply_key: "rcpt.unknown_domain"
+        smtpd.disposition: temporary
+      - smtpd.reply_key: "rcpt.unknown"
+        smtpd.disposition: temporary
+      - smtpd.reply_key: "rcpt.unknown_relay_recipient"
+        smtpd.disposition: permanent
+      - smtpd.reply_key: "rcpt.unknown_virtual_alias"
+        smtpd.disposition: permanent
+      - smtpd.reply_key: "rcpt.unknown_virtual_mailbox"
+        smtpd.disposition: permanent
+      - smtpd.reply_key: "connect.dnsbl_listed"
+        smtpd.disposition: permanent
+      - smtpd.reply_key: "rcpt.relay_denied"
+        smtpd.disposition: permanent
+
+    # Generic unknown-recipient replies suppress even the wildcard footer. Keep the 512-octet wire limit.
+    # M3.5 WP-6c2: only local policy refusals (connect, hello, mail.sender_*, rcpt.*, data.*, message.*, header.*) are
+    # eligible; {queue_id} is never assigned for a refusal, so a text using it is refused as not implemented.
+    smtpd.reject_footers:
+      - smtpd.reply_key: "*"
+        smtpd.text: "Reference {session_id}"
+
+    # gRPC (switchpost.lookup.v1) needs complete mutual TLS. Socketmap runs on a Unix socket or loopback TCP without TLS,
+    # with pfxhttp or the separate helper at the socket; the netstring prefix is Socketmap-only.
+    # A map of a gRPC connection may set lookup.service: map (default, MapService), access (AccessService)
+    # or sender (SenderService.CheckSender, for sender_login only).
+    lookup.connections:
+      directory:
+        lookup.type: grpc
+        lookup.endpoint: "directory.example.org:8443"
+        lookup.mtls:
+          lookup.server_name: "directory.example.org"
+          lookup.ca_file: "/etc/switchpost/lookup/ca.pem"
+          lookup.chain: "${file:/etc/switchpost/lookup/client.pem}"
+          lookup.private_key: "${file:/etc/switchpost/lookup/key.pem}"
+        lookup.max_query_bytes: 10000
+        lookup.max_reply_bytes: 100000
+        lookup.connect_timeout: "1s"
+        lookup.lookup_timeout: "6s"
+      pfxhttp:
+        lookup.type: socketmap
+        lookup.endpoint: "unix:/run/switchpost/maps.sock"
+        lookup.max_query_bytes: 10000
+        lookup.max_reply_bytes: 100000
+        lookup.max_length_digits: 10
+        lookup.connect_timeout: "1s"
+        lookup.write_timeout: "1s"
+        lookup.read_timeout: "5s"
+        lookup.lookup_timeout: "6s"
+        lookup.idle_timeout: "10s"
+        lookup.max_connection_age: "100s"
+
+    # Directory contract: mailboxes_and_aliases includes team@example.org and both final mailboxes.
+    # An alias map supplies direct targets. Check all branches and persist final targets at acceptance.
+    lookup.maps:
+      transports:
+        lookup.type: static
+        lookup.entries:
+          "support@relay.example": customer-server
+          "relay.example": customer-server
+          ".relay.example": customer-server
+          ".customer.example": customer-server
+      relay_domains:
+        lookup.connection_ref: directory
+        lookup.name: relay_domains
+      relay_recipients:
+        lookup.connection_ref: pfxhttp
+        lookup.name: relay_recipients
+      mailboxes:
+        lookup.connection_ref: directory
+        lookup.name: mailboxes_and_aliases
+      directory_health:
+        lookup.type: static
+        lookup.entries:
+          "example.org": unavailable
+      recipient_access:
+        lookup.type: static
+        lookup.entries:
+          "blocked@example.org": "REJECT"
+          "safe@example.org": "DUNNO"
+      aliases:
+        lookup.type: static
+        lookup.entries:
+          "team@example.org": ["anna@example.org", "ben@example.org"]
+    lookup.alias_map_ref: aliases  # draft
+    lookup.alias_limits:  # draft
+      lookup.max_depth: 12
+      lookup.max_direct_targets: 100
+      lookup.max_references: 4096
+      lookup.max_calls: 512
+      lookup.timeout: "5s"
+    # Proposal: external domains an alias may forward to, routed via the relay host.
+    # An external target elsewhere defers the RCPT (451 4.3.0) and raises an alarm.
+    # lookup.alias_forward_domains: ["partner.example"]  # draft
+    lookup.max_parallel: 64
+    lookup.max_waiting: 32
+    lookup.wait_timeout: "200ms"
+
+    # First matching domain owns the recipient check. No fallthrough on invalid recipient or required lookup failure.
+    smtpd.inbound_domains:
+      - smtpd.domain: "example.org"
+        smtpd.recipients_map_ref: mailboxes
+        smtpd.route_ref: mailbox
+      - smtpd.domain_map_ref: relay_domains
+        smtpd.recipients_map_ref: relay_recipients
+        smtpd.route_ref: customer-server
+
+    # External SPF, DKIM and DMARC evaluation. No implicit hold from a foreign DMARC policy. Only grant mutations explicitly.
+    # Implemented (M3.3): Milter protocol 6 on a Unix socket or loopback TCP. The dialogue belongs to the session and
+    # opens when a list first reaches the filter; missed events are sent once as context, never an RCPT whose list
+    # skipped the entry. Standard macros (j, {daemon_name}, {client_addr}, {mail_addr}, {rcpt_addr}, ...) are always
+    # set; additions come from session.id, listener.name, instance.name, client.address, helo.name, auth.account or
+    # milter.value, and {auth_authen} only from auth.account. change_sender (CHGFROM without
+    # ESMTP arguments) and change_recipients (ADDRCPT) are implemented since M3.4 WP-9c: the changed envelope is
+    # resolved again with the static checks before queueing. DELRCPT is a contract failure: smtpd.on_error decides, and
+    # with continue the recipient stays. No policy service, Nauthilus or Milter entry may follow an envelope changer.
+    milter.filters:
+      rspamd:
+        milter.endpoint: "unix:/run/switchpost/rspamd.sock"
+        milter.protocol: 6
+        milter.macros:
+          milter.connect:
+            "{sp_session_id}":
+              milter.from: "session.id"
+          # Filters tell submission from inbound mail by these; SwitchPost sends them only when listed.
+          milter.mail:
+            "{auth_authen}":
+              milter.from: "auth.account"
+            "{auth_type}":
+              milter.from: "auth.mechanism"
+            i:
+              milter.from: "message.id"
+        milter.permissions:
+          milter.add_headers: true
+          milter.change_headers: false
+          milter.change_body: false
+          milter.change_sender: false
+          milter.change_recipients: false
+        milter.timeouts:
+          milter.connect: "2s"
+          milter.command: "5s"
+          milter.end_of_message: "30s"
+      statistics:
+        milter.endpoint: "unix:/run/switchpost/statistics.sock"
+        milter.protocol: 6
+        milter.macros:
+          milter.connect:
+            "{sp_session_id}":
+              milter.from: "session.id"
+        milter.permissions:
+          milter.add_headers: false
+          milter.change_headers: false
+          milter.change_body: false
+          milter.change_sender: false
+          milter.change_recipients: false
+        milter.timeouts:
+          milter.connect: "2s"
+          milter.command: "5s"
+          milter.end_of_message: "30s"
+
+    # MTA Hooks draft-03 registrations; rules name them with smtpd.mta_hook_ref. Inbound stages connect, ehlo, mail, rcpt and
+    # data and outbound route, transmit, delivery and dsn are implemented. Inbound and outbound stages
+    # need separate registrations. Grants are limited to what SwitchPost carries out.
+    hooks.registrations:
+      content_policy:
+        hooks.registration_url: "https://hooks.internal.example.org/v1/registrations"
+        # Alternative: hooks.discovery_url: "https://hooks.internal.example.org/.well-known/mta-hooks"
+        # Alternative for a scanner on the same host: http://127.0.0.1:8080/... with hooks.loopback_plaintext: true
+        hooks.label: content_policy
+        hooks.tls_profile_ref: service-client
+        hooks.timeout: "3s"
+        hooks.registration_ttl: "1h"
+        hooks.renew_before: "5m"
+        hooks.max_reply_bytes: 65536
+        hooks.max_retries: 1
+        hooks.retry_interval: "200ms"
+        hooks.bearer: "${file:/run/secrets/hooks-content}"
+        hooks.subscriptions:
+          - hooks.stages: [data]
+            hooks.on_failure: tempfail
+            hooks.filter:
+              hooks.envelope_to: "*@example.org"
+            hooks.properties: [/envelope, /message/headers, /message/size, /ext/org.example.reputation]
+            hooks.grants:
+              - hooks.path: /action
+                hooks.values: [accept, reject]
+              - hooks.path: /response
+              - hooks.path: /response/delayMs
+                hooks.max: 0
+              - hooks.path: /message/headers
+              - hooks.path: /ext/org.example.content
+                hooks.max: 4096
+      reputation:
+        hooks.registration_url: "https://hooks.internal.example.org/v1/reputation/registrations"
+        hooks.tls_profile_ref: service-client
+        hooks.timeout: "3s"
+        hooks.registration_ttl: "1h"
+        hooks.renew_before: "5m"
+        hooks.max_reply_bytes: 65536
+        hooks.max_retries: 1
+        hooks.retry_interval: "200ms"
+        hooks.bearer: "${file:/run/secrets/hooks-inbound}"
+        hooks.subscriptions:
+          - hooks.stages: [connect, ehlo, rcpt]
+            hooks.on_failure: continue
+            hooks.properties: [/session, /envelope, /ext/org.example.reputation]
+            hooks.grants:
+              - hooks.path: /action
+                hooks.values: [accept, reject, disconnect]
+              - hooks.path: /ext/org.example.reputation
+                hooks.max: 1024
+      outbound:  # names a route in smtp.route_selection (M3.4); direct route fields are refused
+        hooks.registration_url: "https://hooks.internal.example.org/v1/route/registrations"
+        hooks.tls_profile_ref: service-client
+        hooks.timeout: "3s"
+        hooks.registration_ttl: "1h"
+        hooks.renew_before: "5m"
+        hooks.max_reply_bytes: 65536
+        hooks.max_retries: 1
+        hooks.retry_interval: "200ms"
+        hooks.bearer: "${file:/run/secrets/hooks-route}"
+        hooks.subscriptions:
+          - hooks.stages: [route]
+            hooks.on_failure: tempfail
+            hooks.properties: [/queue, /envelope]
+            hooks.grants:
+              - hooks.path: /envelope/to/*/route/name
+                hooks.values: [company-hub]
+    lua.root: "/etc/switchpost/ingress/lua"
+    lua.platform:
+      lua.jit: false
+      lua.worker_grace: "50ms"
+      # Relay and RCPT calls share one bucket: with both bound, 256 calls cover about 128 recipients.
+      lua.max_message_calls: 256
+      lua.stack_frames: 128
+      lua.registers: 4096
+      lua.max_code_bytes: 1048576
+      lua.cpu_timeout: "20ms"
+      lua.max_message_cpu: "500ms"
+      lua.max_ipc_bytes: 131072
+    lua.worker:
+      lua.processes: 2
+      lua.max_waiting: 16
+      lua.memory_bytes: 134217728
+      lua.max_source_bytes: 262144
+      lua.compile_timeout: "1s"
+      lua.max_restarts: 3
+      lua.restart_window: "1m"
+    lua.budget:
+      lua.timeout: "25ms"
+      lua.max_input_bytes: 65536
+      lua.max_output_bytes: 8192
+      lua.max_depth: 8
+      lua.max_lookups: 8
+
+    # Read-only health lookup in observe mode. A separate advisory binding explains recorded waits.
+    # Which stages this build runs is listed in docs/developers/lua-v1.md; a binding at another stage is
+    # refused at load. The queue manager runs ops.explain (switchpost-queue admin explain) and config.check
+    # (on every plan and activation) with its management API. This build records attempt results, not rate
+    # waits: an explanation reads ctx.events, whose kind is the recorded outcome (attempt_deferred, ...).
+    lua.bindings:
+      review_recipient:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "inbound.rcpt"
+        lua.mode: observe
+        lua.on_error: continue
+        lua.read: [recipient_domain]
+        lua.required: [recipient_domain]
+        lua.actions: [defer]
+        lua.reply_keys: ["rcpt.lookup_unavailable"]
+        lua.reason_keys: [directory_unavailable, no_match]
+        lua.map_allowlist_ref: [directory_health]
+        lua.param_schema:
+          domain:
+            lua.type: string
+            lua.required: true
+            lua.max: 253
+        lua.params:
+          domain: "example.org"
+      # Alternative: envelope changes at inbound.end_of_message (M3.4 WP-9b). receive resolves the changed
+      # envelope again before cleanup sees it: static MAIL rules with sender authorization for a new outbound
+      # sender (the received sender stays the bounce target); static relay and RCPT rules, canonical
+      # rewriting, aliases and the recipient directory for an added address; the bcc rules for the resulting
+      # envelope and the final recipient limit. A refusal defers. remove_recipient is refused at load: it
+      # would drop the RCPT's reporting obligation. Name it in smtpd.end_of_message_rules after every
+      # smtpd.mta_hook_ref entry; an MTA hook behind it is refused at load.
+      # adjust_envelope:
+      #   lua.api_version: 1
+      #   lua.language: lua51
+      #   lua.file: "policy.lua"
+      #   lua.stage: "inbound.end_of_message"
+      #   lua.mode: enforce
+      #   lua.on_error: defer
+      #   lua.read: [sender, recipients, headers]
+      #   lua.actions: [edit]
+      #   lua.reason_keys: [policy_check]
+      #   lua.operations: [set_sender, add_recipient]
+      explain_wait:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "ops.explain"
+        lua.mode: enforce
+        lua.on_error: unavailable
+        lua.read: [events, evidence_ids]
+        lua.required: [events, evidence_ids]
+        lua.actions: [suggest]
+        lua.explanations: [rate_wait]
+        lua.reason_keys: [recorded_wait, no_match]
+    lua.calls:
+      - lua.stage: "ops.explain"
+        lua.binding_ref: explain_wait
+    smtpd.helo_default: permit
+    smtpd.helo_rules:
+      - smtpd.id: own-mx-name
+        smtpd.mode: observe
+        smtpd.when:
+          smtpd.listener_in_ref: [public-mx]
+          smtpd.helo_name_in_ref: "@string.own_mx_names"
+        smtpd.action: reject
+      - smtpd.id: single-label
+        smtpd.mode: observe
+        smtpd.when:
+          smtpd.listener_in_ref: [public-mx]
+          smtpd.helo_name_kind: single_label
+        smtpd.action: reject
+    smtpd.relay_default: reject
+    smtpd.relay_rules:
+      - smtpd.when:
+          smtpd.listener_in_ref: [public-mx]
+          smtpd.destination_in: [final, relay]
+        smtpd.action: permit
+    smtpd.rcpt_default: permit
+    smtpd.rcpt_rules:
+      - smtpd.lua_ref: review_recipient
+      - smtpd.use: access_map
+        smtpd.map_ref: recipient_access
+    smtpd.before_data_default: permit
+    smtpd.before_data_rules:
+      - smtpd.id: multi-recipient-bounce
+        smtpd.mode: observe
+        smtpd.when:
+          smtpd.listener_in_ref: [public-mx]
+          smtpd.sender_is_null: true
+          smtpd.accepted_rcpt_count_gt: 1
+        smtpd.action: reject
+    smtpd.end_of_message_default: permit
+
+    # ACCEPT ends this filter only. Continue to subsequent hooks before durable acceptance.
+    smtpd.end_of_message_rules:
+      - smtpd.id: observe-external-dsn
+        smtpd.mode: observe
+        smtpd.when:
+          smtpd.origin_in: [external]
+          smtpd.message_kind_in: [dsn]
+        smtpd.action: reject
+      - smtpd.milter_ref: rspamd
+        smtpd.on_error: defer
+      - smtpd.milter_ref: statistics
+        smtpd.on_error: continue
+      - smtpd.mta_hook_ref: content_policy
+    cleanup.staging:
+      cleanup.directory: "/var/spool/switchpost/ingress/tmp"
+      cleanup.max_bytes: 10737418240
+      cleanup.max_concurrent_messages: 100
+    cleanup.max_parallel: 16
+    cleanup.max_waiting: 8
+    cleanup.wait_timeout: "500ms"
+    cleanup.max_final_recipients: 1000
+    queue.store:
+      queue.type: postgresql
+      queue.profile_ref: mail-primary
+      queue.namespace: ingress-prod
+      queue.chunk_bytes: 1048576
+      # Generated reports and alerts may exceed max_bytes and max_messages by a twentieth.
+      queue.max_bytes: 107374182400  # draft
+      queue.reclaim_batch_bytes: 16777216  # draft
+      queue.reclaim_interval: "30s"  # draft
+      queue.orphan_grace: "1h"  # draft
+      queue.max_messages: 100000  # draft
+      queue.max_staged_bytes: 10737418240  # draft
+    queue.handoff_timeout: "10s"
+    queue.reserve_bytes: 2147483648  # draft
+    queue.lease:  # draft
+      queue.duration: "60s"
+      queue.renew_interval: "20s"
+      queue.max_duration: "30m"
+    queue.retry:
+      queue.initial_interval: "5m"
+      queue.max_interval: "4h"
+      queue.jitter_percent: 10
+      queue.max_attempts: 64
+      queue.max_age: "120h"
+    queue.concurrency:
+      queue.max_active_deliveries: 200
+      queue.max_per_recipient_domain: 10
+      queue.max_per_next_hop: 25
+    queue.hold_notify_by_mail_enabled: false
+    queue.hold:  # draft
+      queue.max_bytes: 10737418240
+      queue.warning_percent: 80
+      queue.critical_percent: 95
+      queue.warning_age: "24h"
+      queue.repeat_interval: "1h"
+      queue.notify_interval: "1h"
+      queue.max_messages: 10000
+    smtp.ehlo_name: "mail.example.org"
+    smtp.self_endpoints: ["mail.example.org:25", "192.0.2.25:25", "[2001:db8::25]:25", "192.0.2.26:25"]
+    smtp.max_parallel: 32
+    # Outbound MTA Hooks chain for route, transmit and delivery, in order; every registration with an outbound
+    # stage must be listed. Deliver takes it at start. A tempfail scanner at route or transmit defers without
+    # counting an attempt; an uncertain handoff is never shown at delivery.
+    smtp.outbound_hooks: [outbound]
+    smtp.timeouts:  # draft
+      smtp.connect: "30s"
+      smtp.greeting: "5m"
+      smtp.mail: "5m"
+      smtp.rcpt: "5m"
+      smtp.data_start: "2m"
+      smtp.data_block: "3m"
+      smtp.data_final: "10m"
+      smtp.quit: "10s"
+      smtp.attempt: "25m"
+      smtp.tls_handshake: "30s"
+      smtp.auth: "30s"
+      smtp.ehlo: "5m"
+      smtp.reset: "30s"
+      smtp.lmtp_final: "10m"
+    # Randomize ties after self-MX pruning. Candidate budgets apply per pass.
+    smtp.mx_limits:
+      smtp.max_addresses: 10
+      smtp.max_sessions: 5
+    smtp.target_outage:  # draft
+      smtp.failure_threshold: 3
+      smtp.pause: "1m"
+      smtp.max_probes: 1
+      smtp.max_targets: 10000
+    smtp.security:  # draft
+      smtp.dane: true
+      smtp.mta_sts: true
+      smtp.requiretls: honor
+      smtp.sts_cache: postgresql
+      smtp.sts_postgresql_profile_ref: mail-primary
+      smtp.sts_refresh_percent: 50
+      smtp.sts_namespace: inbound-public
+      smtp.opportunistic_tls: true
+      smtp.sts_fetch_timeout: "5s"
+      smtp.sts_max_bytes: 65536
+      smtp.sts_cache_entries: 10000
+      smtp.sts_cache_full: defer
+      smtp.minimum_tls_version: "1.2"
+
+    # Never displace a mandatory mailbox or other fixed destination. Errors from required sources defer.
+    # A later condition an earlier entry provably covers gets the load warning route_choice_shadowed.
+    # Check one recipient: switchpost-deliver route preview --config FILE --sender ADDR|<> --recipient ADDR (M3.6 WP-2).
+    smtp.route_selection:
+      - smtp.use: transport_map
+        smtp.map_ref: transports
+      - smtp.mta_hook_ref: outbound
+    # The pinned dkim2d (v0.5.0, draft -11) on its loopback listener. Deliver signs mail
+    # an authenticated account submitted, once per copy, before the connection;
+    # receive verifies the rest (dkim2.verify, see the second instance).
+    # Generated reports are signed with dkim2.sign_reports (see the second instance).
+    # Transit revision: dkim2.forward (see the second instance).
+    dkim2.daemon:
+      dkim2.enabled: false
+      dkim2.endpoint: "http://127.0.0.1:9080"
+      dkim2.tenant: main
+      dkim2.sign: false
+      dkim2.timeout: "3s"
+    dsn.delay_notice:
+      dsn.enabled: true
+      dsn.after: "4h"
+    # Without RET: headers (default) or full. RET=FULL and RET=HDRS win; REQUIRETLS always returns headers.
+    # Keep the limit below the smallest message size limit expected on the return path.
+    # Above the limit (default 1 MiB, at most 16 MiB, and at most half the report headroom of queue.max_bytes)
+    # a full return falls back to headers, never a truncated body.
+    dsn.failure_report:
+      dsn.default_return: headers
+      dsn.max_full_message_bytes: 1048576
+
+  # 08 | Submission. Require TLS on both listeners. AUTH is additionally gated by listener and client facts.
+  submission:
+    core.hostname: "mail.example.org"
+    core.postmaster: "submission-team@example.org"
+    core.soft_bounce: false
+    core.condition_sets:
+      core.networks:
+        corporate: ["10.42.0.0/16", "2001:db8:42::/48"]
+      core.strings:
+        sales_senders: ["sales@example.org"]
+        sales_domains: ["example.org"]
+    dns.profile_ref: validated
+    smtpd.max_connections: 400
+    smtpd.max_tls_handshakes: 20
+
+    # 465 uses implicit TLS. 587 expects a trusted PROXY v2 header before SMTP and requires STARTTLS.
+    smtpd.listeners:
+      submission-465:
+        smtpd.milter_service: "ORIGINATING"
+        smtpd.protocol: submission
+        smtpd.addresses: ["192.0.2.30", "2001:db8::30"]
+        smtpd.port: 465
+        smtpd.tls_profile_ref: submission-optional-cert
+        smtpd.tls_mode: implicit
+        smtpd.auth_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]
+      submission-587:
+        smtpd.milter_service: "ORIGINATING"
+        smtpd.protocol: submission
+        smtpd.addresses: ["10.20.0.10"]
+        smtpd.port: 587
+        smtpd.proxy_protocol:
+          smtpd.version: v2
+          smtpd.trusted_peers: ["10.20.0.5/32", "10.20.0.6/32"]
+          smtpd.header_timeout: "3s"
+        smtpd.tls_profile_ref: public-mail
+        smtpd.tls_mode: starttls_required
+        smtpd.auth_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]
+      # The SMTP transition path for ShardPost's JMAP EmailSubmission (ARCHITECTURE "Migrating ShardPost
+      # submission from Postfix"): an internal address only ShardPost reaches, no XCLIENT, and every Bcc field
+      # removed from the copy before cleanup (RFC 8621 §7.5). Never set smtpd.remove_bcc on an MX or relay listener.
+      jmap-relay:
+        smtpd.milter_service: "ORIGINATING"
+        smtpd.protocol: submission
+        smtpd.addresses: ["10.20.0.11"]
+        smtpd.port: 587
+        smtpd.tls_profile_ref: public-mail
+        smtpd.tls_mode: starttls_required
+        smtpd.auth_mechanisms: ["PLAIN"]
+        smtpd.remove_bcc: true
+        # ShardPost logs in with its own service account and names the JMAP user as PLAIN authorization
+        # identity; Nauthilus resolves the user, and sender rules check the user, never the service.
+        smtpd.auth_proxy_accounts: ["svc-shardpost"]
+        smtpd.auth_proxy_domains: ["example.org"]
+    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "AUTH"]  # draft
+    smtpd.timeouts:  # draft
+      smtpd.greeting: "30s"
+      smtpd.command: "5m"
+      smtpd.data: "10m"
+      smtpd.tls_handshake: "30s"
+      smtpd.session: "1h"
+      smtpd.stage: "45s"
+      smtpd.end_of_message: "60s"
+      smtpd.before_queue: "10s"
+    # Pre-acceptance protection per client address (IPv6 per /64) across this process's instance listeners.
+    # Count attempted work, including rejects; check before the work. Accepted-mail quotas remain separate.
+    # Recipients count only in sessions without a login or from rcpt_exempt_client_ip_in. Every limit has a finite default.
+    smtpd.admission:
+      smtpd.window: "1m"
+      smtpd.max_connections_per_ip: 20
+      smtpd.max_connection_starts: 60
+      smtpd.max_tls_starts: 30
+      smtpd.max_auth_attempts: 20
+      smtpd.max_rcpt_attempts: 600
+      # Unknown and relay-denied recipients: the harvesting defense (default 30).
+      smtpd.max_rcpt_rejections: 30
+      # Clients whose recipients are not counted (a backup MX, an internal relay); other limits apply.
+      smtpd.rcpt_exempt_client_ip_in: ["192.0.2.0/28"]
+      smtpd.max_client_entries: 50000
+      smtpd.max_session_errors: 20
+      smtpd.max_nonprogress_commands: 30
+      smtpd.progress_grace: "30s"
+      smtpd.min_data_bytes_per_second: 500
+    smtpd.limits:
+      smtpd.max_address_tokens_per_header: 10000  # draft
+      smtpd.max_mime_depth: 32  # draft
+      smtpd.max_mime_parts: 1000  # draft
+      smtpd.max_mime_boundary_bytes: 256  # draft
+      smtpd.max_message_bytes: 52428800
+      smtpd.max_header_bytes: 262144
+      smtpd.max_header_fields: 500
+      smtpd.max_received_headers: 100
+      smtpd.max_accepted_recipients: 100
+      smtpd.max_data_line_bytes: 1000  # draft
+      smtpd.max_session_messages: 50  # draft
+      smtpd.max_recipients_per_domain: 100  # draft
+      smtpd.max_command_buffer_bytes: 16384  # draft
+      smtpd.max_pipelined_commands: 32  # draft
+    smtpd.authentication:
+      smtpd.provider: nauthilus
+      smtpd.auth_profile_ref: mail-auth
+      smtpd.timeout: "5s"
+      smtpd.max_attempts_per_session: 3
+    smtpd.auth_capabilities_default_mechanisms: ["OAUTHBEARER", "XOAUTH2"]
+
+    # After TLS, offer the four configured mechanisms for these verified cases. Otherwise offer the two token methods.
+    # Recheck at AUTH. A verified certificate is not a login. EXTERNAL is unavailable.
+    smtpd.auth_capabilities_rules:
+      - smtpd.when:
+          smtpd.listener_in_ref: [submission-465]
+          smtpd.tls_client_cert_verified: true
+        smtpd.allow_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]
+      - smtpd.when:
+          smtpd.listener_in_ref: [submission-587]
+          smtpd.client_ip_in_ref: "@network.corporate"
+        smtpd.allow_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]
+    smtpd.rate_limits_ref: [by-account]
+    smtpd.on_rate_limit_exceeded: defer
+    smtpd.unknown_recipient_reply: reason
+    smtpd.reject_policy:
+      - smtpd.reply_key: "rcpt.unknown"
+        smtpd.disposition: permanent
+    smtpd.reject_footers:
+      - smtpd.reply_key: "*"
+        smtpd.text: "Reference {session_id}"
+      - smtpd.reply_key: "rcpt.unknown"
+        smtpd.text: "Contact {server_name} with reference {session_id}"
+    lookup.connections:
+      directory:
+        lookup.type: grpc
+        lookup.endpoint: "directory.example.org:8443"
+        lookup.mtls:
+          lookup.server_name: "directory.example.org"
+          lookup.ca_file: "/etc/switchpost/lookup/ca.pem"
+          lookup.chain: "${file:/etc/switchpost/lookup/client.pem}"
+          lookup.private_key: "${file:/etc/switchpost/lookup/key.pem}"
+        lookup.max_query_bytes: 10000
+        lookup.max_reply_bytes: 100000
+        lookup.connect_timeout: "1s"
+        lookup.lookup_timeout: "6s"
+    lookup.maps:
+      sender_logins:
+        lookup.connection_ref: directory
+        lookup.name: sender_logins
+      recipient_access:
+        lookup.connection_ref: directory
+        lookup.name: recipient_access
+      header_from:
+        lookup.connection_ref: directory
+        lookup.name: header_from
+      mailboxes:
+        lookup.connection_ref: directory
+        lookup.name: mailboxes_and_aliases
+      aliases:
+        lookup.type: static
+        lookup.entries:
+          "team@example.org": ["anna@example.org", "ben@example.org"]
+    lookup.max_parallel: 64
+    lookup.max_waiting: 32
+    lookup.wait_timeout: "200ms"
+    smtpd.inbound_domains:
+      - smtpd.domain: "example.org"
+        smtpd.recipients_map_ref: mailboxes
+        smtpd.route_ref: mailbox
+
+    # Implemented (M3.3): Nauthilus Generic Policy API (grpc: PolicyDecisionService/Evaluate; https: POST to the
+    # decisions URL), always TLS with SwitchPost's own Policy credential (basic or a bearer token for nauthilus:policy).
+    # SwitchPost asserts the confirmed account as subject (type account), the recipient as resource at RCPT (type
+    # recipient), service switchpost, the instance and smtp or lmtp; subject and resource IDs are always sent. Of the
+    # input attributes only those listed here go out, and the Nauthilus client profile and schema must allow them;
+    # account is the confirmed account ID as a fact for rules, sent only after a login. Defaults: PERMIT and NOT_APPLICABLE continue, DENY rejects (smtpd.overrides:
+    # smtpd.permit, smtpd.deny, smtpd.not_applicable); INDETERMINATE, an obligation on any effect but DENY (no handler
+    # exists), a wrong request_id, an error or a timeout defer. Agree on namespace, action and schema with the operator
+    # of the Nauthilus instance; the rule's smtpd.mode chooses observation or enforcement.
+    nauthilus.policies:
+      send_as:
+        nauthilus.protocol: grpc
+        nauthilus.endpoint: "auth.internal.example.org:9443"
+        nauthilus.tls_profile_ref: service-client
+        nauthilus.namespace: mail
+        nauthilus.action: submission_rcpt
+        nauthilus.timeout: "2s"
+        nauthilus.attributes: [sender, recipient, authenticated, account]
+        nauthilus.service_auth:
+          nauthilus.method: bearer
+          nauthilus.token: "${file:/run/secrets/policy-token}"
+
+    # External policies must not charge the same account quota a second time.
+    # Implemented (M3.3): Postfix SMTP access policy delegation on a Unix socket or loopback TCP (the protocol does not
+    # authenticate the peer). Defaults: policy.timeout 2s (at most 30s, the stage budget), policy.connect_timeout 1s,
+    # policy.idle_timeout 10s, policy.max_connection_age 100s, policy.max_reply_bytes 4096; policy.context is sent as
+    # policy_context. Entries in smtpd.rcpt_rules and the stage lists name a service with smtpd.policy_service_ref.
+    # Default mapping: OK permit, DUNNO continue, REJECT and 5NN reject, DEFER and 4NN defer, DEFER_IF_PERMIT and
+    # DEFER_IF_REJECT defer a later permit or reject, INFO and WARN continue, PREPEND defers unless smtpd.prepend maps
+    # it (the header is dropped; postgrey and policyd-spf answer PREPEND); any other action, an error or a timeout
+    # defers. SwitchPost keeps its own reply code and text; the service only chooses the class. Services see
+    # client_name=unknown (receive does no DNS lookups) and sasl_username as the account ID from Nauthilus, not the
+    # login name typed: rules that refuse unknown client names would refuse all mail.
+    policy.services:
+      rate_limit:
+        policy.endpoint: "unix:/run/switchpost/rate_limit.sock"
+        policy.timeout: "2s"
+      quota:
+        policy.endpoint: "unix:/run/switchpost/quota.sock"
+        policy.timeout: "2s"
+    milter.filters:
+      abuse:
+        milter.endpoint: "unix:/run/switchpost/submission-abuse.sock"
+        milter.protocol: 6
+        milter.macros:
+          milter.connect:
+            "{sp_session_id}":
+              milter.from: "session.id"
+        milter.permissions:
+          milter.add_headers: true
+          milter.change_headers: false
+          milter.change_body: false
+          milter.change_sender: false
+          milter.change_recipients: false
+        milter.timeouts:
+          milter.connect: "2s"
+          milter.command: "5s"
+          milter.end_of_message: "30s"
+    hooks.registrations:
+      content_policy:
+        hooks.registration_url: "https://hooks.internal.example.org/v1/submission/registrations"
+        hooks.tls_profile_ref: service-client
+        hooks.timeout: "3s"
+        hooks.registration_ttl: "1h"
+        hooks.renew_before: "5m"
+        hooks.max_reply_bytes: 65536
+        hooks.max_retries: 1
+        hooks.retry_interval: "200ms"
+        hooks.bearer: "${file:/run/secrets/hooks-submission}"
+        hooks.subscriptions:
+          - hooks.stages: [data]
+            hooks.on_failure: tempfail
+            hooks.filter:
+              hooks.authenticated: required
+            hooks.properties: [/envelope, /message/headers, /session/auth]
+            hooks.grants:
+              - hooks.path: /action
+                hooks.values: [accept, reject]
+    cleanup.hooks:  # draft
+      final_review:
+        cleanup.endpoint: "unix:/run/switchpost/final-review.sock"
+        cleanup.timeout: "2s"
+        cleanup.on_error: defer
+    lua.root: "/etc/switchpost/submission/lua"
+    lua.platform:
+      lua.jit: false
+      lua.worker_grace: "50ms"
+      lua.max_message_calls: 256
+      lua.stack_frames: 128
+      lua.registers: 4096
+      lua.max_code_bytes: 1048576
+      lua.cpu_timeout: "20ms"
+      lua.max_message_cpu: "500ms"
+      lua.max_ipc_bytes: 131072
+    lua.worker:
+      lua.processes: 2
+      lua.max_waiting: 16
+      lua.memory_bytes: 134217728
+      lua.max_source_bytes: 262144
+      lua.compile_timeout: "1s"
+      lua.max_restarts: 3
+      lua.restart_window: "1m"
+    lua.budget:
+      lua.timeout: "25ms"
+      lua.max_input_bytes: 65536
+      lua.max_output_bytes: 8192
+      lua.max_depth: 8
+      lua.max_lookups: 8
+    lua.bindings:
+      check_from:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "inbound.end_of_headers"
+        lua.mode: observe
+        lua.on_error: continue
+        lua.read: [headers, auth]
+        lua.required: [headers, auth]
+        lua.actions: []
+        lua.reason_keys: [no_match, policy_check]
+      check_generated_dsn:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "cleanup.before_queue"
+        lua.mode: observe
+        lua.on_error: continue
+        lua.read: [origin, message_kind]
+        lua.required: [origin, message_kind]
+        lua.actions: []
+        lua.reason_keys: [no_match, policy_check]
+      check_final_envelope:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "cleanup.before_queue"
+        lua.mode: enforce
+        lua.on_error: defer
+        lua.read: [sender, recipients]
+        lua.required: [sender, recipients]
+        lua.actions: [edit]
+        lua.reason_keys: [no_match, policy_check]
+        lua.operations: [add_header]
+        lua.header_names: ["X-Local-Review"]
+    smtpd.mail_from_default: permit
+
+    # Observe the sales rule without effect. Require a positive sender-login match. A real miss rejects and an outage defers.
+    smtpd.mail_from_rules:
+      - smtpd.when:
+          smtpd.ingress_in: [submission]
+          smtpd.sender_is_null: true
+        smtpd.action: reject
+      - smtpd.id: audit-sales-only
+        smtpd.mode: observe
+        smtpd.when:
+          smtpd.sender_domain_in_ref: "@string.sales_domains"
+          smtpd.sender_address_in_ref: "@string.sales_senders"
+        smtpd.action: reject
+      - smtpd.when:
+          smtpd.sender_domain_in: ["blocked.example"]
+          smtpd.sender_address_in: ["noreply@blocked.example"]
+        smtpd.action: reject
+      - smtpd.use: sender_login
+        smtpd.map_ref: sender_logins
+      # Alternative: ask an MTA Hooks scanner at the mail stage (a registration with a mail subscription). It decides the
+      # received sender once; accept continues the list, reject and disconnect end it, a 4xx reject defers.
+      # - smtpd.mta_hook_ref: content_policy
+    smtpd.relay_default: reject
+    smtpd.relay_rules:
+      - smtpd.when:
+          smtpd.listener_in_ref: [submission-465, submission-587]
+          smtpd.authenticated: true
+        smtpd.action: permit
+    smtpd.rcpt_default: permit
+
+    # First terminal result wins. A Policy Service OK continues here. DUNNO stops the current map search.
+    smtpd.rcpt_rules:
+      - smtpd.use: access_map
+        smtpd.map_ref: recipient_access
+      - smtpd.nauthilus_ref: send_as
+        smtpd.mode: observe
+      - smtpd.policy_service_ref: rate_limit
+        smtpd.overrides:
+          smtpd.ok: continue
+      - smtpd.milter_ref: abuse
+    smtpd.before_data_default: permit
+    smtpd.before_data_rules:
+      - smtpd.policy_service_ref: quota
+    smtpd.end_of_headers_default: permit
+
+    # Validate every From mailbox and Sender independently. Recheck authorization after mutation. No early DATA reply.
+    # Implemented (M3.2): header_sender_login with smtpd.fields; the other rules of this list follow in M3.3.
+    # Implemented (M3.3): static rules in smtpd.connect_rules, smtpd.helo_rules, smtpd.before_data_rules and
+    # smtpd.end_of_message_rules (listener, peer or client IP, hello name kind or list, authenticated, null sender,
+    # accepted RCPT count). External entries, origin and message kind conditions and _ref sets follow.
+    # Implemented (M3.3 WP-6b): smtpd.lua_ref here, in smtpd.mail_from_rules and in smtpd.relay_rules; a Lua rule
+    # makes this list run in every session, the sender-login rules still only after AUTH. A section above 1 MiB
+    # then gets 552; one above the binding's lua.max_input_bytes fails the call and takes its error policy.
+    smtpd.end_of_headers_rules:
+      - smtpd.id: ticket-without-number
+        smtpd.mode: observe
+        smtpd.when:
+          smtpd.header_matches:
+            smtpd.name: "Subject"
+            smtpd.view: decoded
+            smtpd.pattern: "(?i)^Ticket:"
+            smtpd.unless_pattern: "(?i)^Ticket:\\s*[0-9]+"
+        smtpd.action: reject
+      - smtpd.id: from-field-count
+        smtpd.mode: observe
+        smtpd.when:
+          smtpd.header_count:
+            smtpd.name: "From"
+            smtpd.not_equal: 1
+        smtpd.action: reject
+      - smtpd.use: header_sender_login
+        smtpd.map_ref: sender_logins
+        smtpd.fields: [from, sender]
+      - smtpd.use: access_map
+        smtpd.map_ref: header_from
+        smtpd.key: "header.from.address"
+      - smtpd.lua_ref: check_from
+    smtpd.end_of_message_default: permit
+    smtpd.end_of_message_rules:
+      - smtpd.milter_ref: abuse
+      - smtpd.mta_hook_ref: content_policy
+    cleanup.staging:
+      cleanup.directory: "/var/spool/switchpost/submission/tmp"
+      cleanup.max_bytes: 10737418240
+      cleanup.max_concurrent_messages: 100
+    cleanup.max_parallel: 16
+    cleanup.max_waiting: 8
+    cleanup.wait_timeout: "500ms"
+    cleanup.max_final_recipients: 1000
+    cleanup.before_queue_default: permit
+
+    # Local stage only. Revalidate after edits and seal before publication. No filter replay after uncertain commit.
+    # Implemented (M3.3 WP-6c): cleanup.lua_ref and cleanup.action with cleanup.origin_in, cleanup.message_kind_in
+    # and cleanup.ingress_in; cleanup stages each message first. origin system matches nothing before core DSNs
+    # exist (M4). cleanup.hook_ref is refused at load: no adapter supports this stage yet. Staging needs
+    # cleanup.staging.max_bytes >= smtpd.max_message_bytes. The list ends within half of queue.handoff_timeout
+    # after the content, else 451 4.7.1. A script reading ctx.headers must handle nil (no section end). On SIGHUP
+    # cleanup takes this list, lua.* and the recipient and staging limits for the next message (M3.6 WP-1).
+    cleanup.before_queue_rules:
+      - cleanup.when:
+          cleanup.origin_in: [system]
+          cleanup.message_kind_in: [dsn]
+        cleanup.lua_ref: check_generated_dsn
+      - cleanup.lua_ref: check_final_envelope
+      - cleanup.hook_ref: final_review
+
+    # Disabled future native adapter only. ShardPost owns scheduling and cancellation. Never submit via two paths.
+    jmap.submit:  # draft
+      jmap.enabled: false
+      jmap.service_id: shardpost
+      jmap.tls_profile_ref: jmap-server
+      jmap.replay_window: "168h"
+      jmap.timeout: "10s"
+      jmap.listen: "127.0.0.1:9445"
+      jmap.authorized_san: "shardpost.internal.example.org"
+      jmap.auth_profile_ref: mail-auth
+
+    # Single owner. Staging and durable spool use separate directories.
+    queue.store:
+      queue.type: file
+      queue.directory: "/var/spool/switchpost/submission/queue"
+      queue.max_bytes: 107374182400  # draft
+      queue.reclaim_batch_bytes: 16777216  # draft
+      queue.reclaim_interval: "30s"  # draft
+      queue.orphan_grace: "1h"  # draft
+      queue.max_messages: 100000  # draft
+      queue.max_staged_bytes: 10737418240  # draft
+    queue.handoff_timeout: "10s"
+    queue.reserve_bytes: 2147483648  # draft
+    queue.lease:  # draft
+      queue.duration: "60s"
+      queue.renew_interval: "20s"
+      queue.max_duration: "30m"
+    queue.retry:
+      queue.initial_interval: "5m"
+      queue.max_interval: "4h"
+      queue.jitter_percent: 10
+      queue.max_attempts: 64
+      queue.max_age: "120h"
+    queue.concurrency:
+      queue.max_active_deliveries: 200
+      queue.max_per_recipient_domain: 10
+      queue.max_per_next_hop: 25
+    queue.hold_notify_by_mail_enabled: false
+    queue.hold:  # draft
+      queue.max_bytes: 10737418240
+      queue.warning_percent: 80
+      queue.critical_percent: 95
+      queue.warning_age: "24h"
+      queue.repeat_interval: "1h"
+      queue.notify_interval: "1h"
+      queue.max_messages: 10000
+
+    # Override the inherited company hub only for external mail. Never retry a failed RPC via the SMTP alternative.
+    routing.defaults:
+      routing.relayhost_ref: egress-west
+    grpc.max_active_transfers: 16
+    grpc.max_active_per_egress: 8
+    grpc.max_waiting: 8
+    grpc.wait_timeout: "200ms"
+    smtp.ehlo_name: "mail.example.org"
+    smtp.self_endpoints: ["mail.example.org:465", "10.20.0.10:587", "192.0.2.30:465", "[2001:db8::30]:465"]
+    smtp.max_parallel: 32
+    smtp.timeouts:  # draft
+      smtp.connect: "30s"
+      smtp.greeting: "5m"
+      smtp.mail: "5m"
+      smtp.rcpt: "5m"
+      smtp.data_start: "2m"
+      smtp.data_block: "3m"
+      smtp.data_final: "10m"
+      smtp.quit: "10s"
+      smtp.attempt: "25m"
+      smtp.tls_handshake: "30s"
+      smtp.auth: "30s"
+      smtp.ehlo: "5m"
+      smtp.reset: "30s"
+      smtp.lmtp_final: "10m"
+    # Randomize ties after self-MX pruning. Candidate budgets apply per pass.
+    smtp.mx_limits:
+      smtp.max_addresses: 10
+      smtp.max_sessions: 5
+    smtp.target_outage:  # draft
+      smtp.failure_threshold: 3
+      smtp.pause: "1m"
+      smtp.max_probes: 1
+      smtp.max_targets: 10000
+    smtp.security:  # draft
+      smtp.dane: true
+      smtp.mta_sts: true
+      smtp.requiretls: honor
+      smtp.sts_cache: local
+      smtp.sts_namespace: submission
+      smtp.opportunistic_tls: true
+      smtp.sts_fetch_timeout: "5s"
+      smtp.sts_max_bytes: 65536
+      smtp.sts_cache_entries: 10000
+      smtp.sts_cache_full: defer
+      smtp.minimum_tls_version: "1.2"
+    dsn.delay_notice:
+      dsn.enabled: true
+      dsn.after: "4h"
+    dsn.failure_report:
+      dsn.default_return: headers
+      dsn.max_full_message_bytes: 1048576
+    lookup.alias_map_ref: aliases  # draft
+    lookup.alias_limits:  # draft
+      lookup.max_depth: 12
+      lookup.max_direct_targets: 100
+      lookup.max_references: 4096
+      lookup.max_calls: 512
+      lookup.timeout: "5s"
+
+  # 09 | Isolated partner and internal listeners. A verified identity alone never permits relaying.
+  gateway:
+    core.hostname: "gateway.example.org"
+    core.soft_bounce: false
+    core.condition_sets:
+      core.networks:
+        internal_clients: ["10.20.4.0/24"]
+    dns.profile_ref: validated
+    smtpd.max_connections: 200
+    smtpd.max_tls_handshakes: 10
+    smtpd.listeners:
+      partner-in:
+        smtpd.protocol: smtp
+        smtpd.addresses: ["192.0.2.40"]
+        smtpd.port: 25
+        smtpd.tls_mode: starttls_required
+        smtpd.tls_profile_ref: gateway_inbound
+        smtpd.identity_map_ref: partner_clients
+      internal-hub:
+        smtpd.protocol: smtp
+        smtpd.port: 2525
+        smtpd.addresses: ["10.20.4.10"]
+        smtpd.tls_profile_ref: internal-server
+        smtpd.tls_mode: starttls_required
+        smtpd.provenance:  # draft
+          smtpd.xclient: false
+          smtpd.xforward: true
+          smtpd.attributes: ["NAME", "ADDR", "PORT", "PROTO", "HELO", "IDENT", "SOURCE"]
+          smtpd.peer_ip_in: ["10.20.4.0/24"]
+          smtpd.service: "filter.internal.example.org"
+    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft
+    smtpd.timeouts:  # draft
+      smtpd.greeting: "30s"
+      smtpd.command: "5m"
+      smtpd.data: "10m"
+      smtpd.tls_handshake: "30s"
+      smtpd.session: "1h"
+      smtpd.stage: "45s"
+      smtpd.end_of_message: "60s"
+      smtpd.before_queue: "10s"
+    # Pre-acceptance protection per client address (IPv6 per /64) across this process's instance listeners.
+    # Count attempted work, including rejects; check before the work. Accepted-mail quotas remain separate.
+    # Recipients count only in sessions without a login or from rcpt_exempt_client_ip_in. Every limit has a finite default.
+    smtpd.admission:
+      smtpd.window: "1m"
+      smtpd.max_connections_per_ip: 20
+      smtpd.max_connection_starts: 60
+      smtpd.max_tls_starts: 30
+      smtpd.max_auth_attempts: 20
+      smtpd.max_rcpt_attempts: 600
+      # Unknown and relay-denied recipients: the harvesting defense (default 30).
+      smtpd.max_rcpt_rejections: 30
+      # Clients whose recipients are not counted (a backup MX, an internal relay); other limits apply.
+      smtpd.rcpt_exempt_client_ip_in: ["192.0.2.0/28"]
+      smtpd.max_client_entries: 50000
+      smtpd.max_session_errors: 20
+      smtpd.max_nonprogress_commands: 30
+      smtpd.progress_grace: "30s"
+      smtpd.min_data_bytes_per_second: 500
+    smtpd.limits:
+      smtpd.max_address_tokens_per_header: 10000  # draft
+      smtpd.max_mime_depth: 32  # draft
+      smtpd.max_mime_parts: 1000  # draft
+      smtpd.max_mime_boundary_bytes: 256  # draft
+      smtpd.max_message_bytes: 52428800
+      smtpd.max_header_bytes: 262144
+      smtpd.max_header_fields: 500
+      smtpd.max_received_headers: 100
+      smtpd.max_accepted_recipients: 100
+      smtpd.max_data_line_bytes: 1000  # draft
+      smtpd.max_session_messages: 50  # draft
+      smtpd.max_recipients_per_domain: 100  # draft
+      smtpd.max_command_buffer_bytes: 16384  # draft
+      smtpd.max_pipelined_commands: 32  # draft
+
+    # Replace all three placeholder SHA-256 SPKI digests. The incoming map returns a partner value.
+    # The outgoing map returns a TLS profile name for the logical next hop, independent of recipient addresses.
+    lookup.maps:
+      partner_tls:
+        lookup.type: static
+        lookup.entries:
+          "relay.partner.example:25": partner_relay
+      partner_clients:
+        lookup.type: static
+        lookup.entries:
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": north
+      partners:
+        lookup.type: static
+        lookup.entries:
+          "outbound.partner.example": partner-out
+    lookup.max_parallel: 64
+    lookup.max_waiting: 32
+    lookup.wait_timeout: "200ms"
+    smtpd.connect_default: reject
+
+    # Use the actual peer for connection trust. The narrower local set replaces the global network set.
+    smtpd.connect_rules:
+      - smtpd.when:
+          smtpd.peer_ip_in: ["192.0.2.254/32"]
+        smtpd.action: reject
+      - smtpd.when:
+          smtpd.peer_ip_in_ref: "@network.internal_clients"
+          smtpd.listener_in_ref: "@string.internal_listeners"
+        smtpd.action: permit
+      - smtpd.when:
+          smtpd.listener_in_ref: [partner-in]
+        smtpd.action: permit
+    smtpd.relay_default: reject
+
+    # Only the partner-in rule consumes the verified partner identity. Internal relay also requires the trusted client network.
+    smtpd.relay_rules:
+      - smtpd.when:
+          smtpd.listener_in_ref: [partner-in]
+          smtpd.partner: north
+          smtpd.tls_client_cert_verified: true
+        smtpd.action: permit
+      - smtpd.when:
+          smtpd.listener_in_ref: [internal-hub]
+          smtpd.client_ip_in_ref: "@network.internal_clients"
+          smtpd.tls_client_cert_verified: true
+        smtpd.action: permit
+    cleanup.staging:
+      cleanup.directory: "/var/spool/switchpost/gateway/tmp"
+      cleanup.max_bytes: 10737418240
+      cleanup.max_concurrent_messages: 100
+    cleanup.max_parallel: 16
+    cleanup.max_waiting: 8
+    cleanup.wait_timeout: "500ms"
+    cleanup.max_final_recipients: 1000
+    queue.store:
+      queue.type: file
+      queue.directory: "/var/spool/switchpost/gateway/queue"
+      queue.max_bytes: 107374182400  # draft
+      queue.reclaim_batch_bytes: 16777216  # draft
+      queue.reclaim_interval: "30s"  # draft
+      queue.orphan_grace: "1h"  # draft
+      queue.max_messages: 100000  # draft
+      queue.max_staged_bytes: 10737418240  # draft
+    queue.handoff_timeout: "10s"
+    queue.reserve_bytes: 2147483648  # draft
+    queue.lease:  # draft
+      queue.duration: "60s"
+      queue.renew_interval: "20s"
+      queue.max_duration: "30m"
+
+    # Explicit exception for this instance only. Other queues inherit the full mail lifetime for their own DSNs.
+    queue.retry:
+      queue.initial_interval: "5m"
+      queue.max_interval: "4h"
+      queue.jitter_percent: 10
+      queue.max_attempts: 64
+      queue.max_age: "120h"
+      queue.dsn_max_age: "72h"
+    queue.concurrency:
+      queue.max_active_deliveries: 200
+      queue.max_per_recipient_domain: 10
+      queue.max_per_next_hop: 25
+    queue.hold_notify_by_mail_enabled: false
+    queue.hold:  # draft
+      queue.max_bytes: 10737418240
+      queue.warning_percent: 80
+      queue.critical_percent: 95
+      queue.warning_age: "24h"
+      queue.repeat_interval: "1h"
+      queue.notify_interval: "1h"
+      queue.max_messages: 10000
+    smtp.ehlo_name: "gateway.example.org"
+    smtp.self_endpoints: ["gateway.example.org:25", "192.0.2.40:25", "10.20.4.10:2525"]
+    smtp.max_parallel: 32
+    smtp.timeouts:  # draft
+      smtp.connect: "30s"
+      smtp.greeting: "5m"
+      smtp.mail: "5m"
+      smtp.rcpt: "5m"
+      smtp.data_start: "2m"
+      smtp.data_block: "3m"
+      smtp.data_final: "10m"
+      smtp.quit: "10s"
+      smtp.attempt: "25m"
+      smtp.tls_handshake: "30s"
+      smtp.auth: "30s"
+      smtp.ehlo: "5m"
+      smtp.reset: "30s"
+      smtp.lmtp_final: "10m"
+    # Randomize ties after self-MX pruning. Candidate budgets apply per pass.
+    smtp.mx_limits:
+      smtp.max_addresses: 10
+      smtp.max_sessions: 5
+    smtp.target_outage:  # draft
+      smtp.failure_threshold: 3
+      smtp.pause: "1m"
+      smtp.max_probes: 1
+      smtp.max_targets: 10000
+    smtp.security:  # draft
+      smtp.dane: true
+      smtp.mta_sts: true
+      smtp.requiretls: honor
+      smtp.sts_cache: local
+      smtp.sts_namespace: partner
+      smtp.opportunistic_tls: true
+      smtp.sts_fetch_timeout: "5s"
+      smtp.sts_max_bytes: 65536
+      smtp.sts_cache_entries: 10000
+      smtp.sts_cache_full: defer
+      smtp.minimum_tls_version: "1.2"
+
+    # Match either current or next SPKI. A pin is its own trust basis. Never downgrade.
+    smtp.tls_profiles:
+      partner_relay:
+        smtp.tls_policy: fingerprint
+        smtp.spki_sha256: [bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc]
+    smtp.route_selection:
+      - smtp.use: transport_map
+        smtp.map_ref: partners
+    dsn.delay_notice:
+      dsn.enabled: true
+      dsn.after: "4h"
+    dsn.failure_report:
+      dsn.default_return: full
+      dsn.max_full_message_bytes: 5242880
+
+  # 10 | Receive authenticated RPCs on a separate queue. No anonymous handoff or duplicate ingress charge.
+  egress:
+    core.hostname: "egress-west.internal.example.org"
+    core.soft_bounce: false
+    dns.profile_ref: validated
+
+    # Transport search uses the effective recipient. Sender lookup tries the exact envelope before @domain.
+    # Lowercase only lookup keys. An unknown dynamic route or invalid profile is an error, never a miss.
+    lookup.maps:
+      recipients:
+        lookup.type: static
+        lookup.entries:
+          "test@partner.example": test-system
+          "provider.example": provider
+          "internal-east.example": egress-east
+      senders:
+        lookup.type: static
+        lookup.entries:
+          "billing@company.example": accounting
+          "@company.example": company-hub
+      destination_limits:
+        lookup.type: static
+        lookup.entries:
+          "partner.example": slow
+    # Outbound grants: /envelope/to/*/status with explicit values, /response, /nextAttemptAt and /nextDsnAt (route and delivery).
+    # The smtp.outbound_hooks list is restart-only; on SIGHUP deliver builds the listed registrations again for
+    # the next attempt (M3.6 WP-1).
+    # nextDsnAt reschedules a delay notice not yet recorded (M3.5 WP-7a). A report SwitchPost generated passes only the
+    # dsn stage, as a whole, before each attempt; queue names the reported original (M3.5 WP-7b). A scanner that must see
+    # reports therefore needs a dsn subscription; double-bounce alerts take the ordinary stages. A dsn grant stands in a
+    # subscription for dsn alone and may only discard a report recipient:
+    #   - hooks.stages: [dsn]
+    #     hooks.grants:
+    #       - hooks.path: /envelope/to/*/status
+    #         hooks.values: [discarded]
+    hooks.registrations:
+      customer-routing:
+        hooks.registration_url: "https://hooks.internal.example.org/v1/customer/registrations"
+        hooks.tls_profile_ref: service-client
+        hooks.timeout: "3s"
+        hooks.registration_ttl: "1h"
+        hooks.renew_before: "5m"
+        hooks.max_reply_bytes: 65536
+        hooks.max_retries: 1
+        hooks.retry_interval: "200ms"
+        hooks.bearer: "${file:/run/secrets/hooks-customer}"
+        hooks.subscriptions:
+          - hooks.stages: [route]
+            hooks.on_failure: tempfail
+            hooks.properties: [/queue, /envelope]
+            hooks.grants:
+              - hooks.path: /envelope/to/*/route/name
+                hooks.values: [company-hub, accounting]
+      audit:
+        hooks.registration_url: "https://hooks.internal.example.org/v1/audit/registrations"
+        hooks.tls_profile_ref: service-client
+        hooks.timeout: "3s"
+        hooks.registration_ttl: "1h"
+        hooks.renew_before: "5m"
+        hooks.max_reply_bytes: 65536
+        hooks.max_retries: 1
+        hooks.retry_interval: "200ms"
+        hooks.bearer: "${file:/run/secrets/hooks-audit}"
+        hooks.subscriptions:
+          - hooks.stages: [transmit, delivery, dsn]
+            hooks.on_failure: continue
+            hooks.properties: [/queue]
+    lua.root: "/etc/switchpost/egress/lua"
+    lua.platform:
+      lua.jit: false
+      lua.worker_grace: "50ms"
+      lua.max_message_calls: 256
+      lua.stack_frames: 128
+      lua.registers: 4096
+      lua.max_code_bytes: 1048576
+      lua.cpu_timeout: "20ms"
+      lua.max_message_cpu: "500ms"
+      lua.max_ipc_bytes: 131072
+    lua.worker:
+      lua.processes: 2
+      lua.max_waiting: 16
+      lua.memory_bytes: 134217728
+      lua.max_source_bytes: 262144
+      lua.compile_timeout: "1s"
+      lua.max_restarts: 3
+      lua.restart_window: "1m"
+    lua.budget:
+      lua.timeout: "25ms"
+      lua.max_input_bytes: 65536
+      lua.max_output_bytes: 8192
+      lua.max_depth: 8
+      lua.max_lookups: 8
+
+    # Only an unbound recipient may be routed by Lua. Advisory functions cannot change the queue directly.
+    lua.bindings:
+      partner_route:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "routing.lua"
+        lua.stage: "outbound.route"
+        lua.mode: enforce
+        lua.on_error: defer
+        lua.read: [recipient_domain, binding]
+        lua.required: [recipient_domain, binding]
+        lua.actions: [select]
+        lua.route_allowlist_ref: [company-hub]
+        lua.reason_keys: [partner_selected, no_match]
+        lua.budget:
+          lua.timeout: "10ms"
+        lua.params:
+          domain: "special.example"
+        lua.param_schema:
+          domain:
+            lua.type: string
+            lua.required: true
+            lua.min: 1
+            lua.max: 253
+            lua.allowed: ["special.example"]
+      # M4.4 WP-3a: observed first; enforced, a missing keyword defers before MAIL as lua.deferred.
+      peer_capabilities:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "outbound.capabilities"
+        lua.mode: observe
+        lua.on_error: continue
+        lua.read: [capabilities, tls]
+        lua.required: [capabilities]
+        lua.actions: [require]
+        lua.reason_keys: [partner_extensions, no_match]
+      classify:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "queue.classify"
+        lua.mode: enforce
+        lua.on_error: continue
+        lua.read: [origin, message_kind]
+        lua.required: [origin, message_kind]
+        lua.actions: [suggest]
+        lua.reason_keys: [trusted_submission, no_match]
+        lua.class_allowlist_ref: [transactional]
+      pace:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "queue.pace"
+        lua.mode: enforce
+        lua.on_error: continue
+        lua.read: [binding, limits]
+        lua.required: [binding, limits]
+        lua.actions: [suggest]
+        lua.reason_keys: [relay_busy, no_match]
+      retry:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "queue.retry"
+        lua.mode: enforce
+        lua.on_error: continue
+        lua.read: [last_result, attempts]
+        lua.required: [last_result, attempts]
+        lua.actions: [suggest]
+        lua.reason_keys: [repeated_451, no_match]
+        lua.retry_profile_allowlist_ref: [slow]
+        lua.categories: [overload]
+      validate:
+        lua.api_version: 1
+        lua.language: lua51
+        lua.file: "policy.lua"
+        lua.stage: "config.check"
+        lua.mode: enforce
+        lua.on_error: block_activation
+        lua.read: [candidate, changed_paths]
+        lua.required: [candidate, changed_paths]
+        lua.actions: [suggest]
+        lua.reason_keys: [review, no_match]
+        lua.findings: [shadowed_choice]
+    lua.calls:
+      - lua.stage: "outbound.capabilities"
+        lua.binding_ref: peer_capabilities
+      - lua.stage: "queue.classify"
+        lua.binding_ref: classify
+      - lua.stage: "queue.pace"
+        lua.binding_ref: pace
+      - lua.stage: "queue.retry"
+        lua.binding_ref: retry
+      - lua.stage: "config.check"
+        lua.binding_ref: validate
+
+    # Publish complete chunks, envelope and recipients atomically. No DB transaction spans SMTP I/O.
+    queue.store:
+      queue.type: postgresql
+      queue.profile_ref: mail-primary
+      queue.namespace: egress-prod
+      queue.chunk_bytes: 1048576
+      queue.max_bytes: 107374182400  # draft
+      queue.reclaim_batch_bytes: 16777216  # draft
+      queue.reclaim_interval: "30s"  # draft
+      queue.orphan_grace: "1h"  # draft
+      queue.max_messages: 100000  # draft
+      queue.max_staged_bytes: 10737418240  # draft
+    queue.handoff_timeout: "10s"
+    queue.reserve_bytes: 2147483648  # draft
+
+    # Renew within a fixed upper bound. Tokens fence stale workers. Reconcile uncertain transfers.
+    queue.lease:  # draft
+      queue.duration: "60s"
+      queue.renew_interval: "20s"
+      queue.max_duration: "30m"
+
+    # No queue.dsn_max_age here. A new DSN gets the full 120h at its own commit. Hold pauses both clocks.
+    queue.retry:
+      queue.initial_interval: "5m"
+      queue.max_interval: "4h"
+      queue.jitter_percent: 10
+      queue.max_attempts: 64
+      queue.max_age: "120h"
+
+    # Shared across this logical queue. The scheduler uses 3:1 initial/retry selection internally, with no YAML weights.
+    queue.concurrency:
+      queue.max_active_deliveries: 200
+      queue.max_per_recipient_domain: 10
+      queue.max_per_next_hop: 25
+    queue.hold_notify_by_mail_enabled: false
+
+    # Warnings never release or discard mail. Prometheus and Alertmanager work independently of email digests.
+    queue.hold:  # draft
+      queue.max_bytes: 10737418240
+      queue.warning_percent: 80
+      queue.critical_percent: 95
+      queue.warning_age: "24h"
+      queue.repeat_interval: "1h"
+      queue.notify_interval: "1h"
+      queue.max_messages: 10000
+    queue.classes:  # draft
+      transactional:
+        queue.max_active_deliveries: 20
+    queue.retry_profiles:  # draft
+      slow:
+        queue.initial_interval: "15m"
+        queue.max_interval: "4h"
+        queue.jitter_percent: 10
+    queue.max_pace_duration: "10m"  # draft
+
+    # Explicit null clears the external hub. Unassigned external mail uses implicit SMTP MX if no specific rule applies.
+    routing.defaults:
+      routing.relayhost_ref: null
+
+    # One service identity, one method. See section 11 for key rotation and mutually exclusive authentication alternatives.
+    grpc.relay:
+      grpc.listen: "10.20.4.20:9443"  # draft
+      grpc.tls_profile_ref: relay-server  # draft
+      grpc.allowed_methods: [shared_secret]
+      grpc.services:
+        submission-west:
+          grpc.allowed_methods: [shared_secret]
+          grpc.permissions: [submit, health]
+          grpc.secret: "${file:/run/secrets/submission-west-v2}"
+      grpc.origin_delegation: false  # draft
+    grpc.max_active_transfers: 32
+    grpc.max_waiting: 0
+    grpc.keepalive_policy:
+      grpc.min_interval: "5m"
+      grpc.permit_without_stream: true
+    routing.per_service:
+      routing.window: "1m"
+      routing.max_messages: 100
+      routing.max_recipients: 500
+      routing.max_bytes: 104857600
+    smtp.ehlo_name: "egress-west.internal.example.org"
+    smtp.bind_ipv4: "192.0.2.10"
+    smtp.bind_ipv6: "2001:db8::10"
+    smtp.self_endpoints: ["egress-west.internal.example.org:25", "192.0.2.10:25", "192.0.2.11:25", "[2001:db8::10]:25"]
+    smtp.max_parallel: 32
+    smtp.outbound_hooks: [customer-routing, audit]
+    smtp.timeouts:  # draft
+      smtp.connect: "30s"
+      smtp.greeting: "5m"
+      smtp.mail: "5m"
+      smtp.rcpt: "5m"
+      smtp.data_start: "2m"
+      smtp.data_block: "3m"
+      smtp.data_final: "10m"
+      smtp.quit: "10s"
+      smtp.attempt: "25m"
+      smtp.tls_handshake: "30s"
+      smtp.auth: "30s"
+      smtp.ehlo: "5m"
+      smtp.reset: "30s"
+      smtp.lmtp_final: "10m"
+
+    # Recheck DANE, STS, REQUIRETLS, loop prevention and identity before each attempt. Preserve valid cached policies.
+    # Randomize ties after self-MX pruning. Candidate budgets apply per pass.
+    smtp.mx_limits:
+      smtp.max_addresses: 10
+      smtp.max_sessions: 5
+    smtp.target_outage:  # draft
+      smtp.failure_threshold: 3
+      smtp.pause: "1m"
+      smtp.max_probes: 1
+      smtp.max_targets: 10000
+    smtp.security:  # draft
+      smtp.dane: true
+      smtp.mta_sts: true
+      smtp.requiretls: honor
+      smtp.sts_cache: postgresql
+      smtp.sts_postgresql_profile_ref: mail-primary
+      smtp.sts_refresh_percent: 50
+      smtp.sts_namespace: west-public
+      smtp.opportunistic_tls: true
+      smtp.sts_fetch_timeout: "5s"
+      smtp.sts_max_bytes: 65536
+      smtp.sts_cache_entries: 10000
+      smtp.sts_cache_full: defer
+      smtp.minimum_tls_version: "1.2"
+
+    # Soft weights for unbound eligible recipients. A bound route and explicit source IP survive restart and reload.
+    smtp.route_groups:
+      standard:
+        smtp.members:
+          - smtp.route_ref: established
+            smtp.weight: 95
+          - smtp.route_ref: new
+            smtp.weight: 5
+
+    # Destination rules run first. First permitted selection wins. Other mandatory checks still run.
+    smtp.route_selection:
+      - smtp.use: transport_map
+        smtp.map_ref: recipients
+      - smtp.when:
+          smtp.recipient_domain: "dedicated.example"
+        smtp.route_ref: established
+      - smtp.when:
+          smtp.envelope_sender: "billing@company.example"
+          smtp.recipient_domain: "partner.example"
+        smtp.route_ref: partner-billing
+      - smtp.mta_hook_ref: customer-routing
+      - smtp.lua_ref: partner_route
+
+    # Only for remaining eligible external recipients. Empty envelope is not proof of a locally generated DSN.
+    smtp.sender_routes:
+      - smtp.empty_envelope_sender: true
+        smtp.route_ref: established
+      - smtp.sender_map_ref: senders
+      - smtp.sender_domain: "new-customer.example"
+        smtp.route_ref: established
+      - smtp.route_group_ref: standard
+
+    # Local to each exclusive public IP. Every transmitted RCPT counts. Budget exhaustion waits without a new attempt.
+    # A replacement must take over the same IP and durable window exclusively. Operators verify NAT.
+    smtp.source_ip_limits:
+      "192.0.2.10":
+        smtp.window: "1h"
+        smtp.max_recipient_attempts: 6000
+      "192.0.2.11":
+        smtp.window: "1h"
+        smtp.max_recipient_attempts: 50
+      "2001:db8::10":
+        smtp.window: "1h"
+        smtp.max_recipient_attempts: 6000
+    # Durable counters of this egress (source totals and source/domain pairs), held with an exclusive lock.
+    # Initialize once for a new egress: install -m 0600 /dev/null .../counters.jsonl
+    # (owned by the deliver user). Never create it at every start: a missing
+    # journal is how a lost counter state stops deliver.
+    smtp.rate_state_directory: "/var/lib/switchpost/egress/rates"
+    tlsrpt.organization_ref: example  # draft
+
+    # Disabled pending daemon qualification. The DSN capability must be readable by the local generator alone.
+    # The sign capability is the daemon's sign.cap: exactly 32 random bytes, readable by deliver alone.
+    # A daemon reject or tempfail defers the copy; "not my domain" (204) sends it unsigned.
+    # Receive verifies every message no account submitted over the bytes as received, after
+    # every rule, filter and hook decided: reject is 550 5.7.1, tempfail or a daemon failure 451 4.7.1.
+    # The process capability is the daemon's process.cap, its own file, readable by receive alone.
+    dkim2.daemon:
+      dkim2.enabled: false
+      dkim2.endpoint: "http://127.0.0.1:9080"
+      dkim2.tenant: main
+      dkim2.sign: true
+      dkim2.sign_capability: "${file:/run/secrets/dkim2-sign-capability}"
+      dkim2.timeout: "3s"
+      # The daemon's server.message_bytes; larger submitted mail fails without a daemon call.
+      dkim2.message_bytes: 33554432
+      # Memory each role process's signing or verification holds together: four times each copy.
+      dkim2.working_set_bytes: 536870912
+      dkim2.verify: true
+      dkim2.process_capability: "${file:/run/secrets/dkim2-process-capability}"
+      # The Authentication-Results authority; empty is core.hostname. Received fields that
+      # claim it are removed before the daemon's field goes on top.
+      dkim2.authserv_id: egress-west.internal.example.org
+      # The queue manager signs the reports this instance generates through the daemon's
+      # SwitchPost DSN route, with its own capability file. The daemon picks the domain from
+      # the reported signature's rt=; its 204 or a refusal sends the report as a classic
+      # RFC 3464 notification.
+      # The daemon verifies the returned original, whole or as its header section;
+      # dsn.default_return keeps its meaning.
+      dkim2.sign_reports: true
+      dkim2.dsn_capability: "${file:/run/secrets/dkim2-dsn-capability}"
+      # Deliver revises one-to-one forwarded copies through the revise route: a signed copy
+      # leaves with the daemon's fields and the reverse-path forward-bounces@<alias domain>,
+      # which needs a mailbox or alias at each forwarding domain.
+      dkim2.forward: true
+      dkim2.revise_capability: "${file:/run/secrets/dkim2-revise-capability}"
+      dkim2.forward_return: forward-bounces
+      # Fan-outs (one alias to several recipients) revise together through the batch route;
+      # without this file they leave unrevised.
+      dkim2.batch_revise_capability: "${file:/run/secrets/dkim2-batch-revise-capability}"
+
+    # Once for each eligible pending recipient. Respect NOTIFY. No recursive DSN for a failed report.
+    dsn.delay_notice:
+      dsn.enabled: true
+      dsn.after: "4h"
+    # One administrative alert for a report that fails finally; no DSN, no copy of the original.
+    # Omitted: the instance's core.postmaster. A failed alert is only logged as discarded.
+    dsn.double_bounce_recipient: "mail-ops@example.org"
+    dsn.template_ref: customer-mail
+    dsn.failure_report:
+      dsn.default_return: headers
+      dsn.max_full_message_bytes: 1048576
+    smtp.signing:  # draft
+      smtp.enabled: false
+      smtp.domains:
+        example.org:
+          smtp.dkim_selector: mail
+          smtp.signer_endpoint: "unix:/run/switchpost/signing.sock"
+          smtp.arc_seal: false
+          smtp.timeout: "3s"
+
+# 11 | Substitutions and callback index
+#
+# The following examples are comments. Replace the indicated subtree rather
+# than appending duplicate keys. Settings marked draft illustrate contracts
+# that still need a schema. No live scripts, secrets or endpoints are supplied.
+
+# A. Instead of the external gRPC default in submission, choose ONE fixed SMTP route.
+# routing.defaults:
+#   routing.relayhost_ref: provider
+
+# B. Instead of PostgreSQL in egress, migrate deliberately. No automatic failover between stores.
+# queue.store:
+#   queue.type: redis
+#   queue.profile_ref: mail-cluster
+#   queue.namespace: egress-prod
+
+# C. Optional overlap in grpc.services -> submission-west, for a scheduled five-minute change.
+# Install the old key here at 11:55 UTC, reload receivers first and remove it after expiry.
+# grpc.previous_secret: "${file:/run/secrets/submission-west-v1}"
+# grpc.previous_secret_valid_until: "2027-01-15T12:00:00Z"
+
+# D. Replace the entire client grpc.auth and corresponding receiver method together.
+# Use verified unique DNS or IP SAN mapping. Never rely on SNI.
+# grpc.auth:
+#   grpc.method: mtls
+#   grpc.service_id: submission-west
+#   grpc.tls_profile_ref: service-client  # draft
+# grpc.relay:
+#   grpc.allowed_methods: [mtls]
+#   grpc.services:
+#     submission-west:
+#       grpc.allowed_methods: [mtls]
+#       grpc.dns_sans: ["service-client.internal.example.org"]  # draft
+#       grpc.permissions: [submit, health]
+
+# E. OAuth client credentials instead. Check every RPC. Renew before expiry.
+# If the issuer fails, use only a still-valid token and defer after expiry.
+# grpc.auth:
+#   grpc.method: oauth2
+#   grpc.service_id: submission-west
+#   grpc.token_url: "https://id.example.org/oidc/token"  # draft
+#   grpc.client_id: submission-west  # draft
+#   grpc.client_secret: "${file:/run/secrets/relay-oauth}"  # draft
+#   grpc.scope: "relay.submit"  # draft
+#   grpc.audience: egress-west  # draft
+# grpc.relay:
+#   grpc.allowed_methods: [oauth2]
+#   grpc.services:
+#     submission-west:
+#       grpc.allowed_methods: [oauth2]
+#       grpc.issuer: "https://id.example.org"  # draft
+#       grpc.audience: egress-west  # draft
+#       grpc.subject: submission-west  # draft
+#       grpc.permissions: [submit, health]
+
+# F. Add to lookup.maps for an immutable local map. LMDB first. Gate CDB separately.
+# local_access:
+#   lookup.type: lmdb
+#   lookup.path: "/var/lib/switchpost/maps/access.lmdb"  # draft
+#   lookup.read_only: true  # draft
+
+# G. Replace a route policy_map_ref with an inline pin set, never combine policies.
+# smtp.tls_policy: fingerprint
+# smtp.spki_sha256: [bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc]
+
+# H. Replace XFORWARD on the restricted internal listener only after service authentication.
+# smtpd.provenance:  # draft
+#   smtpd.xclient: true
+#   smtpd.xforward: false
+#   smtpd.attributes: ["NAME", "ADDR", "PORT", "PROTO", "HELO"]
+#   smtpd.peer_ip_in: ["10.20.4.0/24"]
+#   smtpd.service: "filter.internal.example.org"
+
+# I. Per-registration direct routing grants instead of a named-route grant.
+# Local configuration vocabulary only. Negotiate the actual draft -03 paths and scope.
+# No grant overrides relay, stable binding, destination, authentication or TLS requirements.
+# hooks.direct_fields: ["nextHop", port, "mxLookup", "sourceIp", tls]  # draft
+# hooks.allowed_hosts: ["hub.company.example"]  # draft
+# hooks.allowed_ports: [25]  # draft
+# hooks.allowed_source_ips: ["192.0.2.10"]  # draft
+# hooks.relax: false  # draft
+# hooks.serialization: cbor  # draft
+# hooks.registration: discovery  # draft
+
+# J. Optional external lookup helper (switchpost-lookup, M4.4). Run separately instead of pfxhttp at the
+# same socket. Only this process receives directory credentials: a PostgreSQL role that may only read the
+# map tables. Each provider is one Socketmap map; its fixed query takes the key as $1 only.
+# LDAP, MySQL, MariaDB and Redis providers (lookup.type) are refused as not implemented.
+# postgresql.profiles:
+#   maps-db:
+#     postgresql.endpoint: "/run/postgresql/.s.PGSQL.5432"
+#     postgresql.database: directory
+#     postgresql.username: sp_maps
+# lookup.helper:
+#   lookup.socket: "/run/switchpost/maps.sock"
+#   lookup.peer_uids: [2001]                 # the receive role's user
+#   lookup.max_query_bytes: 10000
+#   lookup.max_reply_bytes: 100000
+#   lookup.idle_timeout: "1m"
+#   lookup.max_connections: 64
+#   lookup.providers:
+#     sql_users:
+#       lookup.type: postgresql
+#       lookup.profile_ref: maps-db
+#       lookup.query: "SELECT 'ok' FROM mailboxes WHERE address = $1 AND active"
+#       lookup.timeout: "3s"
+#       lookup.max_rows: 100
+# The receive role then names it: lookup.connections.<name> with lookup.type: socketmap and
+# lookup.endpoint: "unix:/run/switchpost/maps.sock", and lookup.maps.<map> with lookup.name: sql_users.
+
+# K. Optional local hold authorization on ingress, independent of DMARC and disabled in the active example.
+# Use only for an explicitly trusted filter. A hold never grants release rights.
+# smtpd.hold_sources:  # draft
+#   - smtpd.milter_ref: rspamd
+#     smtpd.stage: "inbound.end_of_message"
+# queue.hold_notify_by_mail_enabled: true
+
+# L. Optional external policy enforcement, replacing the observation rule after qualification.
+# Configure the policy itself for enforcement as well. Bind an agreed schema and supported obligations.
+# smtpd.nauthilus_ref: send_as
+# smtpd.mode: enforce
+
+# M. Direct network list inside a condition, plus explicit instance-level address disclosure.
+# smtpd.connect_rules:
+#   - smtpd.when:
+#       smtpd.client_ip_in: ["10.20.4.0/24"]
+#     smtpd.action: permit
+# smtpd.unknown_recipient_reply: address
+
+# N. Replace the egress recipients transport map, never a sender rule, to demonstrate every search tier.
+# In transport maps use lowercase lookup keys only. Wildcard last shadows later selection when matched.
+# lookup.type: static
+# lookup.entries:
+#   "anna+info@mx.customer.example": customer-server
+#   "anna@mx.customer.example": company-hub
+#   "mx.customer.example": customer-server
+#   ".customer.example": customer-server
+#   ".example": company-hub
+#   "*": company-hub
+
+# O. Internal HTTP policy alternative. Select one protocol, with no silent failover.
+# nauthilus.protocol: https
+# nauthilus.endpoint: "https://auth.internal.example.org/api/v1/policy/decisions"
+# nauthilus.tls_profile_ref: service-client
+
+# P. If splitting the file, require the base and selected site file. Keep each field in one source per layer.
+# core.includes:
+#   core.required: ["base.yaml"]
+#   core.optional: ["local.yaml"]
+#   core.env:
+#     reference:
+#       core.required: ["sites/reference.yaml"]
+#       core.optional: ["sites/reference-local.yaml"]
+
+# Q. Remote administration of one instance over mutual TLS. The peer is the common name or a DNS name of its
+# verified client certificate; admin.principals of a role grant it rights, admin.permissions caps them (inspect
+# only when omitted). Use distinct operator certificates and a private CA (tls.client_ca_file of the profile).
+# Clients call it with: switchpost-queue admin --remote 10.20.4.20:9444 --tls-profile <client profile> status
+# admin.remote:
+#   ingress:
+#     admin.listen: "10.20.4.20:9444"
+#     admin.tls_profile_ref: admin-server
+#     admin.permissions: [inspect, queue_mutate]
+# admin.roles:
+#   remote-operations:
+#     admin.permissions: [inspect, queue_mutate]
+#     admin.principals: ["ops.example.org"]
+#     admin.instances: [ingress]
+
+# R. Alternative Redis Sentinel topology. Preserve the same durability and fencing requirements.
+# redis.mode: sentinel
+# redis.master_name: mail-queue  # draft
+# redis.addresses: ["sentinel-1.example.org:26379", "sentinel-2.example.org:26379", "sentinel-3.example.org:26379"]
+
+# S. Disable delay notices without changing failure reporting. No custom templates required for English defaults.
+# dsn.delay_notice:
+#   dsn.enabled: false
+# dsn.failure_report:
+#   dsn.default_return: headers
+#   dsn.max_full_message_bytes: 1048576
+
+# T. Example of per-service dynamic input, local review only. Use typed contracts instead of interpreting empty values as a miss.
+# lookup.maps:
+#   resolve_local:
+#     lookup.connection_ref: directory
+#     lookup.name: mailboxes_and_aliases
+#     lookup.operation: "ResolveRecipient"  # draft
+#   send_as_check:
+#     lookup.connection_ref: directory
+#     lookup.name: sender_logins
+#     lookup.operation: "CheckSender"  # draft
+
+# U. Explicit per-domain egress fallback profile with local limits. Never change a bound job because of a rate limit.
+# smtp.default_destination_limit_ref: slow
+
+# V. Replace the observability sinks within an authorized trust domain. Remove the JSON patch for text logs.
+# otel.metrics: true
+# otel.endpoint: "https://collector.example.net:4318/v1/metrics"
+# otel.interval: "30s"
+# logging.format: text
+
+# W. Optional digest pin on an individual binding. Replace the placeholder with the actual source SHA-256.
+# lua.sha256: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+
+# X. Activate only after end-to-end capability tests. CHUNKING alone never grants BINARYMIME.
+# smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "CHUNKING"]  # draft
+
+# Y. Optional internal outbound provenance. Negotiate each permitted extension separately before MAIL.
+# smtp.provenance:  # draft
+#   smtp.xclient: false
+#   smtp.xforward: true
+#   smtp.attributes: ["NAME", "ADDR", "PORT", "PROTO", "HELO", "IDENT", "SOURCE"]
+#   smtp.required: false
+
+# Z. Optional partner network guard. Substitute a real peer range. No automatic relay or authentication.
+# smtpd.when:
+#   smtpd.listener_in_ref: [partner-in]
+#   smtpd.client_ip_in: ["192.0.2.0/24"]
+#   smtpd.tls_client_cert_verified: true
+#   smtpd.partner: north
+# smtpd.action: permit
+
+# Lua API v1 index. Each callback receives (ctx, params). Names and result types
+# come from the architecture registry. This index does not enable any callbacks.
+# Use the appropriate ordered rule list where available. Otherwise declare
+# lua.calls with lua.stage and lua.binding_ref. Each binding has exactly one stage.
+# Never invoke one callback twice through both mechanisms.
+# Implemented (M3.3 WP-6b): lua.calls for inbound.starttls, tls_ready, auth_capabilities, auth, reset and
+# disconnect; cleanup.committed; (M4.4 WP-3a) outbound.connect, greeting, capabilities, mail_from, rcpt,
+# before_data, reply and delivery in deliver; (M4.4 WP-3b, WP-3c) outbound.auth, resolve, tls, transmit, dsn.transmit and
+# inbound.body_chunk (DATA only, overlapping pieces of at most 16 KiB sized to lua.max_input_bytes of at least
+# 8192, its own message budget). The other stages are refused at load. Several calls at one
+# stage run in order, the first result other than continue decides; notices never spend the message budget.
+#   inbound.connect                  -> Gate
+#   inbound.helo                     -> Gate
+#   inbound.starttls                 -> Gate
+#   inbound.tls_ready                -> Notice
+#   inbound.auth_capabilities        -> Narrow
+#   inbound.auth                     -> Gate
+#   inbound.mail_from                -> Gate
+#   inbound.relay                    -> Gate
+#   inbound.rcpt                     -> Gate
+#   inbound.before_data              -> Gate
+#   inbound.end_of_headers           -> Gate
+#   inbound.body_chunk               -> Gate
+#   inbound.end_of_message           -> Edit
+#   inbound.reset                    -> Notice
+#   inbound.disconnect               -> Notice
+#   submission.jmap                  -> Gate
+#   submission.handoff               -> Gate
+#   cleanup.before_queue             -> Edit
+#   cleanup.committed                -> Notice
+#   outbound.route                   -> Plan
+#   outbound.resolve                 -> Plan
+#   outbound.connect                 -> Plan
+#   outbound.greeting                -> Plan
+#   outbound.capabilities            -> Plan
+#   outbound.tls                     -> Plan
+#   outbound.auth                    -> Plan
+#   outbound.transmit                -> Plan
+#   outbound.mail_from               -> Plan
+#   outbound.rcpt                    -> Plan
+#   outbound.before_data             -> Plan
+#   outbound.reply                   -> Notice
+#   outbound.delivery                -> Notice
+#   outbound.handoff                 -> Plan
+#   dsn.prepare                      -> Plan
+#   dsn.transmit                     -> Plan
+#   dsn.result                       -> Notice
+#   queue.classify                   -> Advice
+#   queue.pace                       -> Advice
+#   queue.retry                      -> Advice
+#   config.check                     -> Advice
+#   ops.explain                      -> Advice
+
+# Additional deployment choices, not implicit dependencies:
+# - No shared egress rate counter. Never use RedisQueueStore as a lookup provider.
+# - Optional etcd coordination, Redis caches or Kafka events cannot commit a queue
+#   job or supply delivery evidence. No external coordination service is required.
+# - TLS certificates for the selected MX and port must cover the published TLSA
+#   associations during key changes. DNS maintenance remains the operator's job.
+# - Apply the documented SMTP status catalog. No operator-defined numeric codes,
+#   SMTP base texts, or configurable 3:1 scheduling weights.
+# - The implementation must generate its field reference and compare it with
+#   this example. Missing registered fields or broken references should fail CI.
+
+# 12 | Mailstack migration overlay (draft, optional, not active)
+# Merge these named blocks with the base fixture, including the existing ingress pfxhttp connection.
+# Replace the mailbox route for this trace only. Require actual action receipts from the mailbox adapter.
+# Private peer credentials, service ACLs and mailbox integration are deployment prerequisites.
+# routing.routes:
+#   observed-mailbox:
+#     routing.transport: lmtp
+#     smtp.next_hop: "unix:/run/switchpost/observed-lmtp.sock"
+#     smtp.final_delivery: true
+#     smtp.delivery_headers:
+#       smtp.delivered_to: false
+#       smtp.x_original_to: true
+#       smtp.return_path: false
+#     smtp.max_recipients_per_transaction: 1
+#   archive-in:
+#     routing.transport: smtp
+#     smtp.next_hop: "archive.example.org:2525"
+#     smtp.tls_policy: verify
+#     smtp.max_recipients_per_transaction: 1
+#   archive-out:
+#     routing.transport: smtp
+#     smtp.next_hop: "archive.example.org:2526"
+#     smtp.tls_policy: verify
+#     smtp.max_recipients_per_transaction: 1
+#   paced-relay:
+#     routing.transport: smtp
+#     smtp.next_hop: "delayed.example.org:25"
+#     smtp.tls_policy: verify
+#     smtp.min_transaction_interval: "2s"
+#     smtp.max_recipients_per_transaction: 1
+# core.instances:
+#   ingress:
+#     routing.defaults:
+#       routing.mailbox_transport_ref: observed-mailbox
+#     smtpd.inbound_domains:
+#       - smtpd.domain: "example.org"
+#         smtpd.recipients_map_ref: mailboxes
+#         smtpd.route_ref: observed-mailbox
+#       - smtpd.domain_map_ref: relay_domains
+#         smtpd.recipients_map_ref: relay_recipients
+#         smtpd.route_ref: customer-server
+#     forwarding.provider:
+#       forwarding.protocol: plan_v1
+#       forwarding.endpoint: "unix:/run/switchpost/forwarding.sock"
+#       forwarding.timeout: "30s"
+#       forwarding.max_branches: 100
+#       forwarding.max_plan_bytes: 469762048
+#     lookup.maps:
+#       inbound-archive:
+#         lookup.connection_ref: pfxhttp
+#         lookup.name: archive_bcc_in
+#     bcc.rules:
+#       - bcc.source: recipient
+#         bcc.key: original
+#         bcc.map_ref: inbound-archive
+#         bcc.archive: true
+#         bcc.allowed_domains: ["archive.example.org"]
+#         bcc.route_ref: archive-in
+#   egress:
+#     lookup.connections:
+#       archive-directory:
+#         lookup.type: socketmap
+#         lookup.endpoint: "unix:/run/switchpost/archive-maps.sock"
+#     lookup.maps:
+#       outbound-archive:
+#         lookup.connection_ref: archive-directory
+#         lookup.name: archive_bcc_out
+#     bcc.rules:
+#       - bcc.source: sender
+#         bcc.key: canonical
+#         bcc.map_ref: outbound-archive
+#         bcc.archive: true
+#         bcc.allowed_domains: ["archive.example.org"]
+#         bcc.route_ref: archive-out
+#     forwarding.prepared_input:
+#       forwarding.endpoint: "unix:/run/switchpost/prepared.sock"
+#       forwarding.timeout: "30s"
+#       forwarding.require_branch_grant: true
+
+# 13 | Independent submission example (draft). Synthetic targets only.
+# Do not activate alongside section 12 for the same copying obligation.
+# core.instances:
+#   submission:
+#     lookup.maps:
+#       common-names:
+#         lookup.type: static
+#         lookup.entries:
+#           "@old.example": "@example.org"
+#       sender-names:
+#         lookup.type: static
+#         lookup.entries:
+#           "sales@old.example": "team@example.org"
+#       recipient-names:
+#         lookup.type: static
+#         lookup.entries:
+#           "desk@old.example": "support@example.org"
+#       sender-copies:
+#         lookup.type: static
+#         lookup.entries:
+#           "team@example.org": "audit@company.example"
+#       recipient-copies:
+#         lookup.type: static
+#         lookup.entries:
+#           "support@example.org": "audit@company.example"
+#     # Implemented (M3.2, draft): envelope_sender and envelope_recipient.
+#     # header_sender and header_recipient are refused until M3.3. bcc.rules are implemented
+#     # (draft); bcc.archive: true is refused until the archive profile exists.
+#     canonical.classes: [envelope_sender, envelope_recipient, header_sender, header_recipient]
+#     canonical.sender_map_ref: sender-names
+#     canonical.recipient_map_ref: recipient-names
+#     canonical.map_ref: common-names
+#     bcc.rules:
+#       - bcc.source: always
+#         bcc.target: "records@company.example"
+#         bcc.allowed_domains: ["company.example"]
+#         bcc.route_ref: company-hub
+#       - bcc.source: sender
+#         bcc.key: canonical
+#         bcc.map_ref: sender-copies
+#         bcc.allowed_domains: ["company.example"]
+#         bcc.route_ref: company-hub
+#       - bcc.source: recipient
+#         bcc.key: canonical
+#         bcc.map_ref: recipient-copies
+#         bcc.allowed_domains: ["company.example"]
+#         bcc.route_ref: company-hub

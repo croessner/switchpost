@@ -1,0 +1,61 @@
+@startuml
+skinparam backgroundColor #FCFEFF
+skinparam defaultFontName SansSerif
+skinparam defaultFontSize 15
+skinparam defaultFontColor #12334A
+skinparam shadowing false
+skinparam roundcorner 9
+skinparam ArrowColor #24516D
+skinparam ArrowFontColor #173E55
+skinparam defaultTextAlignment center
+skinparam TitleFontSize 19
+skinparam TitleFontColor #10435E
+skinparam NoteBackgroundColor #FFF2CD
+skinparam NoteBorderColor #A36F08
+skinparam SequenceLifeLineBorderColor #46889B
+skinparam SequenceGroupBackgroundColor #E1F2F1
+skinparam Padding 4
+skinparam StateBackgroundColor #E1F3F1
+skinparam StateBorderColor #166666
+skinparam ParticipantBackgroundColor #E1F3F1
+skinparam ParticipantBorderColor #166666
+skinparam ActorBackgroundColor #E1F3F1
+skinparam ActorBorderColor #166666
+skinparam ComponentBackgroundColor #E1F3F1
+skinparam ComponentBorderColor #166666
+skinparam DatabaseBackgroundColor #E1F3F1
+skinparam DatabaseBorderColor #166666
+skinparam ClassBackgroundColor #E1F3F1
+skinparam ClassBorderColor #166666
+skinparam ActivityBackgroundColor #E1F3F1
+skinparam ActivityBorderColor #166666
+skinparam NodeBackgroundColor #E1F3F1
+skinparam NodeBorderColor #166666
+skinparam InterfaceBackgroundColor #E1F3F1
+skinparam InterfaceBorderColor #166666
+skinparam RectangleBackgroundColor #E1F3F1
+skinparam RectangleBorderColor #166666
+skinparam PackageBackgroundColor #E1F3F1
+skinparam PackageBorderColor #166666
+title SwitchPost  /  16   Delivery slots and overload
+start
+:Obtain a bounded local worker slot;
+:Find runnable new jobs and due retries;
+if (Any eligible recipient?) then (yes)
+  :Choose class and oldest runnable due time;
+  :Check shared queue, domain and next-hop limits;
+  if (Conditional reservation succeeds?) then (yes)
+    :Advance allocation cycle;
+    :Return attempt ID, private token and deadline;
+    :Renew conditionally within hard lifetime;
+    :If sending, persist risk before completion;
+    :Commit outcome only with a valid token;
+  else (no)
+    :Leave cycle unchanged and rescan with bounds;
+  endif
+else (no)
+  :Record next wakeup without claiming work;
+endif
+:Release local capacity exactly once;
+stop
+@enduml

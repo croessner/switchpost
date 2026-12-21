@@ -1,0 +1,52 @@
+-- M3.1 WP-6: synthetic identities for the isolated qualification run.
+-- run.sh replaces the @...@ placeholders with passwords generated for
+-- this run only. qual-tempfail makes the backend fail (TEMPFAIL).
+local nauthilus_backend_result = require("nauthilus_backend_result")
+
+-- The identity provider binds its login session to a stable subject;
+-- uniqueid supplies it and becomes the token's sub.
+local users = {
+    ["qual-anna@example.test"] = { password = "@ANNA_PASSWORD@", account = "u-qual-anna", uniqueid = "u-qual-anna" },
+}
+
+function nauthilus_backend_verify_password(request)
+    local b = nauthilus_backend_result.new()
+
+    if request.username == "qual-tempfail@example.test" then
+        error("synthetic backend failure")
+    end
+
+    -- The identity provider looks the user up again by account name to
+    -- build token claims, without a password (no_auth).
+    local u = users[request.username]
+    if u == nil then
+        for _, v in pairs(users) do
+            if v.account == request.username then
+                u = v
+            end
+        end
+    end
+    if u == nil then
+        b:user_found(false)
+        b:authenticated(false)
+
+        return nauthilus_builtin.BACKEND_RESULT_OK, b
+    end
+
+    b:user_found(true)
+    b:account_field("account")
+    b:unique_user_id_field("uniqueid")
+    b:display_name_field("account")
+    local login = request.username
+    if login == u.account then
+        for k, v in pairs(users) do
+            if v == u then
+                login = k
+            end
+        end
+    end
+    b:attributes({ account = u.account, uniqueid = u.uniqueid, login = login })
+    b:authenticated(request.no_auth or request.password == u.password)
+
+    return nauthilus_builtin.BACKEND_RESULT_OK, b
+end

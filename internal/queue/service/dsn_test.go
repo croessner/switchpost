@@ -1,0 +1,214 @@
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+
+	"github.com/croessner/switchpost/internal/queue"
+)
+
+// TestForwardDSN (M3.5 WP-1): the DSN parameters deliver passes on per
+// recipient (RFC 3461 §5.2; the expansion profile of
+// docs/addresses-and-provenance.md).
+func TestForwardDSN(t *testing.T) {
+	env := queue.Envelope{From: "a@example.org", Recipients: []queue.Recipient{
+		// 0: direct, parameters as received.
+		{Original: "b@example.test", Effective: "b@example.test", Via: []queue.Via{{Origin: 0, Address: "b@example.test", Notify: "SUCCESS,FAILURE", ORCPT: "rfc822;b@example.test"}}},
+		// 1, 2: a split alias, SUCCESS removed; no ORCPT received, so
+		// the received address is named.
+		{Original: "list@example.test", Effective: "x@example.test", Via: []queue.Via{{Origin: 1, Address: "list@example.test", Notify: "SUCCESS", Rule: "alias", Path: []string{"list@example.test"}}}},
+		{Original: "list@example.test", Effective: "y@example.test", Via: []queue.Via{{Origin: 1, Address: "list@example.test", Notify: "SUCCESS", Rule: "alias", Path: []string{"list@example.test"}}}},
+		// 3: an automatic copy.
+		{Original: "arch@example.test", Effective: "arch@example.test", Via: []queue.Via{{Origin: 0, Address: "arch@example.test", Hidden: true, RuleID: "r"}}},
+		// 4: added by an envelope change.
+		{Original: "extra@example.test", Effective: "extra@example.test", Via: []queue.Via{{Origin: queue.NoOrigin, Address: "extra@example.test", Rule: "edit"}}},
+		// 5: a single-target alias keeps SUCCESS; 6: published before
+		// origins were kept.
+		{Original: "one@example.test", Effective: "z@example.test", Via: []queue.Via{{Origin: 2, Address: "one@example.test", Notify: "SUCCESS,DELAY", Rule: "alias", Path: []string{"one@example.test"}}}},
+		{Original: "old@example.test", Effective: "old@example.test"},
+	}}
+
+	want := [][2]string{
+		{"SUCCESS,FAILURE", "rfc822;b@example.test"},
+		{"NEVER", "rfc822;list@example.test"},
+		{"NEVER", "rfc822;list@example.test"},
+		{"NEVER", ""},
+		{"", ""},
+		{"SUCCESS,DELAY", "rfc822;one@example.test"},
+		{"", ""},
+	}
+
+	for i, w := range want {
+		if n, o := forwardDSN(env, splitOrigins(env), i); n != w[0] || o != w[1] {
+			t.Errorf("%d: %q %q, want %q %q", i, n, o, w[0], w[1])
+		}
+	}
+}
+
+// TestForwardDSNMerged: a recipient reached by a split alias and a
+// direct RCPT keeps the direct SUCCESS request in either order, and
+// names no alias address.
+func TestForwardDSNMerged(t *testing.T) {
+	alias := queue.Via{Origin: 0, Address: "list@example.test", Notify: "SUCCESS", Rule: "alias", Path: []string{"list@example.test"}}
+	direct := queue.Via{Origin: 1, Address: "x@example.test", Notify: "SUCCESS"}
+	other := queue.Recipient{Original: "list@example.test", Effective: "y@example.test", Via: []queue.Via{alias}}
+
+	for _, vias := range [][]queue.Via{{alias, direct}, {direct, alias}} {
+		env := queue.Envelope{Recipients: []queue.Recipient{{Original: vias[0].Address, Effective: "x@example.test", Via: vias}, other}}
+		if n, o := forwardDSN(env, splitOrigins(env), 0); n != "SUCCESS" || o != "" {
+			t.Errorf("%v: %q %q", vias[0].Address, n, o)
+		}
+	}
+
+	// The direct path's ORCPT goes first, in either order, so a next
+	// hop never pairs the split alias with this target; the alias's own
+	// ORCPT is used only when no direct one exists.
+	alias.ORCPT, direct.ORCPT = "rfc822;List@example.test", "rfc822;x@example.test"
+	alias2 := queue.Via{Origin: 2, Address: "team@example.test", ORCPT: "rfc822;team@example.test", Notify: "FAILURE"}
+	other.Via = []queue.Via{alias, alias2}
+
+	for _, vias := range [][]queue.Via{{alias, direct}, {direct, alias}, {alias, alias2, direct}} {
+		env := queue.Envelope{Recipients: []queue.Recipient{{Original: vias[0].Address, Effective: "x@example.test", Via: vias}, other}}
+		if _, o := forwardDSN(env, splitOrigins(env), 0); o != "rfc822;x@example.test" {
+			t.Errorf("%v: orcpt %q", vias[0].Address, o)
+		}
+	}
+
+	split := queue.Envelope{Recipients: []queue.Recipient{{Effective: "x@example.test", Via: []queue.Via{alias}}, other}}
+	if _, o := forwardDSN(split, splitOrigins(split), 0); o != "rfc822;List@example.test" {
+		t.Errorf("split only: orcpt %q", o)
+	}
+
+	alias.ORCPT, direct.ORCPT = "", ""
+	other.Via = []queue.Via{alias}
+
+	// An origin without NOTIFY asks for the default, FAILURE and DELAY.
+	env := queue.Envelope{Recipients: []queue.Recipient{{Effective: "x@example.test", Via: []queue.Via{alias, {Origin: 1, Address: "x@example.test"}}}, other}}
+	if n, _ := forwardDSN(env, splitOrigins(env), 0); n != "FAILURE,DELAY" {
+		t.Errorf("default merged: %q", n)
+	}
+}
+
+// TestFitFrame: a lease never grows past one control frame; the
+// recipients beyond stay for a later lease.
+func TestFitFrame(t *testing.T) {
+	long := "rfc822;" + strings.Repeat("%", 490)
+
+	var env queue.Envelope
+
+	c := queue.Candidate{}
+
+	for i := range queue.MaxBundle {
+		a := fmt.Sprintf("%s%02d@x.test", strings.Repeat("\\", 200), i)
+		env.Recipients = append(env.Recipients, queue.Recipient{Original: a, Effective: a, Via: []queue.Via{{Origin: i, Address: a, Notify: "SUCCESS,FAILURE,DELAY", ORCPT: long}}})
+		c.Rcpts, c.Addrs = append(c.Rcpts, i), append(c.Addrs, a)
+	}
+
+	j := queue.Job{Env: env}
+	fitFrame(j, &c)
+
+	if len(c.Rcpts) == 0 || len(c.Rcpts) == queue.MaxBundle || len(c.Addrs) != len(c.Rcpts) {
+		t.Fatalf("kept %d of %d", len(c.Rcpts), queue.MaxBundle)
+	}
+
+	l := wireLease(j, c, queue.Lease{Rcpts: c.Rcpts})
+	if b, err := json.Marshal(l); err != nil || len(l.Recipients) != len(c.Rcpts) || len(b) > ipc.MaxControl {
+		t.Errorf("lease of %d recipients, %d octets", len(l.Recipients), len(b))
+	}
+
+	short := queue.Candidate{Rcpts: []int{0, 1}, Addrs: c.Addrs[:2]}
+	if fitFrame(j, &short); len(short.Rcpts) != 2 {
+		t.Errorf("small lease trimmed to %d", len(short.Rcpts))
+	}
+}
+
+// TestCopyLeaseNullSender: a lease of automatic copies carries the null
+// reverse-path.
+func TestCopyLeaseNullSender(t *testing.T) {
+	j := queue.Job{Env: queue.Envelope{From: "a@example.test", Sender: "s@example.test", Recipients: []queue.Recipient{{Original: "arch@x.test", Effective: "arch@x.test"}}}}
+
+	if l := wireLease(j, queue.Candidate{Hidden: true}, queue.Lease{Rcpts: []int{0}}); l.From != "" {
+		t.Errorf("copy lease From %q", l.From)
+	}
+
+	if l := wireLease(j, queue.Candidate{}, queue.Lease{Rcpts: []int{0}}); l.From != "s@example.test" {
+		t.Errorf("visible lease From %q", l.From)
+	}
+}
+
+// TestReportEnvelope: the queue accepts a report link only on a null
+// reverse-path without session facts (M3.5 WP-2).
+func TestReportEnvelope(t *testing.T) {
+	rep := &queuewire.ReportOf{QueueID: "abc", Recipients: []int{0}}
+	ok := queuewire.Envelope{Recipients: []queuewire.Recipient{{Original: "s@x.test", Effective: "s@x.test", Route: "relay"}}, Report: rep}
+
+	if !validEnvelope(ok) {
+		t.Fatal("report refused")
+	}
+
+	for name, mod := range map[string]func(*queuewire.Envelope){
+		"reverse-path": func(e *queuewire.Envelope) { e.From = "a@x.test" },
+		"account":      func(e *queuewire.Envelope) { e.Account = "u" },
+		"ret":          func(e *queuewire.Envelope) { e.Ret = "FULL" },
+		"no recipient": func(e *queuewire.Envelope) { e.Report = &queuewire.ReportOf{QueueID: "abc"} },
+		"duplicate":    func(e *queuewire.Envelope) { e.Report = &queuewire.ReportOf{QueueID: "abc", Recipients: []int{1, 1}} },
+		"bad qid":      func(e *queuewire.Envelope) { e.Report = &queuewire.ReportOf{QueueID: "a b", Recipients: []int{0}} },
+	} {
+		e := ok
+		mod(&e)
+
+		if validEnvelope(e) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	// UTF-8 paths only with SMTPUTF8 (M3.6 WP-3b).
+	utf := queuewire.Envelope{From: "j\u00f6rg@x.test", Recipients: []queuewire.Recipient{{Original: "\u00f6@x.test", Effective: "\u00f6@x.test", Route: "relay",
+		Via: []queuewire.Via{{Origin: 0, Address: "\u00f6@x.test"}}}}, SMTPUTF8: true, UTF8Header: true}
+	if !validEnvelope(utf) {
+		t.Error("SMTPUTF8 envelope refused")
+	}
+
+	for name, mod := range map[string]func(*queuewire.Envelope){
+		"without": func(e *queuewire.Envelope) { e.SMTPUTF8 = false },
+		"control": func(e *queuewire.Envelope) { e.From = "a\u0085@x.test" },
+		"invalid": func(e *queuewire.Envelope) { e.From = "a\xff@x.test" },
+		"via only": func(e *queuewire.Envelope) {
+			e.SMTPUTF8, e.From, e.Recipients[0].Original, e.Recipients[0].Effective = false, "a@x.test", "o@x.test", "o@x.test"
+		},
+	} {
+		e := utf
+		e.Recipients = []queuewire.Recipient{utf.Recipients[0]}
+		mod(&e)
+
+		if validEnvelope(e) {
+			t.Errorf("UTF-8 %s: accepted", name)
+		}
+	}
+
+	if got := envelope(utf); !got.SMTPUTF8 || !got.UTF8Header {
+		t.Error("SMTPUTF8 not mapped")
+	}
+
+	// The TLS-Required tag, never beside REQUIRETLS (RFC 8689 §4.1).
+	tagged := ok
+	tagged.TLSOptional = true
+
+	if got := envelope(tagged); !got.TLSOptional {
+		t.Error("TLS-Required tag not mapped")
+	}
+
+	tagged.RequireTLS = true
+	if got := envelope(tagged); got.TLSOptional || !got.RequireTLS {
+		t.Error("TLS-Required tag kept beside REQUIRETLS")
+	}
+
+	if got := envelope(ok); got.Report == nil || got.Report.QueueID != "abc" || got.Report.Recipients[0] != 0 {
+		t.Errorf("mapped %+v", got.Report)
+	}
+}

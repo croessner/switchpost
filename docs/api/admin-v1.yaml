@@ -1,0 +1,454 @@
+openapi: 3.1.0
+info:
+  title: SwitchPost queue management API
+  version: "1"
+  description: |
+    Served by each instance's queue manager on the Unix socket
+    `<core.runtime_directory>/admin.sock` (M4.5 WP-2, ARCHITECTURE "CLI and access").
+    The socket identifies the peer by its user ID; `admin.roles` grants that user
+    `inspect`, `queue_mutate`, `simulate` or `activate` for the instance.
+    With `admin.remote` for the instance, the same API is also served over HTTPS with
+    mutual TLS (M4.5 WP-2d): the peer is identified by the common name or a DNS name
+    of its verified client certificate, granted by `admin.principals` of a role and
+    capped by the listener's `admin.permissions` (inspect only by default); names
+    match without regard to case. There is no other authentication. A client may send
+    the header `SwitchPost-Instance` with the instance it means; a queue manager of
+    another instance refuses the request as `forbidden` (the command line client always
+    sends it).
+    Message content is never returned. Every mutation is logged as `admin audit` with
+    the user ID or principal, the operation, the queue ID, the recipients, the reason, the expected
+    version and the outcome; an activation is audited with its reason, outcome and plan.
+servers:
+  - url: http://switchpost-admin
+    description: HTTP/1.1 over the instance's management socket; the host name is ignored.
+  - url: https://{listen}
+    description: The instance's admin.remote listener, with a client certificate.
+    variables:
+      listen: {default: "127.0.0.1:9444"}
+paths:
+  /v1/status:
+    get:
+      operationId: status
+      summary: The instance, its generation and the caller's permissions.
+      x-permission: inspect
+      responses:
+        "200":
+          description: Status.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Status"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /v1/jobs:
+    get:
+      operationId: list
+      summary: One page of the published jobs in queue ID order, filtered by state and hold.
+      description: |
+        The server scans up to `limit` jobs after `after` and returns those that match, so a
+        page may hold fewer matches than scanned. `next` is present when more jobs may follow;
+        pass it as `after` to continue. Jobs whose content is released are not listed.
+      x-permission: inspect
+      parameters:
+        - {name: after, in: query, schema: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - name: state
+          in: query
+          description: Keep jobs with at least one recipient in this state.
+          schema: {type: string, enum: [ready, active, deferred, uncertain, delivered, relayed, failed]}
+        - name: held
+          in: query
+          description: true keeps jobs with at least one open recipient under a lock (operator or integrity), false the others.
+          schema: {type: boolean}
+      responses:
+        "200":
+          description: The page.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JobList"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/jobs/{qid}:
+    get:
+      operationId: inspect
+      summary: A job's envelope metadata and per-recipient state, with its version.
+      x-permission: inspect
+      parameters:
+        - $ref: "#/components/parameters/QueueID"
+      responses:
+        "200":
+          description: The job.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Job"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/jobs/{qid}/events:
+    get:
+      operationId: history
+      summary: A page of a job's recorded recipient outcomes, by recipient and oldest first, with their evidence IDs.
+      description: |
+        Each attempt's result with its lease's attempt ID, an expired lease and a lifetime
+        end (attempt 0, with the last reply). The newest 32 events per recipient are kept,
+        across restarts, until the job ends. Reason is a fixed diagnostic key; peer text is
+        never recorded. A page covers up to `limit` recipients from `from`; `next` continues.
+      x-permission: inspect
+      parameters:
+        - $ref: "#/components/parameters/QueueID"
+        - {name: from, in: query, description: "First recipient index of the page.", schema: {type: integer, minimum: 0, default: 0}}
+        - {name: limit, in: query, description: "Recipients per page.", schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        "200":
+          description: The history.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/History"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/jobs/{qid}/explain:
+    get:
+      operationId: explain
+      summary: What the ops.explain Lua bindings infer from a page of a job's recorded history (M4.5 WP-3).
+      description: |
+        The active generation's enforced `ops.explain` bindings read the page's events
+        (evidence ID, `kind` `attempt_<state>` or `lifetime_<state>`, `time_utc`), the offered evidence
+        IDs and the optional question. A suggestion names a granted explanation key and
+        evidence IDs among the offered ones; a failed or invalid call is `unavailable` for
+        that binding. The answer is an inferred assessment, never a recorded decision, and
+        changes nothing. Without an active `ops.explain` binding the answer is 404.
+      x-permission: inspect
+      parameters:
+        - $ref: "#/components/parameters/QueueID"
+        - {name: question, in: query, description: "Optional free text for the bindings, at most 200 printable characters.", schema: {type: string, maxLength: 200}}
+        - {name: from, in: query, description: "First recipient index of the history page.", schema: {type: integer, minimum: 0, default: 0}}
+        - {name: limit, in: query, description: "Recipients per history page.", schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        "200":
+          description: The explanations.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Explained"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/jobs/{qid}/hold:
+    post:
+      operationId: hold
+      summary: Add the operator hold to open recipients (all when none is named).
+      description: |
+        A held recipient starts no attempt and its remaining lifetime is frozen
+        (ARCHITECTURE "Confirmed hold rule"). Attempts, failures, results and report
+        obligations do not change. Holding a final or already held recipient changes nothing.
+      x-permission: queue_mutate
+      parameters:
+        - $ref: "#/components/parameters/QueueID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Mutation"}
+      responses:
+        "200": {$ref: "#/components/responses/Mutated"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/jobs/{qid}/release:
+    post:
+      operationId: release
+      summary: Remove the operator hold from recipients (all when none is named).
+      description: |
+        The lifetime resumes with the frozen remainder; a recipient whose due time passed
+        during the hold becomes due now. Other locks, such as the integrity lock of content
+        that failed its checksum, stay.
+      x-permission: queue_mutate
+      parameters:
+        - $ref: "#/components/parameters/QueueID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Mutation"}
+      responses:
+        "200": {$ref: "#/components/responses/Mutated"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/config/check:
+    post:
+      operationId: configCheck
+      summary: Plan the configuration candidate on disk against the active generation without activating it.
+      description: |
+        Compiles the candidate the way SIGHUP does. A candidate that needs a restart is a
+        valid plan whose `restart` lists why; a candidate that does not compile is refused.
+      x-permission: simulate
+      responses:
+        "200":
+          description: The plan.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigPlan"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/config/activate:
+    post:
+      operationId: configActivate
+      summary: Activate the configuration candidate on disk, as SIGHUP does, with an audited reason.
+      description: |
+        A refused candidate keeps the active generation (`reload_refused`). Activation and
+        SIGHUP share one reloader, so candidates activate one at a time; the reloader
+        compares `expected_generation` with the active generation first (`stale_version`).
+      x-permission: activate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Activation"}
+      responses:
+        "200":
+          description: The plan of the activated candidate.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigPlan"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+components:
+  parameters:
+    QueueID:
+      name: qid
+      in: path
+      required: true
+      schema: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}
+  responses:
+    Mutated:
+      description: The recipients that changed and the job's version afterwards.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Result"}
+    Invalid:
+      description: "invalid_request: a malformed queue ID, body, reason or recipient index."
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Forbidden:
+      description: "forbidden: the peer lacks the operation's permission."
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: "not_found: no such queue ID or operation."
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Conflict:
+      description: "stale_version: the job, or for an activation the active generation, changed since the expected one; locks_full: a recipient holds the maximum number of locks; reload_refused: the configuration candidate does not compile or needs a restart."
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unavailable:
+      description: "unavailable: the queue store did not answer."
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+  schemas:
+    Status:
+      type: object
+      additionalProperties: false
+      required: [instance, generation, permissions]
+      properties:
+        instance: {type: string}
+        generation: {type: string}
+        uid: {type: integer, minimum: 0, description: "A local caller's user ID; absent for a remote caller."}
+        principal: {type: string, description: "A remote caller's matched certificate names, comma-separated; absent for a local caller."}
+        permissions:
+          type: array
+          items: {type: string, enum: [inspect, queue_mutate, simulate, activate]}
+    Job:
+      type: object
+      additionalProperties: false
+      required: [queue_id, version, from, size, accepted_at, max_attempts, held, recipients]
+      properties:
+        queue_id: {type: string}
+        version: {type: string, description: "Digest of every recipient's state; any report or hold changes it."}
+        from: {type: string, description: "The reverse-path; empty for the null path."}
+        size: {type: integer}
+        accepted_at: {type: string, format: date-time}
+        max_attempts: {type: integer}
+        held: {type: boolean}
+        recipients:
+          type: array
+          items: {$ref: "#/components/schemas/Recipient"}
+    Recipient:
+      type: object
+      additionalProperties: false
+      required: [index, address, route, state, attempts, failures]
+      properties:
+        index: {type: integer}
+        address: {type: string}
+        route: {type: string}
+        state: {type: string}
+        attempts: {type: integer}
+        failures: {type: integer}
+        due: {type: string, format: date-time}
+        expires: {type: string, format: date-time, description: "Absent while held."}
+        code: {type: integer}
+        enhanced: {type: string}
+        reason: {type: string}
+        hidden: {type: boolean, description: "An automatic blind or archive copy the sender never sees."}
+        locks:
+          type: array
+          items: {type: string}
+        paused_at: {type: string, format: date-time}
+        remaining: {type: string, description: "The frozen lifetime while held, as a Go duration."}
+    History:
+      type: object
+      additionalProperties: false
+      required: [queue_id, events]
+      properties:
+        queue_id: {type: string}
+        events:
+          type: array
+          items: {$ref: "#/components/schemas/Event"}
+        next: {type: integer, description: "The first recipient of the following page; absent on the last page."}
+    Event:
+      type: object
+      additionalProperties: false
+      required: [id, recipient, state]
+      properties:
+        id: {type: string, description: "Evidence ID, stable across restarts: A<attempt>R<recipient> or L<recipient> for a lifetime end."}
+        recipient: {type: integer}
+        attempt: {type: integer}
+        at: {type: string, format: date-time, description: "Absent for an outcome recorded before the history existed."}
+        route: {type: string}
+        state: {type: string}
+        code: {type: integer}
+        enhanced: {type: string}
+        reason: {type: string}
+    Mutation:
+      type: object
+      additionalProperties: false
+      required: [reason, expected_version]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 200, description: "Audited; printable characters only."}
+        expected_version: {type: string, pattern: "^[0-9a-f]{16}$"}
+        recipients:
+          type: array
+          maxItems: 10000
+          items: {type: integer, minimum: 0}
+    Result:
+      type: object
+      additionalProperties: false
+      required: [changed, version]
+      properties:
+        changed:
+          type: array
+          items: {type: integer}
+        version: {type: string}
+    JobSummary:
+      type: object
+      additionalProperties: false
+      required: [queue_id, accepted_at, size, recipients, held, states]
+      properties:
+        queue_id: {type: string}
+        accepted_at: {type: string, format: date-time}
+        size: {type: integer}
+        recipients: {type: integer}
+        held: {type: boolean}
+        states:
+          type: object
+          description: Recipients per state.
+          additionalProperties: {type: integer}
+    JobList:
+      type: object
+      additionalProperties: false
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items: {$ref: "#/components/schemas/JobSummary"}
+        next: {type: string}
+    ConfigPlan:
+      type: object
+      additionalProperties: false
+      required: [generation, activated, changed, restart]
+      properties:
+        generation: {type: string, description: "The active generation after the call: 1 at start, plus one per activation."}
+        activated: {type: boolean}
+        changed:
+          type: array
+          description: Paths of the queue view that differ from the active generation.
+          items: {type: string}
+        restart:
+          type: array
+          description: Values that need a restart of the queue role; any refuses activation.
+          items: {type: string}
+        findings:
+          type: array
+          description: |
+            Advisory warnings the active generation's enforced `config.check` bindings raised
+            about the candidate, each with a granted finding key and a path the queue manager
+            found in the candidate (M4.5 WP-3). A finding never refuses a candidate; a failed
+            binding with `lua.on_error: block_activation` does (409). Not evaluated for a
+            candidate that needs a restart.
+          items: {$ref: "#/components/schemas/ConfigFinding"}
+    ConfigFinding:
+      type: object
+      additionalProperties: false
+      required: [binding, finding, path, reason]
+      properties:
+        binding: {type: string}
+        finding: {type: string}
+        path: {type: string}
+        reason: {type: string}
+    Explained:
+      type: object
+      additionalProperties: false
+      required: [queue_id, inferred, explanations]
+      properties:
+        queue_id: {type: string}
+        inferred: {type: boolean, description: "Always true: an assessment, never a recorded decision."}
+        explanations:
+          type: array
+          items: {$ref: "#/components/schemas/Explanation"}
+        next: {type: integer, minimum: 1, description: "First recipient of the following history page; absent on the last page."}
+    Explanation:
+      type: object
+      additionalProperties: false
+      required: [binding, status]
+      properties:
+        binding: {type: string}
+        status: {type: string, enum: [suggested, none, unavailable]}
+        explanation: {type: string}
+        evidence_ids:
+          type: array
+          items: {type: string}
+        reason: {type: string}
+    Activation:
+      type: object
+      additionalProperties: false
+      required: [reason, expected_generation]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 200, description: "Audited; printable characters only."}
+        expected_generation: {type: string, description: "The generation the plan was made against; another activation since is refused with stale_version."}
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code: {type: string, enum: [invalid_request, forbidden, not_found, stale_version, locks_full, reload_refused, unavailable]}
+            message: {type: string}

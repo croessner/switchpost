@@ -1,0 +1,339 @@
+# promtool test rules for switchpost-alerts.yml (M4.5 WP-4c):
+#   make alert-rules
+rule_files:
+  - switchpost-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Outage: the deliver role stops answering; after 2 minutes the scrape
+  # alert fires, and the series vanish so the absence alert follows.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="switchpost-deliver",instance="mx1:9467"}'
+        values: '1 1 0x14'
+      - series: 'up{job="switchpost-queue",instance="mx1:9466"}'
+        values: '1x15'
+      - series: 'switchpost_build_info{job="switchpost-deliver",instance="mx1:9467",role="deliver",version="dev"}'
+        values: '1 1 _x14'
+      - series: 'switchpost_build_info{job="switchpost-queue",instance="mx1:9466",role="queue",version="dev"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SwitchPostScrapeDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SwitchPostScrapeDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: switchpost-deliver, instance: "mx1:9467"}
+            exp_annotations:
+              summary: "SwitchPost switchpost-deliver on mx1:9467 does not answer scrapes"
+              description: "Check the process and its metrics listener log (\"metrics listener failed\"). Mail may still flow; the gap hides its state."
+      - eval_time: 9m
+        alertname: SwitchPostDeliverMetricsAbsent
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: SwitchPostDeliverMetricsAbsent
+        exp_alerts:
+          - exp_labels: {severity: critical, role: deliver}
+            exp_annotations:
+              summary: "No SwitchPost deliver role is scraped"
+              description: "No series of role deliver for 5 minutes. Egress, rate and relay login visibility is lost."
+      - eval_time: 13m
+        alertname: SwitchPostQueueMetricsAbsent
+        exp_alerts: []
+
+  # One of two queue managers vanishes from discovery; absent() stays
+  # quiet because the other still reports.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="switchpost-queue",instance="mx1:9466"}'
+        values: '1x20'
+      - series: 'up{job="switchpost-queue",instance="mx2:9466"}'
+        values: '1 1 _x19'
+      - series: 'switchpost_build_info{job="switchpost-queue",instance="mx1:9466",role="queue",version="dev"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SwitchPostTargetVanished
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: SwitchPostTargetVanished
+        exp_alerts:
+          - exp_labels: {severity: critical, job: switchpost-queue, instance: "mx2:9466"}
+            exp_annotations:
+              summary: "SwitchPost switchpost-queue on mx2:9466 is no longer scraped"
+              description: "The target left the scrape configuration or service discovery. Check whether the role was removed on purpose."
+      - eval_time: 12m
+        alertname: SwitchPostQueueMetricsAbsent
+        exp_alerts: []
+
+  # A deliver role in a crash loop that up never shows down.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_process_start_time_seconds{job="switchpost-deliver",instance="mx1:9467",role="deliver"}'
+        values: '100 100 220 220 340 400 460 460'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SwitchPostRoleRestarting
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SwitchPostRoleRestarting
+        exp_alerts:
+          - exp_labels: {severity: critical, job: switchpost-deliver, instance: "mx1:9467", role: deliver}
+            exp_annotations:
+              summary: "SwitchPost deliver on mx1:9467 restarted 4 times in 15 minutes"
+              description: "Check the role's log before its exits; a role ends on a failure it cannot handle in place, such as an unwritable egress counter."
+
+  # A missing scrape target: no queue series at all.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="switchpost-receive",instance="mx1:9464"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SwitchPostQueueMetricsAbsent
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SwitchPostQueueMetricsAbsent
+        exp_alerts:
+          - exp_labels: {severity: critical, role: queue}
+            exp_annotations:
+              summary: "No SwitchPost queue manager is scraped"
+              description: "No series of role queue for 5 minutes. Check the scrape configuration; queue and hold gauges are unknown, not zero."
+
+  # The store cannot be read: the sample time stops at 60 s.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_queue_inventory_sampled_timestamp_seconds{instance="mx1:9466"}'
+        values: '0 60 60 60 60 60 60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SwitchPostInventoryStale
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SwitchPostInventoryStale
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "mx1:9466"}
+            exp_annotations:
+              summary: "Queue inventory of mx1:9466 not read for 4m 0s"
+              description: "The queue and hold gauges keep their last values. Check the queue manager log (\"queue inventory not read\") and the store."
+
+  # The queue manager answers but never read its store.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_build_info{job="switchpost-queue",instance="mx1:9466",role="queue",version="dev"}'
+        values: '1x6'
+      - series: 'switchpost_build_info{job="switchpost-queue",instance="mx2:9466",role="queue",version="dev"}'
+        values: '1x6'
+      - series: 'switchpost_queue_inventory_sampled_timestamp_seconds{job="switchpost-queue",instance="mx2:9466"}'
+        values: '0+60x6'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SwitchPostInventoryNeverRead
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SwitchPostInventoryNeverRead
+        exp_alerts:
+          - exp_labels: {severity: warning, job: switchpost-queue, instance: "mx1:9466", role: queue, version: dev}
+            exp_annotations:
+              summary: "Queue manager on mx1:9466 has not read its inventory since it started"
+              description: "The queue and hold gauges are absent, which never means an empty queue. Check the queue manager log (\"queue inventory not read\") and the store."
+
+  # A relay refuses the service login, then the refusals stop.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_smtp_auth_failures_total{instance="mx1:9467",route="submit",class="5xx"}'
+        values: '0 0 1 2 2 2 2 2 2 2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SwitchPostRelayLoginRefused
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SwitchPostRelayLoginRefused
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "mx1:9467", route: submit, class: 5xx}
+            exp_annotations:
+              summary: "Relay host refuses the service login of route submit on mx1:9467"
+              description: "2 failed logins (5xx) in 10 minutes. Check the password file and the relay account; pause the route by hand while they are wrong."
+      - eval_time: 15m
+        alertname: SwitchPostRelayLoginRefused
+        exp_alerts: []
+
+  # Egress: 30 % temporary refusals over enough replies; local rate
+  # waits held back for 30 minutes; the counters failing.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_egress_smtp_replies_total{instance="mx1:9467",egress="mx1",class="4xx"}'
+        values: '0+3x40'
+      - series: 'switchpost_egress_smtp_replies_total{instance="mx1:9467",egress="mx1",class="2xx"}'
+        values: '0+7x40'
+      - series: 'switchpost_egress_rate_blocks_total{instance="mx1:9467",egress="mx1",scope="domain"}'
+        values: '0+2x40'
+      - series: 'switchpost_egress_rate_blocks_total{instance="mx1:9467",egress="mx1",scope="unavailable"}'
+        values: '0x20 5x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SwitchPostEgressTemporaryRefusals
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: SwitchPostEgressTemporaryRefusals
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "mx1:9467", egress: mx1}
+            exp_annotations:
+              summary: "Egress mx1 on mx1:9467 gets 30% temporary refusals"
+              description: "Check the peers' diagnostics in the delivery log and the source address's reputation before raising any rate."
+      - eval_time: 40m
+        alertname: SwitchPostEgressRateLimited
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "mx1:9467", egress: mx1, scope: domain}
+            exp_annotations:
+              summary: "Local domain limit holds back recipients of egress mx1 on mx1:9467"
+              description: "Compare switchpost_egress_window_used with switchpost_egress_window_limit and the hourly attempts before changing a limit (docs/telemetry.md \"Tuning outbound rates manually\")."
+      - eval_time: 22m
+        alertname: SwitchPostEgressCountersUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "mx1:9467", egress: mx1, scope: unavailable}
+            exp_annotations:
+              summary: "Egress rate counters of mx1:9467 are unavailable"
+              description: "Recipients are deferred without an attempt. Check smtp.rate_state_directory and the deliver log (\"egress budget unavailable\"). A failed write ends the role before this counter is scraped; SwitchPostRoleRestarting covers that."
+
+  # Queue: due work waiting, a deletion backlog, holds by age and share
+  # of the queue's capacity (10 GiB here).
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_queue_oldest_ready_seconds{instance="mx1:9466"}'
+        values: '0 1000 1060 1120 1180 1240 1300 1360'
+      - series: 'switchpost_queue_hold_oldest_seconds{instance="mx1:9466"}'
+        values: '86000 86460 86520 86580 86640 86700 86760 86820'
+      - series: 'switchpost_queue_hold_messages{instance="mx1:9466"}'
+        values: '3x8'
+      - series: 'switchpost_queue_hold_bytes{instance="mx1:9466"}'
+        values: '8000000000 8800000000 9900000000 9900000000 9900000000 9900000000 9900000000 9900000000'
+      - series: 'switchpost_queue_capacity_bytes{instance="mx1:9466"}'
+        values: '10000000000x8'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SwitchPostDueWorkWaiting
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: SwitchPostDueWorkWaiting
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "mx1:9466"}
+            exp_annotations:
+              summary: "Due recipients on mx1:9466 wait 22m 40s past their due time"
+              description: "The scheduler or the deliver role does not keep up. Check deliver workers, leases and the egress limits."
+      - eval_time: 0m
+        alertname: SwitchPostHoldLong
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: SwitchPostHoldLong
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "mx1:9466"}
+            exp_annotations:
+              summary: "A hold on mx1:9466 has lasted 1d 0h 1m 0s"
+              description: "3 messages are held. Review them with switchpost-queue admin list and inspect; no alert releases or deletes."
+      - eval_time: 0m
+        alertname: SwitchPostHoldCapacity
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: SwitchPostHoldCapacity
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "mx1:9466"}
+            exp_annotations:
+              summary: "Held content on mx1:9466 fills 88% of the queue"
+              description: "Held messages keep their content. Review and release or fail them by hand before the queue refuses new mail."
+      - eval_time: 1m
+        alertname: SwitchPostHoldCapacityCritical
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: SwitchPostHoldCapacityCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "mx1:9466"}
+            exp_annotations:
+              summary: "Held content on mx1:9466 fills 99% of the queue"
+              description: "The queue is about to refuse new mail because of holds."
+
+  # Aggregates over two partitions and two deliver processes of one
+  # egress.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_queue_hold_messages{instance="a:9466"}'
+        values: '2x5'
+      - series: 'switchpost_queue_hold_messages{instance="b:9466"}'
+        values: '3x5'
+      - series: 'switchpost_queue_hold_oldest_seconds{instance="a:9466"}'
+        values: '60x5'
+      - series: 'switchpost_queue_hold_oldest_seconds{instance="b:9466"}'
+        values: '600x5'
+      - series: 'switchpost_egress_recipient_attempts_total{instance="a:9467",egress="mx1"}'
+        values: '0+1x60'
+      - series: 'switchpost_egress_recipient_attempts_total{instance="b:9467",egress="mx1"}'
+        values: '0+2x60'
+    promql_expr_test:
+      - expr: switchpost:queue_hold_messages:sum
+        eval_time: 5m
+        exp_samples:
+          - labels: 'switchpost:queue_hold_messages:sum'
+            value: 5
+      - expr: switchpost:queue_hold_oldest_seconds:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'switchpost:queue_hold_oldest_seconds:max'
+            value: 600
+      - expr: switchpost:egress_recipient_attempts:increase1h
+        eval_time: 60m
+        exp_samples:
+          - labels: 'switchpost:egress_recipient_attempts:increase1h{egress="mx1"}'
+            value: 180
+
+  # Due work during an inventory outage: the age climbs from the last read,
+  # but the stale inventory takes over.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_queue_oldest_ready_seconds{job="switchpost-queue",instance="mx1:9466"}'
+        values: '1 61 121 181 241 301 361 421 481 541 601 661 721 781 841 901 961 1021 1081 1141 1201'
+      - series: 'switchpost_queue_inventory_sampled_timestamp_seconds{job="switchpost-queue",instance="mx1:9466"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SwitchPostDueWorkWaiting
+        exp_alerts: []
+
+  # Due work with a fresh inventory alerts: the stale-inventory guard
+  # matches on job and instance and does not hide it.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_queue_oldest_ready_seconds{job="switchpost-queue",instance="mx1:9466"}'
+        values: '1000x20'
+      - series: 'switchpost_queue_inventory_sampled_timestamp_seconds{job="switchpost-queue",instance="mx1:9466"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SwitchPostDueWorkWaiting
+        exp_alerts:
+          - exp_labels: {severity: warning, job: switchpost-queue, instance: "mx1:9466"}
+            exp_annotations:
+              summary: "Due recipients on mx1:9466 wait 16m 40s past their due time"
+              description: "The scheduler or the deliver role does not keep up. Check deliver workers, leases and the egress limits."
+
+  # An export fails from minute 2 on, with a one-hour interval: the
+  # failure's age decides, not the attempts; a success clears it.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_otlp_failing_since_timestamp_seconds{job="switchpost-deliver",instance="mx1:9467"}'
+        values: '0 0 120x40 0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SwitchPostOTLPExportFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: SwitchPostOTLPExportFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: switchpost-deliver, instance: "mx1:9467"}
+            exp_annotations:
+              summary: "OTLP export of mx1:9467 fails"
+              description: "No export succeeded for 15 minutes. Check the role's log (\"OTLP export failed\"), the collector, otel.tls and otel.credentials."
+      - eval_time: 48m
+        alertname: SwitchPostOTLPExportFailing
+        exp_alerts: []

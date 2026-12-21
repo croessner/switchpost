@@ -1,0 +1,233 @@
+package receive
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/smtp"
+)
+
+// aliases expands addresses at served domains (docs/addresses-and-provenance.md,
+// "Aliases and forwarding"): recursively, with finite limits, detecting
+// loops along each path, never truncating.
+type aliases struct {
+	name    string
+	m       lookup.Map
+	limits  config.AliasLimits
+	forward []string // external domains an alias may forward to
+}
+
+// leaf is one final target of an expansion and the path to it.
+type leaf struct {
+	address, route string
+	path           []string // alias addresses between the RCPT and the leaf
+}
+
+// errAlias is an expansion that cannot complete: a failed lookup, a
+// broken mapping, a loop or an exceeded limit. It defers the RCPT.
+var errAlias = errors.New("alias expansion failed")
+
+// expansion is the state of one RCPT's expansion.
+type expansion struct {
+	r        *rules
+	a        *aliases
+	domains  map[string]string // served domain → route
+	refs     int64
+	calls    int64
+	deadline time.Time
+	leaves   []leaf
+}
+
+func compileAliases(r *rules, ic config.Instance, lk *lookups) {
+	if ic.AliasMap == "" {
+		return
+	}
+
+	r.aliases = &aliases{
+		name: ic.AliasMap, m: directoryMap(ic.Maps[ic.AliasMap], lk.maps[ic.AliasMap]), limits: ic.AliasLimits, forward: lower(ic.AliasForwardDomains),
+	}
+}
+
+// lookupAlias asks the alias map for an address: its targets, nil for a
+// genuine miss, or errAlias.
+func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, error) {
+	x.calls++
+	if x.calls > x.a.limits.MaxCalls || !time.Now().Before(x.deadline) {
+		x.r.aliasAlarm("limit of map calls or time", addr)
+
+		return nil, errAlias
+	}
+
+	res := x.a.m.Lookup(ctx, recipientKey(addr))
+
+	switch {
+	case res.Kind == lookup.Miss:
+		return nil, nil
+	case res.Failed():
+		x.r.lookupFailed("aliases", x.a.name, res)
+
+		return nil, errAlias
+	case res.Empty():
+		x.r.lookupFailed("aliases", x.a.name, lookup.Result{Kind: lookup.Contract, Detail: "empty value"})
+
+		return nil, errAlias
+	}
+
+	targets := res.Items()
+	if int64(len(targets)) > x.a.limits.MaxDirectTargets {
+		x.r.aliasAlarm("limit of direct targets", addr)
+
+		return nil, errAlias
+	}
+
+	for _, t := range targets {
+		if at := strings.LastIndexByte(t, '@'); at <= 0 || at == len(t)-1 || len(t) > queuewire.MaxAddress || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c > '~' }) {
+			x.r.lookupFailed("aliases", x.a.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
+
+			return nil, errAlias
+		}
+	}
+
+	return targets, nil
+}
+
+// walk expands addr reached along path. A served address with a mapping
+// expands; one without is a final mailbox its directory must confirm; an
+// external address is a leaf only within the forwarding domains.
+func (x *expansion) walk(ctx context.Context, addr string, path []string) error {
+	x.refs++
+	if x.refs > x.a.limits.MaxReferences || int64(len(path)) > x.a.limits.MaxDepth {
+		x.r.aliasAlarm("limit of depth or references", addr)
+
+		return errAlias
+	}
+
+	key := recipientKey(addr)
+	if slices.ContainsFunc(path, func(p string) bool { return recipientKey(p) == key }) {
+		x.r.aliasAlarm("loop", addr)
+
+		return errAlias
+	}
+
+	domain := domainOf(addr)
+
+	route, served := x.domains[domain]
+	if !served {
+		if !slices.Contains(x.a.forward, domain) || x.r.relayHost == "" {
+			// A broken operator mapping: defer and alert.
+			x.r.aliasAlarm("external target outside lookup.alias_forward_domains", addr)
+
+			return errAlias
+		}
+
+		x.add(leaf{address: addr, route: x.r.relayHost, path: path})
+
+		return nil
+	}
+
+	targets, err := x.lookupAlias(ctx, addr)
+	if err != nil {
+		return err
+	}
+
+	if targets == nil {
+		// A final mailbox: an unknown one is a broken mapping, not an
+		// unknown recipient of this RCPT.
+		if len(path) > 0 {
+			if rp, ok := x.r.directory(ctx, addr); !ok {
+				if rp.Code == replyUnknownRecipient.Code {
+					x.r.aliasAlarm("target without mailbox", addr)
+				}
+
+				return errAlias
+			}
+		}
+
+		x.add(leaf{address: addr, route: route, path: path})
+
+		return nil
+	}
+
+	next := append(slices.Clone(path), addr)
+	for _, t := range targets {
+		if err := x.walk(ctx, t, next); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// add records a leaf; a second path from the same RCPT to one target keeps
+// the first (one origin appears once per recipient).
+//
+// Targets at served domains compare by their directory key, so case
+// variants of one mailbox are one leaf with the first spelling; external targets compare exactly.
+func (x *expansion) add(l leaf) {
+	key := func(a string) string {
+		if _, served := x.domains[domainOf(a)]; served {
+			return recipientKey(a)
+		}
+
+		return a
+	}
+
+	if !slices.ContainsFunc(x.leaves, func(e leaf) bool { return key(e.address) == key(l.address) && e.route == l.route }) {
+		x.leaves = append(x.leaves, l)
+	}
+}
+
+// expand resolves a received recipient at a served domain. It returns nil
+// leaves for an address without a mapping (the caller checks it as a
+// mailbox), the leaves of an alias, or a deferring reply.
+func (r *rules) expand(ctx context.Context, rcpt string, domains map[string]string) ([]leaf, smtp.Reply) {
+	if r.aliases == nil {
+		return nil, smtp.Reply{}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(r.aliases.limits.Timeout))
+	defer cancel()
+
+	x := &expansion{r: r, a: r.aliases, domains: domains, deadline: time.Now().Add(time.Duration(r.aliases.limits.Timeout))}
+
+	x.refs++
+
+	targets, err := x.lookupAlias(ctx, rcpt)
+	if err != nil {
+		return nil, replyLookup
+	}
+
+	if targets == nil {
+		return nil, smtp.Reply{}
+	}
+
+	for _, t := range targets {
+		if err := x.walk(ctx, t, []string{rcpt}); err != nil {
+			return nil, replyLookup
+		}
+	}
+
+	return x.leaves, smtp.Reply{}
+}
+
+// aliasAlarm logs a broken or oversized mapping at error level with the
+// address where expansion stopped: a key or target of the operator's own
+// alias map, so the mapping can be found. Message
+// content and session data never appear.
+func (r *rules) aliasAlarm(reason, addr string) {
+	r.log.Error("alias expansion failed", "map", r.aliasesName(), "reason", reason, "address", addr)
+}
+
+func (r *rules) aliasesName() string {
+	if r.aliases == nil {
+		return ""
+	}
+
+	return r.aliases.name
+}

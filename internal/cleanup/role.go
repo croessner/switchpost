@@ -1,0 +1,290 @@
+package cleanup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/luahost"
+	"github.com/croessner/switchpost/internal/luareg"
+	"github.com/croessner/switchpost/internal/metrics"
+)
+
+// Socket names in the instance's runtime directory.
+const (
+	Socket      = "cleanup.sock"
+	QueueSocket = "queue-ingest.sock"
+)
+
+// RoleOptions start the cleanup role.
+type RoleOptions struct {
+	Instance   string
+	Config     config.Instance
+	Generation string
+	Log        *slog.Logger
+	// Ready is called once the socket serves.
+	Ready func()
+	// Reload requests a reload (SIGHUP, M3.6 WP-1); Candidates compiles
+	// the configuration again. Gen is the compiled generation of Config:
+	// with it, a changed reload=restart value is refused.
+	Reload     <-chan struct{}
+	Candidates func() (Candidate, error)
+	Gen        *config.Generation
+	// Reloaded reports each reload's outcome with the active generation.
+	Reloaded func(id uint64, err error)
+	// Activated is called with each activated candidate.
+	Activated func(Candidate)
+	// Metrics receives the role's metric families (M4.5 WP-4b).
+	Metrics *metrics.Registry
+}
+
+// Candidate is a configuration offered for reload.
+type Candidate struct {
+	Config config.Instance
+	Gen    *config.Generation
+	// LogLevel is logging.level; Activated applies it.
+	LogLevel string
+}
+
+// prepareStaging creates the staging directory and removes what a crash
+// left there: staged files are never a queue, and no job derives from
+// them (ARCHITECTURE "Pre-queue cleanup").
+func prepareStaging(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+
+	// The literal directory, not a pattern: its name may hold glob
+	// metacharacters.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "msg-") || e.IsDir() {
+			continue
+		}
+
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// RunRole serves the cleanup socket until ctx ends.
+func RunRole(ctx context.Context, o RoleOptions) error {
+	ic := o.Config
+	if ic.RuntimeDirectory == "" {
+		return errors.New("core.runtime_directory is required to run the cleanup role")
+	}
+
+	peers := make([]uint32, 0, len(ic.IPC.Cleanup))
+
+	for _, u := range ic.IPC.Cleanup {
+		if u < 0 || u > math.MaxUint32 {
+			return errors.New("core.cleanup_peer_uids: a user ID is out of range")
+		}
+
+		peers = append(peers, uint32(u))
+	}
+
+	rt, err := luahost.Open(o.Instance, ic, luareg.RoleCleanup)
+	if err != nil {
+		return fmt.Errorf("cleanup: %w", err)
+	}
+
+	policy := NewPolicy(ic, rt, o.Log)
+	if policy == nil {
+		rt.Close()
+	}
+
+	// Always prepared: a reload may add a before_queue stage.
+	if err := prepareStaging(ic.Staging.Directory); err != nil {
+		policy.Close()
+
+		return fmt.Errorf("cleanup.staging: %w", err)
+	}
+
+	// The queue manager submits its reports on the same socket (M3.5
+	// WP-2); its user is admitted there for the queue role only, unless
+	// it is a configured receive peer too.
+	if len(peers) == 0 {
+		peers = append(peers, ipc.ServerUID(-1)) // the default: this user
+	}
+
+	queueUID := ipc.ServerUID(ic.IPC.QueueUID)
+	queueOnly := !slices.Contains(peers, queueUID)
+
+	if queueOnly {
+		peers = append(peers, queueUID)
+	}
+
+	svc, err := New(Config{
+		QueueOnly: queueOnly, Metrics: o.Metrics,
+		Instance: o.Instance, Generation: o.Generation, Hostname: ic.Hostname,
+		QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
+		Parallel: int(ic.CleanupParallel), Waiting: int(ic.CleanupWaiting), Wait: ic.CleanupWait.Std(),
+		MaxConcurrent: int(ic.Staging.MaxConcurrent), MaxRecipients: int(ic.MaxFinalRecipient),
+		HandoffTimeout: ic.HandoffTimeout.Std(),
+		Policy:         policy, StagingDir: ic.Staging.Directory, StagingMax: ic.Staging.MaxBytes,
+		OnError: func(component string, err error) {
+			o.Log.Warn("cleanup connection failed", "component", component, "error", err)
+		},
+	})
+	if err != nil {
+		policy.Close()
+
+		return err
+	}
+
+	defer svc.Close()
+
+	l, err := ipc.Listen(ipc.ListenConfig{Path: filepath.Join(ic.RuntimeDirectory, Socket), AllowedUIDs: peers})
+	if err != nil {
+		return fmt.Errorf("cleanup socket: %w", err)
+	}
+
+	if o.Ready != nil {
+		o.Ready()
+	}
+
+	o.Log.Info("cleanup role ready", "instance", o.Instance)
+
+	// The reload loop ends before the service closes its generation.
+	var reloads sync.WaitGroup
+	defer reloads.Wait()
+
+	if o.Reload != nil {
+		r := &reloader{o: o, svc: svc}
+
+		reloads.Go(func() { r.loop(ctx) })
+	}
+
+	err = svc.Run(ctx, l)
+
+	o.Log.Info("cleanup role stopped", "instance", o.Instance)
+
+	return err
+}
+
+// reloader builds and activates candidates; the active generation stays
+// on any failure (POLICY "Preserve the last valid generation").
+type reloader struct {
+	o    RoleOptions
+	svc  *Service
+	next uint64
+}
+
+func (r *reloader) loop(ctx context.Context) {
+	r.next = 2
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.o.Reload:
+			err := r.reload()
+			if err == nil {
+				r.next++
+			}
+
+			id := r.svc.Generation()
+			if err != nil {
+				r.o.Log.Error("reload refused, keeping the active generation", "generation", id, "error", err)
+			} else {
+				r.o.Log.Info("reload activated", "generation", id)
+			}
+
+			if r.o.Reloaded != nil {
+				r.o.Reloaded(id, err)
+			}
+		}
+	}
+}
+
+func (r *reloader) reload() error {
+	if r.o.Candidates == nil {
+		return errors.New("no configuration source for reload")
+	}
+
+	c, err := r.o.Candidates()
+	if err != nil {
+		return err
+	}
+
+	bound := fixedChanges(r.o.Config, c.Config)
+	// Restart-class values compare with the start generation, not the
+	// active one: only a restart can change them.
+	if r.o.Gen != nil && c.Gen != nil {
+		bound = append(bound, config.RestartChanges(r.o.Gen, c.Gen, "cleanup", r.o.Instance)...)
+
+		// The scrape listener's TLS profile is outside the cleanup view
+		// but serves this process: a change to it needs a restart too.
+		if scrapeTLSChanged(r.o.Gen.ScrapeProfiles(), c.Gen.ScrapeProfiles()) {
+			bound = append(bound, "prometheus.tls_profile_ref")
+		}
+	}
+
+	if len(bound) > 0 {
+		slices.Sort(bound)
+
+		return fmt.Errorf("changes need a restart: %s", strings.Join(slices.Compact(bound), ", "))
+	}
+
+	rt, err := luahost.Open(r.o.Instance, c.Config, luareg.RoleCleanup)
+	if err != nil {
+		return fmt.Errorf("cleanup: %w", err)
+	}
+
+	policy := NewPolicy(c.Config, rt, r.o.Log)
+	if policy == nil {
+		rt.Close()
+	}
+
+	r.svc.Activate(Update{ID: r.next, Policy: policy, MaxRecipients: int(c.Config.MaxFinalRecipient), StagingMax: c.Config.Staging.MaxBytes, Handoff: c.Config.HandoffTimeout.Std()})
+
+	if r.o.Activated != nil {
+		r.o.Activated(c)
+	}
+
+	return nil
+}
+
+// fixedChanges lists values the running service cannot take over although
+// their class is not restart: its limiters are sized at start.
+func fixedChanges(old, next config.Instance) []string {
+	var out []string
+
+	if old.Staging.MaxConcurrent != next.Staging.MaxConcurrent {
+		out = append(out, "cleanup.max_concurrent_messages")
+	}
+
+	if old.CleanupWait != next.CleanupWait {
+		out = append(out, "cleanup.wait_timeout")
+	}
+
+	return out
+}
+
+// scrapeTLSChanged reports whether the scrape listener's TLS profile,
+// its name or any of its values, differs between two generations.
+func scrapeTLSChanged(old, next map[string]config.TLSProfile) bool {
+	if len(old) == 0 && len(next) == 0 {
+		return false
+	}
+
+	return !reflect.DeepEqual(old, next)
+}
