@@ -821,6 +821,22 @@ func ValidRouteList(rs []string) bool {
 	return true
 }
 
+// ValidForwarding checks the forwarding marks of a message (M6.1): a
+// redirect input names its marker field and route (each 1 to 64
+// printable ASCII characters without spaces) and is a login; a prepared
+// copy came from no login and is no redirect input.
+func ValidForwarding(input bool, marker, route, account string, prepared bool) bool {
+	if input != (marker != "") || input != (route != "") || (input && (!ValidRouteList([]string{marker}) || !ValidRouteList([]string{route}))) {
+		return false
+	}
+
+	if input && account == "" {
+		return false
+	}
+
+	return !prepared || (account == "" && !input)
+}
+
 // ValidReturnBindings checks the egress identities receive validated
 // return addresses under (M6.1): none (an older receive) or one per
 // return route, in its order, each naming its route and fitting a

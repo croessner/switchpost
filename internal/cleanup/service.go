@@ -926,18 +926,13 @@ func validPrepared(b cleanupwire.Begin) bool {
 		return false
 	}
 
-	if b.RedirectInput != (b.RedirectMarker != "") || b.RedirectInput != (b.RedirectRoute != "") || (b.RedirectInput && (!token(b.RedirectMarker, 64) || !token(b.RedirectRoute, 64))) {
-		// The marker name travels exactly with the redirect mark.
+	if !queuewire.ValidForwarding(b.RedirectInput, b.RedirectMarker, b.RedirectRoute, b.Account, b.Prepared) {
 		return false
 	}
 
-	if b.RedirectInput && (b.Account == "" || len(b.Prepend) != 0) {
-		// A redirect input is a login, and takes no added field that
-		// could pose as its marker.
-		return false
-	}
-
-	return !b.Prepared || (b.Ingress == "smtp" && b.Account == "" && !b.RedirectInput && len(b.Prepend) == 0)
+	// A redirect input takes no added field that could pose as its
+	// marker; a prepared copy arrives over SMTP, unchanged.
+	return (!b.RedirectInput || len(b.Prepend) == 0) && (!b.Prepared || (b.Ingress == "smtp" && len(b.Prepend) == 0))
 }
 
 // validSystemBegin checks a report the queue manager submits: a report

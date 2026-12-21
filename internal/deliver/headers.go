@@ -80,10 +80,15 @@ func (a *run) readHead(ctx context.Context, data *queueConn, sendIdx []int, resu
 // anew. It returns the recipients still to send.
 func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) []int {
 	h := route.Headers
-	// A copy srsmail prepared leaves as queued: its signatures cover
-	// fields a route would add or remove (M6.1); only the Delivered-To
-	// loop check still reads it.
-	if !h.DeliveredTo && (a.l.Prepared || !h.XOriginalTo && !h.ReturnPath && len(h.Remove) == 0) {
+	// A copy srsmail prepared keeps every field its signatures may cover
+	// (M6.1): smtp.remove does not apply to it. The final-delivery fields
+	// still do: they go above the signed section, and Return-Path, which
+	// final delivery owns (RFC 5321 §4.4), replaces the copy's own.
+	if a.l.Prepared {
+		h.Remove = nil
+	}
+
+	if !h.DeliveredTo && !h.XOriginalTo && !h.ReturnPath && len(h.Remove) == 0 {
 		return sendIdx
 	}
 
@@ -107,12 +112,6 @@ func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn,
 		}
 
 		return nil
-	}
-
-	if a.l.Prepared {
-		a.stream = io.MultiReader(bytes.NewReader(head), rest)
-
-		return sendIdx
 	}
 
 	before := len(head)

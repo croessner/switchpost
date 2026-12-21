@@ -236,6 +236,10 @@ func validEnvelope(e queuewire.Envelope) bool {
 		return false
 	}
 
+	if !queuewire.ValidForwarding(e.RedirectInput, e.RedirectMarker, e.RedirectRoute, e.Account, e.Prepared) {
+		return false
+	}
+
 	if !validReport(e) || !queuewire.ValidRouteList(e.ReturnRoutes) || !queuewire.ValidRouteList(e.ForwardRoutes) || !queuewire.ValidReturnBindings(e.ReturnRoutes, e.ReturnBindings) {
 		return false
 	}

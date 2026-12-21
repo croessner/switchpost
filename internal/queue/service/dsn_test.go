@@ -368,3 +368,30 @@ func TestPublishModeConflict(t *testing.T) {
 		t.Fatal("distinct routes in conflict")
 	}
 }
+
+// TestForwardingEnvelope (M6.1): the queue checks the forwarding marks
+// at publication as cleanup does: a redirect input names its marker and
+// route and is a login, a prepared copy is neither.
+func TestForwardingEnvelope(t *testing.T) {
+	rcpt := []queuewire.Recipient{{Original: "x@remote.test", Effective: "x@remote.test", Route: "forward"}}
+	redirect := queuewire.Envelope{From: "a@x.test", Account: "u-anna", RedirectInput: true, RedirectMarker: "X-Sieve-Redirected-From", RedirectRoute: "forward", Recipients: rcpt}
+	prepared := queuewire.Envelope{From: "a@x.test", Prepared: true, Recipients: rcpt}
+
+	if !validEnvelope(redirect) || !validEnvelope(prepared) {
+		t.Fatal("forwarding envelope refused")
+	}
+
+	for name, e := range map[string]queuewire.Envelope{
+		"redirect without login":  func() queuewire.Envelope { e := redirect; e.Account = ""; return e }(),
+		"redirect without marker": func() queuewire.Envelope { e := redirect; e.RedirectMarker = ""; return e }(),
+		"marker without input":    func() queuewire.Envelope { e := redirect; e.RedirectInput = false; return e }(),
+		"long marker":             func() queuewire.Envelope { e := redirect; e.RedirectMarker = strings.Repeat("x", 65); return e }(),
+		"spaced route":            func() queuewire.Envelope { e := redirect; e.RedirectRoute = "a b"; return e }(),
+		"prepared redirect":       func() queuewire.Envelope { e := redirect; e.Prepared = true; return e }(),
+		"prepared with login":     func() queuewire.Envelope { e := prepared; e.Account = "u-anna"; return e }(),
+	} {
+		if validEnvelope(e) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

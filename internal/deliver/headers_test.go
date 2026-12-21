@@ -343,18 +343,24 @@ func expectedOriginal(h config.DeliveryHeaders) string {
 	return orig
 }
 
-// TestPreparedUnchanged (M6.1): a copy srsmail prepared leaves as
-// queued, without the route's delivery header fields or removals; an
-// ordinary message on the same route gets them.
+// TestPreparedUnchanged (M6.1): a copy srsmail prepared keeps the fields
+// smtp.remove names, since its signatures may cover them, but gets the
+// final-delivery fields above them, its own Return-Path replaced; an
+// ordinary message on the same route loses the removed field too.
 func TestPreparedUnchanged(t *testing.T) {
-	content := "Received: from srsmail by egress\r\nX-Remove: signed\r\nSubject: s\r\n\r\nbody\r\n"
+	content := "Return-Path: <wrong@origin.test>\r\nReceived: from srsmail by egress\r\nX-Remove: signed\r\nSubject: s\r\n\r\nbody\r\n"
+	kept := strings.TrimPrefix(content, "Return-Path: <wrong@origin.test>\r\n")
+	want := map[bool]string{
+		true:  "Return-Path: <>\r\nDelivered-To: x@remote.test\r\n" + kept,
+		false: "Return-Path: <>\r\nDelivered-To: x@remote.test\r\n" + strings.Replace(kept, "X-Remove: signed\r\n", "", 1),
+	}
 
 	for _, prepared := range []bool{true, false} {
 		f := newFixture(t)
 		p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
 		addr := p.listen(t, "tcp", "127.0.0.1:0")
 
-		qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", Prepared: prepared}, content, "out", "x@remote.test")
+		qid := f.publishEnv(queue.Envelope{Prepared: prepared}, content, "out", "x@remote.test")
 		f.deliverer(map[string]Route{"out": {NextHop: addr, Headers: config.DeliveryHeaders{ReturnPath: true, DeliveredTo: true, Remove: []string{"x-remove"}}}})
 
 		if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
@@ -365,7 +371,7 @@ func TestPreparedUnchanged(t *testing.T) {
 		got := p.messages[0]
 		p.mu.Unlock()
 
-		if (got == content) != prepared {
+		if got != want[prepared] {
 			t.Errorf("prepared=%v: %q", prepared, got)
 		}
 	}
