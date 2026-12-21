@@ -294,9 +294,18 @@ func prefixes(cidrs []string) []netip.Prefix {
 	var out []netip.Prefix
 
 	for _, c := range cidrs {
-		if p, err := netip.ParsePrefix(c); err == nil {
-			out = append(out, p.Masked())
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			continue
 		}
+
+		// An IPv4-mapped prefix inside the mapped range is its IPv4
+		// prefix: clients are compared unmapped.
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+
+		out = append(out, p.Masked())
 	}
 
 	return out

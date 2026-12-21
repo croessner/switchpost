@@ -96,7 +96,7 @@ func (c *stageRule) matches(f stageFacts) bool {
 	switch {
 	case len(c.listeners) > 0 && !slices.Contains(c.listeners, f.listener),
 		len(c.peers) > 0 && !slices.ContainsFunc(c.peers, func(p netip.Prefix) bool { return p.Contains(f.peerAddr()) }),
-		len(c.clients) > 0 && !slices.ContainsFunc(c.clients, func(p netip.Prefix) bool { return p.Contains(f.client) }),
+		!inPrefixes(c.clients, f.client),
 		notIn(c.notClients, f.client),
 		c.heloKind != "" && heloKind(f.helo) != c.heloKind,
 		len(c.helos) > 0 && !slices.Contains(c.helos, strings.ToLower(f.helo)),

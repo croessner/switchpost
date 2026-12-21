@@ -16,7 +16,8 @@ import (
 // others.
 func TestClientNotIn(t *testing.T) {
 	inside, mapped, outside := netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("::ffff:192.0.2.9"), netip.MustParseAddr("198.51.100.1")
-	not := []string{"192.0.2.0/24"}
+	// The mapped form of the prefix is the same exclusion.
+	not := []string{"::ffff:192.0.2.0/120"}
 
 	r := &rules{log: slog.New(slog.NewTextHandler(io.Discard, nil)), obs: newObserver()}
 	defer r.obs.close()
@@ -30,6 +31,10 @@ func TestClientNotIn(t *testing.T) {
 		ic.RcptRules = []config.RcptRule{{ID: "r", Mode: "enforce", When: config.RcptCondition{ClientIPsNot: not}, Action: "reject"}}
 		ic.RcptDefault = "permit"
 	})
+
+	if got := prefixes([]string{"::ffff:192.0.2.0/120", "::ffff:0:0/80", "192.0.2.0/24"}); got[0].String() != "192.0.2.0/24" || got[1].String() != "::/80" || got[2].String() != "192.0.2.0/24" {
+		t.Errorf("prefixes %v", got)
+	}
 
 	for addr, skipped := range map[netip.Addr]bool{inside: true, mapped: true, outside: false} {
 		f := sessionFacts{listener: "mx", ingress: "smtp", client: addr}
