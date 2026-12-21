@@ -719,18 +719,22 @@ func TestClientCertificateCRLRollover(t *testing.T) {
 		t.Fatal("revoked partner certificate verified")
 	}
 
-	damaged := bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("-----BEGIN X509 CRL----"), 1)
-	write(crlFile, append(append([]byte{}, old.CRL(t, time.Now().Add(time.Hour))...), damaged...))
+	for i, damaged := range [][]byte{
+		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("-----BEGIN X509 CRL----"), 1),
+		append([]byte("\ufeff"), partnerCRL...), // a byte order mark from a concatenated file
+	} {
+		write(crlFile, append(append([]byte{}, old.CRL(t, time.Now().Add(time.Hour))...), damaged...))
 
-	future := time.Now().Add(time.Hour)
-	if err := os.Chtimes(crlFile, future, future); err != nil {
-		t.Fatal(err)
-	}
+		future := time.Now().Add(time.Duration(i+1) * time.Hour)
+		if err := os.Chtimes(crlFile, future, future); err != nil {
+			t.Fatal(err)
+		}
 
-	clock = clock.Add(crlRecheck)
+		clock = clock.Add(crlRecheck)
 
-	if v, _ := two.clientCert(handshakeState(t, old, two.cfg, &gone.Cert)); v {
-		t.Error("damaged renewal dropped the partner CRL")
+		if v, _ := two.clientCert(handshakeState(t, old, two.cfg, &gone.Cert)); v {
+			t.Errorf("damaged renewal %d dropped the partner CRL", i)
+		}
 	}
 
 	write(caFile, append(append([]byte{}, old.PEM...), next.PEM...))

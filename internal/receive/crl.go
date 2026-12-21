@@ -27,9 +27,10 @@ import (
 // crlRecheck bounds how often the CRL file's modification time is read.
 const crlRecheck = 10 * time.Second
 
-// crlDelimiter finds opening CRL delimiter lines, also damaged ones,
-// but not the phrase in surrounding text.
-var crlDelimiter = regexp.MustCompile(`(?m)^[ \t]*-+[ \t]*BEGIN[ \t]+X509[ \t]+CRL`)
+// crlDelimiter finds opening CRL delimiters anywhere, also damaged or
+// prefixed ones (a byte order mark of a concatenated file), but not the
+// bare phrase in surrounding text: a delimiter keeps a hyphen.
+var crlDelimiter = regexp.MustCompile(`-+[ \t]*BEGIN[ \t]+X509[ \t]+CRL`)
 
 // crlSkew tolerates a CRL issued on a host whose clock runs slightly
 // ahead.
