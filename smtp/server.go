@@ -597,19 +597,21 @@ func (s *session) admit(cmd Command) error {
 }
 
 // groupEnds reports whether verb must be the last command of a pipelined
-// group (RFC 2920 §3.1; STARTTLS by RFC 3207 §4.2, which its own check
-// enforces): any command before PIPELINING was offered, the hello
-// commands, VRFY, EXPN and NOOP. QUIT ends the session anyway; DATA has
-// its own check.
+// group: any command before PIPELINING was offered, the commands RFC
+// 2920 §3.1 names (the hello commands, DATA, VRFY, EXPN, TURN, NOOP),
+// STARTTLS (RFC 3207 §4.2), AUTH (RFC 4954 §4) and the other commands
+// that change the session (ETRN, ATRN, BDAT, XCLIENT). It is checked
+// before the command runs, so a refused or unoffered one ends the group
+// too. QUIT ends the session anyway.
 func (s *session) groupEnds(verb string) bool {
 	switch verb {
-	case "QUIT", "DATA", "STARTTLS":
+	case "QUIT":
 		return false
-	case "EHLO", "HELO", "LHLO", "VRFY", "EXPN", "NOOP":
-		return true
+	case "MAIL", "RCPT", "RSET":
+		return !s.extended
 	}
 
-	return !s.extended
+	return true
 }
 
 func (s *session) readError(err error) error {

@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// TestServerForbidUnauthPipelining (RFC 2920 §3.1, Postfix
-// reject_unauth_pipelining): with ForbidUnauthPipelining a command after
-// one that must end a group, or any command ahead of a reply in a HELO
-// session, closes the session with 554 (5.5.0 after EHLO) before the handler sees it;
+// TestServerForbidUnauthPipelining (RFC 2920 §3.1, RFC 3207 §4.2, RFC
+// 4954 §4, Postfix reject_unauth_pipelining): with ForbidUnauthPipelining
+// a command after one that must end a group, also an unoffered or
+// unknown one, or any command ahead of a reply in a HELO session, closes the session with 554 (5.5.0 after EHLO) before the handler sees it;
 // a pipelined group after EHLO, and everything without the option, is
 // served.
 func TestServerForbidUnauthPipelining(t *testing.T) {
@@ -28,6 +28,11 @@ func TestServerForbidUnauthPipelining(t *testing.T) {
 		"NOOP with MAIL":     {chunks(lines("EHLO c.test"), lines("NOOP", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
 		"VRFY with RSET":     {chunks(lines("EHLO c.test"), lines("VRFY x", "RSET"), lines("QUIT")), true, 1, true},
 		"RSET with MAIL":     {chunks(lines("EHLO c.test"), lines("RSET", "MAIL FROM:<>"), lines("QUIT")), true, 2, false},
+		"TURN with MAIL":     {chunks(lines("EHLO c.test"), lines("TURN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"AUTH with MAIL":     {chunks(lines("EHLO c.test"), lines("AUTH LOGIN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"STARTTLS with MAIL": {chunks(lines("EHLO c.test"), lines("STARTTLS", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"DATA with content":  {chunks(lines("EHLO c.test"), lines("MAIL FROM:<>", "RCPT TO:<x@a.test>", "DATA", "body")), true, 3, true},
+		"unknown with MAIL":  {chunks(lines("EHLO c.test"), lines("XYZZY", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
 		"QUIT with more":     {chunks(lines("HELO c.test"), lines("QUIT", "NOOP")), true, 1, false},
 		"allowed when off":   {chunks(lines("HELO c.test"), group, lines("body", "."), lines("QUIT")), false, 5, false},
 	} {
