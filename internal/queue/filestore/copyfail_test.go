@@ -33,4 +33,16 @@ func TestEscalateRetention(t *testing.T) {
 			t.Fatalf("pending record marked: %+v", c)
 		}
 	}
+
+	// A pending record before them does not stop the drop.
+	g := &state{}
+	for i := 1; i <= n; i++ {
+		g.Copies = append(g.Copies, queue.CopyFailure{Seq: int64(i)})
+	}
+
+	g.escalate(seqs[1:])
+
+	if len(g.Copies) != queue.MaxCopyFailures+11 || g.Copies[0].Seq != 1 || g.Copies[0].Escalated || g.Copies[1].Seq != 41 {
+		t.Fatalf("with a pending first record: kept %d, %+v %+v", len(g.Copies), g.Copies[0], g.Copies[1])
+	}
 }

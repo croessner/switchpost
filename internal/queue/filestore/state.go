@@ -574,10 +574,10 @@ func (s *state) recordCopy(j *Job, r *record, u update, was queue.State) {
 }
 
 // escalate marks the copy failure records seqs names escalated and
-// drops the oldest escalated ones beyond queue.MaxCopyFailures. Records
-// are in sequence order, so each mark is a binary search; the drop looks
-// at the escalated prefix only, which a store that escalates in order
-// keeps, so draining a backlog stays linear.
+// drops the oldest escalated ones beyond queue.MaxCopyFailures; pending
+// records are never dropped, wherever they lie. Records are in
+// sequence order, so each mark is a binary search and the drop is one
+// pass.
 func (s *state) escalate(seqs []int64) {
 	for _, seq := range seqs {
 		i, ok := slices.BinarySearchFunc(s.Copies, seq, func(c queue.CopyFailure, seq int64) int { return cmp.Compare(c.Seq, seq) })
@@ -586,14 +586,28 @@ func (s *state) escalate(seqs []int64) {
 		}
 	}
 
-	prefix := 0
-	for prefix < len(s.Copies) && s.Copies[prefix].Escalated {
-		prefix++
+	escalated := 0
+
+	for _, c := range s.Copies {
+		if c.Escalated {
+			escalated++
+		}
 	}
 
-	if drop := prefix - queue.MaxCopyFailures; drop > 0 {
-		s.Copies = slices.Delete(s.Copies, 0, drop)
+	drop := escalated - queue.MaxCopyFailures
+	if drop <= 0 {
+		return
 	}
+
+	s.Copies = slices.DeleteFunc(s.Copies, func(c queue.CopyFailure) bool {
+		if c.Escalated && drop > 0 {
+			drop--
+
+			return true
+		}
+
+		return false
+	})
 }
 
 func remaining(rcpts []int, ups []update) []int {
