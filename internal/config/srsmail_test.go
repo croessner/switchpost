@@ -74,3 +74,25 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestSRSMailEgressIdentity: an srsmail route's identity names its
+// provider socket and producer instance, so a recipient attempted with
+// one provider never retries with another.
+func TestSRSMailEgressIdentity(t *testing.T) {
+	r := Route{Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: SRSMailRoute{Instance: "mx-1"}}
+	id := EgressIdentity("forward", r, Instance{})
+
+	r2 := r
+	r2.NextHop = "unix:/run/other/api.sock"
+
+	r3 := r
+	r3.SRSMail.Instance = "mx-2"
+
+	if id == "" || id == EgressIdentity("forward", r2, Instance{}) || id == EgressIdentity("forward", r3, Instance{}) {
+		t.Fatalf("identity %q", id)
+	}
+
+	if EgressIdentity("mbox", Route{Transport: "lmtp", NextHop: "unix:/run/lmtp.sock"}, Instance{}) != "" {
+		t.Fatal("an LMTP socket got an identity")
+	}
+}

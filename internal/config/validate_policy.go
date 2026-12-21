@@ -209,6 +209,12 @@ func archiveRouteUse(c *Config, route string) string {
 		}
 	}
 
+	for _, name := range sortedKeys(c.Routes) {
+		if string(c.Routes[name].SRSMail.UnmarkedRoute) == route {
+			return "the unmarked route of " + name
+		}
+	}
+
 	return ""
 }
 

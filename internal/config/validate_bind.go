@@ -53,8 +53,15 @@ func validateBind(c *Config, fail func(Code, Path, string, ...Source)) {
 // a later change of route from passing as the same identity. The queue stores it
 // with each recipient at the first lease and deliver checks it before
 // every attempt (ARCHITECTURE "Required stable mapping", M3.4 WP-6b). A
-// Unix-socket next hop has none.
+// Unix-socket next hop has none, except an srsmail route: its provider
+// socket and producer instance hold the contexts a retry must find
+// again, so another provider never sees a recipient the first one may
+// have sent (M6.1).
 func EgressIdentity(name string, r Route, in Instance) string {
+	if r.Transport == "srsmail" {
+		return "route=" + name + " srsmail=" + r.NextHop + " instance=" + r.SRSMail.Instance
+	}
+
 	if strings.HasPrefix(r.NextHop, "unix:") {
 		return ""
 	}

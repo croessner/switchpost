@@ -357,6 +357,10 @@ func TestRedirectedFrom(t *testing.T) {
 		{"two addresses", "X-Sieve-Redirected-From: <a@b.test>, <c@d.test>\r\n\r\n", "", markerInvalid},
 		{"quoted local part", "X-Sieve-Redirected-From: <\"a b\"@b.test>\r\n\r\n", "", markerInvalid},
 		{"no domain", "X-Sieve-Redirected-From: <a>\r\n\r\n", "", markerInvalid},
+		{"open bracket", "X-Sieve-Redirected-From: <a@b.test\r\n\r\n", "", markerInvalid},
+		{"close bracket", "X-Sieve-Redirected-From: a@b.test>\r\n\r\n", "", markerInvalid},
+		{"two at signs", "X-Sieve-Redirected-From: <a@b@b.test>\r\n\r\n", "", markerInvalid},
+		{"bare", "X-Sieve-Redirected-From: a@b.test\r\n\r\n", "a@b.test", markerValid},
 		{"empty", "X-Sieve-Redirected-From:\r\n\r\n", "", markerInvalid},
 		{"overlong", long, "", markerInvalid},
 	}
@@ -592,5 +596,22 @@ func TestSRSMailHookDeferUnbound(t *testing.T) {
 	j := f.waitFinal(qid, settled(1))
 	if j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "direct" {
 		t.Fatalf("state %+v %s", j.Rcpts[0], j.RouteOf(0))
+	}
+}
+
+// TestSRSMailDSNResponsibility: srsmail took NOTIFY=SUCCESS with the
+// branch, so the queue owes no relayed report of its own.
+func TestSRSMailDSNResponsibility(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	e := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{{Original: "x@remote.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "x@remote.test", Notify: "SUCCESS"}}}}}
+	qid := f.publishEnv(e, marked, "forward")
+	f.deliverer(srsRoutes(sock, ""))
+
+	j := f.waitFinal(qid, settled(1))
+	if j.Rcpts[0].State != queue.StateRelayed || j.Rcpts[0].ReportPending {
+		t.Fatalf("state %+v", j.Rcpts[0])
 	}
 }

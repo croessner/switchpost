@@ -295,17 +295,22 @@ func redirectedFrom(content []byte, field string) (string, markerState) {
 	return markerAddress(value, in)
 }
 
-// markerAddress is the address of a marker value: one mailbox, in angle
-// brackets or bare, without a quoted local part or a list.
+// markerAddress is the address of a marker value: one mailbox (RFC 5321
+// §4.1.2), in matching angle brackets or bare, without a quoted local
+// part or a list.
 func markerAddress(value []byte, in bool) (string, markerState) {
 	if !in {
 		return "", markerAbsent
 	}
 
 	addr := strings.TrimSpace(strings.ReplaceAll(string(value), "\t", " "))
-	addr = strings.TrimSuffix(strings.TrimPrefix(addr, "<"), ">")
+	if inner, ok := strings.CutPrefix(addr, "<"); ok {
+		if addr, ok = strings.CutSuffix(inner, ">"); !ok {
+			return "", markerInvalid
+		}
+	}
 
-	if _, valid := path(addr, false); !valid || strings.ContainsAny(addr, " <>\",;()") {
+	if _, err := smtp.ParseMailbox(addr); err != nil || strings.ContainsAny(addr, " <>\",;()") {
 		return "", markerInvalid
 	}
 
@@ -354,7 +359,7 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 	if err == nil && reply.Kind == "conflict" && reply.Code == "context_completed" {
 		// Completed only after every branch was accepted: this very plan
 		// went out before.
-		res.Outcome, res.Code, res.Enhanced = queuewire.OutcomeRelayed, 250, "2.0.0"
+		res.Outcome, res.Code, res.Enhanced, res.DSN = queuewire.OutcomeRelayed, 250, "2.0.0", true
 
 		return
 	}
@@ -392,7 +397,9 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 		return
 	}
 
-	res.Outcome, res.Code, res.Enhanced = queuewire.OutcomeRelayed, 250, "2.0.0"
+	// srsmail took NOTIFY and ORCPT with the branch: a success report is
+	// its egress path's to give (RFC 3461 §5.2.2, §6.2.1).
+	res.Outcome, res.Code, res.Enhanced, res.DSN = queuewire.OutcomeRelayed, 250, "2.0.0", true
 
 	// Completion only releases srsmail's copy; a failure leaves it to
 	// srsmail's own reconciliation.
