@@ -567,6 +567,15 @@ func TestSRSPendingUnbound(t *testing.T) {
 	}
 }
 
+// TestUnadmittedUnbound: an unadmitted lease binds no recipient, also
+// when a hook deferred it before the forwarding check ran.
+func TestUnadmittedUnbound(t *testing.T) {
+	a := &run{l: queuewire.Lease{Unadmitted: true, Recipients: []queuewire.LeaseRecipient{{Index: 0}}}}
+	if a.bindable(0, queuewire.Result{Outcome: queuewire.OutcomeDeferred, Reason: "hook.deferred"}) {
+		t.Fatal("unadmitted lease bound")
+	}
+}
+
 // TestSRSMailRouteBuilt: an srsmail route reads its token at activation
 // and takes the socket of its next hop; a missing token file fails it.
 func TestSRSMailRouteBuilt(t *testing.T) {

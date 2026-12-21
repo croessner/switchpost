@@ -188,3 +188,29 @@ func TestSRSRoutes(t *testing.T) {
 		t.Fatalf("%v %v", ret, fwd)
 	}
 }
+
+// TestPinForwarding (M6.1): each transaction records the relay host,
+// marker field and srsmail modes of the generation it was pinned to, as
+// RCPT routes with it, also on a connection opened before a reload.
+func TestPinForwarding(t *testing.T) {
+	mk := func(id uint64, relay, marker string) *generation {
+		g := &generation{id: id, lk: &lookups{}, p: &Policy{}, redirectMarker: marker, srsModes: map[string]string{relay: "redirect"}}
+		g.cfg.RoutingDefaults.RelayHost = config.Ref(relay)
+
+		return g
+	}
+
+	s := &gens{cur: mk(1, "fwd-a", "X-A")}
+	sess := &session{gens: s, dnsMemo: &dnsMemo{}}
+
+	sess.pinTransaction()
+	s.swap(mk(2, "fwd-b", "X-B"))
+	sess.pinTransaction()
+
+	if sess.redirectRoute != "fwd-b" || sess.redirectMarker != "X-B" || sess.srsModes["fwd-b"] != "redirect" {
+		t.Fatalf("route %q marker %q modes %v", sess.redirectRoute, sess.redirectMarker, sess.srsModes)
+	}
+
+	sess.releaseTransaction()
+	s.stop()
+}

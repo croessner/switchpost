@@ -1139,6 +1139,9 @@ func (s *session) pinTransaction() {
 	g := s.gens.acquire()
 	s.gens.release(s.txGen)
 	s.txGen, s.p = g, g.p
+	// The forwarding facts publication records come from the same
+	// generation as the routes RCPT uses (M6.1).
+	s.redirectMarker, s.redirectRoute, s.srsModes = g.redirectMarker, string(g.cfg.RoutingDefaults.RelayHost), g.srsModes
 
 	if g.p.Rules != nil {
 		s.dnsMemo.use(g.p.Rules.dnsProfile)
