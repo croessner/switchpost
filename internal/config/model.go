@@ -1320,7 +1320,7 @@ type RcptRule struct {
 	// The unknown_* uses (M5) check DNS: the recipient domain like
 	// unknown_sender_domain, the HELO name for an address or MX, the
 	// client address for a PTR record.
-	Use              string          `cfg:"smtpd.use,enum=access_map|unknown_recipient_domain|unknown_helo_hostname|unknown_reverse_client_hostname,reload=next_transaction"`
+	Use              string          `cfg:"smtpd.use,enum=access_map|account_access|unknown_recipient_domain|unknown_helo_hostname|unknown_reverse_client_hostname,reload=next_transaction"`
 	MapRef           string          `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
 	PolicyServiceRef string          `cfg:"smtpd.policy_service_ref,maxlen=255,reload=next_transaction"`
 	NauthilusRef     string          `cfg:"smtpd.nauthilus_ref,maxlen=255,reload=next_transaction"`

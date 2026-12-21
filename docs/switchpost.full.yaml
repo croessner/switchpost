@@ -1356,6 +1356,9 @@ core.instances:
       recipient_access:
         lookup.connection_ref: directory
         lookup.name: recipient_access
+      account_status:
+        lookup.connection_ref: directory
+        lookup.name: account_status
       header_from:
         lookup.connection_ref: directory
         lookup.name: header_from
@@ -1558,6 +1561,9 @@ core.instances:
 
     # First terminal result wins. A Policy Service OK continues here. DUNNO stops the current map search.
     smtpd.rcpt_rules:
+      # The account's sending status, like Postfix check_sasl_access; no login continues.
+      - smtpd.use: account_access
+        smtpd.map_ref: account_status
       - smtpd.use: access_map
         smtpd.map_ref: recipient_access
       - smtpd.nauthilus_ref: send_as

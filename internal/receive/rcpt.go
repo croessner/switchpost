@@ -57,7 +57,7 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 			ext: ruleExt(config.StageRule{PolicyServiceRef: c.PolicyServiceRef, NauthilusRef: c.NauthilusRef, MilterRef: c.MilterRef, HookRef: c.HookRef, LuaRef: c.LuaRef, OnError: c.OnError, Overrides: c.Overrides}, ic, lk),
 		}
 
-		if c.Use == "access_map" {
+		if c.Use == "access_map" || c.Use == "account_access" {
 			rr.access = accessMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
 		}
 
@@ -171,6 +171,21 @@ func accessKeys(addr string) []string {
 	}
 
 	return []string{foldDomain(addr), domainOf(addr)}
+}
+
+// accountKeys is the key of an account_access map (M5, Postfix
+// check_sasl_access): the session's account, its domain part lower-cased
+// like an address, or the whole ID lower-cased without one; none for a
+// session without a login, which continues the list.
+func accountKeys(account string) []string {
+	switch {
+	case account == "":
+		return nil
+	case strings.Contains(account, "@"):
+		return []string{foldDomain(account)}
+	}
+
+	return []string{config.DomainKey(account)}
 }
 
 // accessCheck searches an access map (ARCHITECTURE "Regular RCPT rule
@@ -499,6 +514,8 @@ func (r *rules) rcptAction(ctx context.Context, b *budget, c *rcptRule, f sessio
 	switch {
 	case c.use == "access_map":
 		return r.accessCheck(ctx, f, c.id, c.mapName, c.access, accessKeys(rcpt))
+	case c.use == "account_access":
+		return r.accessCheck(ctx, f, c.id, c.mapName, c.access, accountKeys(f.account))
 	case strings.HasPrefix(c.use, "unknown_"):
 		return r.dnsCheck(ctx, c.use, f, rcpt)
 	case c.ext == nil:

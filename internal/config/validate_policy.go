@@ -902,7 +902,7 @@ func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail f
 		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map with a DNS check")
 	case strings.HasPrefix(use, "unknown_") && in.DNSCheckProfile == "":
 		fail(CodeRequired, ip.Child("smtpd.dns_profile_ref"), "the resolver profile of the DNS checks")
-	case use == "access_map":
+	case use == "access_map", use == "account_access":
 		validateAccessRef(in, mapRef, p, ip, fail)
 	}
 }
