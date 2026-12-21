@@ -481,13 +481,6 @@ func TestRoleRefusals(t *testing.T) {
 	if err := RunRole(context.Background(), RoleOptions{Config: ic, Log: quiet}); err == nil {
 		t.Fatal("started without a runtime directory")
 	}
-
-	ic = instance(filepath.Join(shortDir(t), "run"))
-	ic.Listeners = map[string]config.Listener{"pub": {Protocol: "smtp", Addresses: []string{"192.0.2.25"}, Port: 25}}
-
-	if err := RunRole(context.Background(), RoleOptions{Config: ic, Log: quiet}); err == nil {
-		t.Fatal("non-loopback listener served")
-	}
 }
 
 // A connection over the listener limit gets 421 before any session.

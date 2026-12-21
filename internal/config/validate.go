@@ -484,17 +484,24 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// warnUnrestricted warns about listeners on non-loopback addresses: this
-// build's roles are incomplete and belong on restricted test listeners.
+// warnUnrestricted warns about a listener reachable from other hosts
+// without TLS: its clients cannot protect mail or logins on the way.
 func warnUnrestricted(d *decoder, in Instance, ip Path, at func(Path) Source) {
 	for _, lname := range sortedKeys(in.Listeners) {
-		for i, a := range in.Listeners[lname].Addresses {
+		l := in.Listeners[lname]
+		if l.TLSMode != "" && l.TLSMode != "none" {
+			continue
+		}
+
+		for i, a := range l.Addresses {
 			if !netip.MustParseAddr(a).Unmap().IsLoopback() {
 				p := ip.Child("smtpd.listeners").Child(lname).Child("smtpd.addresses").Index(i)
 				d.diags = append(d.diags, Diagnostic{
 					Level: LevelWarning, Code: CodeListenerNotRestricted, Path: p,
-					Expected: "a loopback address until the serving roles are qualified", Source: at(p),
+					Expected: "smtpd.tls_mode starttls, starttls_required or implicit on a listener reachable from other hosts", Source: at(p),
 				})
+
+				break
 			}
 		}
 	}

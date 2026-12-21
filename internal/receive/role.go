@@ -178,10 +178,6 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return errors.New("core.runtime_directory is required to run the receive role")
 	}
 
-	if err := loopbackOnly(ic); err != nil {
-		return err
-	}
-
 	if err := clearSpool(filepath.Join(ic.RuntimeDirectory, SpoolDirectory)); err != nil {
 		return fmt.Errorf("receive spool: %w", err)
 	}
@@ -639,21 +635,6 @@ func policy(name string, ic config.Instance) *Policy {
 	}
 
 	return p
-}
-
-// loopbackOnly refuses listener addresses outside loopback: the serving
-// roles are not qualified for public networks yet.
-func loopbackOnly(ic config.Instance) error {
-	for name, l := range ic.Listeners {
-		for _, a := range l.Addresses {
-			ip, err := netip.ParseAddr(a)
-			if err != nil || !ip.Unmap().IsLoopback() {
-				return fmt.Errorf("listener %s: only loopback addresses are served in this build", name)
-			}
-		}
-	}
-
-	return nil
 }
 
 // waitForCleanup probes cleanup until it answers the handshake: receive

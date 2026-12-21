@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -284,6 +286,26 @@ func TestListIndexesSortNumerically(t *testing.T) {
 func TestNonLoopbackListenerWarns(t *testing.T) {
 	g, diags := compileString(validWith(t, `["127.0.0.1", "::1"]`, `["192.0.2.25"]`))
 	if g == nil || diags.HasErrors() || !hasDiag(diags, CodeListenerNotRestricted, "smtpd.addresses/0") || diags[0].Level != LevelWarning {
+		t.Fatalf("diagnostics %v", diags)
+	}
+}
+
+// TestPublicTLSListenerQuiet: a listener reachable from other hosts with
+// TLS draws no warning, the unspecified address included.
+func TestPublicTLSListenerQuiet(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"c.pem", "k.pem"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	src := validWith(t, `["127.0.0.1", "::1"]`, `["0.0.0.0"]`)
+	src = strings.Replace(src, "        smtpd.addresses: [\"0.0.0.0\"]\n", "        smtpd.addresses: [\"0.0.0.0\"]\n        smtpd.tls_mode: starttls\n        smtpd.tls_profile_ref: default\n", 1)
+	src = strings.Replace(src, "logging.format: json", "logging.format: json\ntls.profiles: {default: {tls.certificates: [{tls.chain: \"${file:"+dir+"/c.pem}\", tls.private_key: \"${file:"+dir+"/k.pem}\"}]}}", 1)
+
+	g, diags := compileString(src)
+	if g == nil || hasDiag(diags, CodeListenerNotRestricted, "smtpd.addresses/0") {
 		t.Fatalf("diagnostics %v", diags)
 	}
 }
