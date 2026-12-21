@@ -75,7 +75,7 @@ Record the revision, component versions, configuration generation, workload, fai
 - [ ] **M5.1** Freeze the candidate revision and deployment scope. Assign each of the 19 gates a result, evidence link and reviewer. Explain every excluded optional path and demonstrate that it is disabled. Record the forwarding migration gate as excluded from scope with Postfix and srsmail as its owner until M6.1 closes, not as a failed gate. In progress: the [gate review](m5.1-gates.md) (2026-12-21).
 - [ ] **M5.2** Repeat the small Docker suite and relevant extended profiles on that candidate. Compare measured load, retention, recovery and availability with the operator's agreed thresholds. Record the durability contract and residual duplicate risk.
 - [ ] **M5.3** Rehearse a cutover and rollback using synthetic traffic. Stop new assignments before ownership changes, drain existing jobs at their original owner and preserve pending reports, keys, receipts and holds.
-- [ ] **M5.4** Record a go or no-go decision with blockers, rollback triggers, the responsible operator and next review. Any failed mandatory gate results in no-go.
+- [ ] **M5.4** Record a go or no-go decision with blockers, rollback triggers, the responsible operator and next review. Any failed mandatory gate results in no-go. The [decision record template](m5.4-decision.md) is prepared (2026-12-21).
 
 **Exit evidence.** A versioned decision record identifies the exact scope that passed. Deployment, release publication and changes to production routing require separate authorization.
 

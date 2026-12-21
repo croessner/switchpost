@@ -20,8 +20,11 @@ E2E_PLATFORM=${E2E_PLATFORM:-linux/$("$DOCKER" version --format '{{.Server.Arch}
 echo "e2e: host"
 CGO_ENABLED=1 go test -tags e2e -count=1 -race ./internal/e2e/...
 
+# A 4 MiB tmpfs of its own is the file system TestDiskFull fills up
+# (release gate 6).
 echo "e2e: docker ($E2E_PLATFORM, no network, uid 1000)"
 "$DOCKER" run --rm --network none --platform "$E2E_PLATFORM" --user 1000:1000 \
+	--tmpfs /full:size=4m,uid=1000,mode=0700 -e SWITCHPOST_E2E_FULL_FS=/full \
 	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro \
 	-e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS=-mod=readonly \
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local \

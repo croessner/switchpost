@@ -132,6 +132,8 @@ type env struct {
 	store storeUnderTest
 	// alt maps a process name to another configuration file.
 	alt map[string]string
+	// nofile maps a process name to the open file limit it starts with.
+	nofile map[string]int
 }
 
 // note appends a line to the run's evidence.
@@ -378,6 +380,11 @@ func (e *env) run(bin, role string) {
 	}
 
 	cmd := exec.Command(filepath.Join(bin, "switchpost-"+strings.TrimRight(role, "0123456789")), "--config", config, "--instance", "mx1")
+	if n := e.nofile[role]; n > 0 {
+		// The shell lowers the limit and becomes the role.
+		cmd = exec.Command("/bin/sh", append([]string{"-c", fmt.Sprintf(`ulimit -n %d && exec "$0" "$@"`, n)}, cmd.Args...)...)
+	}
+
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = os.Environ()
 
