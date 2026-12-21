@@ -1022,6 +1022,10 @@ func TestDKIM2Fields(t *testing.T) {
 		"Message-Instance: 1\r\n\r\n":                     true,
 		"Subject: x\r\n DKIM2-Signature: folded\r\n\r\n":  false,
 		"From: a\r\n\r\nDKIM2-Signature: in the body\r\n": false,
+		// Without the empty line the body starts at the first line
+		// that is no field, as cleanup reads it.
+		"Subject: test\r\nbody text\r\nMessage-Instance: 1\r\n":       false,
+		"Subject: test\r\nbody text: more\r\nMessage-Instance: 1\r\n": false,
 	} {
 		if dkim2Fields([]byte(msg)) != want {
 			t.Errorf("%q: want %v", msg, want)
@@ -1731,6 +1735,7 @@ func TestReadSRSReplyValidation(t *testing.T) {
 		`{"recipient":"user@origin.test","status":null}`: false,
 		`{"recipient":"user@origin.test","code":""}`:     false,
 		`{"recipient":"user@origin.test","status":""}`:   false,
+		"{\"recipient\":\"us\xffer@origin.test\"}":       false,
 	} {
 		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
 		if _, err := readSRSReply(resp); (err == nil) != ok {

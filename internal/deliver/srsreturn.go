@@ -179,18 +179,11 @@ func (a *run) srsReturnFailed(err error, r srsReply, res *queuewire.Result) bool
 
 // dkim2Fields reports a DKIM2-Signature or Message-Instance field in
 // the header section, the fields whose presence makes srsmail propagate
-// a return through its DKIM2 peer. A continuation line starts with
-// white space, so its text never equals either name.
+// a return through its DKIM2 peer. The header section ends where
+// cleanup ends it (fieldNames).
 func dkim2Fields(message []byte) bool {
-	hdr, _, _ := bytes.Cut(message, []byte("\r\n\r\n"))
-
-	for line := range bytes.SplitSeq(hdr, []byte("\r\n")) {
-		name, _, ok := bytes.Cut(line, []byte(":"))
-		if !ok {
-			continue
-		}
-
-		if n := bytes.TrimRight(name, " \t"); bytes.EqualFold(n, []byte("DKIM2-Signature")) || bytes.EqualFold(n, []byte("Message-Instance")) {
+	for n := range fieldNames(message) {
+		if bytes.EqualFold(n, []byte("DKIM2-Signature")) || bytes.EqualFold(n, []byte("Message-Instance")) {
 			return true
 		}
 	}

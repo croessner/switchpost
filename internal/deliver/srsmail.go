@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dkim2"
@@ -152,6 +154,11 @@ func readSRSReply(resp *http.Response) (srsReply, error) {
 
 	if len(data) > maxSRSReply {
 		return srsReply{}, errors.New("deliver: srsmail reply over its limit")
+	}
+
+	// Invalid UTF-8 would decode as U+FFFD (RFC 8259 §8.1).
+	if !utf8.Valid(data) {
+		return srsReply{}, errors.New("deliver: srsmail reply is no UTF-8")
 	}
 
 	if err := json.Unmarshal(data, &r); err != nil {
@@ -539,31 +546,40 @@ func redirectedFrom(content []byte, field string) (string, markerState) {
 // first line that neither starts a field nor continues one, as cleanup
 // and headerEnd end it.
 func markerBelow(rest []byte, field string) (string, markerState) {
-	for len(rest) > 0 {
-		line := rest
-		if i := bytes.Index(rest, []byte("\r\n")); i >= 0 {
-			line, rest = rest[:i], rest[i+2:]
-		} else {
-			rest = nil
-		}
-
-		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
-			continue
-		}
-
-		// A name may end in white space before the colon (RFC 5322
-		// §4.5.3, obsolete syntax), which still counts as a marker.
-		name, _, ok := bytes.Cut(line, []byte(":"))
-		if name = bytes.TrimRight(name, " \t"); !ok || !fieldName(name) {
-			break
-		}
-
+	for name := range fieldNames(rest) {
 		if bytes.EqualFold(name, []byte(field)) {
 			return "", markerInvalid
 		}
 	}
 
 	return "", markerAbsent
+}
+
+// fieldNames yields the names of the header fields at the start of
+// text, up to where cleanup ends the header section: the empty line or
+// the first line that neither starts nor continues a field. A name may
+// end in white space before the colon (RFC 5322 §4.5.3, obsolete
+// syntax).
+func fieldNames(text []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		for rest := text; len(rest) > 0; {
+			line := rest
+			if i := bytes.Index(rest, []byte("\r\n")); i >= 0 {
+				line, rest = rest[:i], rest[i+2:]
+			} else {
+				rest = nil
+			}
+
+			if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+				continue
+			}
+
+			name, _, ok := bytes.Cut(line, []byte(":"))
+			if name = bytes.TrimRight(name, " \t"); !ok || !fieldName(name) || !yield(name) {
+				return
+			}
+		}
+	}
 }
 
 // fieldName reports a header field name: printable characters other

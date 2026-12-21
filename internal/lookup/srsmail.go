@@ -111,17 +111,13 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 	// The whole reply within the limit, and one JSON object: trailing
 	// or cut data is a contract error, never a hit.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(m.s.cfg.MaxReply)+1))
-	if err != nil || len(body) > m.s.cfg.MaxReply || json.Unmarshal(body, &reply) != nil || !UniqueObject(body) {
+	// Invalid UTF-8 would decode as U+FFFD and could pass as a mailbox
+	// (RFC 8259 §8.1): it is a contract error.
+	if err != nil || len(body) > m.s.cfg.MaxReply || !utf8.Valid(body) || json.Unmarshal(body, &reply) != nil || !UniqueObject(body) {
 		return Result{Kind: Contract, Detail: "srsmail reply"}
 	}
 
-	// A validation names no status or code at all, not even an empty
-	// or null one.
-	if resp.StatusCode == http.StatusOK && StatusFields(body) {
-		return Result{Kind: Contract, Detail: "srsmail return with an error status"}
-	}
-
-	if detail := srsReturnContradiction(resp.StatusCode, reply.Status, reply.Code, reply.Recipient); detail != "" {
+	if detail := srsReturnContradiction(resp.StatusCode, reply.Status, reply.Code, reply.Recipient, body); detail != "" {
 		return Result{Kind: Contract, Detail: detail}
 	}
 
@@ -130,11 +126,12 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 
 // srsReturnContradiction names a reply whose fields contradict its HTTP
 // status, or is empty.
-func srsReturnContradiction(status int, replyStatus, code, target string) string {
+func srsReturnContradiction(status int, replyStatus, code, target string, body []byte) string {
 	switch {
-	case status == http.StatusOK && (replyStatus != "" || code != ""):
+	case status == http.StatusOK && (replyStatus != "" || code != "" || StatusFields(body)):
 		// A validation carries only the target and its times; a status
-		// or code beside it contradicts the success.
+		// or code beside it, even an empty or null one, contradicts the
+		// success.
 		return "srsmail return with an error status"
 	case status != http.StatusOK && (replyStatus != "error" || target != ""):
 		// Only an error Result is a refusal: one that also names a

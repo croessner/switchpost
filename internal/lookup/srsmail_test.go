@@ -141,6 +141,7 @@ func TestSRSMailReturnsMalformed(t *testing.T) {
 		// Present though empty or null: no validation either.
 		"null status":  `{"status":null,` + target + `}`,
 		"empty code":   `{"code":"",` + target + `}`,
+		"bad utf-8":    "{\"recipient\":\"us\xffer@origin.test\"}",
 		"no mailbox":   `{"recipient":"not-an-address"}`,
 		"no domain":    `{"recipient":"user@"}`,
 		"two ats":      `{"recipient":"user@@example.test"}`,
