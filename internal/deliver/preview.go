@@ -127,7 +127,7 @@ func checkEnvelope(sender, recipient string) error {
 }
 
 func entryKind(c Choice) string {
-	if c.Map != nil {
+	if c.Map != nil || c.Re != nil {
 		return "transport map entry"
 	}
 

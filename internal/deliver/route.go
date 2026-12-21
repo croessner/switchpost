@@ -29,6 +29,9 @@ type Choice struct {
 	Lookup  string
 	Dyn     lookup.Map
 	Allowed map[string]bool
+	// Re is a regexp transport map (M5): one lookup with the whole
+	// lower-cased address, as Postfix searches a pcre table.
+	Re lookup.Map
 	// BySender searches the map by the envelope sender instead of the
 	// recipient, as Postfix sender_dependent_default_transport_maps.
 	BySender       bool
@@ -165,6 +168,15 @@ func firstStatic(sel []Choice, from, addr string, start int) (int, string) {
 		switch {
 		case c.Hook != "" || c.Lua != "" || c.Lookup != "":
 			return i, ""
+		case c.Re != nil:
+			key := mapKey(addr)
+			if c.BySender {
+				key = senderKeys(from)[0]
+			}
+
+			if res := c.Re.Lookup(context.Background(), key); res.Kind == lookup.Hit && len(res.List) == 1 {
+				return i, res.List[0]
+			}
 		case c.Map != nil:
 			keys := transportKeys(addr)
 			if c.BySender {
@@ -669,6 +681,8 @@ func routeSelection(ic config.Instance) []Choice {
 			}
 
 			out = append(out, Choice{Lookup: e.MapRef, Allowed: allowed, BySender: e.LookupKey == "sender"})
+		case e.MapRef != "" && ic.Maps[e.MapRef].Regexp():
+			out = append(out, Choice{Re: regexpMap(ic.Maps[e.MapRef]), BySender: e.LookupKey == "sender"})
 		case e.MapRef != "":
 			m := map[string]string{}
 			for k, v := range ic.Maps[e.MapRef].Entries {
@@ -734,4 +748,20 @@ func openPlans(instance string, ic config.Instance, log *slog.Logger) (*luaStage
 	}
 
 	return lua, sel, maps, nil
+}
+
+// regexpMap compiles a regexp transport map; the load checks compiled
+// its patterns, so a failure leaves a map that never hits.
+func regexpMap(m config.LookupMap) lookup.Map {
+	ps := make([]lookup.Pattern, len(m.Patterns))
+	for i, p := range m.Patterns {
+		ps[i] = lookup.Pattern(p)
+	}
+
+	re, err := lookup.NewRegexp(ps)
+	if err != nil {
+		return lookup.Static{}
+	}
+
+	return re
 }

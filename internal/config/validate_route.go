@@ -133,16 +133,8 @@ func selectionRoutes(in Instance, e RouteChoice, ip, ep Path, check func(string,
 	switch {
 	case e.RouteRef != "":
 		check(string(e.RouteRef), ep.Child("smtp.route_ref"))
-	case e.MapRef != "" && in.Maps[e.MapRef].ConnectionRef != "":
-		for ri, r := range e.Routes {
-			check(r, ep.Child("smtp.route_allowlist_ref").Index(ri))
-		}
 	case e.MapRef != "":
-		for _, k := range sortedKeys(in.Maps[e.MapRef].Entries) {
-			for _, v := range in.Maps[e.MapRef].Entries[k] {
-				check(v, ip.Child("lookup.maps").Child(e.MapRef).Child("lookup.entries").Child(k))
-			}
-		}
+		mapRoutes(in, e, ip, ep, check)
 	case e.LuaRef != "":
 		for ri, r := range in.LuaBindings[e.LuaRef].Routes {
 			check(r, ip.Child("lua.bindings").Child(e.LuaRef).Child("lua.route_allowlist_ref").Index(ri))
@@ -157,6 +149,32 @@ func selectionRoutes(in Instance, e RouteChoice, ip, ep Path, check func(string,
 				for vi, v := range g.Values {
 					check(v, ip.Child("hooks.registrations").Child(e.HookRef).Child("hooks.subscriptions").Index(si).Child("hooks.grants").Index(gi).Child("hooks.values").Index(vi))
 				}
+			}
+		}
+	}
+}
+
+// mapRoutes calls check for every route a transport map entry may
+// choose: the allowlist of a map behind a connection, else the map's
+// values.
+func mapRoutes(in Instance, e RouteChoice, ip, ep Path, check func(string, Path)) {
+	m, mp := in.Maps[e.MapRef], ip.Child("lookup.maps").Child(e.MapRef)
+
+	switch {
+	case m.ConnectionRef != "":
+		for ri, r := range e.Routes {
+			check(r, ep.Child("smtp.route_allowlist_ref").Index(ri))
+		}
+	case m.Regexp():
+		for pi, p := range m.Patterns {
+			for vi, v := range p.Values {
+				check(v, mp.Child("lookup.patterns").Index(pi).Child("lookup.values").Index(vi))
+			}
+		}
+	default:
+		for _, k := range sortedKeys(m.Entries) {
+			for _, v := range m.Entries[k] {
+				check(v, mp.Child("lookup.entries").Child(k))
 			}
 		}
 	}
@@ -216,7 +234,9 @@ func validateTransportMap(c *Config, in Instance, e RouteChoice, ep, ip Path, fa
 
 	mp := ip.Child("lookup.maps").Child(e.MapRef)
 
-	if refuseRegexp(m, mp, "transport maps", fail) {
+	if m.Regexp() {
+		validateRegexpTransport(c, m, e, ep, mp, fail)
+
 		return
 	}
 
@@ -283,6 +303,31 @@ func validateDynamicTransport(c *Config, m LookupMap, e RouteChoice, ep, mp Path
 			fail(CodeUnknownReference, ep.Child("smtp.route_allowlist_ref").Index(i), "the name of a routing.routes entry")
 		} else if archive[r] {
 			fail(CodeConflict, ep.Child("smtp.route_allowlist_ref").Index(i), "a route that does not serve archive copies")
+		}
+	}
+}
+
+// validateRegexpTransport checks a regexp transport map (M5, Postfix
+// pcre transport tables): every pattern names exactly one known route,
+// without substitutions, so that the routes it may choose are known at
+// load.
+func validateRegexpTransport(c *Config, m LookupMap, e RouteChoice, ep, mp Path, fail func(Code, Path, string, ...Source)) {
+	if len(e.Routes) > 0 {
+		fail(CodeConflict, ep.Child("smtp.route_allowlist_ref"), "a transport map behind a lookup connection; a regexp map names its routes itself")
+	}
+
+	for i, p := range m.Patterns {
+		pp := mp.Child("lookup.patterns").Index(i).Child("lookup.values")
+
+		switch {
+		case len(p.Values) != 1:
+			fail(CodeInvalidValue, pp, "exactly one route name")
+		case strings.Contains(p.Values[0], "$"):
+			fail(CodeInvalidValue, pp.Index(0), "a route name without substitutions")
+		default:
+			if _, ok := c.Routes[p.Values[0]]; !ok {
+				fail(CodeUnknownReference, pp.Index(0), "the name of a routing.routes entry")
+			}
 		}
 	}
 }

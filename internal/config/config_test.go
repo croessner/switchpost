@@ -2707,6 +2707,31 @@ func lookupRouteVariants(t *testing.T, fx string) {
 		t.Fatalf("smtp.route_selection: %+v", got)
 	}
 
+	// A regexp transport map names known routes without substitutions,
+	// and the loop check sees them.
+	re := strings.Replace(dyn, "      senders:\n        lookup.entries:\n", "      relay:\n        lookup.type: regexp\n        lookup.patterns:\n          - lookup.pattern: \"^dsn-relay(\\\\+[^@]*)?@\"\n            lookup.values: [mailbox]\n      senders:\n        lookup.entries:\n", 1)
+	re = strings.Replace(re, "    smtp.route_selection:\n", "    smtp.route_selection:\n      - smtp.use: transport_map\n        smtp.map_ref: relay\n", 1)
+
+	if g, diags := compileString(re); g == nil || diags.HasErrors() {
+		t.Fatalf("regexp transport map refused: %v", diags)
+	}
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+		path     string
+	}{
+		"regexp substitution": {"lookup.values: [mailbox]", "lookup.values: [\"$1\"]", CodeInvalidValue, in + "lookup.maps/relay/lookup.patterns/0/lookup.values/0"},
+		"regexp two values":   {"lookup.values: [mailbox]", "lookup.values: [mailbox, mailbox]", CodeInvalidValue, in + "lookup.maps/relay/lookup.patterns/0/lookup.values"},
+		"regexp unknown":      {"lookup.values: [mailbox]", "lookup.values: [nowhere]", CodeUnknownReference, in + "lookup.maps/relay/lookup.patterns/0/lookup.values/0"},
+		"regexp loop":         {"lookup.values: [mailbox]", "lookup.values: [self]", CodeConflict, in + "lookup.maps/relay/lookup.patterns/0/lookup.values/0"},
+		"regexp allowlist":    {"        smtp.map_ref: relay\n", "        smtp.map_ref: relay\n        smtp.route_allowlist_ref: [mailbox]\n", CodeConflict, rs + "0/smtp.route_allowlist_ref"},
+	} {
+		if _, diags := compileString(strings.Replace(re, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+
 	for name, tc := range map[string]struct {
 		old, new string
 		code     Code

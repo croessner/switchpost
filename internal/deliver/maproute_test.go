@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
@@ -208,5 +209,34 @@ func TestMapKey(t *testing.T) {
 		if got := mapKey(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
+	}
+}
+
+// TestRouteSelectionRegexp (M5, Postfix pcre transport tables): a regexp
+// transport map is searched once with the whole lower-cased address, by
+// the recipient or the sender; a miss goes on to the next entry.
+func TestRouteSelectionRegexp(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	re := regexpMap(config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^dsn-relay(\+[^@]*)?@`, Values: []string{"hub"}}}})
+	bySender := regexpMap(config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^<>$`, Values: []string{"hub"}}}})
+
+	q1 := f.publish("a@example.test", message, "base", "DSN-Relay+x@one.test", "dsn-relayed@two.test")
+	q2 := f.publish("", message, "base", "z@three.test")
+	f.delivererCfg(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, func(c *Config) {
+		c.Selection = []Choice{{Re: re}, {Re: bySender, BySender: true}}
+	})
+
+	j1 := f.waitFinal(q1, settled(2))
+	j2 := f.waitFinal(q2, settled(1))
+
+	if j1.RouteOf(0) != "hub" || j1.RouteOf(1) != "base" || j2.RouteOf(0) != "hub" {
+		t.Fatalf("routes %q %q %q", j1.RouteOf(0), j1.RouteOf(1), j2.RouteOf(0))
+	}
+
+	if !slices.Equal(sentA(), []string{"dsn-relayed@two.test"}) || len(sentB()) != 2 {
+		t.Fatalf("base sent %v, hub sent %v", sentA(), sentB())
 	}
 }
