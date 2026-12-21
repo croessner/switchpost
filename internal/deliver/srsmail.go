@@ -1129,7 +1129,13 @@ func (a *run) srsHandoff(ctx context.Context, k int, res *queuewire.Result) bool
 		held := a.held
 		a.mu.Unlock()
 
+		// Too little lease left for this recipient is no attempt: srsmail
+		// was never called for it.
 		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSUnavailable
+		if errors.Is(err, errLeaseShort) {
+			res.Reason = reasonSRSSkipped
+		}
+
 		stopReason(ctx, held, res)
 
 		return false

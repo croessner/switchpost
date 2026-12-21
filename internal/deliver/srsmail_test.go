@@ -2029,3 +2029,14 @@ func TestSRSReturnValidate201(t *testing.T) {
 		t.Fatalf("returned %d", len(srs.returnCalls))
 	}
 }
+
+// TestSRSHandoffLeaseShort: a recipient the lease has too little time
+// left for defers as skipped, which costs no attempt.
+func TestSRSHandoffLeaseShort(t *testing.T) {
+	a := &run{l: queuewire.Lease{FixedEnd: time.Now().Add(resultReserve + finalAllowance - time.Second)}, deadline: time.Now().Add(time.Minute)}
+
+	var res queuewire.Result
+	if a.srsHandoff(context.Background(), 0, &res) || res.Outcome != queuewire.OutcomeDeferred || res.Reason != reasonSRSSkipped || !queue.NoAttempt(res.Reason) {
+		t.Fatalf("short lease: %+v", res)
+	}
+}
