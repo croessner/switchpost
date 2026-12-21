@@ -1675,3 +1675,49 @@ func TestSRSMailChoiceDeferred(t *testing.T) {
 		t.Fatalf("sent %d contexts %d", len(sentB()), len(srs.contexts))
 	}
 }
+
+// TestSRSFitsOriginal: a return checks the queued original as srsmail
+// gets it too, with its empty body line, and reserves its growth.
+func TestSRSFitsOriginal(t *testing.T) {
+	original := []byte("From: a@origin.test\r\nX-Drop: x\r\n")
+	edited := []byte("From: a@origin.test\r\n\r\n")
+	a := &run{l: queuewire.Lease{Length: int64(len(original))}}
+
+	results := make([]queuewire.Result, 1)
+	s := &SRSMail{MaxBytes: int64(len(original)), Budget: dkim2.NewBudget(1 << 20)}
+
+	if _, ok := a.srsFits(context.Background(), s, edited, original, []int{0}, results); ok || results[0].Reason != reasonSRSSize {
+		t.Fatalf("over the limit: %v %+v", ok, results[0])
+	}
+
+	s.MaxBytes = int64(len(original)) + 2
+
+	release, ok := a.srsFits(context.Background(), s, edited, original, []int{0}, results)
+	if !ok || s.Budget.Size()-s.Budget.Free() != config.SRSMailCharge*2 {
+		t.Fatalf("growth not reserved: %v used %d", ok, s.Budget.Size()-s.Budget.Free())
+	}
+
+	release()
+}
+
+// TestSRSMailReturnOriginalSize: an edit that shrinks a header-only
+// return does not let its original past the limit once the original
+// gains its empty body line.
+func TestSRSMailReturnOriginalSize(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+
+	head := "From: MAILER-DAEMON@origin.test\r\nSubject: Undelivered\r\nX-Sieve-Redirected-From: <someone-with-a-long-name@hosted.test>\r\n"
+	routes := returnRoutes(sock)
+	r := routes["returns"]
+	r.SRSMail.MaxBytes = int64(len(head)) + 1
+	routes["returns"] = r
+
+	f.luaDeliverer(routes, luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+
+	qid := f.publishEnv(queue.Envelope{}, head, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateFailed || j.Rcpts[0].Reason != reasonSRSSize {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+}

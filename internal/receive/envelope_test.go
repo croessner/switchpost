@@ -36,6 +36,8 @@ function p.inbound.end_of_message(ctx, params)
     { "sender", { { op = "set_sender", address = "b@example.org" } } },
     { "renamed", { { op = "add_recipient", address = "renamed@example.test" } } },
     { "team", { { op = "add_recipient", address = "team@example.test" } } },
+    { "team-extra", { { op = "add_recipient", address = "team@example.test" }, { op = "add_recipient", address = "extra@example.test" } } },
+    { "extra-team", { { op = "add_recipient", address = "extra@example.test" }, { op = "add_recipient", address = "team@example.test" } } },
     { "twice", { { op = "add_recipient", address = "extra@example.test" }, { op = "add_recipient", address = "extra@EXAMPLE.test" } } },
     { "blocked", { { op = "add_recipient", address = "trap@example.test" } } },
     { "null", { { op = "set_sender", address = "" } } },
@@ -144,8 +146,8 @@ func TestLuaEnvelopeChanges(t *testing.T) {
 		qids[cd.QID] = true
 	}
 
-	if len(qids) != 6 {
-		t.Fatalf("%d messages, want the six valid changes", len(qids))
+	if len(qids) != 8 {
+		t.Fatalf("%d messages, want the eight valid changes", len(qids))
 	}
 }
 
@@ -199,6 +201,14 @@ func checkEditedAlias(t *testing.T, job func(string) queue.Envelope) {
 	if e := job("team"); len(e.Recipients) < 3 || e.Recipients[2].Original != "team@example.test" || e.Recipients[2].Effective != "extra@example.test" ||
 		e.Recipients[2].Via[0].Rule != "edit" || !e.Recipients[2].Via[0].Expanded {
 		t.Errorf("team: %+v", e.Recipients)
+	}
+
+	// Named directly as well, the mailbox is no pure alias target, in
+	// either order of the edits.
+	for _, subject := range []string{"team-extra", "extra-team"} {
+		if e := job(subject); len(e.Recipients) < 3 || e.Recipients[2].Effective != "extra@example.test" || e.Recipients[2].Via[0].Expanded {
+			t.Errorf("%s: %+v", subject, e.Recipients)
+		}
 	}
 }
 

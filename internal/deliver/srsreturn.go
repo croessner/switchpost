@@ -63,7 +63,7 @@ func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, queued, content []by
 		return results
 	}
 
-	release, ok := a.srsFits(ctx, s, content, sendIdx, results)
+	release, ok := a.srsFits(ctx, s, content, queued, sendIdx, results)
 	if !ok {
 		return results
 	}

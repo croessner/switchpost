@@ -265,7 +265,7 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 		return results
 	}
 
-	release, ok := a.srsFits(ctx, s, content, sendIdx, results)
+	release, ok := a.srsFits(ctx, s, content, nil, sendIdx, results)
 	if !ok {
 		return results
 	}
@@ -343,14 +343,15 @@ func (a *run) srsTargets(s *SRSMail, content []byte, sendIdx []int, results []qu
 // script's edits and the empty body line of a message of header fields
 // only: over the route's limit it fails as an oversized queued message
 // does, and its growth past the queued length takes its own share of
-// the working set, released by the returned function.
-func (a *run) srsFits(ctx context.Context, s *SRSMail, content []byte, sendIdx []int, results []queuewire.Result) (func(), bool) {
-	n := int64(len(content))
-	if !bytes.Contains(content, []byte("\r\n\r\n")) {
-		n += 2
+// the working set, released by the returned function. A return passes
+// the queued original too, which srsmail gets beside the copy.
+func (a *run) srsFits(ctx context.Context, s *SRSMail, content, original []byte, sendIdx []int, results []queuewire.Result) (func(), bool) {
+	n, o := srsSize(content), int64(0)
+	if original != nil {
+		o = srsSize(original)
 	}
 
-	if n > s.MaxBytes {
+	if n > s.MaxBytes || o > s.MaxBytes {
 		for _, k := range sendIdx {
 			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.4", reasonSRSSize
 		}
@@ -358,7 +359,9 @@ func (a *run) srsFits(ctx context.Context, s *SRSMail, content []byte, sendIdx [
 		return nil, false
 	}
 
-	extra := config.SRSMailCharge * (n - a.l.Length)
+	// A return also carries the original as queued, which may grow
+	// by its empty body line.
+	extra := config.SRSMailCharge * (max(n-a.l.Length, 0) + max(o-a.l.Length, 0))
 	if extra <= 0 {
 		return func() {}, true
 	}
@@ -370,6 +373,17 @@ func (a *run) srsFits(ctx context.Context, s *SRSMail, content []byte, sendIdx [
 	}
 
 	return func() { s.Budget.Release(extra) }, true
+}
+
+// srsSize is the length of content as srsmail gets it: a message of
+// header fields only gains its empty body line.
+func srsSize(content []byte) int64 {
+	n := int64(len(content))
+	if !bytes.Contains(content, []byte("\r\n\r\n")) {
+		n += 2
+	}
+
+	return n
 }
 
 // acquireSRS waits a short time for the route's working set; a busy

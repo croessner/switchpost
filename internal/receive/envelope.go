@@ -442,11 +442,22 @@ func (s *session) addEdited(ctx context.Context, addr string) (origin, string, s
 // added address already reaches on the same route gets no second
 // handoff.
 func (s *session) mergeEdited(r cleanupwire.Recipient, v queuewire.Via) {
-	if slices.ContainsFunc(s.rcpts, func(e cleanupwire.Recipient) bool {
+	i := slices.IndexFunc(s.rcpts, func(e cleanupwire.Recipient) bool {
 		return sameAddress(e.Effective, r.Effective) && e.Route == r.Route && slices.ContainsFunc(e.Via, func(o queuewire.Via) bool { return o.Rule == "edit" })
-	}) {
+	})
+	if i < 0 {
+		s.merge(r, v)
+
 		return
 	}
 
-	s.merge(r, v)
+	// An edit that names the mailbox directly makes it no pure alias
+	// target, whatever the order of the edits (M6.1).
+	if !v.Expanded {
+		for k := range s.rcpts[i].Via {
+			if s.rcpts[i].Via[k].Rule == "edit" {
+				s.rcpts[i].Via[k].Expanded = false
+			}
+		}
+	}
 }
