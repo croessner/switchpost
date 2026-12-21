@@ -468,7 +468,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.tlsInfo = lt
 	sess.listener, sess.ingress = l.name, l.cfg.Protocol
 
-	sess.milterService, sess.removeBcc = lc.MilterService, lc.RemoveBcc
+	sess.milterService, sess.removeBcc, sess.addMissingHeaders = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders
 
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
 		sess.hooks.conn.clientPort = ap.Port()

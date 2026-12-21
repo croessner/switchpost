@@ -540,6 +540,10 @@ type Listener struct {
 	// listener before cleanup, for a JMAP service that relays its
 	// EmailSubmission copies here (RFC 8621 §7.5; M4.2 WP-1).
 	RemoveBcc bool `cfg:"smtpd.remove_bcc,reload=next_session"`
+	// AddMissingHeaders adds a Date and a Message-ID field to a message
+	// without one before the end-of-message stage, like Postfix
+	// always_add_missing_headers (M5; RFC 6409 §8.2, §8.3).
+	AddMissingHeaders bool `cfg:"smtpd.add_missing_headers,reload=next_session"`
 	// AuthProxyAccounts are the account IDs of services that may name
 	// another user as PLAIN authorization identity on this listener; the
 	// user is resolved with Nauthilus and the job carries the user's

@@ -1249,6 +1249,9 @@ core.instances:
         smtpd.auth_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]
         # M5: the Received field names the client "localhost", without its address or hello name.
         smtpd.trace_client: hide
+        # M5: a message without Date or Message-ID gets one before filters and signers see it, like Postfix
+        # always_add_missing_headers (RFC 6409 §8.2, §8.3).
+        smtpd.add_missing_headers: true
       # The SMTP transition path for ShardPost's JMAP EmailSubmission (ARCHITECTURE "Migrating ShardPost
       # submission from Postfix"): an internal address only ShardPost reaches, no XCLIENT, and every Bcc field
       # removed from the copy before cleanup (RFC 8621 §7.5). Never set smtpd.remove_bcc on an MX or relay listener.

@@ -162,11 +162,13 @@ type session struct {
 	// noKey for one without a key (a disconnect at connect or hello,
 	// whose 421 equals the deferral); finish takes and clears it.
 	refusalKey    string
-	milters       *dialogues   // the session's Milter dialogues
-	milterService string       // the listener's smtpd.milter_service
-	removeBcc     bool         // the listener's smtpd.remove_bcc
-	hooks         *hookSession // the session's MTA hook state
-	lua           *luaUse      // Lua calls and time of the current message
+	milters       *dialogues // the session's Milter dialogues
+	milterService string     // the listener's smtpd.milter_service
+	removeBcc     bool       // the listener's smtpd.remove_bcc
+	// addMissingHeaders is the listener's smtpd.add_missing_headers.
+	addMissingHeaders bool
+	hooks             *hookSession // the session's MTA hook state
+	lua               *luaUse      // Lua calls and time of the current message
 }
 
 func newSession(p *Policy, client string, lmtp bool) *session {
@@ -659,7 +661,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 	// the decision.
 	// DKIM2 verification needs the message as received, too (M3.5
 	// WP-7c3).
-	if (s.p.Rules != nil && s.p.Rules.endOfMessage.needsContent()) || s.verifies() || s.removeBcc {
+	if (s.p.Rules != nil && s.p.Rules.endOfMessage.needsContent()) || s.verifies() || s.removeBcc || s.addMissingHeaders {
 		s.pending, s.ready = all, true
 
 		return smtp.Reply{}
@@ -876,7 +878,7 @@ func (s *session) data(ctx context.Context, body io.Reader) smtp.DataResult {
 // verification needs; nil when the content streams through.
 func (s *session) contentSpool(ctx context.Context) (*spool, smtp.Reply) {
 	sp, err := s.openSpool()
-	if err != nil && !s.verifies() && !s.removeBcc && !s.p.Rules.endOfMessage.enforcedNeedsContent() {
+	if err != nil && !s.verifies() && !s.removeBcc && !s.addMissingHeaders && !s.p.Rules.endOfMessage.enforcedNeedsContent() {
 		// Only observed entries wanted the content: they go without it
 		// and the message streams as usual.
 		s.p.Rules.log.Warn("spool unavailable, observed entries see no content", "error", err)
@@ -906,9 +908,16 @@ func (s *session) beforePublication(ctx context.Context, scan *headerScan, sp *s
 		return nil, rp
 	}
 
+	// Filters, hooks and signers see the added fields.
+	added, rp := s.addMissing(sp)
+	if rp.Code != 0 {
+		return r, rp
+	}
+
 	// The end_of_headers rules see the header without the forged
-	// fields, as filters and hooks do, which read the spool.
-	if r != nil && len(r.removed) > 0 && scan != nil {
+	// fields and with the added ones, as filters and hooks do, which
+	// read the spool.
+	if (added || r != nil && len(r.removed) > 0) && scan != nil {
 		if scan = s.headerScan(); scan != nil {
 			if _, err := io.Copy(scanWriter{scan}, io.NewSectionReader(sp.f, 0, sp.n)); err != nil {
 				return r, replyDataDefer
