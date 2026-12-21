@@ -815,7 +815,9 @@ func budgetDomain(d string) string {
 		d = a
 	}
 
-	return strings.ToLower(d)
+	// The dot is trimmed after mapping too, which turns an IDNA full stop
+	// into one, as config.DomainKey does.
+	return strings.ToLower(strings.TrimSuffix(d, "."))
 }
 
 // budgetBlocked checks before dialing whether the budget has room for

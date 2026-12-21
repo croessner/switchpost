@@ -2721,6 +2721,7 @@ func lookupRouteVariants(t *testing.T, fx string) {
 		"quoted collision":  {`"<>": mailbox`, `"\"sales\\ team\"@example.test": mailbox`, CodeConflict, in + `lookup.maps/senders/lookup.entries/"\"sales\\ team\"@example.test"`},
 		"doubled dot":       {`"<>": mailbox`, `"billing@bücher.test..": mailbox`, CodeInvalidValue, in + "lookup.maps/senders/lookup.entries/billing@bücher.test.."},
 		"ideographic dot":   {`"<>": mailbox`, `"@bücher.test。.": mailbox`, CodeInvalidValue, in + "lookup.maps/senders/lookup.entries/@bücher.test。."},
+		"ideographic root":  {`"<>": mailbox`, "\"@bücher.test。\": mailbox\n          \"@xn--bcher-kva.test\": mailbox", CodeConflict, in + "lookup.maps/senders/lookup.entries/@xn--bcher-kva.test"},
 		"dotted collision":  {`"<>": mailbox`, `"billing@example.test.": mailbox`, CodeConflict, in + "lookup.maps/senders/lookup.entries/billing@example.test."},
 		"access service":    {"        lookup.name: transport\n", "        lookup.name: transport\n        lookup.service: access\n", CodeConflict, in + "lookup.maps/remote/lookup.service"},
 		"key without map":   {"        smtp.map_ref: senders\n", "", CodeRequired, rs + "0/smtp.map_ref"},

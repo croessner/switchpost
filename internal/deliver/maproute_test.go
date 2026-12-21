@@ -203,7 +203,7 @@ func TestRouteRecipientCap(t *testing.T) {
 func TestMapKey(t *testing.T) {
 	for in, want := range map[string]string{
 		`"Sales\ Team"@Example.TEST.`: `"sales team"@example.test`, `"ops"@tls.test`: "ops@tls.test", "Anna@bücher.test": "anna@xn--bcher-kva.test",
-		".Example.": ".example", "*": "*", "Example.test": "example.test",
+		".Example.": ".example", "*": "*", "Example.test": "example.test", "a@bücher.test。": "a@xn--bcher-kva.test",
 	} {
 		if got := mapKey(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)

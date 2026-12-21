@@ -311,19 +311,14 @@ func senderTransportKey(k string) bool {
 	return err == nil
 }
 
-// doubledDot reports a key whose domain still ends in a dot, or an IDNA
-// full stop, after its one trailing dot is removed: delivery would keep
-// it and never match the key.
+// doubledDot reports a key whose domain ends in two dots, IDNA full
+// stops counted as dots: one trailing dot is the root, a second makes
+// an empty label.
 func doubledDot(k string) bool {
-	d := strings.TrimSuffix(k[strings.LastIndexByte(k, '@')+1:], ".")
+	d := k[strings.LastIndexByte(k, '@')+1:]
+	d = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".").Replace(d)
 
-	for _, stop := range []string{".", "\u3002", "\uff0e", "\uff61"} {
-		if strings.HasSuffix(d, stop) {
-			return true
-		}
-	}
-
-	return false
+	return strings.HasSuffix(d, "..")
 }
 
 // transportKey is a static transport map key as delivery searches it:
