@@ -1077,6 +1077,10 @@ func (s *session) pinTransaction() {
 	g := s.gens.acquire()
 	s.gens.release(s.txGen)
 	s.txGen, s.p = g, g.p
+
+	if g.p.Rules != nil {
+		s.dnsMemo.use(g.p.Rules.dnsProfile)
+	}
 }
 
 // releaseTransaction unpins the last transaction's generation.

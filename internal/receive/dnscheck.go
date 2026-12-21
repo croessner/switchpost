@@ -77,6 +77,21 @@ func (m *dnsMemo) get(c, key string) (string, bool) {
 	return v, ok
 }
 
+// use forgets the answers when a transaction selects another resolver
+// profile, also one that asks nothing.
+func (m *dnsMemo) use(c string) {
+	if m == nil {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.from != c {
+		m.from, m.seen = c, nil
+	}
+}
+
 func (m *dnsMemo) put(c, key, v string) {
 	if m == nil || v == "error" {
 		return

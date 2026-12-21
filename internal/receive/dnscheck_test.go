@@ -172,6 +172,16 @@ func TestDNSChecks(t *testing.T) {
 		t.Errorf("after the profile changed: %s, %d questions", got, other.asked)
 	}
 
+	// A → B → A without a question under B forgets A's answers too.
+	g.dns.use("other")
+	g.dns.use("local")
+
+	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != "continue" {
+		t.Errorf("A, B, A: %s", got)
+	}
+
+	g.dns.use("other")
+
 	r.dns, r.dnsProfile = dns, "local"
 	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != actionUnknownDomain {
 		t.Errorf("back to the first profile: %s", got)
@@ -392,4 +402,39 @@ func TestDNSRulesCombined(t *testing.T) {
 	if left := time.Until(b.deadline); left < stageBudget*3/4 {
 		t.Errorf("observed check used the budget: %s left", left)
 	}
+}
+
+// TestDNSMemoAtPin: pinning a transaction to a generation with another
+// resolver profile forgets the session's answers, even when the
+// transaction asks nothing.
+func TestDNSMemoAtPin(t *testing.T) {
+	mk := func(id uint64, profile string) *generation {
+		return &generation{id: id, lk: &lookups{}, p: &Policy{Rules: &rules{dnsProfile: profile, obs: newObserver()}}}
+	}
+
+	s := &gens{cur: mk(1, "a")}
+	sess := &session{gens: s, dnsMemo: &dnsMemo{}}
+
+	sess.pinTransaction()
+	sess.dnsMemo.put("a", "domain:x.example", actionUnknownDomain)
+
+	s.swap(mk(2, "b"))
+	sess.pinTransaction()
+	s.swap(mk(3, "a"))
+	sess.pinTransaction()
+
+	if _, ok := sess.dnsMemo.get("a", "domain:x.example"); ok {
+		t.Error("answer of profile a kept across a transaction under b")
+	}
+
+	sess.dnsMemo.put("a", "domain:x.example", actionUnknownDomain)
+	s.swap(mk(4, "a"))
+	sess.pinTransaction()
+
+	if _, ok := sess.dnsMemo.get("a", "domain:x.example"); !ok {
+		t.Error("answer lost across a reload that kept the profile")
+	}
+
+	sess.releaseTransaction()
+	s.stop()
 }
