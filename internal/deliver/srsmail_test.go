@@ -567,6 +567,23 @@ func TestSRSPendingUnbound(t *testing.T) {
 	}
 }
 
+// TestRedirectBindingUnbound: a recipient the queue bound to an srsmail
+// redirect route stays unbound while this generation knows the route as
+// ordinary SMTP, so restoring srsmail keeps the unmarked move possible.
+func TestRedirectBindingUnbound(t *testing.T) {
+	res := queuewire.Result{Outcome: queuewire.OutcomeDeferred, Reason: "binding.changed"}
+
+	a := &run{l: queuewire.Lease{Route: "forward", Recipients: []queuewire.LeaseRecipient{{Binding: "route=forward srsmail=unix:/s instance=mx-1 mode=redirect marker=x-sieve-redirected-from"}}}}
+	if a.bindable(0, res) {
+		t.Fatal("redirect binding bound")
+	}
+
+	a.l.Recipients[0].Binding = "route=returns srsmail=unix:/s instance=mx-1 mode=return marker=x"
+	if !a.bindable(0, res) {
+		t.Fatal("return binding held")
+	}
+}
+
 // TestUnadmittedUnbound: an unadmitted lease binds no recipient, also
 // when a hook deferred it before the forwarding check ran.
 func TestUnadmittedUnbound(t *testing.T) {

@@ -602,13 +602,21 @@ func (a *run) bindable(k int, res queuewire.Result) bool {
 		return false
 	case a.hk != nil && a.hk[k].skipped, a.sel != nil && a.sel.held[k] != "":
 		return false
-	case a.srsPending && !a.srsTaken[k]:
-		// An srsmail route that has not read the marker yet: the
-		// recipient may still move to the unmarked route.
+	case (a.srsPending || redirectBinding(r.Binding)) && !a.srsTaken[k]:
+		// An srsmail route that has not read the marker yet, or one the
+		// queue's binding still names as a redirect route while this
+		// generation does not: the recipient may still move to the
+		// unmarked route.
 		return false
 	}
 
 	return true
+}
+
+// redirectBinding reports an egress identity of an srsmail redirect
+// route (config.EgressIdentity).
+func redirectBinding(b string) bool {
+	return strings.HasPrefix(b, "route=") && strings.Contains(b, " srsmail=") && strings.Contains(b, " mode=redirect ")
 }
 
 // routeChoices takes the route names a scanner chose in a valid result:
