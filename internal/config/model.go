@@ -512,6 +512,16 @@ type Listener struct {
 	// from a trusted proxy before anything else (ARCHITECTURE "Optional
 	// PROXY protocol per listener").
 	ProxyProtocol ProxyProtocol `cfg:"smtpd.proxy_protocol,reload=restart"`
+	// XClient offers XCLIENT to trusted SMTP intermediaries (ARCHITECTURE
+	// "Optional SMTP provenance information"); never LOGIN.
+	XClient XClient `cfg:"smtpd.xclient,reload=next_session"`
+}
+
+// XClient names the intermediaries whose socket address may replace the
+// client view, and the attributes they may set.
+type XClient struct {
+	TrustedPeers []string `cfg:"smtpd.trusted_peers,format=cidr,max=64,reload=next_session"`
+	Attributes   []string `cfg:"smtpd.attributes,enum=NAME|ADDR|PORT|PROTO|HELO,max=5,reload=next_session"`
 }
 
 // ProxyProtocol is a listener's PROXY protocol mode: none, or a required

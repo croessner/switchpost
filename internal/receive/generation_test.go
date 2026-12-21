@@ -138,6 +138,11 @@ func TestReload(t *testing.T) {
 			l.TLSMode = "starttls"
 			ic.Listeners["mx"] = l
 		}, nil},
+		"listener proxy": {func(ic *config.Instance) {
+			l := ic.Listeners["mx"]
+			l.ProxyProtocol = config.ProxyProtocol{Version: "v2", TrustedPeers: []string{"127.0.0.0/8"}}
+			ic.Listeners["mx"] = l
+		}, nil},
 	}
 
 	for name, r := range refusals {

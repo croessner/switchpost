@@ -2,9 +2,12 @@ package receive
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/metrics"
 )
 
 // proxyV2 builds a version 2 header: command 1 (PROXY) or 0 (LOCAL),
@@ -323,6 +327,62 @@ func TestProxyBusy(t *testing.T) {
 		t.Fatalf("over the limit answered %q", got)
 	}
 }
+
+// TestProxyRefusalReasons: refusals count by reason.
+func TestProxyRefusalReasons(t *testing.T) {
+	reg := metrics.New(0)
+	tel := NewTelemetry(reg)
+
+	tel.proxyRefused("In", proxyReason(errUntrustedProxy))
+	tel.proxyRefused("In", proxyReason(errProxyHeader))
+	tel.proxyRefused("In", "busy")
+
+	var b bytes.Buffer
+	if err := reg.WriteText(&b); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range []string{"untrusted", "header", "busy"} {
+		if l := `switchpost_proxy_refusals_total{listener="in",reason="` + r + `"} 1`; !strings.Contains(b.String(), l+"\n") {
+			t.Errorf("missing %s", l)
+		}
+	}
+}
+
+// TestProxyShutdown: a pending header read ends when the role stops,
+// not at its header timeout.
+func TestProxyShutdown(t *testing.T) {
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &role{o: RoleOptions{Log: slog.New(slog.DiscardHandler)}}
+	l := &listener{name: "mx", cfg: config.Listener{ProxyProtocol: config.ProxyProtocol{Version: "v2", TrustedPeers: []string{"0.0.0.0/0", "::/0"}, HeaderTimeout: config.Duration(30 * time.Second)}}}
+
+	done := make(chan bool, 1)
+
+	go func() {
+		_, _, ok := r.unwrap(ctx, l, tcpLike{a})
+		done <- ok
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("header read succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("header read outlived shutdown")
+	}
+}
+
+// tcpLike is a pipe end with a TCP remote address.
+type tcpLike struct{ net.Conn }
+
+func (tcpLike) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
 
 const luaProxyPolicy = `
 local p = { inbound = {} }

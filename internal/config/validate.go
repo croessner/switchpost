@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -384,6 +385,34 @@ func validateListeners(in Instance, ip Path, ports map[int64][]binding, tls map[
 
 		validateListenerTLS(l, lp, tls, fail)
 		validateProxyProtocol(l.ProxyProtocol, lp.Child("smtpd.proxy_protocol"), fail)
+		validateXClient(l, lp.Child("smtpd.xclient"), fail)
+	}
+}
+
+// validateXClient requires peers and attributes together, refuses LMTP
+// and refuses a PROXY listener: the intermediary must be identified by
+// its own socket address, and one listener has one source of the client
+// address (docs/addresses-and-provenance.md "Trust and errors").
+func validateXClient(l Listener, xp Path, fail func(Code, Path, string, ...Source)) {
+	x := l.XClient
+
+	switch {
+	case len(x.TrustedPeers) == 0 && len(x.Attributes) == 0:
+		return
+	case len(x.TrustedPeers) == 0:
+		fail(CodeRequired, xp.Child("smtpd.trusted_peers"), "the intermediaries allowed to send XCLIENT")
+	case len(x.Attributes) == 0:
+		fail(CodeRequired, xp.Child("smtpd.attributes"), "the XCLIENT attributes to offer")
+	case l.Protocol == "lmtp":
+		fail(CodeConflict, xp, "an SMTP or submission listener: LMTP has no XCLIENT")
+	case l.ProxyProtocol.Version == "v1" || l.ProxyProtocol.Version == "v2":
+		fail(CodeConflict, xp, "a listener without smtpd.proxy_protocol: a PROXY header is the listener's source of the client address")
+	}
+
+	for i, a := range x.Attributes {
+		if slices.Contains(x.Attributes[:i], a) {
+			fail(CodeConflict, xp.Child("smtpd.attributes").Index(i), "each attribute once")
+		}
 	}
 }
 

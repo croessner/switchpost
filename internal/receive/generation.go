@@ -150,7 +150,7 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 }
 
 // restartBound lists what a reload cannot change: the bound listeners
-// and their limits and TLS, the TLS profiles (certificate reload is
+// and their limits, TLS and PROXY mode, the TLS profiles (certificate reload is
 // M3.6), the runtime directory and the cleanup identity.
 func restartBound(o RoleOptions, c Candidate) []string {
 	old, next := o.Config, c.Config
@@ -179,12 +179,16 @@ func restartBound(o RoleOptions, c Candidate) []string {
 	}
 
 	for _, n := range names {
-		a, b := old.Listeners[n], next.Listeners[n]
-		if a.Protocol != b.Protocol || a.Port != b.Port || !slices.Equal(a.Addresses, b.Addresses) || a.MaxConnections != b.MaxConnections ||
-			a.TLSProfile != b.TLSProfile || a.TLSMode != b.TLSMode {
+		if listenerBound(old.Listeners[n], next.Listeners[n]) {
 			out = append(out, fmt.Sprintf("smtpd.listeners/%s", n))
 		}
 	}
 
 	return out
+}
+
+// listenerBound reports whether b changes a restart-bound setting of a.
+func listenerBound(a, b config.Listener) bool {
+	return a.Protocol != b.Protocol || a.Port != b.Port || !slices.Equal(a.Addresses, b.Addresses) || a.MaxConnections != b.MaxConnections ||
+		a.TLSProfile != b.TLSProfile || a.TLSMode != b.TLSMode || !reflect.DeepEqual(a.ProxyProtocol, b.ProxyProtocol)
 }

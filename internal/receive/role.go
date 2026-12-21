@@ -379,7 +379,7 @@ func (r *role) accept(ctx context.Context, l *listener, wg *sync.WaitGroup) {
 // header (ARCHITECTURE "Optional PROXY protocol per listener").
 func (r *role) refuse(l *listener, c net.Conn) {
 	if v := l.cfg.ProxyProtocol.Version; v == "v1" || v == "v2" {
-		r.tel.proxyRefused(l.name)
+		r.tel.proxyRefused(l.name, "busy")
 
 		_ = c.Close()
 
@@ -424,7 +424,7 @@ func busy(c net.Conn, sent func()) {
 }
 
 func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
-	c, peer, ok := r.unwrap(l, c)
+	c, peer, ok := r.unwrap(ctx, l, c)
 	if !ok {
 		return
 	}
@@ -497,7 +497,12 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	if !ok {
 		return
 	}
-	defer release()
+
+	// XCLIENT may replace the slot with the new client's.
+	sess.admRelease = release
+	defer func() { sess.admRelease() }()
+
+	cfg.XClient = xclientOffer(lc.XClient, peer)
 
 	// The connect list decides before the greeting (RFC 5321 §3.1),
 	// unless admission already refused the connection.
@@ -527,7 +532,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 // unwrap returns the connection to serve and the connecting peer; on a
 // PROXY listener the connection names the header's client, and a refused
 // header ends the connection without a reply.
-func (r *role) unwrap(l *listener, c net.Conn) (net.Conn, netip.Addr, bool) {
+func (r *role) unwrap(ctx context.Context, l *listener, c net.Conn) (net.Conn, netip.Addr, bool) {
 	var peer netip.Addr
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
 		peer = ap.Addr().Unmap()
@@ -538,15 +543,30 @@ func (r *role) unwrap(l *listener, c net.Conn) (net.Conn, netip.Addr, bool) {
 		return c, peer, true
 	}
 
+	// Shutdown ends a header read at once.
+	stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
+	defer stop()
+
 	pc, err := r.proxied(c, peer, pp)
 	if err != nil {
-		r.tel.proxyRefused(l.name)
+		r.tel.proxyRefused(l.name, proxyReason(err))
 		r.o.Log.Info("proxy header refused", "listener", l.name, "peer", peer.String(), "reason", err)
 
 		return nil, peer, false
 	}
 
 	return pc, peer, true
+}
+
+var errUntrustedProxy = errors.New("peer is not a trusted proxy")
+
+// proxyReason is the metric label of a refused PROXY connection.
+func proxyReason(err error) string {
+	if errors.Is(err, errUntrustedProxy) {
+		return "untrusted"
+	}
+
+	return "header"
 }
 
 func isProxied(c net.Conn) bool {
@@ -559,7 +579,7 @@ func isProxied(c net.Conn) bool {
 // (ARCHITECTURE "Optional PROXY protocol per listener").
 func (r *role) proxied(c net.Conn, peer netip.Addr, pp config.ProxyProtocol) (net.Conn, error) {
 	if !peer.IsValid() || !slices.ContainsFunc(prefixes(pp.TrustedPeers), func(p netip.Prefix) bool { return p.Contains(peer) }) {
-		return nil, errors.New("peer is not a trusted proxy")
+		return nil, errUntrustedProxy
 	}
 
 	return readProxy(c, pp.Version, pp.HeaderTimeout.Std())

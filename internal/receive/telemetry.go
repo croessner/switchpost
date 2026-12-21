@@ -52,7 +52,7 @@ func NewTelemetry(reg *metrics.Registry) *Telemetry {
 			[]float64{4096, 65536, 1 << 20, 10 << 20, 50 << 20}, "listener"),
 		auth:       reg.Counter("switchpost_auth_checks_total", "Inbound AUTH checks by listener, mechanism and result.", "listener", "mechanism", "result"),
 		admissions: reg.Counter("switchpost_admission_refusals_total", "Commands refused by an admission limit, by listener and limit.", "listener", "limit"),
-		proxies:    reg.Counter("switchpost_proxy_refusals_total", "Connections closed for an untrusted peer or an invalid PROXY header, by listener.", "listener"),
+		proxies:    reg.Counter("switchpost_proxy_refusals_total", "Connections a PROXY listener closed before SMTP, by listener and reason.", "listener", "reason"),
 		open:       map[string]int{},
 	}
 }
@@ -159,11 +159,12 @@ func (t *Telemetry) busy(listener string) {
 	}
 }
 
-// proxyRefused counts a connection closed before SMTP: an untrusted
-// peer or an invalid PROXY header.
-func (t *Telemetry) proxyRefused(listener string) {
+// proxyRefused counts a connection a PROXY listener closed before SMTP:
+// reason is untrusted (peer), header (missing, invalid or late) or busy
+// (over a connection limit).
+func (t *Telemetry) proxyRefused(listener, reason string) {
 	if t != nil {
-		t.proxies.Inc(listenerValue(listener))
+		t.proxies.Inc(listenerValue(listener), reason)
 	}
 }
 

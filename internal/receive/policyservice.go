@@ -83,7 +83,7 @@ func (p *policyEntry) attributes(req extRequest) []policysvc.Attr {
 		{Name: "recipient", Value: req.rcpt},
 		{Name: "recipient_count", Value: strconv.Itoa(count)},
 		{Name: "client_address", Value: addrString(f)},
-		{Name: "client_name", Value: "unknown"},
+		{Name: "client_name", Value: clientName(f.sessionFacts)},
 		{Name: "reverse_client_name", Value: "unknown"},
 		{Name: "instance", Value: f.instance},
 		{Name: "sasl_username", Value: f.account},

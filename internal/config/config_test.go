@@ -1329,13 +1329,12 @@ func stageVariants(t *testing.T, src string) {
 		code     Code
 		path     string
 	}{
-		"client ip at connect": {"smtpd.peer_ip_in: [\"192.0.2.0/24\"]", "smtpd.client_ip_in: [\"192.0.2.0/24\"]", CodeConflict, in + "smtpd.connect_rules/0/smtpd.when/smtpd.client_ip_in"},
-		"sender at helo":       {"smtpd.helo_name_kind: single_label", "smtpd.sender_is_null: true", CodeConflict, in + "smtpd.helo_rules/0/smtpd.when/smtpd.sender_is_null"},
-		"helo kind in data":    {"smtpd.accepted_rcpt_count_gt: 1", "smtpd.helo_name_kind: single_label", CodeConflict, in + "smtpd.before_data_rules/0/smtpd.when/smtpd.helo_name_kind"},
-		"no action":            {"          smtpd.peer_ip_in: [\"192.0.2.0/24\"]\n        smtpd.action: reject\n", "          smtpd.peer_ip_in: [\"192.0.2.0/24\"]\n", CodeRequired, in + "smtpd.connect_rules/0/smtpd.action"},
-		"unknown service":      {"      - smtpd.when:\n          smtpd.sender_is_null", "      - smtpd.policy_service_ref: quota\n      - smtpd.when:\n          smtpd.sender_is_null", CodeUnknownReference, in + "smtpd.before_data_rules/0/smtpd.policy_service_ref"},
-		"action and service":   {"        smtpd.action: reject\n    smtpd.helo_rules", "        smtpd.action: reject\n        smtpd.policy_service_ref: quota\n    smtpd.helo_rules", CodeConflict, in + "smtpd.connect_rules/0/smtpd.action"},
-		"overrides on static":  {"        smtpd.action: reject\n    smtpd.helo_rules", "        smtpd.action: reject\n        smtpd.overrides:\n          smtpd.ok: continue\n    smtpd.helo_rules", CodeConflict, in + "smtpd.connect_rules/0/smtpd.overrides"},
+		"sender at helo":      {"smtpd.helo_name_kind: single_label", "smtpd.sender_is_null: true", CodeConflict, in + "smtpd.helo_rules/0/smtpd.when/smtpd.sender_is_null"},
+		"helo kind in data":   {"smtpd.accepted_rcpt_count_gt: 1", "smtpd.helo_name_kind: single_label", CodeConflict, in + "smtpd.before_data_rules/0/smtpd.when/smtpd.helo_name_kind"},
+		"no action":           {"          smtpd.peer_ip_in: [\"192.0.2.0/24\"]\n        smtpd.action: reject\n", "          smtpd.peer_ip_in: [\"192.0.2.0/24\"]\n", CodeRequired, in + "smtpd.connect_rules/0/smtpd.action"},
+		"unknown service":     {"      - smtpd.when:\n          smtpd.sender_is_null", "      - smtpd.policy_service_ref: quota\n      - smtpd.when:\n          smtpd.sender_is_null", CodeUnknownReference, in + "smtpd.before_data_rules/0/smtpd.policy_service_ref"},
+		"action and service":  {"        smtpd.action: reject\n    smtpd.helo_rules", "        smtpd.action: reject\n        smtpd.policy_service_ref: quota\n    smtpd.helo_rules", CodeConflict, in + "smtpd.connect_rules/0/smtpd.action"},
+		"overrides on static": {"        smtpd.action: reject\n    smtpd.helo_rules", "        smtpd.action: reject\n        smtpd.overrides:\n          smtpd.ok: continue\n    smtpd.helo_rules", CodeConflict, in + "smtpd.connect_rules/0/smtpd.overrides"},
 	} {
 		if !strings.Contains(fx, tc.old) {
 			t.Fatalf("%s: fixture lacks %q", name, tc.old)
@@ -1412,10 +1411,10 @@ func stageMatrix(t *testing.T, src string) {
 		"smtpd.accepted_rcpt_count_gt": "1",
 	}
 	allowed := map[string][]string{
-		"smtpd.connect_rules":        {"smtpd.listener_in_ref", "smtpd.peer_ip_in"},
-		"smtpd.helo_rules":           {"smtpd.listener_in_ref", "smtpd.client_ip_in", "smtpd.helo_name_kind", "smtpd.helo_name_in"},
-		"smtpd.before_data_rules":    {"smtpd.listener_in_ref", "smtpd.client_ip_in", "smtpd.authenticated", "smtpd.sender_is_null", "smtpd.accepted_rcpt_count_gt"},
-		"smtpd.end_of_message_rules": {"smtpd.listener_in_ref", "smtpd.client_ip_in", "smtpd.authenticated", "smtpd.sender_is_null", "smtpd.accepted_rcpt_count_gt"},
+		"smtpd.connect_rules":        {"smtpd.listener_in_ref", "smtpd.peer_ip_in", "smtpd.client_ip_in"},
+		"smtpd.helo_rules":           {"smtpd.listener_in_ref", "smtpd.peer_ip_in", "smtpd.client_ip_in", "smtpd.helo_name_kind", "smtpd.helo_name_in"},
+		"smtpd.before_data_rules":    {"smtpd.listener_in_ref", "smtpd.peer_ip_in", "smtpd.client_ip_in", "smtpd.authenticated", "smtpd.sender_is_null", "smtpd.accepted_rcpt_count_gt"},
+		"smtpd.end_of_message_rules": {"smtpd.listener_in_ref", "smtpd.peer_ip_in", "smtpd.client_ip_in", "smtpd.authenticated", "smtpd.sender_is_null", "smtpd.accepted_rcpt_count_gt"},
 	}
 
 	doc := func(list, body string) string {
@@ -2640,6 +2639,12 @@ func TestProxyProtocol(t *testing.T) {
 		t.Fatal("direct listener is not the default")
 	}
 
+	// Peer and client conditions combine at every stage.
+	rules := strings.Replace(src, "      smtpd.auth_profile_ref: mail-auth", "      smtpd.auth_profile_ref: mail-auth\n    smtpd.connect_rules:\n      - smtpd.when:\n          smtpd.peer_ip_in: [\"10.20.0.5/32\"]\n          smtpd.client_ip_in: [\"198.51.100.0/24\"]\n        smtpd.action: reject\n    smtpd.before_data_rules:\n      - smtpd.when:\n          smtpd.peer_ip_in: [\"10.20.0.5/32\"]\n        smtpd.action: defer", 1)
+	if g, diags := compileString(rules); g == nil {
+		t.Fatalf("peer and client conditions refused: %v", diags)
+	}
+
 	for name, tc := range map[string]struct {
 		block string
 		code  Code
@@ -2650,6 +2655,38 @@ func TestProxyProtocol(t *testing.T) {
 		"bad version":  {"        smtpd.proxy_protocol:\n          smtpd.version: v3\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n", CodeInvalidValue, in + "smtpd.version"},
 		"host bits":    {"        smtpd.proxy_protocol:\n          smtpd.version: v2\n          smtpd.trusted_peers: [\"10.20.0.5/16\"]\n", CodeInvalidValue, in + "smtpd.trusted_peers/0"},
 		"long timeout": {"        smtpd.proxy_protocol:\n          smtpd.version: v2\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.header_timeout: 1m\n", CodeOutOfRange, in + "smtpd.header_timeout"},
+	} {
+		_, diags := compileString(with(tc.block))
+		if !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
+// TestXClientConfig: XCLIENT needs peers and attributes, never on LMTP
+// or a PROXY listener, each attribute once, and never LOGIN.
+func TestXClientConfig(t *testing.T) {
+	src := submissionConfig(t, t.TempDir())
+	in := "core.instances/mx.Kunde.example/smtpd.listeners/starttls/smtpd.xclient"
+	anchor := "        smtpd.tls_mode: starttls\n"
+	with := func(block string) string { return strings.Replace(src, anchor, anchor+block, 1) }
+
+	ok := "        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [ADDR, NAME]\n"
+	if g, diags := compileString(with(ok)); g == nil {
+		t.Fatalf("refused: %v", diags)
+	}
+
+	for name, tc := range map[string]struct {
+		block string
+		code  Code
+		path  string
+	}{
+		"no peers":      {"        smtpd.xclient:\n          smtpd.attributes: [ADDR]\n", CodeRequired, in + "/smtpd.trusted_peers"},
+		"no attributes": {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n", CodeRequired, in + "/smtpd.attributes"},
+		"LOGIN":         {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [LOGIN]\n", CodeInvalidValue, in + "/smtpd.attributes/0"},
+		"twice":         {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [ADDR, ADDR]\n", CodeConflict, in + "/smtpd.attributes/1"},
+		"with PROXY": {ok + "        smtpd.proxy_protocol:\n          smtpd.version: v2\n          smtpd.trusted_peers: [\"10.20.0.6/32\"]\n",
+			CodeConflict, in},
 	} {
 		_, diags := compileString(with(tc.block))
 		if !hasDiag(diags, tc.code, tc.path) {

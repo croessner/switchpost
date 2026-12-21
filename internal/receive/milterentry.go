@@ -568,8 +568,8 @@ func (d *dialogues) macros(f *milterFilter, stage int, req extRequest) milter.Ma
 		}
 
 		m["j"], m["{daemon_name}"] = s.p.Hostname, service
-		m["{client_addr}"], m["{client_name}"], m["{client_ptr}"] = addrString(fa), "unknown", "unknown"
-		m["_"] = "unknown [" + addrString(fa) + "]"
+		m["{client_addr}"], m["{client_name}"], m["{client_ptr}"] = addrString(fa), clientName(fa.sessionFacts), "unknown"
+		m["_"] = clientName(fa.sessionFacts) + " [" + addrString(fa) + "]"
 	case milter.StageHelo:
 		if fa.tlsVersion != "" {
 			// Postfix spells the version TLSv1.3.

@@ -583,12 +583,9 @@ func validateStage(in Instance, rules []StageRule, p Path, kind, hookStage, luaL
 			}
 		}
 
-		switch kind {
-		case "connect":
-			unknown(len(w.ClientIPs) > 0, "smtpd.client_ip_in", "smtpd.peer_ip_in at connect")
-		default:
-			unknown(len(w.PeerIPs) > 0, "smtpd.peer_ip_in", "smtpd.client_ip_in after connect")
-		}
+		// smtpd.peer_ip_in checks the socket peer, smtpd.client_ip_in the
+		// client, which a PROXY header or XCLIENT may name; both apply at
+		// every stage.
 
 		if kind != "helo" {
 			unknown(w.HeloNameKind != "", "smtpd.helo_name_kind", "a condition of smtpd.helo_rules")

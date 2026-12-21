@@ -1210,6 +1210,10 @@ core.instances:
         # identity; Nauthilus resolves the user, and sender rules check the user, never the service.
         smtpd.auth_proxy_accounts: ["svc-shardpost"]
         smtpd.auth_proxy_domains: ["example.org"]
+        # ShardPost may report the JMAP client's address before it logs in; never LOGIN (docs/configuration.md).
+        smtpd.xclient:
+          smtpd.trusted_peers: ["10.20.0.21/32"]
+          smtpd.attributes: ["ADDR", "PORT"]
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "AUTH"]  # draft
     smtpd.timeouts:  # draft
       smtpd.greeting: "30s"
