@@ -439,6 +439,31 @@ func busy(c net.Conn, sent func()) {
 	}()
 }
 
+// connAddrs records the client port and the server address the hooks
+// name for the connection.
+func (s *session) connAddrs(c net.Conn) {
+	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+		s.hooks.conn.clientPort = ap.Port()
+	}
+
+	if ap, err := netip.ParseAddrPort(c.LocalAddr().String()); err == nil {
+		s.hooks.conn.server = ap
+	}
+}
+
+// refusePrepared refuses a client outside a prepared listener's
+// prefixes before the session starts: the exemptions of a prepared copy
+// reach only the forwarding service's egress (M6.1, RFC 5321 §3.1).
+func refusePrepared(c net.Conn, lc config.Listener, client, hostname string) bool {
+	if !lc.Prepared || rcptExempt(client, lc.PreparedClients) {
+		return false
+	}
+
+	_, _ = c.Write([]byte("554 5.7.1 " + hostname + " Service not available to this client\r\n"))
+
+	return true
+}
+
 func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	c, peer, ok := r.unwrap(ctx, l, c)
 	if !ok {
@@ -455,6 +480,11 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 
 	ic := g.cfg
 	lc := ic.Listeners[l.name]
+
+	if refusePrepared(c, lc, client, ic.Hostname) {
+		return
+	}
+
 	lmtp := l.cfg.Protocol == "lmtp"
 	sess := newSession(g.p, client, lmtp)
 	sess.peer, sess.proxied, sess.hideClient = peer, isProxied(c), lc.TraceClient == "hide"
@@ -472,13 +502,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.redirectAccounts, sess.redirectMarker, sess.redirectRoute = lc.RedirectAccounts, g.redirectMarker, string(ic.RoutingDefaults.RelayHost)
 	sess.srsModes, sess.srsBindings = g.srsModes, g.srsBindings
 
-	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
-		sess.hooks.conn.clientPort = ap.Port()
-	}
-
-	if ap, err := netip.ParseAddrPort(c.LocalAddr().String()); err == nil {
-		sess.hooks.conn.server = ap
-	}
+	sess.connAddrs(c)
 
 	defer sess.milters.close()
 

@@ -618,6 +618,10 @@ type Listener struct {
 	// alias expansion, automatic blind copies or cleanup content rules,
 	// and only static rules apply to it (validate_prepared.go).
 	Prepared bool `cfg:"smtpd.prepared,reload=restart"`
+	// PreparedClients are the CIDR prefixes of the forwarding service's
+	// egress, required with Prepared: only a client there gets the
+	// exemptions, any other connection is refused at the greeting.
+	PreparedClients []string `cfg:"smtpd.prepared_client_ip_in,format=cidr,max=64,reload=next_session"`
 	// RedirectAccounts (M6.1) are the account IDs of mailbox servers that
 	// relay their Sieve redirects on this listener: only a message such
 	// an account submitted after its own login (no PLAIN authorization

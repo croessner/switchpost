@@ -329,3 +329,42 @@ func TestPublishReturnRoutes(t *testing.T) {
 		t.Fatalf("unsorted routes: %s", code)
 	}
 }
+
+// TestPublishModeConflict (M6.1): a route receive admitted as a redirect
+// while the queue holds it in return mode, or the reverse, defers the
+// publication with no effect until the two views agree.
+func TestPublishModeConflict(t *testing.T) {
+	f := newFixture(t, Limits{})
+	f.stop()
+	f.srsModes = map[string]string{"relay": "return"}
+	f.start()
+
+	in := f.dial(f.ingestP, queuewire.RoleCleanup)
+	e := wireEnv("c@y.test")
+	e.ForwardRoutes = []string{"relay"}
+	acc := queuewire.NewID()
+
+	if op, code := in.call(queuewire.OpPrepare, queuewire.Prepare{Acceptance: acc, Deadline: start.Add(time.Hour)}, nil); op != queuewire.OpPrepared {
+		t.Fatalf("prepare: %s", code)
+	}
+
+	in.stream(acc, "x\r\n", 3, sum("x\r\n"))
+
+	if op, code := in.read(nil); op != queuewire.OpStored {
+		t.Fatalf("content: %s %s", op, code)
+	}
+
+	if op, code := in.call(queuewire.OpPublish, queuewire.Publish{Acceptance: acc, Envelope: e, RecipientCount: 1, Length: 3, SHA256: sum("x\r\n")}, nil); op != queuewire.OpError || code != queuewire.CodeUnavail {
+		t.Fatalf("conflict published: %s %s", op, code)
+	}
+
+	for _, c := range []struct{ ret, fwd []string }{{[]string{"a", "b"}, []string{"b"}}, {[]string{"b"}, []string{"a", "b"}}} {
+		if r, ok := modeConflict(c.ret, c.fwd); !ok || r != "b" {
+			t.Fatalf("conflict %v %v: %q %v", c.ret, c.fwd, r, ok)
+		}
+	}
+
+	if _, ok := modeConflict([]string{"a"}, []string{"b"}); ok {
+		t.Fatal("distinct routes in conflict")
+	}
+}

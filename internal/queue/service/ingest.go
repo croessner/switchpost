@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/netip"
 	"slices"
@@ -151,6 +152,17 @@ func returnBindings(routes []string, env queuewire.Envelope, bindings map[string
 	}
 
 	return out
+}
+
+// modeConflict names a route in both a return and a forward list.
+func modeConflict(ret, fwd []string) (string, bool) {
+	for _, r := range ret {
+		if slices.Contains(fwd, r) {
+			return r, true
+		}
+	}
+
+	return "", false
 }
 
 // union is the sorted union of two route lists.
@@ -332,6 +344,15 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	ret, fwd := srsRoutes(qe, s.cfg.SRSModes)
 	qe.ReturnRoutes, qe.ForwardRoutes = union(ret, env.ReturnRoutes), union(fwd, env.ForwardRoutes)
 	qe.ReturnBindings = returnBindings(qe.ReturnRoutes, env, s.cfg.Bindings)
+
+	// A route both views hold in different modes is a reload under way
+	// between receive and the queue: neither classification may stand,
+	// so the publication waits, with no effect, until they agree (M6.1).
+	if r, ok := modeConflict(qe.ReturnRoutes, qe.ForwardRoutes); ok {
+		s.cfg.OnError("ingest", fmt.Errorf("srsmail route %s: mode differs between receive and the queue; publication deferred", r))
+
+		return s.reply(c, "", nil, queue.ErrUnavailable)
+	}
 
 	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
 	if err == nil {

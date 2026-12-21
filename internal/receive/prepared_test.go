@@ -1,6 +1,8 @@
 package receive
 
 import (
+	"bufio"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +19,7 @@ import (
 // expansion or automatic copy, which the ordinary listener applies.
 func TestPreparedInput(t *testing.T) {
 	addrs, st := pipelineWith(t, func(ic *config.Instance) {
-		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true}
+		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true, PreparedClients: []string{"127.0.0.1/32"}}
 		ic.Maps = map[string]config.LookupMap{
 			"rcpt-names": {Type: "static", Entries: map[string][]string{"old@example.test": {"new@example.test"}}},
 			"from-names": {Type: "static", Entries: map[string][]string{"sender@origin.test": {"renamed@origin.test"}}},
@@ -56,6 +58,28 @@ func TestPreparedInput(t *testing.T) {
 	}
 }
 
+// TestPreparedClients (M6.1): a prepared listener refuses a client
+// outside smtpd.prepared_client_ip_in at the greeting, so the
+// exemptions never reach it.
+func TestPreparedClients(t *testing.T) {
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true, PreparedClients: []string{"192.0.2.0/24"}}
+	}, nil)
+
+	c, err := net.Dial("tcp", addrs["prepared"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "554 5.7.1 ") {
+		t.Fatalf("greeting %q %v", line, err)
+	}
+}
+
 // TestPreparedNoVerification: a prepared copy is never verified; the
 // forwarding service already verified and revised its chain.
 func TestPreparedNoVerification(t *testing.T) {
@@ -73,7 +97,7 @@ func TestPreparedNoVerification(t *testing.T) {
 // and meet the same message from the ordinary listener.
 func TestPreparedCleanup(t *testing.T) {
 	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
-		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true}
+		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true, PreparedClients: []string{"127.0.0.1/32"}}
 		ic.BeforeQueueDefault, ic.Staging.MaxBytes = "permit", 1<<24
 		ic.BeforeQueueRules = []config.CleanupRule{{Action: "defer", When: config.CleanupCondition{MessageKinds: []string{"dsn"}}}}
 	}, nil)
@@ -155,7 +179,7 @@ func TestRedirectInput(t *testing.T) {
 // field is added.
 func TestPreparedNoPrepend(t *testing.T) {
 	addrs, st := pipelineWith(t, func(ic *config.Instance) {
-		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true}
+		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true, PreparedClients: []string{"127.0.0.1/32"}}
 		ic.Maps = map[string]config.LookupMap{"pre": {Type: "static", Entries: map[string][]string{"user@example.test": {"PREPEND X-Tag: added"}}}}
 		ic.RcptRules = append([]config.RcptRule{{ID: "pre", Use: "access_map", MapRef: "pre"}}, ic.RcptRules...)
 	}, nil)

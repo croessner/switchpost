@@ -10,7 +10,7 @@ import (
 func preparedSrc(t *testing.T, listener, rules string) string {
 	t.Helper()
 
-	src := validWith(t, "        smtpd.max_connections: 20\n", "        smtpd.max_connections: 20\n        smtpd.prepared: true\n"+listener+
+	src := validWith(t, "        smtpd.max_connections: 20\n", "        smtpd.max_connections: 20\n        smtpd.prepared: true\n        smtpd.prepared_client_ip_in: [\"127.0.0.1/32\"]\n"+listener+
 		"      hub:\n        smtpd.protocol: smtp\n        smtpd.addresses: [\"127.0.0.1\"]\n        smtpd.port: 2526\n")
 
 	return strings.Replace(src, "    smtpd.inbound_domains:\n", rules+"    smtpd.inbound_domains:\n", 1)
@@ -28,6 +28,8 @@ func TestPreparedListener(t *testing.T) {
 	lua := "    smtpd.relay_rules:\n      - smtpd.lua_ref: relay\n"
 	for name, c := range map[string]struct{ src, path string }{
 		"lmtp":            {strings.Replace(preparedSrc(t, "", ""), "        smtpd.protocol: smtp\n        smtpd.addresses: [\"127.0.0.1\", \"::1\"]", "        smtpd.protocol: lmtp\n        smtpd.addresses: [\"127.0.0.1\", \"::1\"]", 1), "smtpd.listeners/test/smtpd.protocol"},
+		"no clients":      {strings.Replace(preparedSrc(t, "", ""), "        smtpd.prepared_client_ip_in: [\"127.0.0.1/32\"]\n", "", 1), "smtpd.listeners/test/smtpd.prepared_client_ip_in"},
+		"clients without": {strings.Replace(preparedSrc(t, "", ""), "        smtpd.port: 2526\n", "        smtpd.port: 2526\n        smtpd.prepared_client_ip_in: [\"127.0.0.1/32\"]\n", 1), "smtpd.listeners/hub/smtpd.prepared_client_ip_in"},
 		"missing headers": {preparedSrc(t, "        smtpd.add_missing_headers: true\n", ""), "smtpd.listeners/test/smtpd.add_missing_headers"},
 		"redirect input":  {preparedSrc(t, "        smtpd.redirect_accounts: [\"svc-shardpost\"]\n", ""), "smtpd.listeners/test/smtpd.redirect_accounts"},
 		"lua relay":       {preparedSrc(t, "", lua), "smtpd.relay_rules/0"},

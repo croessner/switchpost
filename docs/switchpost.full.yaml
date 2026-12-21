@@ -1880,6 +1880,7 @@ core.instances:
       #   smtpd.tls_profile_ref: internal-server
       #   smtpd.tls_mode: starttls_required
       #   smtpd.prepared: true
+      #   smtpd.prepared_client_ip_in: ["127.0.0.1/32"]  # srsmail's egress; anyone else is refused
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft
     smtpd.timeouts:  # draft
       smtpd.greeting: "30s"

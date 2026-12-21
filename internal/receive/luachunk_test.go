@@ -334,7 +334,7 @@ func TestLuaBodyChunkPrepared(t *testing.T) {
 	chunk := chunkInstance(t, "enforce")
 	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
 		chunk(ic)
-		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true}
+		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true, PreparedClients: []string{"127.0.0.1/32"}}
 	}, nil)
 
 	for name, want := range map[string]string{"prepared": "250 2.0.0", "mx": "550 5.7.1"} {
