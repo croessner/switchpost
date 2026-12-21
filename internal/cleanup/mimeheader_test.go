@@ -162,3 +162,32 @@ func TestHeaderBodyRules(t *testing.T) {
 		}
 	}
 }
+
+// TestRedirectInputNoContentRules (M6.1): a content map that would
+// refuse a message never runs on a redirect input, even when the
+// configuration that admitted it kept such rules off submission.
+func TestRedirectInputNoContentRules(t *testing.T) {
+	dir := shortDir(t)
+	qs, _ := realQueue(t, dir)
+
+	staging := filepath.Join(dir, "staging")
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ic := config.Instance{
+		Maps:             map[string]config.LookupMap{"headers": {Type: "regexp", Patterns: []config.MapPattern{{Expr: `(?i)^X-Sieve-Redirected-From:`, Values: []string{"REJECT marker"}}}}},
+		BeforeQueueRules: []config.CleanupRule{{ID: "headers", HeaderMapRef: "headers"}},
+	}
+	policy := NewPolicy(ic, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f := newCleanup(t, dir, qs, func(c *Config) { c.StagingDir, c.StagingMax, c.Policy = staging, 1<<20, policy })
+	body := "X-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: s\r\n\r\nhi\r\n"
+
+	if _, reason := sendStaged(t, f.dial(), body); reason != "content/cleanup.policy_denied" {
+		t.Fatalf("ordinary: %q", reason)
+	}
+
+	if _, reason := sendStaged(t, f.dial(), body, redirectBegin); reason != "" {
+		t.Fatalf("redirect input: %q", reason)
+	}
+}

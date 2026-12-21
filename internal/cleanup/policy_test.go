@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/luareg"
 	"github.com/croessner/switchpost/internal/queue"
@@ -722,4 +723,20 @@ func TestBeforeQueuePrepared(t *testing.T) {
 // redirectBegin makes b a message a redirect account submitted.
 func redirectBegin(b *cleanupwire.Begin) {
 	b.RedirectInput, b.RedirectMarker, b.RedirectRoute, b.Ingress, b.Account = true, "X-Sieve-Redirected-From", "forward", "submission", "u-anna"
+}
+
+// TestRedirectRulesSkipped (M6.1): no rule that can edit runs on a
+// redirect input, also under a generation that admitted one, so the
+// marker reaches the queue as the mailbox server wrote it.
+func TestRedirectRulesSkipped(t *testing.T) {
+	lua := &rule{lua: &luaapi.Binding{}}
+	static := &rule{action: "reject"}
+
+	if !lua.matches(facts{}) || lua.matches(facts{redirect: true}) {
+		t.Fatal("lua rule on a redirect input")
+	}
+
+	if !static.matches(facts{redirect: true}) {
+		t.Fatal("static rule skipped on a redirect input")
+	}
 }

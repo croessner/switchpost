@@ -61,6 +61,7 @@ func (m *msg) facts(st *staged) facts {
 	f := facts{
 		sender: m.b.From, headers: st.fields, sectionOK: st.sectionOK, size: st.n,
 		ingress: m.b.Ingress, messageKind: messageKind(st.fields), origin: "external", content: st.content,
+		redirect: m.b.RedirectInput,
 	}
 
 	if m.system {

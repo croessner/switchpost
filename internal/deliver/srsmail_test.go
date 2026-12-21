@@ -543,6 +543,24 @@ func TestSRSCallContext(t *testing.T) {
 	}
 }
 
+// TestSRSCancelledBeforeDispatch: a call cancelled before it reached a
+// connection to a listening srsmail was never sent, so the recipient
+// defers instead of becoming uncertain.
+func TestSRSCancelledBeforeDispatch(t *testing.T) {
+	srs := &fakeSRSMail{}
+	s := &SRSMail{Socket: srs.listen(t), Timeout: time.Second}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := s.call(ctx, "/v1/status", map[string]string{})
+
+	var res queuewire.Result
+	if err == nil || !srsNotSent(err) || srsLost(err, &res) {
+		t.Fatalf("cancelled call: %v, lost %v", err, res)
+	}
+}
+
 // TestSRSPendingUnbound: before the marker was read no result binds a
 // recipient, so it may still move to the unmarked route.
 func TestSRSPendingUnbound(t *testing.T) {

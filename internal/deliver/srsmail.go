@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -103,7 +104,7 @@ type srsReply struct {
 func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return srsReply{}, err
+		return srsReply{}, fmt.Errorf("%w: %w", errSRSNotSent, err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
@@ -111,8 +112,13 @@ func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, er
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://srsmail"+path, bytes.NewReader(raw))
 	if err != nil {
-		return srsReply{}, err
+		return srsReply{}, fmt.Errorf("%w: %w", errSRSNotSent, err)
 	}
+
+	// Only a request that reached a connection may have been taken: one
+	// refused before the dial succeeded, a cancellation while the body
+	// was built included, was never sent.
+	var dialed atomic.Bool
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+s.Token)
@@ -126,14 +132,24 @@ func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, er
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 
-			return d.DialContext(ctx, "unix", s.Socket)
+			c, err := d.DialContext(ctx, "unix", s.Socket)
+			if err == nil {
+				dialed.Store(true)
+			}
+
+			return c, err
 		},
 	}}
 
 	resp, err := client.Do(req)
+	if err != nil && !dialed.Load() {
+		return srsReply{}, fmt.Errorf("%w: %w", errSRSNotSent, err)
+	}
+
 	if err != nil {
 		return srsReply{}, err
 	}
+
 	defer resp.Body.Close()
 
 	return readSRSReply(resp)
@@ -1067,8 +1083,11 @@ func (a *run) srsAttributes() srsAttributes {
 func srsNotSent(err error) bool {
 	var op *net.OpError
 
-	return errors.As(err, &op) && op.Op == "dial"
+	return errors.Is(err, errSRSNotSent) || (errors.As(err, &op) && op.Op == "dial")
 }
+
+// errSRSNotSent marks a call that never reached a connection to srsmail.
+var errSRSNotSent = errors.New("deliver: srsmail request not sent")
 
 // srsKnownCodes are the refusal codes of srsmail's API that a log may
 // name; any other value, which the provider wrote, is logged as other.

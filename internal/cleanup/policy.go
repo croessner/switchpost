@@ -142,6 +142,10 @@ type facts struct {
 	// content is what the content rules found while the message was
 	// staged; nil without such rules.
 	content *contentFindings
+	// redirect marks a redirect input (M6.1): no rule that can edit runs
+	// on it, whatever generation admitted it, so the marker deliver
+	// reads reaches the queue unchanged.
+	redirect bool
 }
 
 // outcome is the stage's decision: the action and the header section to
@@ -350,6 +354,10 @@ func (f facts) field(k string, current []luahost.Field) any {
 // WP-2).
 func (r *rule) matches(f facts) bool {
 	w := r.when
+
+	if f.redirect && (r.lua != nil || r.check != nil) {
+		return false
+	}
 
 	return (len(w.Origins) == 0 || slices.Contains(w.Origins, f.origin)) &&
 		(len(w.MessageKinds) == 0 || slices.Contains(w.MessageKinds, f.messageKind)) &&
