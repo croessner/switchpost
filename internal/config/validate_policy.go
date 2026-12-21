@@ -902,8 +902,10 @@ func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail f
 		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map with a DNS check")
 	case strings.HasPrefix(use, "unknown_") && in.DNSCheckProfile == "":
 		fail(CodeRequired, ip.Child("smtpd.dns_profile_ref"), "the resolver profile of the DNS checks")
-	case use == "access_map", use == "account_access":
+	case use == "access_map":
 		validateAccessRef(in, mapRef, p, ip, fail)
+	case use == "account_access":
+		validateAccountAccessRef(in, mapRef, p, ip, fail)
 	}
 }
 
@@ -924,6 +926,34 @@ func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, P
 		validateAccessMap(m, mp, fail)
 	case m.Service == "sender":
 		fail(CodeConflict, mp.Child("lookup.service"), "map or access for an access map")
+	}
+}
+
+// validateAccountAccessRef checks the map of an account_access check:
+// as an access map, but static keys are account IDs, matched exactly.
+func validateAccountAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	m, ok := in.Maps[mapRef]
+	if !ok || m.ConnectionRef != "" || m.Regexp() {
+		validateAccessRef(in, mapRef, p, ip, fail)
+
+		return
+	}
+
+	mp := ip.Child("lookup.maps").Child(mapRef)
+
+	for _, k := range sortedKeys(m.Entries) {
+		ep := mp.Child("lookup.entries").Child(k)
+
+		switch v := m.Entries[k]; {
+		case !validAccountID(k):
+			fail(CodeInvalidValue, ep, "an account ID: 1 to 256 octets of UTF-8, no control characters, no surrounding space")
+		case len(v) != 1:
+			fail(CodeInvalidValue, ep, "exactly one access action")
+		default:
+			if _, ok := AccessAction(v[0]); !ok {
+				fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION, optionally followed by a space and text, or PREPEND followed by a header field")
+			}
+		}
 	}
 }
 

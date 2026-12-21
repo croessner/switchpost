@@ -1057,6 +1057,30 @@ func TestRelayAndSenderRules(t *testing.T) {
 
 // rcptVariants checks the recipient directory, RCPT rules and access
 // maps against the policy fixture (M3.2 WP-4).
+// accountVariants: an account_access map takes account IDs as static
+// keys, not only addresses and domains (M5).
+func accountVariants(t *testing.T, rcpt string) {
+	t.Helper()
+
+	in := "core.instances/mx.Kunde.example/"
+	acct := strings.Replace(rcpt, "      - smtpd.use: access_map\n        smtpd.map_ref: access\n", "      - smtpd.use: account_access\n        smtpd.map_ref: status\n      - smtpd.use: access_map\n        smtpd.map_ref: access\n", 1)
+	acct = strings.Replace(acct, "      access:\n", "      status:\n        lookup.entries:\n          \"tenant:1\": [\"REJECT\"]\n          \"sales_ops\": [\"OK\"]\n      access:\n", 1)
+
+	if g, diags := compileString(acct); g == nil {
+		t.Fatalf("account map refused: %v", diags)
+	}
+
+	for name, tc := range map[string]struct{ old, new, path string }{
+		"space around an account": {`"sales_ops": ["OK"]`, `" sales_ops": ["OK"]`, `lookup.maps/status/lookup.entries/" sales_ops"`},
+		"not an access action":    {`"sales_ops": ["OK"]`, `"sales_ops": ["u-1"]`, "lookup.maps/status/lookup.entries/sales_ops/0"},
+		"two actions":             {`"sales_ops": ["OK"]`, `"sales_ops": ["OK", "OK"]`, "lookup.maps/status/lookup.entries/sales_ops"},
+	} {
+		if _, diags := compileString(strings.Replace(acct, tc.old, tc.new, 1)); !hasDiag(diags, CodeInvalidValue, in+tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
 func rcptVariants(t *testing.T, src string) {
 	t.Helper()
 
@@ -1085,6 +1109,8 @@ func rcptVariants(t *testing.T, src string) {
 	if g == nil {
 		t.Fatalf("rcpt rules refused: %v", diags)
 	}
+
+	accountVariants(t, rcpt)
 
 	if m := g.model.Instances["mx.Kunde.example"]; m.InboundDomains[0].RecipientsMap != "mailboxes" || len(m.RcptRules) != 2 || m.RcptRules[1].Mode != "observe" {
 		t.Fatalf("model: %+v", m.RcptRules)

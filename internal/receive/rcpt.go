@@ -57,8 +57,11 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 			ext: ruleExt(config.StageRule{PolicyServiceRef: c.PolicyServiceRef, NauthilusRef: c.NauthilusRef, MilterRef: c.MilterRef, HookRef: c.HookRef, LuaRef: c.LuaRef, OnError: c.OnError, Overrides: c.Overrides}, ic, lk),
 		}
 
-		if c.Use == "access_map" || c.Use == "account_access" {
+		switch c.Use {
+		case "access_map":
 			rr.access = accessMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+		case "account_access":
+			rr.access = accountMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
 		}
 
 		r.rcptRules = append(r.rcptRules, rr)
@@ -174,18 +177,30 @@ func accessKeys(addr string) []string {
 }
 
 // accountKeys is the key of an account_access map (M5, Postfix
-// check_sasl_access): the session's account, its domain part lower-cased
-// like an address, or the whole ID lower-cased without one; none for a
-// session without a login, which continues the list.
+// check_sasl_access): the session's account exactly, since distinct IDs
+// must never share a decision; none for a session without a login, which
+// continues the list.
 func accountKeys(account string) []string {
-	switch {
-	case account == "":
+	if account == "" {
 		return nil
-	case strings.Contains(account, "@"):
-		return []string{foldDomain(account)}
 	}
 
-	return []string{config.DomainKey(account)}
+	return []string{account}
+}
+
+// accountMap is an account_access map: static keys are account IDs and
+// stay as written.
+func accountMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
+	if m.ConnectionRef != "" || m.Regexp() {
+		return addressMap(m, dynamic)
+	}
+
+	s := lookup.Static{}
+	for k, v := range m.Entries {
+		s[k] = v
+	}
+
+	return s
 }
 
 // accessCheck searches an access map (ARCHITECTURE "Regular RCPT rule
