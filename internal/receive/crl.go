@@ -28,15 +28,11 @@ import (
 // crlRecheck bounds how often the CRL file's modification time is read.
 const crlRecheck = 10 * time.Second
 
-// crlBegin and crlEnd find CRL delimiters anywhere, also damaged or
-// prefixed ones (a byte order mark of a concatenated file): an opening
-// one by its closing hyphens, a closing one by its label. The larger
-// count is the number of CRL blocks the file meant to hold; an
-// annotation such as "Format - BEGIN X509 CRL" matches neither.
-var (
-	crlBegin = regexp.MustCompile(`BEGIN[ \t]+X509[ \t]+CRL[ \t]*-`)
-	crlEnd   = regexp.MustCompile(`END[ \t]+X509[ \t]+CRL`)
-)
+// crlLabel finds the CRL label in text outside the blocks that decoded:
+// a damaged, truncated or prefixed delimiter (such as one behind a byte
+// order mark) leaves its block undecoded, and any trace of the label
+// there refuses the whole file. Annotations must not name the label.
+var crlLabel = regexp.MustCompile(`(?i)X509[ \t]*CRL`)
 
 // crlSkew tolerates a CRL issued on a host whose clock runs slightly
 // ahead.
@@ -99,12 +95,22 @@ func parseCRLs(data []byte, cas []*x509.Certificate) ([]*x509.RevocationList, er
 	var lists []*x509.RevocationList
 
 	for rest := data; ; {
-		var b *pem.Block
-
-		b, rest = pem.Decode(rest)
+		b, next := pem.Decode(rest)
 		if b == nil {
+			if crlLabel.Match(rest) {
+				return nil, errors.New("client CRL: a block does not decode")
+			}
+
 			break
 		}
+
+		// The text pem.Decode skipped before the block it decoded.
+		seg := rest[:len(rest)-len(next)]
+		if crlLabel.Match(seg[:bytes.LastIndex(seg, []byte("-----BEGIN "+b.Type))]) {
+			return nil, errors.New("client CRL: a block does not decode")
+		}
+
+		rest = next
 
 		if b.Type != "X509 CRL" {
 			continue
@@ -122,11 +128,7 @@ func parseCRLs(data []byte, cas []*x509.Certificate) ([]*x509.RevocationList, er
 		lists = append(lists, l)
 	}
 
-	switch {
-	case max(len(crlBegin.FindAll(data, -1)), len(crlEnd.FindAll(data, -1))) != len(lists):
-		// Also a damaged delimiter, which pem.Decode skips.
-		return nil, errors.New("client CRL: a block does not decode")
-	case len(lists) == 0:
+	if len(lists) == 0 {
 		return nil, errors.New("client CRL: no CRL")
 	}
 

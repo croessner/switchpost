@@ -737,6 +737,9 @@ func TestClientCertificateCRLRollover(t *testing.T) {
 		append([]byte("\ufeff"), partnerCRL...), // a byte order mark from a concatenated file
 		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("--BEGIN X509 CRL-----"), 1),
 		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("BEGIN X509 CRL"), 1),
+		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----\n"), []byte("-----BEGIN X509 CRL\n"), 1),
+		[]byte("-----BEGIN X509 CRL"), // truncated
+		append([]byte("# Format - BEGIN X509 CRL\n"), partnerCRL...), // an annotation naming the label
 	} {
 		write(crlFile, append(append([]byte{}, old.CRL(t, time.Now().Add(time.Hour))...), damaged...))
 
@@ -758,7 +761,7 @@ func TestClientCertificateCRLRollover(t *testing.T) {
 	// revokes a certificate of the old key, and the old key's CRL covers
 	// the new key's certificates. An annotated bundle naming the marker in
 	// its text still loads.
-	write(crlFile, append(append([]byte("Next CRL; its block starts with BEGIN X509 CRL.\n# Format - BEGIN X509 CRL\n"), oldCRL...), next.CRL(t, time.Now().Add(time.Hour), a)...))
+	write(crlFile, append(append([]byte("Next revocation list, renewed hourly.\n# issuer: partner CA\n"), oldCRL...), next.CRL(t, time.Now().Add(time.Hour), a)...))
 
 	cross, err := serverTLS(p)
 	if err != nil {
