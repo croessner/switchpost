@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -136,6 +137,9 @@ var ErrContract = errors.New("milter: protocol violation")
 // Config is one filter.
 type Config struct {
 	Network, Address string
+	// Control, when set, checks each connection's address before it is
+	// made (net.Dialer.Control).
+	Control func(network, address string, c syscall.RawConn) error
 	// Actions are the modifications the filter may request, as the
 	// grants allow; SwitchPost offers only these.
 	Actions uint32
@@ -181,7 +185,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	ctx, cancel := bound(ctx, cfg.ConnectTimeout)
 	defer cancel()
 
-	var d net.Dialer
+	d := net.Dialer{Control: cfg.Control}
 
 	c, err := d.DialContext(ctx, cfg.Network, cfg.Address)
 	if err != nil {

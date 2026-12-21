@@ -1379,6 +1379,8 @@ func policyServiceVariants(t *testing.T, src string) {
 		path     string
 	}{
 		"remote endpoint":      {`"unix:/run/switchpost/rate.sock"`, `"192.0.2.1:9000"`, CodeInvalidValue, in + "policy.services/rate/policy.endpoint"},
+		"public on private":    {`"unix:/run/switchpost/rate.sock"`, "\"192.0.2.1:9000\"\n        policy.network: private", CodeInvalidValue, in + "policy.services/rate/policy.endpoint"},
+		"bad network":          {`"unix:/run/switchpost/rate.sock"`, "\"unix:/run/switchpost/rate.sock\"\n        policy.network: public", CodeInvalidValue, in + "policy.services/rate/policy.network"},
 		"relative socket":      {`"unix:/run/switchpost/rate.sock"`, `"unix:rate.sock"`, CodeInvalidValue, in + "policy.services/rate/policy.endpoint"},
 		"timeout above budget": {"        policy.context: submission\n", "        policy.context: submission\n        policy.timeout: 31s\n", CodeOutOfRange, in + "policy.services/rate/policy.timeout"},
 		"bad override":         {"smtpd.defer_if_permit: defer", "smtpd.defer_if_permit: permit", CodeInvalidValue, in + "smtpd.before_data_rules/0/smtpd.overrides/smtpd.defer_if_permit"},
@@ -1785,6 +1787,7 @@ func TestMilterFilters(t *testing.T) {
 		path     string
 	}{
 		"public TCP":        {`"unix:/run/switchpost/rspamd.sock"`, `"192.0.2.1:11332"`, CodeInvalidValue, mp + "milter.endpoint"},
+		"host name":         {`"unix:/run/switchpost/rspamd.sock"`, `"rspamd:11332"`, CodeInvalidValue, mp + "milter.endpoint"},
 		"protocol 2":        {"        milter.macros:\n", "        milter.protocol: 2\n        milter.macros:\n", CodeOutOfRange, mp + "milter.protocol"},
 		"standard macro":    {`"{sp_session_id}"`, `"{daemon_name}"`, CodeConflict, mp + "milter.macros/milter.connect/{daemon_name}"},
 		"short notation":    {`"{sp_session_id}"`, `"{j}"`, CodeConflict, mp + "milter.macros/milter.connect/{j}"},

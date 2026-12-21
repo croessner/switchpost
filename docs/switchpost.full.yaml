@@ -693,7 +693,9 @@ core.instances:
         smtpd.text: "Reference {session_id}"
 
     # gRPC (switchpost.lookup.v1) needs complete mutual TLS. Socketmap runs on a Unix socket or loopback TCP without TLS,
-    # with pfxhttp or the separate helper at the socket; the netstring prefix is Socketmap-only.
+    # with pfxhttp or the separate helper at the socket; the netstring prefix is Socketmap-only. With lookup.network: private
+    # (M5) a Socketmap endpoint may also be a private address or a host name, such as a container service on an internal
+    # network, for example lookup.endpoint: "pfxhttp:23450"; every resolved address must be loopback or private.
     # A map of a gRPC connection may set lookup.service: map (default, MapService), access (AccessService)
     # or sender (SenderService.CheckSender, for sender_login only).
     lookup.connections:
@@ -778,7 +780,8 @@ core.instances:
         smtpd.route_ref: customer-server
 
     # External SPF, DKIM and DMARC evaluation. No implicit hold from a foreign DMARC policy. Only grant mutations explicitly.
-    # Implemented (M3.3): Milter protocol 6 on a Unix socket or loopback TCP. The dialogue belongs to the session and
+    # Implemented (M3.3): Milter protocol 6 on a Unix socket or loopback TCP; milter.network: private (M5) also allows a
+    # private address or a host name (e.g. milter.endpoint: "opendkim-rsa:8891"), as lookup.network. The dialogue belongs to the session and
     # opens when a list first reaches the filter; missed events are sent once as context, never an RCPT whose list
     # skipped the entry. Standard macros (j, {daemon_name}, {client_addr}, {mail_addr}, {rcpt_addr}, ...) are always
     # set; additions come from session.id, listener.name, instance.name, client.address, helo.name, auth.account or
@@ -1349,7 +1352,7 @@ core.instances:
 
     # External policies must not charge the same account quota a second time.
     # Implemented (M3.3): Postfix SMTP access policy delegation on a Unix socket or loopback TCP (the protocol does not
-    # authenticate the peer). Defaults: policy.timeout 2s (at most 30s, the stage budget), policy.connect_timeout 1s,
+    # authenticate the peer); policy.network: private (M5) also allows a private address or a host name, as lookup.network. Defaults: policy.timeout 2s (at most 30s, the stage budget), policy.connect_timeout 1s,
     # policy.idle_timeout 10s, policy.max_connection_age 100s, policy.max_reply_bytes 4096; policy.context is sent as
     # policy_context. Entries in smtpd.rcpt_rules and the stage lists name a service with smtpd.policy_service_ref.
     # Default mapping: OK permit, DUNNO continue, REJECT and 5NN reject, DEFER and 4NN defer, DEFER_IF_PERMIT and

@@ -1059,7 +1059,11 @@ type StageRule struct {
 // authenticate the peer, so the endpoint is a Unix socket or loopback
 // TCP. Each change right is off unless granted.
 type MilterFilter struct {
-	Endpoint    string            `cfg:"milter.endpoint,required,maxlen=4096,reload=next_transaction"`
+	Endpoint string `cfg:"milter.endpoint,required,maxlen=4096,reload=next_transaction"`
+	// Network "private" also allows a TCP endpoint on a private network:
+	// a private IP literal or a host name whose addresses are loopback or
+	// private, checked at every connection.
+	Network     string            `cfg:"milter.network,enum=loopback|private,default=loopback,reload=next_transaction"`
 	Protocol    int64             `cfg:"milter.protocol,min=6,max=6,default=6,reload=next_transaction"`
 	Macros      MilterMacros      `cfg:"milter.macros,reload=next_transaction"`
 	Permissions MilterPermissions `cfg:"milter.permissions,reload=next_transaction"`
@@ -1177,7 +1181,9 @@ type HookGrant struct {
 // authenticate the peer, so the endpoint is a Unix socket or loopback
 // TCP, like a Socketmap connection.
 type PolicyService struct {
-	Endpoint       string   `cfg:"policy.endpoint,required,maxlen=4096,reload=next_transaction"`
+	Endpoint string `cfg:"policy.endpoint,required,maxlen=4096,reload=next_transaction"`
+	// Network: as milter.network.
+	Network        string   `cfg:"policy.network,enum=loopback|private,default=loopback,reload=next_transaction"`
 	Timeout        Duration `cfg:"policy.timeout,min=10ms,max=30s,default=2s,reload=next_transaction"`
 	ConnectTimeout Duration `cfg:"policy.connect_timeout,min=10ms,max=30s,default=1s,reload=next_transaction"`
 	IdleTimeout    Duration `cfg:"policy.idle_timeout,min=1s,max=1h,default=10s,reload=next_transaction"`
@@ -1324,7 +1330,9 @@ type LookupConnection struct {
 	Type string `cfg:"lookup.type,required,enum=socketmap|grpc,reload=next_transaction"`
 	// Endpoint is "unix:/path" or "host:port" for socketmap, "host:port"
 	// for grpc.
-	Endpoint        string   `cfg:"lookup.endpoint,required,maxlen=4096,reload=next_transaction"`
+	Endpoint string `cfg:"lookup.endpoint,required,maxlen=4096,reload=next_transaction"`
+	// Network: as milter.network, for socketmap.
+	Network         string   `cfg:"lookup.network,enum=loopback|private,default=loopback,reload=next_transaction"`
 	MaxQueryBytes   int64    `cfg:"lookup.max_query_bytes,min=16,max=1048576,default=10000,reload=next_transaction"`
 	MaxReplyBytes   int64    `cfg:"lookup.max_reply_bytes,min=16,max=1048576,default=100000,reload=next_transaction"`
 	MaxLengthDigits int64    `cfg:"lookup.max_length_digits,min=1,max=10,default=10,reload=next_transaction"`

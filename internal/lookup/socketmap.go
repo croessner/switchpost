@@ -18,6 +18,9 @@ import (
 type SocketmapConfig struct {
 	// Network is "unix" or "tcp".
 	Network, Address string
+	// Control, when set, checks each connection's address before it is
+	// made (net.Dialer.Control).
+	Control func(network, address string, c syscall.RawConn) error
 	// MaxQuery bounds the request payload: map name, space and key.
 	MaxQuery int
 	// MaxReply bounds the reply payload: status, space and data.
@@ -51,7 +54,7 @@ type smConn struct {
 
 // NewSocketmap returns a client; it connects on the first lookup.
 func NewSocketmap(cfg SocketmapConfig) *Socketmap {
-	d := &net.Dialer{}
+	d := &net.Dialer{Control: cfg.Control}
 
 	return &Socketmap{cfg: cfg, dial: d.DialContext, now: time.Now}
 }

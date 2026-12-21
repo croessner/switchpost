@@ -444,8 +444,8 @@ func validateConnection(c LookupConnection, p Path, fail func(Code, Path, string
 
 	switch c.Type {
 	case "socketmap":
-		if !validLookupEndpoint(c.Endpoint) {
-			fail(CodeInvalidValue, p.Child("lookup.endpoint"), "unix:/absolute/path, or host:port on a loopback address; Socketmap does not authenticate the peer")
+		if !validLookupEndpoint(c.Endpoint, c.Network) {
+			fail(CodeInvalidValue, p.Child("lookup.endpoint"), endpointExpected("lookup.network", "Socketmap"))
 		}
 
 		if tlsSet {
@@ -454,6 +454,10 @@ func validateConnection(c LookupConnection, p Path, fail func(Code, Path, string
 	case "grpc":
 		if host, port, err := net.SplitHostPort(c.Endpoint); err != nil || host == "" || port == "" {
 			fail(CodeInvalidValue, p.Child("lookup.endpoint"), "host:port")
+		}
+
+		if c.Network == NetworkPrivate {
+			fail(CodeConflict, p.Child("lookup.network"), "no network setting on a gRPC connection: mutual TLS authenticates the peer")
 		}
 
 		for _, f := range []struct {
@@ -467,9 +471,20 @@ func validateConnection(c LookupConnection, p Path, fail func(Code, Path, string
 	}
 }
 
+// NetworkPrivate allows an unauthenticated protocol's TCP endpoint on a
+// private network (lookup.network, policy.network, milter.network).
+const NetworkPrivate = "private"
+
+// endpointExpected is the expected form of an endpoint whose protocol
+// does not authenticate the peer.
+func endpointExpected(key, protocol string) string {
+	return "unix:/absolute/path, or host:port on a loopback address (with " + key + ": private also a private address or a host name); " + protocol + " does not authenticate the peer"
+}
+
 // validLookupEndpoint accepts an absolute Unix socket path or a TCP
-// endpoint on a loopback IP address.
-func validLookupEndpoint(e string) bool {
+// endpoint on a loopback IP address; on a private network also a private
+// IP address or a host name, whose addresses are checked when dialled.
+func validLookupEndpoint(e, network string) bool {
 	if p, ok := strings.CutPrefix(e, "unix:"); ok {
 		return strings.HasPrefix(p, "/") && !strings.ContainsRune(p, 0)
 	}
@@ -484,8 +499,41 @@ func validLookupEndpoint(e string) bool {
 	}
 
 	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return network == NetworkPrivate && validHostName(host)
+	}
 
-	return err == nil && a.IsLoopback()
+	a = a.Unmap()
+
+	return a.IsLoopback() || network == NetworkPrivate && a.IsPrivate()
+}
+
+// validHostName reports whether h is a DNS host name of letters, digits,
+// hyphens and dots.
+func validHostName(h string) bool {
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || len(h) > 253 {
+		return false
+	}
+
+	for label := range strings.SplitSeq(h, ".") {
+		if !validHostLabel(label) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// validHostLabel reports whether l is one label of a host name.
+func validHostLabel(l string) bool {
+	if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+		return false
+	}
+
+	return strings.IndexFunc(l, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-'
+	}) < 0
 }
 
 func validateMailRule(in Instance, r MailFromRule, p, ip Path, fail func(Code, Path, string, ...Source)) {
@@ -1022,8 +1070,8 @@ func validateRcptRules(in Instance, ip Path, fail func(Code, Path, string, ...So
 	}
 
 	for name, s := range in.PolicyServices {
-		if !validLookupEndpoint(s.Endpoint) {
-			fail(CodeInvalidValue, ip.Child("policy.services").Child(name).Child("policy.endpoint"), "unix:/absolute/path, or host:port on a loopback address; the policy protocol does not authenticate the peer")
+		if !validLookupEndpoint(s.Endpoint, s.Network) {
+			fail(CodeInvalidValue, ip.Child("policy.services").Child(name).Child("policy.endpoint"), endpointExpected("policy.network", "the policy protocol"))
 		}
 	}
 
@@ -1063,8 +1111,8 @@ func MilterMacroName(n string) string {
 // validateMilter checks the endpoint, the macro additions and the
 // change rights.
 func validateMilter(m MilterFilter, p Path, fail func(Code, Path, string, ...Source)) {
-	if !validLookupEndpoint(m.Endpoint) {
-		fail(CodeInvalidValue, p.Child("milter.endpoint"), "unix:/absolute/path, or host:port on a loopback address; the Milter protocol does not authenticate the peer")
+	if !validLookupEndpoint(m.Endpoint, m.Network) {
+		fail(CodeInvalidValue, p.Child("milter.endpoint"), endpointExpected("milter.network", "the Milter protocol"))
 	}
 
 	mp := p.Child("milter.macros")

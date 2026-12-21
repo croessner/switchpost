@@ -1,11 +1,14 @@
 package receive
 
 import (
+	"cmp"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -140,7 +143,7 @@ func socketmapConfig(c config.LookupConnection) lookup.SocketmapConfig {
 	network, address := endpoint(c.Endpoint)
 
 	return lookup.SocketmapConfig{
-		Network: network, Address: address,
+		Network: network, Address: address, Control: dialGuard(c.Network),
 		MaxQuery: int(c.MaxQueryBytes), MaxReply: int(c.MaxReplyBytes), MaxDigits: int(c.MaxLengthDigits),
 		ConnectTimeout: time.Duration(c.ConnectTimeout), WriteTimeout: time.Duration(c.WriteTimeout),
 		ReadTimeout: time.Duration(c.ReadTimeout), LookupTimeout: time.Duration(c.LookupTimeout),
@@ -190,6 +193,28 @@ func (l *lookups) close() {
 }
 
 // endpoint splits "unix:/path" and "host:port".
+// dialGuard checks the address of every TCP connection to an endpoint
+// whose protocol does not authenticate the peer: loopback, and with
+// network "private" also a private address, after any name lookup.
+func dialGuard(network string) func(string, string, syscall.RawConn) error {
+	return func(nw, address string, _ syscall.RawConn) error {
+		if !strings.HasPrefix(nw, "tcp") {
+			return nil
+		}
+
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return fmt.Errorf("endpoint address %q: %w", address, err)
+		}
+
+		if a := ap.Addr().Unmap(); a.IsLoopback() || network == config.NetworkPrivate && a.IsPrivate() {
+			return nil
+		}
+
+		return fmt.Errorf("endpoint address %s is outside the allowed network (%s)", ap.Addr(), cmp.Or(network, "loopback"))
+	}
+}
+
 func endpoint(e string) (network, address string) {
 	if p, ok := strings.CutPrefix(e, "unix:"); ok {
 		return "unix", p

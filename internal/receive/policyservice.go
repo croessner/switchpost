@@ -132,12 +132,7 @@ func openPolicyServices(ic config.Instance) (map[string]*policysvc.Client, []fun
 	var closers []func()
 
 	for name, s := range ic.PolicyServices {
-		network, address := endpoint(s.Endpoint)
-		c := policysvc.New(policysvc.Config{
-			Network: network, Address: address,
-			Timeout: time.Duration(s.Timeout), ConnectTimeout: time.Duration(s.ConnectTimeout),
-			IdleTimeout: time.Duration(s.IdleTimeout), MaxAge: time.Duration(s.MaxAge), MaxReply: int(s.MaxReplyBytes),
-		})
+		c := policysvc.New(policyConfig(s))
 		out[name] = c
 		closers = append(closers, c.Close)
 	}
@@ -193,4 +188,15 @@ func ruleExt(e config.StageRule, ic config.Instance, lk *lookups) *extEntry {
 	}
 
 	return x
+}
+
+// policyConfig is the client configuration of a policy service.
+func policyConfig(s config.PolicyService) policysvc.Config {
+	network, address := endpoint(s.Endpoint)
+
+	return policysvc.Config{
+		Network: network, Address: address, Control: dialGuard(s.Network),
+		Timeout: time.Duration(s.Timeout), ConnectTimeout: time.Duration(s.ConnectTimeout),
+		IdleTimeout: time.Duration(s.IdleTimeout), MaxAge: time.Duration(s.MaxAge), MaxReply: int(s.MaxReplyBytes),
+	}
 }

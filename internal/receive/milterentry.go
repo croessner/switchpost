@@ -58,7 +58,7 @@ func compileMilters(ic config.Instance) map[string]*milterFilter {
 		}
 
 		f := &milterFilter{name: name, cfg: milter.Config{
-			Network: network, Address: address, Actions: actions,
+			Network: network, Address: address, Actions: actions, Control: dialGuard(m.Network),
 			ConnectTimeout: time.Duration(m.Timeouts.Connect), CommandTimeout: time.Duration(m.Timeouts.Command),
 			EOMTimeout: time.Duration(m.Timeouts.EndOfMessage), MaxBody: ic.Limits.MaxMessageBytes,
 		}}

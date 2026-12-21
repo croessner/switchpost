@@ -55,6 +55,9 @@ var (
 type Config struct {
 	// Network is "unix" or "tcp".
 	Network, Address string
+	// Control, when set, checks each connection's address before it is
+	// made (net.Dialer.Control).
+	Control func(network, address string, c syscall.RawConn) error
 	// Timeout covers connecting, writing and reading one complete query.
 	Timeout, ConnectTimeout time.Duration
 	IdleTimeout, MaxAge     time.Duration
@@ -83,7 +86,7 @@ type conn struct {
 
 // New returns a client; it connects on the first query.
 func New(cfg Config) *Client {
-	d := &net.Dialer{}
+	d := &net.Dialer{Control: cfg.Control}
 
 	return &Client{cfg: cfg, dial: d.DialContext}
 }
