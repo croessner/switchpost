@@ -28,11 +28,15 @@ import (
 // crlRecheck bounds how often the CRL file's modification time is read.
 const crlRecheck = 10 * time.Second
 
-// crlDelimiter finds opening CRL delimiters anywhere, also damaged or
-// prefixed ones (a byte order mark of a concatenated file), but not the
-// phrase in annotations such as "Format - BEGIN X509 CRL": a delimiter
-// keeps at least three of its hyphens.
-var crlDelimiter = regexp.MustCompile(`-{3,}[ \t]*BEGIN[ \t]+X509[ \t]+CRL`)
+// crlBegin and crlEnd find CRL delimiters anywhere, also damaged or
+// prefixed ones (a byte order mark of a concatenated file): an opening
+// one by its closing hyphens, a closing one by its label. The larger
+// count is the number of CRL blocks the file meant to hold; an
+// annotation such as "Format - BEGIN X509 CRL" matches neither.
+var (
+	crlBegin = regexp.MustCompile(`BEGIN[ \t]+X509[ \t]+CRL[ \t]*-`)
+	crlEnd   = regexp.MustCompile(`END[ \t]+X509[ \t]+CRL`)
+)
 
 // crlSkew tolerates a CRL issued on a host whose clock runs slightly
 // ahead.
@@ -119,7 +123,7 @@ func parseCRLs(data []byte, cas []*x509.Certificate) ([]*x509.RevocationList, er
 	}
 
 	switch {
-	case len(crlDelimiter.FindAll(data, -1)) != len(lists):
+	case max(len(crlBegin.FindAll(data, -1)), len(crlEnd.FindAll(data, -1))) != len(lists):
 		// Also a damaged delimiter, which pem.Decode skips.
 		return nil, errors.New("client CRL: a block does not decode")
 	case len(lists) == 0:

@@ -735,6 +735,8 @@ func TestClientCertificateCRLRollover(t *testing.T) {
 	for i, damaged := range [][]byte{
 		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("-----BEGIN X509 CRL----"), 1),
 		append([]byte("\ufeff"), partnerCRL...), // a byte order mark from a concatenated file
+		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("--BEGIN X509 CRL-----"), 1),
+		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("BEGIN X509 CRL"), 1),
 	} {
 		write(crlFile, append(append([]byte{}, old.CRL(t, time.Now().Add(time.Hour))...), damaged...))
 
