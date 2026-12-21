@@ -87,25 +87,18 @@ func TestStoreCorrupt(t *testing.T) {
 	src.fetchErr = errors.New("offline")
 	c = &Cache{Source: src, Now: func() time.Time { return now }, Store: st, StoreError: func(d string, _ error) { reported = append(reported, d) }}
 
-	if r := c.Lookup(t.Context(), "a.test"); r.Found {
-		t.Fatalf("corrupt record used: %+v", r)
-	}
+	unknown(t, c, "a.test")
 
 	if r := c.Lookup(t.Context(), "b.test"); !r.Found {
 		t.Fatalf("intact record lost: %+v", r)
 	}
 
-	if r := c.Lookup(t.Context(), "c.test"); r.Found {
-		t.Fatalf("record of another domain used: %+v", r)
-	}
+	unknown(t, c, "c.test")
 
 	// A record whose expiry no longer follows its max_age is refused.
 	moveExpiry(t, st, "b.test", rec)
 
-	c2 := &Cache{Source: src, Now: func() time.Time { return now }, Store: st, StoreError: func(d string, _ error) { reported = append(reported, d) }}
-	if r := c2.Lookup(t.Context(), "b.test"); r.Found {
-		t.Fatalf("record with a moved expiry used: %+v", r)
-	}
+	unknown(t, &Cache{Source: src, Now: func() time.Time { return now }, Store: st, StoreError: func(d string, _ error) { reported = append(reported, d) }}, "b.test")
 
 	if len(reported) != 3 || reported[0] != "a.test" || reported[1] != "c.test" || reported[2] != "b.test" {
 		t.Fatalf("reported %v", reported)
@@ -135,6 +128,16 @@ func moveExpiry(t *testing.T, st *DirStore, domain string, rec []byte) {
 
 	if err := os.WriteFile(st.path(domain), moved, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// unknown checks that a lookup of domain neither uses nor dismisses its
+// unusable record.
+func unknown(t *testing.T, c *Cache, domain string) {
+	t.Helper()
+
+	if r := c.Lookup(t.Context(), domain); r.Found || !r.StateUnknown {
+		t.Fatalf("%s: unusable record used or taken as absent: %+v", domain, r)
 	}
 }
 
@@ -221,7 +224,7 @@ func TestStoreReclaim(t *testing.T) {
 		s := Stored{Policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: age, ID: "one"}, Fetched: now}
 		s.Expires = now.Add(age)
 
-		if _, err := st.Save(domain, s); err != nil {
+		if _, err := st.Save(domain, s); err != nil && !errors.Is(err, ErrFull) {
 			t.Fatal(err)
 		}
 	}
@@ -233,14 +236,22 @@ func TestStoreReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{"settings.json", ".tmp-other", strings.Repeat("A", 32) + ".json"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	foreign := []string{"settings.json", ".tmp-other", strings.Repeat("A", 32) + ".json"}
+	writeFiles(t, dir, foreign)
 
 	if _, _, err := st.Load("big.test"); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("oversized record: %v", err)
+	}
+
+	// A corrupt record written longer than the longest max_age ago cannot
+	// hold a policy in force: it reads as absent and is reclaimed.
+	old := now.Add(-MaxAge - time.Hour)
+	if err := os.WriteFile(st.path("old.test"), []byte("{"), 0o600); err != nil || os.Chtimes(st.path("old.test"), old, old) != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok, err := st.Load("old.test"); ok || err != nil {
+		t.Fatalf("stale corrupt record: %v %v", ok, err)
 	}
 
 	now = now.Add(2 * time.Minute)
@@ -249,18 +260,57 @@ func TestStoreReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for d, want := range map[string]bool{"short.test": false, "long.test": true, "big.test": false} {
+	for d, want := range map[string]bool{"short.test": false, "long.test": true, "big.test": true, "old.test": false} {
 		if _, err := os.Stat(st.path(d)); (err == nil) != want {
 			t.Errorf("%s kept %v, want %v", d, err == nil, want)
 		}
 	}
 
-	put("second.test", time.Hour)
-	put("third.test", time.Hour)
-	put("long.test", 2*time.Hour)
+	for _, name := range foreign {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("reclaim removed a file the store does not own: %s", name)
+		}
+	}
+}
 
-	if _, ok, _ := st.Load("third.test"); ok {
-		t.Error("a new domain was stored in a full store")
+func writeFiles(t *testing.T, dir string, names []string) {
+	t.Helper()
+
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestStoreFull: a full store keeps known domains up to date and
+// refuses new ones until its records expire.
+func TestStoreFull(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	st, _ := OpenDirStore(dir)
+	st.Now, st.MaxEntries = func() time.Time { return now }, 2
+
+	put := func(domain string, age time.Duration) error {
+		s := Stored{Policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: age, ID: "one"}, Fetched: now}
+		s.Expires = now.Add(age)
+		_, err := st.Save(domain, s)
+
+		return err
+	}
+
+	for _, d := range []string{"long.test", "second.test"} {
+		if err := put(d, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := put("third.test", time.Hour); !errors.Is(err, ErrFull) {
+		t.Fatalf("a new domain in a full store: %v", err)
+	}
+
+	if err := put("long.test", 2*time.Hour); err != nil {
+		t.Fatalf("a known domain in a full store: %v", err)
 	}
 
 	if s, ok, _ := st.Load("long.test"); !ok || s.Policy.MaxAge != 2*time.Hour {
@@ -269,16 +319,9 @@ func TestStoreReclaim(t *testing.T) {
 
 	// Once the stored policies expire, new domains fit again.
 	now = now.Add(3 * time.Hour)
-	put("fourth.test", time.Hour)
 
-	if _, ok, _ := st.Load("fourth.test"); !ok {
-		t.Error("a full store did not take a new domain after its records expired")
-	}
-
-	for _, name := range []string{"settings.json", ".tmp-other", strings.Repeat("A", 32) + ".json"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Errorf("reclaim removed a file the store does not own: %s", name)
-		}
+	if err := put("fourth.test", time.Hour); err != nil {
+		t.Errorf("a full store did not take a new domain after its records expired: %v", err)
 	}
 }
 
@@ -404,12 +447,35 @@ func TestStoreSharedLimit(t *testing.T) {
 
 	for i, st := range []*DirStore{one, two, one, two, one, two} {
 		s := Stored{Policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour, ID: "one"}, Fetched: now, Expires: now.Add(time.Hour)}
-		if _, err := st.Save(fmt.Sprintf("d%d.test", i), s); err != nil {
+		if _, err := st.Save(fmt.Sprintf("d%d.test", i), s); err != nil && !errors.Is(err, ErrFull) {
 			t.Fatal(err)
 		}
 	}
 
 	if n, _ := one.count(); n != 3 {
 		t.Fatalf("%d records stored under a shared limit of 3", n)
+	}
+}
+
+// TestPutOrder: within one process an entry fetched earlier never
+// replaces one fetched later; a failure recorded meanwhile stays with
+// the later policy.
+func TestPutOrder(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	c := &Cache{Now: func() time.Time { return now }}
+	later := entry{p: Policy{Mode: ModeEnforce, ID: "two"}, valid: true, fetched: now, expires: now.Add(time.Hour)}
+	earlier := entry{p: Policy{Mode: ModeTesting, ID: "one"}, valid: true, fetched: now.Add(-time.Minute), expires: now.Add(time.Hour)}
+
+	c.put("example.test", later)
+	c.put("example.test", earlier)
+
+	if e := c.get("example.test", now); e.p.ID != "two" {
+		t.Fatalf("earlier fetch replaced the later one: %+v", e.p)
+	}
+
+	c.put("example.test", entry{failedID: "three", retry: now.Add(time.Minute)})
+
+	if e := c.get("example.test", now); e.p.ID != "two" || e.failedID != "three" {
+		t.Fatalf("failure state: %+v", e)
 	}
 }

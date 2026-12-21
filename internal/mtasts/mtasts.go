@@ -420,8 +420,9 @@ func (c *Cache) kept(domain string, e entry, now time.Time, stateErr *error, r R
 		if !errors.Is(err, ErrCorrupt) {
 			// A corrupt record was reported when it was read.
 			c.storeError(domain, err)
-			*stateErr = cmp.Or(*stateErr, err)
 		}
+
+		*stateErr = cmp.Or(*stateErr, err)
 
 		return r
 	}
@@ -440,16 +441,12 @@ func (c *Cache) kept(domain string, e entry, now time.Time, stateErr *error, r R
 
 // load reads the stored policy of a domain that has none in memory and
 // keeps it in memory while it is in force; e keeps its failure state. A
-// corrupt record is reported and treated as absent; any other read
-// error is returned, since a policy may be in force.
+// record that cannot be read or used (ErrCorrupt) is reported and
+// returned: a policy may be in force (ARCHITECTURE "DNS and STS").
 func (c *Cache) load(domain string, e entry, now time.Time) (entry, error) {
 	st, ok, err := c.Store.Load(domain)
 
 	switch {
-	case errors.Is(err, ErrCorrupt):
-		c.storeError(domain, err)
-
-		return e, nil
 	case err != nil:
 		c.storeError(domain, err)
 
@@ -511,6 +508,17 @@ func (c *Cache) put(domain string, e entry) {
 		if len(c.entries) >= limit {
 			return
 		}
+	}
+
+	// Lookups of one domain run concurrently: a policy fetched earlier
+	// never replaces one fetched later, whose holder keeps the newer
+	// failure state.
+	if cur, ok := c.entries[domain]; ok && cur.valid && (!e.valid || cur.fetched.After(e.fetched)) {
+		if e.failedID != "" {
+			cur.failedID, cur.failedErr, cur.retry = e.failedID, e.failedErr, e.retry
+		}
+
+		e = cur
 	}
 
 	c.entries[domain] = e

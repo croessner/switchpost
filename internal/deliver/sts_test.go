@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/dane"
+
 	"github.com/croessner/switchpost/internal/dnsres"
 	"github.com/croessner/switchpost/internal/mtasts"
 	"github.com/croessner/switchpost/internal/queue"
@@ -239,5 +241,21 @@ func TestMXSTSStateUnknown(t *testing.T) {
 
 	if len(d.dialed) != 0 {
 		t.Errorf("dialed %v", d.dialed)
+	}
+}
+
+// TestSTSStateUnknownDANE: with the policy state unknown an exchanger
+// that DANE authenticates is still tried (RFC 8461 §2); only the others
+// are left out.
+func TestSTSStateUnknownDANE(t *testing.T) {
+	m := MXConfig{STS: &mtasts.Cache{Source: failingSTS{"unknown.test"}, Store: brokenStore{}}}
+	levels := []level{
+		{MXHost: dnsres.MXHost{Host: "dane.mx"}, dane: danePolicy{records: []dane.Record{{}}}},
+		{MXHost: dnsres.MXHost{Host: "plain.mx"}},
+	}
+
+	got, reason := m.applySTS(t.Context(), "unknown.test", levels)
+	if reason != "" || len(got) != 1 || got[0].Host != "dane.mx" {
+		t.Fatalf("levels %+v, reason %q", got, reason)
 	}
 }

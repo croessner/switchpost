@@ -1,6 +1,7 @@
 package mtasts
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -92,21 +93,41 @@ func (d *DirStore) path(domain string) string {
 	return filepath.Join(d.Dir, hex.EncodeToString(sum[:16])+".json")
 }
 
+// ErrFull reports a new domain not stored because the store holds
+// MaxEntries records; the policy applies in memory only.
+var ErrFull = errors.New("mtasts: policy state directory full")
+
 // ErrCorrupt reports a stored record that cannot be used.
 var ErrCorrupt = errors.New("mtasts: corrupt stored policy")
 
 // Load reads the record of domain.
 func (d *DirStore) Load(domain string) (Stored, bool, error) {
-	r, ok, err := readRecord(d.path(domain))
-	if err != nil || !ok {
+	path := d.path(domain)
+
+	r, ok, err := readRecord(path)
+	if err == nil && ok && r.Domain != domain {
+		err = ErrCorrupt
+	}
+
+	switch {
+	case errors.Is(err, ErrCorrupt) && d.stale(path):
+		// Written longer than the longest max_age ago: it cannot hold a
+		// policy in force.
+		return Stored{}, false, nil
+	case err != nil || !ok:
 		return Stored{}, false, err
 	}
 
-	if r.Domain != domain {
-		return Stored{}, false, ErrCorrupt
-	}
-
 	return r.stored(), true, nil
+}
+
+// stale reports whether the file at path was last written more than
+// MaxAge ago. A record is written after its fetch, so a policy in it has
+// expired by then.
+func (d *DirStore) stale(path string) bool {
+	fi, err := os.Stat(path)
+
+	return err == nil && !d.now().Before(fi.ModTime().Add(MaxAge))
 }
 
 // readRecord reads at most maxRecordBytes of a record and checks it.
@@ -178,7 +199,7 @@ func (d *DirStore) Save(domain string, s Stored) (Stored, error) {
 		if !ok && err == nil {
 			// A new domain; a corrupt record is already counted.
 			if room, err := d.room(); err != nil || !room {
-				return err
+				return cmp.Or(err, ErrFull)
 			}
 		}
 
@@ -340,7 +361,7 @@ func (d *DirStore) write(path, domain string, s Stored) error {
 // tempPrefix starts the store's temporary files.
 const tempPrefix = ".mtasts-tmp-"
 
-// reclaim removes expired and corrupt records and left-over temporary
+// reclaim removes expired records, corrupt ones that are stale and left-over temporary
 // files of the store, never another file, and counts the live records;
 // the lock is held.
 func (d *DirStore) reclaim() error {
@@ -360,7 +381,7 @@ func (d *DirStore) reclaim() error {
 			_ = os.Remove(path)
 		case recordName(name):
 			r, ok, err := readRecord(path)
-			if errors.Is(err, ErrCorrupt) || (ok && !now.Before(r.Expires)) {
+			if (errors.Is(err, ErrCorrupt) && d.stale(path)) || (ok && !now.Before(r.Expires)) {
 				_ = os.Remove(path)
 			} else if ok {
 				live++
