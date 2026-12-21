@@ -104,10 +104,14 @@ type Store interface {
 	// CopyFailures lists up to limit durable failure records of
 	// automatic copies with a sequence number above after, in order;
 	// pending lists only those not yet escalated. EscalateCopyFailures
-	// marks the records up to upTo escalated and keeps the newest
-	// MaxCopyFailures escalated ones; it is idempotent (M4.5f).
+	// marks exactly the records seqs names escalated, never a range, since
+	// a record with a lower number may commit after a higher one was
+	// listed; it keeps the newest MaxCopyFailures escalated ones and is
+	// idempotent (M4.5f). For the same reason a listing that continues
+	// after a number can miss a record committed later; only the pending
+	// listing from 0 sees every record.
 	CopyFailures(ctx context.Context, after int64, limit int, pending bool) ([]CopyFailure, error)
-	EscalateCopyFailures(ctx context.Context, upTo int64) error
+	EscalateCopyFailures(ctx context.Context, seqs []int64) error
 	Active(ctx context.Context) ([]ActiveLease, error)
 
 	// Expire and Sweep work in bounded batches and report whether more

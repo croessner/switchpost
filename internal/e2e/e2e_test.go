@@ -201,6 +201,12 @@ core.instances:
     smtpd.limits:
       smtpd.max_message_bytes: 65536
       smtpd.max_accepted_recipients: 5
+    # The load and crash tests reconnect and submit thousands of
+    # recipients from the loopback client within a minute; the admission
+    # limits have tests of their own.
+    smtpd.admission:
+      smtpd.max_connection_starts: 100000
+      smtpd.rcpt_exempt_client_ip_in: ["127.0.0.1/32"]
     smtpd.inbound_domains:
       - smtpd.domain: "example.test"
         smtpd.route_ref: mailbox

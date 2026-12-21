@@ -1,7 +1,9 @@
 package filestore
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/croessner/switchpost/internal/queue"
@@ -29,7 +31,7 @@ const (
 	recDelay = "delay"
 	// recDrop ends report obligations without a publication (M3.5 WP-4).
 	recDrop = "drop"
-	// recEscalated marks copy failure records up to Seq escalated
+	// recEscalated marks the copy failure records Seqs names escalated
 	// (M4.5f).
 	recEscalated = "copies_escalated"
 )
@@ -72,8 +74,8 @@ type record struct {
 	// Report of a prepare record: a generated report's acceptance (M3.5
 	// WP-4b).
 	Report bool `json:"report,omitempty"`
-	// Seq of an escalated record: the last copy failure it marks.
-	Seq int64 `json:"seq,omitempty"`
+	// Seqs of an escalated record: the copy failures it marks.
+	Seqs []int64 `json:"seqs,omitempty"`
 }
 
 // delayMark names the recipients of one job a delay record marks.
@@ -230,7 +232,7 @@ func (s *state) apply(r *record) error {
 	case recDelay:
 		return s.applyDelay(r)
 	case recEscalated:
-		s.escalate(r.Seq)
+		s.escalate(r.Seqs)
 	case recSnapshot:
 	default:
 		return fmt.Errorf("%w: unknown record type", ErrCorrupt)
@@ -519,7 +521,6 @@ func (s *state) applyUpdate(r *record) error {
 		}
 
 		old := j.Rcpts[u.R]
-		s.recordCopy(j, r, u, old.State)
 
 		j.Rcpts[u.R] = RecipientInfo{
 			State: u.State, Attempts: u.Attempts, Failures: u.Failures, Due: u.Due, Base: u.Base,
@@ -544,6 +545,9 @@ func (s *state) applyUpdate(r *record) error {
 		if u.Route != "" && u.Route != j.RouteOf(u.R) {
 			j.Rcpts[u.R].Route, j.Rcpts[u.R].Binding = u.Route, ""
 		}
+
+		// After the route, as PostgreSQL reads it.
+		s.recordCopy(j, r, u, old.State)
 	}
 
 	s.record(r, j)
@@ -569,40 +573,27 @@ func (s *state) recordCopy(j *Job, r *record, u update, was queue.State) {
 		Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason, At: r.At})
 }
 
-// escalate marks the copy failure records up to seq escalated and keeps
-// the newest queue.MaxCopyFailures escalated ones beside every pending
-// one.
-func (s *state) escalate(seq int64) {
-	escalated := 0
-
-	for i := range s.Copies {
-		if s.Copies[i].Seq <= seq {
+// escalate marks the copy failure records seqs names escalated and
+// drops the oldest escalated ones beyond queue.MaxCopyFailures. Records
+// are in sequence order, so each mark is a binary search; the drop looks
+// at the escalated prefix only, which a store that escalates in order
+// keeps, so draining a backlog stays linear.
+func (s *state) escalate(seqs []int64) {
+	for _, seq := range seqs {
+		i, ok := slices.BinarySearchFunc(s.Copies, seq, func(c queue.CopyFailure, seq int64) int { return cmp.Compare(c.Seq, seq) })
+		if ok {
 			s.Copies[i].Escalated = true
 		}
-
-		if s.Copies[i].Escalated {
-			escalated++
-		}
 	}
 
-	drop := escalated - queue.MaxCopyFailures
-	if drop <= 0 {
-		return
+	prefix := 0
+	for prefix < len(s.Copies) && s.Copies[prefix].Escalated {
+		prefix++
 	}
 
-	kept := s.Copies[:0]
-
-	for _, c := range s.Copies {
-		if c.Escalated && drop > 0 {
-			drop--
-
-			continue
-		}
-
-		kept = append(kept, c)
+	if drop := prefix - queue.MaxCopyFailures; drop > 0 {
+		s.Copies = slices.Delete(s.Copies, 0, drop)
 	}
-
-	s.Copies = kept
 }
 
 func remaining(rcpts []int, ups []update) []int {

@@ -675,11 +675,13 @@ func (s *Store) CopyFailures(ctx context.Context, after int64, limit int, pendin
 	return out, err
 }
 
-// EscalateCopyFailures marks the records up to upTo escalated and trims
-// the escalated ones beyond queue.MaxCopyFailures, oldest first.
-func (s *Store) EscalateCopyFailures(ctx context.Context, upTo int64) error {
+// EscalateCopyFailures marks the records seqs names escalated and trims
+// the escalated ones beyond queue.MaxCopyFailures, oldest first. It
+// never marks a range: identity values are taken before commit, so a
+// lower number can commit after a higher one was listed.
+func (s *Store) EscalateCopyFailures(ctx context.Context, seqs []int64) error {
 	return s.inTx(ctx, "escalate copy failures", func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "UPDATE sp_copy_failure SET escalated = true WHERE namespace = $1 AND seq <= $2 AND NOT escalated", s.cfg.Namespace, upTo)
+		tag, err := tx.Exec(ctx, "UPDATE sp_copy_failure SET escalated = true WHERE namespace = $1 AND seq = ANY($2) AND NOT escalated", s.cfg.Namespace, seqs)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

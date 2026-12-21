@@ -41,32 +41,31 @@ func testCopyFailures(f *fixture) {
 	f.checkEscalation(got)
 }
 
-// checkEscalation escalates the first of got, then all of them twice,
-// across restarts and the end of the jobs.
+// checkEscalation escalates the middle record of got alone, as a store
+// must when a lower number commits after a higher one was listed, then
+// all of them twice, across restarts and the end of the jobs.
 func (f *fixture) checkEscalation(got []queue.CopyFailure) {
 	t := f.t
 
-	if err := f.s.EscalateCopyFailures(f.ctx, got[0].Seq); err != nil {
+	if err := f.s.EscalateCopyFailures(f.ctx, []int64{got[1].Seq}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
 
 	f.reopen()
 	f.sweepAll()
 
-	if pending := f.copyFailures(true); len(pending) != 2 || pending[0].Seq != got[1].Seq {
-		t.Fatalf("pending after escalating the first: %+v", pending)
+	if pending := f.copyFailures(true); len(pending) != 2 || pending[0].Seq != got[0].Seq || pending[1].Seq != got[2].Seq {
+		t.Fatalf("pending after escalating the middle one: %+v", pending)
 	}
 
-	if all := f.copyFailures(false); len(all) != 3 || !all[0].Escalated || all[1].Escalated {
-		t.Fatalf("all after escalating the first: %+v", all)
+	if all := f.copyFailures(false); len(all) != 3 || all[0].Escalated || !all[1].Escalated || all[2].Escalated {
+		t.Fatalf("all after escalating the middle one: %+v", all)
 	}
 
-	if after, err := f.s.CopyFailures(f.ctx, got[1].Seq, 10, false); err != nil || len(after) != 1 || after[0].Seq != got[2].Seq {
-		t.Fatalf("after %d: %+v, %v", got[1].Seq, after, err)
-	}
+	f.checkAfter(got)
 
 	for range 2 {
-		if err := f.s.EscalateCopyFailures(f.ctx, got[2].Seq); err != nil {
+		if err := f.s.EscalateCopyFailures(f.ctx, []int64{got[0].Seq, got[1].Seq, got[2].Seq}); err != nil {
 			t.Fatalf("escalate all: %v", err)
 		}
 	}
@@ -77,7 +76,7 @@ func (f *fixture) checkEscalation(got []queue.CopyFailure) {
 		t.Fatalf("pending after escalating all: %+v", pending)
 	}
 
-	if all := f.copyFailures(false); len(all) != 3 || !all[2].Escalated {
+	if all := f.copyFailures(false); len(all) != 3 || !all[0].Escalated || !all[2].Escalated {
 		t.Fatalf("all after escalating all: %+v", all)
 	}
 }
@@ -87,6 +86,13 @@ func (f *fixture) checkEscalation(got []queue.CopyFailure) {
 func reportedRecord(c queue.CopyFailure, qid queue.QueueID) bool {
 	return c.QID == string(qid) && c.Recipient == 1 && c.Route == "a" && c.Code == 550 && c.Enhanced == "5.1.1" &&
 		c.Reason == "rcpt.refused" && !c.At.IsZero() && !c.Escalated
+}
+
+// checkAfter lists from the middle record of got on.
+func (f *fixture) checkAfter(got []queue.CopyFailure) {
+	if after, err := f.s.CopyFailures(f.ctx, got[1].Seq, 10, false); err != nil || len(after) != 1 || after[0].Seq != got[2].Seq {
+		f.t.Fatalf("after %d: %+v, %v", got[1].Seq, after, err)
+	}
 }
 
 func (f *fixture) copyFailures(pending bool) []queue.CopyFailure {

@@ -129,8 +129,8 @@ func (c contract) CopyFailures(_ context.Context, after int64, limit int, pendin
 	return c.s.CopyFailures(after, limit, pending)
 }
 
-func (c contract) EscalateCopyFailures(_ context.Context, upTo int64) error {
-	return c.s.EscalateCopyFailures(upTo)
+func (c contract) EscalateCopyFailures(_ context.Context, seqs []int64) error {
+	return c.s.EscalateCopyFailures(seqs)
 }
 
 func (c contract) Events(_ context.Context, qid queue.QueueID, from, count int) ([]queue.Event, error) {

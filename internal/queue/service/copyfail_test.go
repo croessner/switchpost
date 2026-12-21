@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,13 +29,13 @@ func (c *copyStore) CopyFailures(_ context.Context, after int64, limit int, pend
 	return out, nil
 }
 
-func (c *copyStore) EscalateCopyFailures(_ context.Context, upTo int64) error {
+func (c *copyStore) EscalateCopyFailures(_ context.Context, seqs []int64) error {
 	if c.fail {
 		return errors.New("store unavailable")
 	}
 
 	for i := range c.recs {
-		if c.recs[i].Seq <= upTo {
+		if slices.Contains(seqs, c.recs[i].Seq) {
 			c.recs[i].Escalated = true
 		}
 	}
@@ -74,5 +75,23 @@ func TestEscalateCopies(t *testing.T) {
 
 	if pending, _ := st.CopyFailures(context.Background(), 0, 10, true); len(pending) != 1 {
 		t.Fatalf("without a consumer a record was marked: %+v", pending)
+	}
+}
+
+// TestEscalateBacklog: one tick drains several full batches.
+func TestEscalateBacklog(t *testing.T) {
+	st := &copyStore{}
+	for i := range 3*escalateLimit + 1 {
+		st.recs = append(st.recs, queue.CopyFailure{Seq: int64(i + 1)})
+	}
+
+	n := 0
+	s := &Service{cfg: Config{Store: st, RequestTimeout: time.Second, OnError: func(string, error) {}, OnFailed: func(error) {},
+		OnCopyFailure: func(queue.CopyFailure) { n++ }}}
+
+	s.escalateCopies()
+
+	if n != 3*escalateLimit+1 {
+		t.Fatalf("escalated %d in one tick", n)
 	}
 }

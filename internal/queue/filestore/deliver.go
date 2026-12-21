@@ -697,9 +697,9 @@ func (s *Store) CopyFailures(after int64, limit int, pending bool) ([]queue.Copy
 	return out, nil
 }
 
-// EscalateCopyFailures marks the records up to upTo escalated, in one
-// journal record; nothing is written when none is pending.
-func (s *Store) EscalateCopyFailures(upTo int64) error {
+// EscalateCopyFailures marks the records seqs names escalated, in one
+// journal record; nothing is written when none of them is pending.
+func (s *Store) EscalateCopyFailures(seqs []int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -707,13 +707,20 @@ func (s *Store) EscalateCopyFailures(upTo int64) error {
 		return queue.ErrFailed
 	}
 
-	for _, c := range s.st.Copies {
-		if c.Seq <= upTo && !c.Escalated {
-			return s.commit(&record{T: recEscalated, Seq: upTo, At: s.now()})
+	var marks []int64
+
+	for _, seq := range seqs {
+		i, ok := slices.BinarySearchFunc(s.st.Copies, seq, func(c queue.CopyFailure, seq int64) int { return cmp.Compare(c.Seq, seq) })
+		if ok && !s.st.Copies[i].Escalated {
+			marks = append(marks, seq)
 		}
 	}
 
-	return nil
+	if len(marks) == 0 {
+		return nil
+	}
+
+	return s.commit(&record{T: recEscalated, Seqs: marks, At: s.now()})
 }
 
 // Failed reports whether the store has failed and needs a restart.

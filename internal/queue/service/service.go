@@ -445,37 +445,55 @@ func (s *Service) maintainStep(step func(context.Context) (bool, error)) {
 	}
 }
 
-// escalateBatch bounds the copy failure records one tick escalates.
-const escalateBatch = 256
+// escalateLimit bounds the copy failure records of one batch.
+const escalateLimit = 256
 
 // escalateCopies hands the pending copy failure records to
-// OnCopyFailure and marks them escalated.
+// OnCopyFailure and marks them escalated, up to maintainBatches batches
+// per tick, so a burst of failures drains like the other maintenance.
 func (s *Service) escalateCopies() {
 	if s.cfg.OnCopyFailure == nil {
 		return
 	}
 
+	for range maintainBatches {
+		if !s.escalateBatch() {
+			return
+		}
+	}
+}
+
+// escalateBatch escalates one batch and reports whether a full batch was
+// found, so more may wait.
+func (s *Service) escalateBatch() bool {
 	ctx, cancel := s.decide()
 	defer cancel()
 
-	pending, err := s.cfg.Store.CopyFailures(ctx, 0, escalateBatch, true)
+	pending, err := s.cfg.Store.CopyFailures(ctx, 0, escalateLimit, true)
 	if err != nil {
 		s.failed(err)
 
-		return
+		return false
 	}
 
 	if len(pending) == 0 {
-		return
+		return false
 	}
 
-	for _, c := range pending {
+	seqs := make([]int64, len(pending))
+
+	for i, c := range pending {
 		s.cfg.OnCopyFailure(c)
+		seqs[i] = c.Seq
 	}
 
-	if err := s.cfg.Store.EscalateCopyFailures(ctx, pending[len(pending)-1].Seq); err != nil {
+	if err := s.cfg.Store.EscalateCopyFailures(ctx, seqs); err != nil {
 		s.failed(err)
+
+		return false
 	}
+
+	return len(pending) == escalateLimit
 }
 
 // reclaimBudget bounds the wall time content reclamation takes in one

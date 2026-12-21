@@ -276,6 +276,7 @@ var schema = []string{
 		escalated boolean NOT NULL DEFAULT false)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS sp_copy_failure_rcpt ON sp_copy_failure (namespace, qid, r)`,
 	`CREATE INDEX IF NOT EXISTS sp_copy_failure_pending ON sp_copy_failure (namespace, seq) WHERE NOT escalated`,
+	`CREATE INDEX IF NOT EXISTS sp_copy_failure_escalated ON sp_copy_failure (namespace, seq) WHERE escalated`,
 }
 
 // migrate creates or checks the schema under the migration lock.
