@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net"
 	"os"
@@ -546,5 +547,98 @@ func TestClientCertificateRelay(t *testing.T) {
 		if denied := strings.Contains(got, "Relaying denied"); denied != (cert == nil) {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+// TestClientCertificateCRLChecks: a CRL must be signed by the client CA
+// and decode completely, or the file is refused and a renewal keeps the
+// last lists; a CRL not yet current fails closed; a certificate naming
+// the CRL's issuer that does not chain keeps no fingerprint; and a TLS
+// handshake after XCLIENT keeps the fingerprint suppressed.
+func TestClientCertificateCRLChecks(t *testing.T) {
+	ca, profiles := tlsProfiles(t, "verify_if_given")
+	good := ca.Client(t, "good.example.test")
+	// Same issuer name as the client CA, other key: it cannot chain.
+	impostor := testpki.NewCA(t, "receive test CA")
+	fake := impostor.Client(t, "fake.example.test")
+
+	crlFile := t.TempDir() + "/crl.pem"
+	write := func(b []byte) {
+		if err := os.WriteFile(crlFile, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := ca.CRL(t, time.Now().Add(time.Hour))
+
+	p := profiles["mail"]
+	p.ClientCRLFile = crlFile
+	profiles["mail"] = p
+
+	for name, data := range map[string][]byte{
+		"foreign signature": impostor.CRL(t, time.Now().Add(time.Hour)),
+		"truncated block":   append(append([]byte{}, valid...), []byte("-----BEGIN X509 CRL-----\nAAAA")...),
+		"bad base64":        append(append([]byte{}, valid...), []byte("-----BEGIN X509 CRL-----\n!!!!\n-----END X509 CRL-----\n")...),
+	} {
+		write(data)
+
+		if _, err := serverTLS(p); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+
+	if err := checkCRL(&x509.RevocationList{}, nil); err == nil || !strings.Contains(err.Error(), "next update") {
+		t.Errorf("CRL without next update: %v", err)
+	}
+
+	// Text around the blocks, as openssl -text writes it, is allowed.
+	write(append(append([]byte("Certificate Revocation List (CRL):\n"), valid...), "trailing text\n"...))
+
+	lt, err := serverTLS(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock := time.Now()
+	lt.crl.now = func() time.Time { return clock }
+
+	if v, fp := lt.clientCert(handshakeState(t, ca, lt.cfg, &good.Cert)); !v || fp == "" {
+		t.Errorf("good: %v %q", v, fp)
+	}
+
+	if v, fp := lt.clientCert(handshakeState(t, ca, lt.cfg, &fake.Cert)); v || fp != "" {
+		t.Errorf("unchainable certificate of a covered issuer: %v %q", v, fp)
+	}
+
+	// A renewal signed by another key keeps the last good lists.
+	write(impostor.CRL(t, time.Now().Add(time.Hour), good))
+
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(crlFile, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	clock = clock.Add(crlRecheck)
+
+	if v, _ := lt.clientCert(handshakeState(t, ca, lt.cfg, &good.Cert)); !v {
+		t.Error("forged renewal applied")
+	}
+
+	// A CRL issued after the clock's present fails closed.
+	clock = time.Now().Add(-3 * time.Hour)
+
+	if v, fp := lt.clientCert(handshakeState(t, ca, lt.cfg, &good.Cert)); v || fp != "" {
+		t.Errorf("CRL not yet current: %v %q", v, fp)
+	}
+
+	// XCLIENT before STARTTLS: the handshake is the intermediary's.
+	r, _ := testRules(t, nil)
+	s := newSession(&Policy{Rules: r}, "127.0.0.1", false)
+	s.tlsInfo, s.delegated = lt, true
+	clock = time.Now()
+
+	s.TLSStarted(context.Background(), handshakeState(t, ca, lt.cfg, &good.Cert))
+
+	if s.certFP != "" {
+		t.Errorf("fingerprint after XCLIENT then STARTTLS: %q", s.certFP)
 	}
 }

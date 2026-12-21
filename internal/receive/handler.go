@@ -187,7 +187,12 @@ func newSession(p *Policy, client string, lmtp bool) *session {
 func (s *session) TLSStarted(_ context.Context, st tls.ConnectionState) {
 	s.helo, s.protocol, s.verb, s.mechs = "", "", "", nil
 	s.tls = &cleanupwire.TLS{Version: tls.VersionName(st.Version), Cipher: tls.CipherSuiteName(st.CipherSuite)}
+
 	s.verified, s.certFP = s.tlsInfo.clientCert(st)
+	if s.delegated {
+		s.certFP = "" // XCLIENT before STARTTLS: still the intermediary's certificate
+	}
+
 	s.certPresented = len(st.PeerCertificates) > 0
 
 	if s.p.Rules.hasCalls("inbound.tls_ready") {

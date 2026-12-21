@@ -26,9 +26,14 @@ import (
 // crlRecheck bounds how often the CRL file's modification time is read.
 const crlRecheck = 10 * time.Second
 
+// crlSkew tolerates a CRL issued on a host whose clock runs slightly
+// ahead.
+const crlSkew = 5 * time.Minute
+
 // crlSet is the parsed CRL file of one listener.
 type crlSet struct {
 	path string
+	cas  []*x509.Certificate // tls.client_ca_file: every CRL is signed by one
 	now  func() time.Time
 
 	mu      sync.Mutex
@@ -37,8 +42,8 @@ type crlSet struct {
 	lists   []*x509.RevocationList
 }
 
-func newCRLSet(path string) (*crlSet, error) {
-	c := &crlSet{path: path, now: time.Now}
+func newCRLSet(path string, cas []*x509.Certificate) (*crlSet, error) {
+	c := &crlSet{path: path, cas: cas, now: time.Now}
 	if err := c.load(); err != nil {
 		return nil, err
 	}
@@ -46,9 +51,10 @@ func newCRLSet(path string) (*crlSet, error) {
 	return c, nil
 }
 
-// load reads and parses the file; on an error it changes nothing, so a
-// renewal that cannot be read keeps the last good lists and is tried
-// again at the next recheck.
+// load reads and checks the whole file and replaces the lists only when
+// every CRL in it is sound: an error changes nothing, so a renewal that
+// cannot be read, has a damaged block or signature, or lacks an expiry
+// keeps the last good lists and is tried again at the next recheck.
 func (c *crlSet) load() error {
 	fi, err := os.Stat(c.path)
 	if err != nil {
@@ -60,6 +66,22 @@ func (c *crlSet) load() error {
 		return errors.New("client CRL: unreadable")
 	}
 
+	lists, err := parseCRLs(data, c.cas)
+	if err != nil {
+		return err
+	}
+
+	c.lists, c.mod = lists, fi.ModTime()
+
+	return nil
+}
+
+// parseCRLs parses every CRL of a PEM file (a CA and CRL bundle also
+// holds certificates) and checks it against the client CA certificates.
+// A CRL block that does not decode refuses the whole file: pem.Decode
+// would skip it silently. Text around the blocks, as openssl -text
+// writes it, is allowed.
+func parseCRLs(data []byte, cas []*x509.Certificate) ([]*x509.RevocationList, error) {
 	var lists []*x509.RevocationList
 
 	for rest := data; ; {
@@ -71,24 +93,45 @@ func (c *crlSet) load() error {
 		}
 
 		if b.Type != "X509 CRL" {
-			continue // a CA and CRL bundle also holds certificates
+			continue
 		}
 
 		l, err := x509.ParseRevocationList(b.Bytes)
 		if err != nil {
-			return errors.New("client CRL: a CRL does not parse")
+			return nil, errors.New("client CRL: a CRL does not parse")
+		}
+
+		if err := checkCRL(l, cas); err != nil {
+			return nil, err
 		}
 
 		lists = append(lists, l)
 	}
 
-	if len(lists) == 0 {
-		return errors.New("client CRL: no CRL")
+	switch {
+	case bytes.Count(data, []byte("-----BEGIN X509 CRL-----")) != len(lists):
+		return nil, errors.New("client CRL: a block does not decode")
+	case len(lists) == 0:
+		return nil, errors.New("client CRL: no CRL")
 	}
 
-	c.lists, c.mod = lists, fi.ModTime()
+	return lists, nil
+}
 
-	return nil
+// checkCRL requires an expiry and a signature of a client CA
+// certificate with the CRL's issuer name (RFC 5280 §6.3.3).
+func checkCRL(l *x509.RevocationList, cas []*x509.Certificate) error {
+	if l.NextUpdate.IsZero() {
+		return errors.New("client CRL: a CRL without next update")
+	}
+
+	for _, ca := range cas {
+		if bytes.Equal(ca.RawSubject, l.RawIssuer) && l.CheckSignatureFrom(ca) == nil {
+			return nil
+		}
+	}
+
+	return errors.New("client CRL: a CRL not signed by a certificate of tls.client_ca_file")
 }
 
 // current returns the lists, reading the file again after a change.
@@ -110,9 +153,26 @@ func (c *crlSet) current() []*x509.RevocationList {
 	return c.lists
 }
 
+// covers reports whether a CRL here names the certificate's issuer: its
+// revocation status is then known only through a verified chain.
+func (c *crlSet) covers(cert *x509.Certificate) bool {
+	if c == nil {
+		return false
+	}
+
+	for _, l := range c.current() {
+		if bytes.Equal(l.RawIssuer, cert.RawIssuer) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // revoked reports whether a verified chain fails the CRL check: a
-// certificate below the root whose issuer published a CRL here that is
-// expired or lists it.
+// certificate below the root whose issuer name has a CRL here that the
+// chain's issuer did not sign, that is not yet or no longer current, or
+// that lists it.
 func (c *crlSet) revoked(chain []*x509.Certificate) bool {
 	if c == nil {
 		return false
@@ -124,11 +184,11 @@ func (c *crlSet) revoked(chain []*x509.Certificate) bool {
 		cert, issuer := chain[i], chain[i+1]
 
 		for _, l := range lists {
-			if !bytes.Equal(l.RawIssuer, cert.RawIssuer) || l.CheckSignatureFrom(issuer) != nil {
+			if !bytes.Equal(l.RawIssuer, cert.RawIssuer) {
 				continue
 			}
 
-			if !l.NextUpdate.IsZero() && now.After(l.NextUpdate) {
+			if l.CheckSignatureFrom(issuer) != nil || now.Add(crlSkew).Before(l.ThisUpdate) || now.After(l.NextUpdate) {
 				return true
 			}
 

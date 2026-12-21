@@ -3,6 +3,7 @@ package receive
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -132,7 +133,7 @@ func clientAuthTLS(out *listenerTLS, p config.TLSProfile) error {
 	cfg.ClientCAs = pool
 
 	if p.ClientCRLFile != "" {
-		if out.crl, err = newCRLSet(p.ClientCRLFile); err != nil {
+		if out.crl, err = newCRLSet(p.ClientCRLFile, pemCertificates(ca)); err != nil {
 			return err
 		}
 
@@ -204,6 +205,13 @@ func (t *listenerTLS) clientCert(st tls.ConnectionState) (verified bool, fingerp
 	}
 
 	if len(chains) == 0 {
+		// A foreign certificate keeps its fingerprint; one naming an
+		// issuer with a CRL here cannot be checked against it (expired,
+		// or an intermediate missing) and keeps none.
+		if t.crl.covers(st.PeerCertificates[0]) {
+			return false, ""
+		}
+
 		return false, fp
 	}
 
@@ -235,6 +243,25 @@ func warnCertificates(ls map[string]*listenerTLS, now time.Time, log *slog.Logge
 				log.Warn("server certificate outside its validity period", "listener", name,
 					"not_before", leaf.NotBefore.UTC().Format(time.RFC3339), "not_after", leaf.NotAfter.UTC().Format(time.RFC3339))
 			}
+		}
+	}
+}
+
+// pemCertificates parses the certificates of a PEM file; blocks that do
+// not parse are left out (the pool has refused a file without any).
+func pemCertificates(data []byte) []*x509.Certificate {
+	var out []*x509.Certificate
+
+	for rest := data; ; {
+		var b *pem.Block
+
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			return out
+		}
+
+		if c, err := x509.ParseCertificate(b.Bytes); b.Type == "CERTIFICATE" && err == nil {
+			out = append(out, c)
 		}
 	}
 }
