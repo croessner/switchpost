@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/croessner/switchpost/smtp"
 )
 
 // routeNameGrant is the outbound grant by which a scanner names a route
@@ -239,13 +241,14 @@ func validateTransportMap(c *Config, in Instance, e RouteChoice, ep, ip Path, fa
 			continue
 		}
 
-		if other, dup := seen[strings.ToLower(k)]; dup {
-			fail(CodeConflict, kp, "one entry per lookup key in lower case; "+other+" is the same key")
+		norm := transportKey(k)
+		if other, dup := seen[norm]; dup {
+			fail(CodeConflict, kp, "one entry per lookup key in lower case, domains as A-labels without a trailing dot; "+other+" is the same key")
 
 			continue
 		}
 
-		seen[strings.ToLower(k)] = k
+		seen[norm] = k
 
 		if v := m.Entries[k]; len(v) != 1 {
 			fail(CodeInvalidValue, kp, "exactly one route name")
@@ -278,16 +281,39 @@ func validateDynamicTransport(c *Config, m LookupMap, e RouteChoice, ep, mp Path
 	}
 }
 
-// senderTransportKey reports a key of a sender transport map: an
-// address, @domain, or <> for the null sender.
+// senderTransportKey reports a key of a sender transport map: a mailbox
+// as SMTP parses it (RFC 5321 §4.1.2, quoted local parts included),
+// @domain, or <> for the null sender.
 func senderTransportKey(k string) bool {
+	if d, ok := strings.CutPrefix(k, "@"); ok {
+		return validHostname(DomainKey(d))
+	}
+
 	if k == "<>" {
 		return true
 	}
 
-	local, domain, ok := strings.Cut(k, "@")
+	_, err := smtp.ParseMailbox(k)
 
-	return ok && domain != "" && !strings.Contains(domain, "@") && (local == "" || !strings.ContainsAny(local, " <>"))
+	return err == nil
+}
+
+// transportKey is a static transport map key as delivery searches it:
+// lower case, its domain as A-labels without a trailing dot, so that two
+// spellings of one key are refused before activation.
+func transportKey(k string) string {
+	switch {
+	case k == "*", k == "<>":
+		return k
+	case strings.HasPrefix(k, "."):
+		return "." + DomainKey(k[1:])
+	}
+
+	if i := strings.LastIndexByte(k, '@'); i >= 0 {
+		return strings.ToLower(k[:i]) + "@" + DomainKey(k[i+1:])
+	}
+
+	return DomainKey(k)
 }
 
 func validateRouteWhen(c *Config, e RouteChoice, ep Path, fail func(Code, Path, string, ...Source)) {

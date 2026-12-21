@@ -288,7 +288,9 @@ func (a *run) mapRoute(k int, c Choice) (string, bool) {
 		case res.Kind == lookup.Miss:
 			continue
 		case res.Failed():
-			a.s.cfg.Log.Warn("route lookup failed", "queue_id", a.l.QueueID, "map", c.Lookup, "result", res.Kind.String(), "detail", res.Detail)
+			// The provider's diagnostic may name the key: only the kind is
+			// logged.
+			a.s.cfg.Log.Warn("route lookup failed", "queue_id", a.l.QueueID, "map", c.Lookup, "result", res.Kind.String())
 		default:
 			if route, ok := transportValue(string(res.Value)); ok && c.Allowed[route] {
 				return route, true
