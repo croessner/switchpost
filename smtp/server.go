@@ -76,6 +76,7 @@ var (
 	ErrShutdown       = errors.New("smtp: shutting down")
 	ErrRefused        = errors.New("smtp: connection refused by policy")
 	ErrPregreet       = errors.New("smtp: client sent data before the greeting")
+	ErrUnauthPipeline = errors.New("smtp: client pipelined commands it may not pipeline")
 	ErrPipelinedData  = errors.New("smtp: client sent data after DATA before 354")
 	ErrHandlerPanic   = errors.New("smtp: handler panic")
 	ErrHandlerClosed  = errors.New("smtp: handler closed the session")
@@ -165,6 +166,11 @@ type ServerConfig struct {
 	// but QUIT with 503 5.5.1 until the client quits (RFC 5321 §3.1).
 	Refuse Reply
 
+	// ForbidUnauthPipelining closes a session whose client sends a
+	// command after one that must end a pipelined group, or any command
+	// ahead of a reply where PIPELINING was not offered (RFC 2920 §3.1),
+	// like Postfix reject_unauth_pipelining.
+	ForbidUnauthPipelining bool
 	// GreetingDelay waits this long for client input before the greeting;
 	// input in that window ends the session with 421. Zero greets at once.
 	GreetingDelay  time.Duration
@@ -278,6 +284,7 @@ var (
 	replyTimeout        = Reply{Code: 421, Enhanced: EnhancedCode{4, 4, 2}, Lines: []string{"Timeout, closing connection"}}
 	replySlowData       = Reply{Code: 421, Enhanced: EnhancedCode{4, 4, 2}, Lines: []string{"Message content too slow, closing connection"}}
 	replyLimit          = Reply{Code: 421, Enhanced: EnhancedCode{4, 7, 0}, Lines: []string{"Too many errors or commands, closing connection"}}
+	replyPipelining     = Reply{Code: 554, Enhanced: EnhancedCode{5, 5, 0}, Lines: []string{"Improper command pipelining, closing connection"}}
 )
 
 type session struct {
@@ -567,6 +574,12 @@ func (s *session) step() error {
 		return s.refuse(replyTooLong, false)
 	}
 
+	return s.admit(cmd)
+}
+
+// admit answers a command after a refused session or one pipelined
+// where it may not be, and dispatches every other.
+func (s *session) admit(cmd Command) error {
 	if s.refused && cmd.Verb != "QUIT" {
 		s.refusedCmds++
 		if s.refusedCmds > refusedCommands {
@@ -576,7 +589,27 @@ func (s *session) step() error {
 		return s.answer(replySequence)
 	}
 
+	if s.cfg.ForbidUnauthPipelining && s.r.Buffered() > 0 && s.groupEnds(cmd.Verb) {
+		return s.closeWith(replyPipelining, ErrUnauthPipeline)
+	}
+
 	return s.dispatch(cmd)
+}
+
+// groupEnds reports whether verb must be the last command of a pipelined
+// group (RFC 2920 §3.1; STARTTLS by RFC 3207 §4.2, which its own check
+// enforces): any command before PIPELINING was offered, the hello
+// commands, VRFY, EXPN and NOOP. QUIT ends the session anyway; DATA has
+// its own check.
+func (s *session) groupEnds(verb string) bool {
+	switch verb {
+	case "QUIT", "DATA", "STARTTLS":
+		return false
+	case "EHLO", "HELO", "LHLO", "VRFY", "EXPN", "NOOP":
+		return true
+	}
+
+	return !s.extended
 }
 
 func (s *session) readError(err error) error {

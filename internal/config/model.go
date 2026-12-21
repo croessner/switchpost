@@ -529,6 +529,9 @@ type Listener struct {
 	// before the greeting or postscreen's pregreet test; without it the
 	// greeting comes at once.
 	GreetingDelay Duration `cfg:"smtpd.greeting_delay,max=30s,reload=next_session"`
+	// RejectUnauthPipelining (M5) closes a session that pipelines a
+	// command it may not, like Postfix reject_unauth_pipelining.
+	RejectUnauthPipelining bool `cfg:"smtpd.reject_unauth_pipelining,reload=next_session"`
 	// AuthMechanisms are the SASL mechanisms a submission listener offers
 	// after TLS, in EHLO order, before the capability rules narrow them.
 	AuthMechanisms []string `cfg:"smtpd.auth_mechanisms,enum=OAUTHBEARER|XOAUTH2|PLAIN|LOGIN,later=EXTERNAL,max=4,reload=next_session"`
