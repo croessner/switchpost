@@ -502,6 +502,18 @@ func (a *run) reroute(k int) (queuewire.Result, bool) {
 		return queuewire.Result{}, false
 	}
 
+	if a.g.routes[to].SRSMail != nil {
+		// srsmail trusts a forwarding route's marker and return domain
+		// because receive admitted the recipient there from its input;
+		// no later choice may move a recipient in.
+		a.s.cfg.Log.Warn("route choice ignored: the chosen route forwards through srsmail",
+			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
+
+		a.sel.chosen[k] = ""
+
+		return queuewire.Result{}, false
+	}
+
 	if a.g.routes[to].Archive {
 		// Only archive copies take an archive route, and those are never
 		// selected (ARCHITECTURE "Archive copies and role-specific

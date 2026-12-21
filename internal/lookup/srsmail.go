@@ -101,8 +101,17 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 		Recipient string `json:"recipient"`
 	}
 
-	if err := json.NewDecoder(io.LimitReader(resp.Body, int64(m.s.cfg.MaxReply))).Decode(&reply); err != nil {
+	// The whole reply within the limit, and one JSON object: trailing
+	// or cut data is a contract error, never a hit.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(m.s.cfg.MaxReply)+1))
+	if err != nil || len(body) > m.s.cfg.MaxReply || json.Unmarshal(body, &reply) != nil {
 		return Result{Kind: Contract, Detail: "srsmail reply"}
+	}
+
+	if resp.StatusCode == http.StatusOK && (reply.Status != "" || reply.Code != "") {
+		// A validation carries only the target and its times; a status
+		// or code beside it contradicts the success.
+		return Result{Kind: Contract, Detail: "srsmail return with an error status"}
 	}
 
 	return srsReturnResult(resp.StatusCode, reply.Code, reply.Recipient)

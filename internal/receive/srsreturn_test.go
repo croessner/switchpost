@@ -249,3 +249,47 @@ func TestSRSReturnNotRewritten(t *testing.T) {
 		t.Fatalf("leaves %d %v", rp.Code, leaves)
 	}
 }
+
+// TestSRSReturnNoCopies: an SRS return gets no automatic copy, neither
+// an unconditional one nor one of a recipient rule, and no lookup;
+// another recipient of the same message keeps its copies.
+func TestSRSReturnNoCopies(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := srsReturnPeer(t)
+
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.Connections = map[string]config.LookupConnection{"srs": {Type: "srsmail", Endpoint: "unix:" + sock, Token: config.SecretFile(token),
+			MaxReplyBytes: 4096, LookupTimeout: config.Duration(2 * time.Second)}}
+		ic.Maps["returns"] = config.LookupMap{ConnectionRef: "srs", Name: lookup.SRSReturnMap, Service: "map"}
+		ic.Maps["rcpt-copies"] = config.LookupMap{Type: "static", Entries: map[string][]string{
+			"@srs.example.test": {"desk@company.test"}, "user@example.test": {"audit@company.test"},
+		}}
+		ic.InboundDomains = append(ic.InboundDomains, config.InboundDomain{Domain: "srs.example.test", RecipientsMap: "returns"})
+		ic.LookupParallel, ic.LookupWaiting, ic.LookupWait = 4, 4, config.Duration(1e8)
+		ic.BccRules = []config.BccRule{
+			{ID: "records", Source: "always", Target: "records@company.test", AllowedDomains: []string{"company.test"}, Route: "hub"},
+			{ID: "in", Source: "recipient", Key: "original", MapRef: "rcpt-copies", AllowedDomains: []string{"company.test"}, Route: "hub"},
+		}
+	})
+
+	ret := origin{received: "SRS0=abcd=AA=origin.test=valid@srs.example.test", canonical: "SRS0=abcd=AA=origin.test=valid@srs.example.test"}
+
+	if got, ok := r.copies(context.Background(), "", "", []origin{ret}); !ok || len(got) != 0 {
+		t.Fatalf("return alone: %v %+v", ok, got)
+	}
+
+	got, ok := r.copies(context.Background(), "", "", []origin{ret, {received: "user@example.test", canonical: "user@example.test"}})
+
+	targets := map[string]bool{}
+	for _, c := range got {
+		targets[c.Effective] = true
+	}
+
+	if !ok || len(got) != 2 || !targets["records@company.test"] || !targets["audit@company.test"] {
+		t.Fatalf("mixed: %v %+v", ok, got)
+	}
+}

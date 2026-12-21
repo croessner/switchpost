@@ -159,6 +159,12 @@ func (p *copyPlan) sender(ctx context.Context, b bccRule, from, canonical string
 // recipients applies a recipient rule to each accepted RCPT.
 func (p *copyPlan) recipients(ctx context.Context, b bccRule, origins []origin) bool {
 	for i, o := range origins {
+		if p.r.srsReturn(o.received) {
+			// An SRS return is no business mail (ARCHITECTURE "Automatic
+			// BCC"): no copy and no lookup.
+			continue
+		}
+
 		src := o.canonical
 		if b.key == "original" {
 			src = o.received
@@ -238,6 +244,11 @@ func (r *rules) copies(ctx context.Context, from, sender string, origins []origi
 	ctx, cancel := context.WithTimeout(ctx, bccStageTimeout)
 	defer cancel()
 
+	if len(origins) > 0 && !slices.ContainsFunc(origins, func(o origin) bool { return !r.srsReturn(o.received) }) {
+		// Only SRS returns: srsmail returns the bounce, no rule copies it.
+		return nil, true
+	}
+
 	p := &copyPlan{r: r}
 
 	again := r.archiveDelivery(origins)
@@ -266,6 +277,12 @@ func (r *rules) copies(ctx context.Context, from, sender string, origins []origi
 	}
 
 	return p.copies, true
+}
+
+// srsReturn reports an address at a domain whose addresses srsmail
+// issued for returns (M6.1); receive admits it only for the null sender.
+func (r *rules) srsReturn(addr string) bool {
+	return r.dirs[domainOf(addr)].returns
 }
 
 // bccAlarm logs a broken copy mapping at error level with the target, the

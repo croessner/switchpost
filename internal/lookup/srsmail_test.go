@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,8 @@ type srsFake struct {
 	mu     sync.Mutex
 	status int
 	code   string
+	// raw, when set, is the whole reply body.
+	raw    string
 	bodies []map[string]string
 	auth   []string
 }
@@ -46,10 +49,16 @@ func (f *srsFake) serve(t *testing.T) string {
 
 		f.mu.Lock()
 		f.bodies, f.auth = append(f.bodies, body), append(f.auth, r.Header.Get("Authorization"))
-		status, code := f.status, f.code
+		status, code, raw := f.status, f.code, f.raw
 		f.mu.Unlock()
 
 		w.WriteHeader(status)
+
+		if raw != "" {
+			_, _ = w.Write([]byte(raw))
+
+			return
+		}
 
 		if status == http.StatusOK {
 			_ = json.NewEncoder(w).Encode(map[string]string{"recipient": code, "issued_at": "2026-12-21T00:00:00Z", "expires_at": "2027-01-11T00:00:00Z"})
@@ -107,6 +116,41 @@ func TestSRSMailReturns(t *testing.T) {
 
 	if b := f.bodies[0]; b["mail_from"] != "" || b["recipient"] != "SRS0=abcd=AA=origin.test=user@srs.example.test" || f.auth[0] != "Bearer synthetic-token" {
 		t.Fatalf("request %v %q", b, f.auth[0])
+	}
+}
+
+// TestSRSMailReturnsMalformed: a success with an error status, trailing
+// data or a reply over the limit is a contract error, never a hit.
+func TestSRSMailReturnsMalformed(t *testing.T) {
+	f := &srsFake{status: http.StatusOK}
+	sock := f.serve(t)
+	m := NewSRSMail(SRSMailConfig{Socket: sock, Token: "synthetic-token", MaxReply: 128, LookupTimeout: 2 * time.Second}).Map(SRSReturnMap)
+
+	target := `"recipient":"user@origin.test"`
+	for name, raw := range map[string]string{
+		"error status": `{"status":"error","code":"invalid_srs_token",` + target + `}`,
+		"code only":    `{"code":"x",` + target + `}`,
+		"trailing":     `{` + target + `}{"x":`,
+		"second value": `{` + target + `} {}`,
+		"status only":  `{"status":"accepted",` + target + `}`,
+		// Valid JSON within the limit, followed by more bytes.
+		"over limit": `{` + target + `}` + strings.Repeat(" ", 200),
+	} {
+		f.mu.Lock()
+		f.raw = raw
+		f.mu.Unlock()
+
+		if r := m.Lookup(context.Background(), "SRS0=abcd=AA=origin.test=user@srs.example.test"); r.Kind != Contract {
+			t.Errorf("%s: %v", name, r.Kind)
+		}
+	}
+
+	f.mu.Lock()
+	f.raw = `{` + target + `}`
+	f.mu.Unlock()
+
+	if r := m.Lookup(context.Background(), "SRS0=abcd=AA=origin.test=user@srs.example.test"); r.Kind != Hit {
+		t.Fatalf("plain: %v", r.Kind)
 	}
 }
 

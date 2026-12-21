@@ -728,6 +728,44 @@ func TestSRSMailRouteSelectionIgnored(t *testing.T) {
 	}
 }
 
+// TestSRSMailRouteSelectionInto: a route choice never moves an
+// ordinary recipient onto an srsmail route, so a client's marker or an
+// address at the return domain never reaches srsmail that way.
+func TestSRSMailRouteSelectionInto(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+	_, b, sentB := countingPeer(t)
+
+	routes := srsRoutes(sock, "")
+	maps.Copy(routes, returnRoutes(sock))
+	routes["direct"] = Route{NextHop: b}
+
+	marked := f.publish("sender@origin.test", marked, "direct", "x@remote.test")
+	bounced := f.publishEnv(queue.Envelope{}, bounce, "direct", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	f.delivererSel(routes, []Choice{{Map: map[string]string{"remote.test": "forward", "srs.example.test": "returns"}}})
+
+	for _, qid := range []queue.QueueID{marked, bounced} {
+		if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "direct" {
+			t.Fatalf("%s moved onto an srsmail route: %+v %s", qid, j.Rcpts[0], j.RouteOf(0))
+		}
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(sentB()) != 2 || len(srs.contexts) != 0 || len(srs.returnCalls) != 0 {
+		t.Fatalf("sent %d, contexts %d, returns %d", len(sentB()), len(srs.contexts), len(srs.returnCalls))
+	}
+
+	r := config.Route{Transport: "srsmail", SRSMail: config.SRSMailRoute{Mode: "return"}}
+
+	p := Preview{Inbound: "direct", Route: "returns"}
+	if settle(map[string]config.Route{"returns": r}, nil, config.Route{}, &p); p.Route != "direct" {
+		t.Fatalf("preview %+v", p)
+	}
+}
+
 // TestSRSLogCode: only srsmail's known codes reach a log.
 func TestSRSLogCode(t *testing.T) {
 	if srsLogCode("context_reuse_conflict") != "context_reuse_conflict" || srsLogCode("user@example.test") != "other" || srsLogCode("") != "other" {

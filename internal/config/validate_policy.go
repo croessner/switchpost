@@ -116,11 +116,17 @@ func validateBcc(in Instance, ip Path, fail func(Code, Path, string, ...Source))
 // archive and an archive copy never takes another path.
 func validateArchive(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
 	for i, r := range in.BccRules {
+		rp := ip.Child("bcc.rules").Index(i)
+
+		// An automatic copy carries no redirect marker and is no bounce
+		// to an SRS address: srsmail would refuse or move it (M6.1).
+		if c.Routes[string(r.Route)].Transport == "srsmail" {
+			fail(CodeConflict, rp.Child("bcc.route_ref"), "a route without routing.transport: srsmail for automatic copies")
+		}
+
 		if !r.Archive {
 			continue
 		}
-
-		rp := ip.Child("bcc.rules").Index(i)
 
 		switch {
 		case r.Source == "recipient" && r.Key != "original":

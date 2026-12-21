@@ -89,10 +89,15 @@ func PreviewRoute(c config.Config, instance, sender, recipient, route string) (P
 }
 
 // settle applies what delivery applies to a chosen route: a choice of
-// an archive route or one gaining X-Original-To is ignored
+// an srsmail route, an archive route or one gaining X-Original-To is
+// ignored
 // (gainsOriginalTo), an unknown route defers, a known one names its next
 // hop.
 func settle(routes map[string]config.Route, archive map[string]bool, in config.Route, p *Preview) {
+	if p.Route != "" && p.Route != p.Inbound && routes[p.Route].Transport == "srsmail" {
+		p.Route, p.Why = p.Inbound, "the chosen route "+p.Route+" forwards through srsmail and takes only recipients receive admitted there: the choice is ignored"
+	}
+
 	if p.Route != "" && p.Route != p.Inbound && archive[p.Route] {
 		p.Route, p.Why = p.Inbound, "the chosen route "+p.Route+" is reserved for archive copies: the choice is ignored"
 	}
