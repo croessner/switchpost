@@ -1,0 +1,51 @@
+package receive
+
+import (
+	"context"
+
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+)
+
+// The address mappings of a session; a listener with smtpd.prepared
+// (M6.1) has none, like Postfix's receive_override_options
+// no_address_mappings: its copies are already prepared for their
+// targets, so rewriting, expanding or copying them again would change
+// what the forwarding service signed and bound.
+
+// canonicalSender is the session's canonical form of sender.
+func (s *session) canonicalSender(ctx context.Context, sender string) (string, bool) {
+	if s.prepared {
+		return sender, true
+	}
+
+	return s.p.Rules.canonicalSender(ctx, sender)
+}
+
+// canonicalRecipient is the session's canonical form of a recipient.
+func (s *session) canonicalRecipient(ctx context.Context, addr string) (string, bool) {
+	if s.prepared {
+		return addr, true
+	}
+
+	return s.p.Rules.canonicalRecipient(ctx, addr)
+}
+
+// aliasDomains are the served domains whose addresses expand as
+// aliases; none on a prepared input.
+func (s *session) aliasDomains() map[string]string {
+	if s.prepared {
+		return nil
+	}
+
+	return s.p.Domains
+}
+
+// copies are the transaction's automatic blind copies; none on a
+// prepared input.
+func (s *session) copies(ctx context.Context) ([]cleanupwire.Recipient, bool) {
+	if s.prepared {
+		return nil, true
+	}
+
+	return s.p.Rules.copies(ctx, s.from, s.sender, s.sources)
+}

@@ -615,3 +615,53 @@ func TestBeforeQueueSystemOrigin(t *testing.T) {
 		t.Fatalf("system report: %q", m.Op)
 	}
 }
+
+// TestBeforeQueuePrepared (M6.1): a prepared copy from an SMTP session
+// passes no before_queue rule; the same message without the mark meets
+// the rule, and a mark from another ingress or a login is refused.
+func TestBeforeQueuePrepared(t *testing.T) {
+	dir := shortDir(t)
+	qs, st := realQueue(t, dir)
+	f, _, _ := luaCleanup(t, dir, qs, 1<<20, func(ic *config.Instance, _ *Config) {
+		if ic != nil {
+			ic.BeforeQueueDefault = "permit"
+			ic.BeforeQueueRules = []config.CleanupRule{{Action: "defer", When: config.CleanupCondition{Ingress: []string{"smtp"}}}}
+		}
+	})
+
+	// A report of the queue manager never carries the mark.
+	sys := systemBegin(failedJob(t, f, st))
+	sys.Prepared = true
+
+	q := f.dialAs(cleanupwire.RoleQueue)
+	q.send(cleanupwire.OpBegin, sys)
+
+	if m := q.read(); m.Op != cleanupwire.OpError {
+		t.Errorf("system: %q", m.Op)
+	}
+
+	if _, reason := sendStaged(t, f.dial(), "Subject: t\r\n\r\nbody\r\n"); reason != "content/cleanup.policy_deferred" {
+		t.Fatalf("ordinary: %q", reason)
+	}
+
+	prepared := func(b *cleanupwire.Begin) { b.Prepared = true }
+	if qid, reason := sendStaged(t, f.dial(), "Subject: t\r\n\r\nbody\r\n", prepared); qid == "" {
+		t.Fatalf("prepared: %q", reason)
+	}
+
+	for name, o := range map[string]func(*cleanupwire.Begin){
+		"lmtp":    func(b *cleanupwire.Begin) { b.Prepared, b.Ingress, b.Protocol = true, "lmtp", "LMTP" },
+		"account": func(b *cleanupwire.Begin) { b.Prepared, b.Account = true, "u-anna" },
+	} {
+		b := begin("one@example.test")
+		b.Ingress = "smtp"
+		o(&b)
+
+		r := f.dial()
+		r.send(cleanupwire.OpBegin, b)
+
+		if m := r.read(); m.Op != cleanupwire.OpError {
+			t.Errorf("%s: %q", name, m.Op)
+		}
+	}
+}

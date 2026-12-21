@@ -46,10 +46,11 @@ const defaultVerifyBytes = 32 << 20
 var replyVerifyTooBig = smtp.Reply{Code: 552, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 3, Detail: 4}, Lines: []string{"Message too large to verify"}}
 
 // verifies reports whether the transaction is verified: the instance
-// verifies and no account submitted it. Submitted mail is signed on the
+// verifies, no account submitted it and it is no prepared copy, which
+// its forwarding service already verified and revised. Submitted mail is signed on the
 // way out instead (WP-7c2).
 func (s *session) verifies() bool {
-	return s.p.DKIM2 != nil && s.account() == ""
+	return s.p.DKIM2 != nil && s.account() == "" && !s.prepared
 }
 
 // received is the message as received, held from the end of DATA to

@@ -468,7 +468,7 @@ func (m *msg) run(ctx context.Context) error {
 		return m.abandon(ctx, err)
 	}
 
-	if m.g.policy != nil {
+	if m.g.policy != nil && !m.b.Prepared {
 		return m.runStaged(ctx)
 	}
 
@@ -894,7 +894,7 @@ func validBegin(b cleanupwire.Begin) bool {
 		return false
 	}
 
-	if !validSessionFacts(b) || !validPrepend(b) {
+	if !validSessionFacts(b) || !validPrepend(b) || !validPrepared(b) {
 		return false
 	}
 
@@ -911,6 +911,12 @@ func validBegin(b cleanupwire.Begin) bool {
 	// Copies of one origin agree; recipients without paths (an older
 	// receive) carry none.
 	return queuewire.ConsistentOrigins(vias)
+}
+
+// validPrepared checks the mark of a prepared copy (M6.1): only an SMTP
+// session without a login sends it.
+func validPrepared(b cleanupwire.Begin) bool {
+	return !b.Prepared || (b.Ingress == "smtp" && b.Account == "")
 }
 
 // validSystemBegin checks a report the queue manager submits: a report
@@ -939,7 +945,7 @@ func validSystemBegin(b cleanupwire.Begin) bool {
 // sessionless reports a Begin without reverse-path and session facts.
 func sessionless(b cleanupwire.Begin) bool {
 	return b.From == "" && b.Sender == "" && b.Helo == "" && b.Protocol == "" && b.ClientAddress == "" &&
-		b.Ingress == "" && b.TLS == nil && b.Account == "" && b.Ret == "" && b.EnvID == "" && b.Prepend == nil
+		b.Ingress == "" && b.TLS == nil && b.Account == "" && b.Ret == "" && b.EnvID == "" && b.Prepend == nil && !b.Prepared
 }
 
 // maxPrepend and maxPrependBytes bound the PREPEND header fields of one

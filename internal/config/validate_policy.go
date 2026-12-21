@@ -28,6 +28,7 @@ func validatePolicy(in Instance, ip Path, c *Config, fail func(Code, Path, strin
 	}
 
 	validateRcptRules(in, ip, fail)
+	validatePrepared(in, ip, fail)
 
 	for i, d := range in.InboundDomains {
 		if d.RecipientsMap != "" {

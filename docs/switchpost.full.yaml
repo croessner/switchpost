@@ -1853,6 +1853,19 @@ core.instances:
           smtpd.attributes: ["NAME", "ADDR", "PORT", "PROTO", "HELO", "IDENT", "SOURCE"]
           smtpd.peer_ip_in: ["10.20.4.0/24"]
           smtpd.service: "filter.internal.example.org"
+      # Alternative (M6.1): the input for copies srsmail prepared (SRS and DKIM2 applied), like a Postfix
+      # listener with receive_override_options=no_address_mappings,no_milters,no_header_body_checks.
+      # No DKIM2 verification, canonical rewriting, aliases, automatic copies or cleanup before_queue rules;
+      # static access and relay rules still apply, and rules with a Lua, hook, Milter, policy or Nauthilus
+      # entry must be kept to other listeners with listener_in_ref (end_of_headers Lua rules are refused).
+      # A relay rule permits srsmail's client address; add_missing_headers stays off.
+      # srsmail-prepared:
+      #   smtpd.protocol: smtp
+      #   smtpd.addresses: ["127.0.0.1"]
+      #   smtpd.port: 10026
+      #   smtpd.tls_profile_ref: internal-server
+      #   smtpd.tls_mode: starttls_required
+      #   smtpd.prepared: true
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft
     smtpd.timeouts:  # draft
       smtpd.greeting: "30s"

@@ -608,6 +608,13 @@ type Listener struct {
 	// without one before the end-of-message stage, like Postfix
 	// always_add_missing_headers (M5; RFC 6409 §8.2, §8.3).
 	AddMissingHeaders bool `cfg:"smtpd.add_missing_headers,reload=next_session"`
+	// Prepared (M6.1) marks the private input of copies a forwarding
+	// service already prepared, like Postfix's srsmail-prepared smtpd
+	// with receive_override_options=no_address_mappings,no_milters,
+	// no_header_body_checks: no DKIM2 verification, canonical rewriting,
+	// alias expansion, automatic blind copies or cleanup content rules,
+	// and only static rules apply to it (validate_prepared.go).
+	Prepared bool `cfg:"smtpd.prepared,reload=restart"`
 	// AuthProxyAccounts are the account IDs of services that may name
 	// another user as PLAIN authorization identity on this listener; the
 	// user is resolved with Nauthilus and the job carries the user's

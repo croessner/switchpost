@@ -167,8 +167,12 @@ type session struct {
 	removeBcc     bool       // the listener's smtpd.remove_bcc
 	// addMissingHeaders is the listener's smtpd.add_missing_headers.
 	addMissingHeaders bool
-	hooks             *hookSession // the session's MTA hook state
-	lua               *luaUse      // Lua calls and time of the current message
+	// prepared is the listener's smtpd.prepared (M6.1): a copy a
+	// forwarding service prepared passes without verification, address
+	// mappings, automatic copies or content rules.
+	prepared bool
+	hooks    *hookSession // the session's MTA hook state
+	lua      *luaUse      // Lua calls and time of the current message
 }
 
 func newSession(p *Policy, client string, lmtp bool) *session {
@@ -298,7 +302,7 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 		}
 
 		// Canonical: send-as rights hold for both forms.
-		c, ok := s.p.Rules.canonicalSender(ctx, sender)
+		c, ok := s.canonicalSender(ctx, sender)
 		if !ok {
 			return replySenderDefer
 		}
@@ -435,7 +439,7 @@ func (s *session) rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 		// Canonical: the received address passed admission; the canonical
 		// destination needs its own permission, so a mapping never grants
 		// relaying.
-		target, ok := s.p.Rules.canonicalRecipient(ctx, original)
+		target, ok := s.canonicalRecipient(ctx, original)
 		if !ok {
 			return replyLookup
 		}
@@ -450,7 +454,7 @@ func (s *session) rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 			target = original // a rewrite that only folds the domain changes nothing
 		}
 
-		eff, leaves, rp := s.p.Rules.recipientLeaves(ctx, s.facts(), original, target, final, s.p.Postmaster, s.p.Domains)
+		eff, leaves, rp := s.p.Rules.recipientLeaves(ctx, s.facts(), original, target, final, s.p.Postmaster, s.aliasDomains())
 		if rp.Code != 0 {
 			return rp
 		}
@@ -646,7 +650,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 
 	// Automatic copies join as hidden recipients, never merged with
 	// visible ones; a failed lookup defers the whole message.
-	copies, ok := s.p.Rules.copies(ctx, s.from, s.sender, s.sources)
+	copies, ok := s.copies(ctx)
 	if !ok {
 		return replyLookup
 	}
@@ -675,7 +679,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(), Prepend: s.prepend.list(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(), Prepend: s.prepend.list(), Prepared: s.prepared,
 	}
 }
 

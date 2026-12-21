@@ -113,6 +113,12 @@ type Begin struct {
 	// "Name: value" on one line; cleanup writes them below its Received
 	// field. An older cleanup refuses the field as unknown.
 	Prepend []string `json:"prepend,omitempty"`
+	// Prepared marks a copy from a listener with smtpd.prepared (M6.1):
+	// cleanup runs none of its before_queue rules on it, so the copy a
+	// forwarding service prepared is queued as it came, behind the
+	// Received field. Only an SMTP session without a login sends it; an
+	// older cleanup refuses the field as unknown.
+	Prepared bool `json:"prepared,omitempty"`
 	// Report, on the queue role only, links the generated report to the
 	// original job's recipients; such a message has origin system and no
 	// session facts (M3.5 WP-2).
