@@ -590,17 +590,14 @@ func TestSRSMailRouteBuilt(t *testing.T) {
 		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", UnmarkedRoute: "direct", MaxMessageBytes: 4096, WorkingSetBytes: 1 << 20,
 		ClassicLocalRoute: "return-classic-local", LocalDomains: []string{"Local.Test"}}}
 
-	ic := config.Instance{InboundDomains: []config.InboundDomain{{Domain: "Served.Test", Route: "forward"}, {Domain: "other.test", Route: "direct"}}}
-
-	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, ic)
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	s := routes["forward"].SRSMail
 	if s == nil || s.Socket != "/run/srsmail/api.sock" || s.Token != "synthetic-token" || s.Unmarked != "direct" || s.Instance != "mx-1" ||
-		s.MaxBytes != 4096 || s.Budget.Size() != 1<<20 || s.Return || s.ClassicLocal != "return-classic-local" || !s.Local["local.test"] ||
-		!maps.Equal(s.Served, map[string]bool{"served.test": true}) {
+		s.MaxBytes != 4096 || s.Budget.Size() != 1<<20 || s.Return || s.ClassicLocal != "return-classic-local" || !s.Local["local.test"] {
 		t.Fatalf("%+v", s)
 	}
 
@@ -1421,7 +1418,6 @@ func TestSRSMailProducerAlias(t *testing.T) {
 
 	routes := srsRoutes(sock, "direct")
 	routes["direct"] = Route{NextHop: addr}
-	routes["forward"].SRSMail.Served = map[string]bool{"served.test": true}
 
 	plain := "Received: from mx by forward\r\nFrom: sender@origin.test\r\nSubject: s\r\n\r\nbody\r\n"
 	e := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{
@@ -1437,14 +1433,12 @@ func TestSRSMailProducerAlias(t *testing.T) {
 		// An expansion back to the received address is still an alias
 		// forward, never an unmarked recipient.
 		{Original: "u@remote.test", Effective: "u@remote.test", Route: "forward", Via: []queue.Via{{Origin: 2, Address: "u@remote.test", Rule: "alias", Path: []string{"u@remote.test"}}}},
-		// An alias target at a domain served here is a local mailbox.
-		{Original: "list@hosted.test", Effective: "m@Served.test", Route: "forward", Via: []queue.Via{{Origin: 3, Address: "list@hosted.test", Rule: "alias", Path: []string{"m@Served.test"}}}},
 	}}
 	qid := f.publishEnv(e, plain, "forward")
 	f.deliverer(routes)
 
-	j := f.waitFinal(qid, settled(7))
-	for i, want := range []string{"forward", "direct", "direct", "forward", "direct", "forward", "direct"} {
+	j := f.waitFinal(qid, settled(6))
+	for i, want := range []string{"forward", "direct", "direct", "forward", "direct", "forward"} {
 		if j.RouteOf(i) != want {
 			t.Fatalf("recipient %d route %s", i, j.RouteOf(i))
 		}

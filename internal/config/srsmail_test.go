@@ -41,8 +41,7 @@ func TestSRSMailRouteValid(t *testing.T) {
 // TestSRSMailRoleViews: receive and the queue compute the same egress
 // identity of an srsmail route from their own views, since publication
 // compares the provider receive validated with the queue's (M6.1); the
-// token stays out of receive's view, and deliver sees the served
-// domains that keep an alias target local.
+// token stays out of receive's view.
 func TestSRSMailRoleViews(t *testing.T) {
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
@@ -54,7 +53,7 @@ func TestSRSMailRoleViews(t *testing.T) {
 		t.Fatalf("refused: %v", diags)
 	}
 
-	recv, queue, deliver := g.View("receive"), g.View("queue"), g.View("deliver")
+	recv, queue := g.View("receive"), g.View("queue")
 	name := "mx.Kunde.example"
 
 	ri, qi := recv.Instances[name], queue.Instances[name]
@@ -64,10 +63,6 @@ func TestSRSMailRoleViews(t *testing.T) {
 
 	if recv.Routes["forward"].SRSMail.Token.FilePath() != "" {
 		t.Fatal("receive view holds the token")
-	}
-
-	if len(deliver.Instances[name].InboundDomains) != len(g.model.Instances[name].InboundDomains) {
-		t.Fatal("deliver view misses the served domains")
 	}
 }
 
@@ -98,10 +93,11 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"message-id marker", srsmailRoutes(t, full+"      forwarding.marker_field: Message-ID\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"resent-bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: Resent-Bcc\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"long identity", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"unix:/run/"+strings.Repeat("s", 500)+"/api.sock\"", 1), CodeConflict, "forward/smtp.next_hop"},
-		// Mail to a served domain is no redirect: it needs the unmarked
-		// route, Postmaster's or any other domain's.
-		{"served domain without unmarked route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/0/smtpd.route_ref"},
-		{"second served domain without unmarked route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: \"relay.example.test\"\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/1/smtpd.route_ref"},
+		// A served domain is local: never on a redirect route, also not
+		// with an unmarked route.
+		{"served domain on redirect route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/0/smtpd.route_ref"},
+		{"served domain with unmarked route", strings.Replace(srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: direct\n"), "        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/0/smtpd.route_ref"},
+		{"second served domain on redirect route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: \"relay.example.test\"\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/1/smtpd.route_ref"},
 		{"tcp next hop", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"[2001:db8::27]:25\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"delivery header", srsmailRoutes(t, "    smtp.delivery_headers: {smtp.delivered_to: true}\n"+full), CodeConflict, "routing.routes/forward"},
 		{"final delivery", srsmailRoutes(t, "    smtp.final_delivery: true\n"+full), CodeConflict, "forward/smtp.final_delivery"},

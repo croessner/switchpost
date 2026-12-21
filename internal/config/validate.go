@@ -139,15 +139,15 @@ func validatePostmaster(in Instance, ip Path, c *Config, fail func(Code, Path, s
 	fail(CodeConflict, p, "an address at a domain the instance serves (smtpd.inbound_domains)")
 }
 
-// validateRedirectDomains requires an unmarked route on the srsmail
-// redirect route of a served domain: that route fails a message from
-// anyone that is no redirect and no alias forward, its Postmaster
-// included, unless it has a route for unmarked messages (RFC 5321
-// §4.5.1).
+// validateRedirectDomains refuses a served domain on an srsmail
+// redirect route: its mailboxes are local, so neither a redirect to
+// them nor an alias target there may leave as an external branch, and
+// mail from anyone, its Postmaster included, is no redirect (RFC 5321
+// §4.5.1). srsmail's return domain takes a route in return mode.
 func validateRedirectDomains(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
 	for i, d := range in.InboundDomains {
-		if r := c.Routes[string(d.Route)]; r.Transport == "srsmail" && r.SRSMail.Mode != "return" && r.SRSMail.UnmarkedRoute == "" {
-			fail(CodeConflict, ip.Child("smtpd.inbound_domains").Index(i).Child("smtpd.route_ref"), "a route that delivers unmarked mail: an srsmail redirect route needs forwarding.unmarked_route_ref here")
+		if r := c.Routes[string(d.Route)]; r.Transport == "srsmail" && r.SRSMail.Mode != "return" {
+			fail(CodeConflict, ip.Child("smtpd.inbound_domains").Index(i).Child("smtpd.route_ref"), "a route that delivers locally: a served domain never takes an srsmail redirect route")
 		}
 	}
 }

@@ -346,7 +346,7 @@ type Instance struct {
 	// admission safeguards", "Work before acceptance").
 	Admission      Admission       `cfg:"smtpd.admission,reload=next_session,view=receive"`
 	Timeouts       SessionTimeouts `cfg:"smtpd.timeouts,draft,reload=next_session,view=receive"`
-	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,required,nonempty,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,required,nonempty,reload=next_transaction,view=receive|cleanup|queue"`
 	RelayDefault   string          `cfg:"smtpd.relay_default,enum=reject,later=permit,default=reject,reload=next_transaction,view=receive"`
 	// RelayRules decide each recipient before it is accepted; the first
 	// matching rule applies, else RelayDefault. Without rules an instance
