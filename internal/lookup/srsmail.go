@@ -112,18 +112,28 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 		return Result{Kind: Contract, Detail: "srsmail reply"}
 	}
 
-	switch {
-	case resp.StatusCode == http.StatusOK && (reply.Status != "" || reply.Code != ""):
-		// A validation carries only the target and its times; a status
-		// or code beside it contradicts the success.
-		return Result{Kind: Contract, Detail: "srsmail return with an error status"}
-	case resp.StatusCode != http.StatusOK && (reply.Status != "error" || reply.Recipient != ""):
-		// Only an error Result is a refusal: one that also names a
-		// target or another status could be a miss read wrongly.
-		return Result{Kind: Contract, Detail: "srsmail refusal without its error status"}
+	if detail := srsReturnContradiction(resp.StatusCode, reply.Status, reply.Code, reply.Recipient); detail != "" {
+		return Result{Kind: Contract, Detail: detail}
 	}
 
 	return srsReturnResult(resp.StatusCode, reply.Code, reply.Recipient)
+}
+
+// srsReturnContradiction names a reply whose fields contradict its HTTP
+// status, or is empty.
+func srsReturnContradiction(status int, replyStatus, code, target string) string {
+	switch {
+	case status == http.StatusOK && (replyStatus != "" || code != ""):
+		// A validation carries only the target and its times; a status
+		// or code beside it contradicts the success.
+		return "srsmail return with an error status"
+	case status != http.StatusOK && (replyStatus != "error" || target != ""):
+		// Only an error Result is a refusal: one that also names a
+		// target or another status could be a miss read wrongly.
+		return "srsmail refusal without its error status"
+	}
+
+	return ""
 }
 
 // srsReturnResult maps the API's answer like srsmail's own return map:
