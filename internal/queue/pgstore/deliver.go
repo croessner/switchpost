@@ -1281,9 +1281,9 @@ func (s *Store) Job(ctx context.Context, qid queue.QueueID) (queue.Job, bool, er
 
 		var reportOf string
 
-		err := tx.QueryRow(ctx, `SELECT acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, content_released, COALESCE(env_account, ''), COALESCE(env_sender, ''), require_tls, COALESCE(env_ret, ''), COALESCE(env_envid, ''), COALESCE(report_of, ''), smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route
+		err := tx.QueryRow(ctx, `SELECT acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, content_released, COALESCE(env_account, ''), COALESCE(env_sender, ''), require_tls, COALESCE(env_ret, ''), COALESCE(env_envid, ''), COALESCE(report_of, ''), smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes
 			FROM sp_job WHERE namespace = $1 AND qid = $2`, s.cfg.Namespace, string(qid)).Scan(
-			&j.Acc, &j.Env.From, &j.Env.EightBit, &j.Len, &j.Sum, &acc, &exp, &j.MaxAttempts, &j.ContentReleased, &j.Env.Account, &j.Env.Sender, &j.Env.RequireTLS, &j.Env.Ret, &j.Env.EnvID, &reportOf, &j.Env.SMTPUTF8, &j.Env.UTF8Header, &j.Env.TLSOptional, &j.Env.RedirectInput, &j.Env.Prepared, &j.Env.RedirectMarker, &j.Env.RedirectRoute)
+			&j.Acc, &j.Env.From, &j.Env.EightBit, &j.Len, &j.Sum, &acc, &exp, &j.MaxAttempts, &j.ContentReleased, &j.Env.Account, &j.Env.Sender, &j.Env.RequireTLS, &j.Env.Ret, &j.Env.EnvID, &reportOf, &j.Env.SMTPUTF8, &j.Env.UTF8Header, &j.Env.TLSOptional, &j.Env.RedirectInput, &j.Env.Prepared, &j.Env.RedirectMarker, &j.Env.RedirectRoute, &j.Env.ReturnRoutes)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

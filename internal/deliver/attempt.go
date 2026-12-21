@@ -889,15 +889,29 @@ func (a *run) viaForwarding(ctx context.Context, route Route, env *smtp.Envelope
 // it would leave without SRS (M6.1). RedirectRoute is set only for a
 // redirect input (cleanup).
 func (a *run) redirectRouteLost(route Route, sendIdx []int, results []queuewire.Result) bool {
-	if a.l.Route != a.l.RedirectRoute || route.SRSMail.redirect() {
-		return false
+	if a.l.Route == a.l.RedirectRoute && !route.SRSMail.redirect() {
+		a.holdForwarding(sendIdx, results)
+
+		return true
 	}
 
-	a.s.cfg.Log.Warn("redirect relay host is no srsmail route since admission", "queue_id", a.l.QueueID, "route", a.l.Route)
+	// Likewise a bounce published on a return route: its SRS address
+	// would leave as is.
+	if slices.Contains(a.l.ReturnRoutes, a.l.Route) && (route.SRSMail == nil || !route.SRSMail.Return) {
+		a.holdForwarding(sendIdx, results)
+
+		return true
+	}
+
+	return false
+}
+
+// holdForwarding defers the recipients of a forwarding route that lost
+// its srsmail mode since publication.
+func (a *run) holdForwarding(sendIdx []int, results []queuewire.Result) {
+	a.s.cfg.Log.Warn("forwarding route lost its srsmail mode since admission", "queue_id", a.l.QueueID, "route", a.l.Route)
 
 	for _, k := range sendIdx {
 		results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeDeferred, 451, "4.3.5", reasonSRSRouteChanged
 	}
-
-	return true
 }

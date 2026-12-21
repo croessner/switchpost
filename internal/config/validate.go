@@ -127,6 +127,11 @@ func validatePostmaster(in Instance, ip Path, c *Config, fail func(Code, Path, s
 		// addresses (M6.1): Postmaster mail from anyone would fail there.
 		if r := c.Routes[string(d.Route)]; r.Transport == "srsmail" && r.SRSMail.Mode == "return" {
 			fail(CodeConflict, p, "an address at a served domain whose route is no srsmail route in forwarding.mode: return")
+		} else if r.Transport == "srsmail" && r.SRSMail.UnmarkedRoute == "" {
+			// An srsmail redirect route fails a message from anyone that
+			// is no redirect and no alias forward, unless it has a route
+			// for unmarked messages (RFC 5321 §4.5.1).
+			fail(CodeConflict, p, "an address at a served domain whose srsmail route names forwarding.unmarked_route_ref")
 		}
 
 		return
@@ -146,12 +151,7 @@ func validateLoops(in Instance, ip Path, c *Config, fail func(Code, Path, string
 			continue
 		}
 
-		hosts, port, ok := hopAddress(r.NextHop)
-		if !ok {
-			continue
-		}
-
-		if lp, loop := listensOn(in, ip, hosts, port); loop {
+		if lp, loop := loopsBack(in, ip, c, r); loop {
 			fail(CodeConflict, ip.Child("smtpd.inbound_domains").Index(i).Child("smtpd.route_ref"), "a route whose next hop is not a listener of this instance", at(lp))
 		}
 	}
@@ -162,12 +162,30 @@ func validateLoops(in Instance, ip Path, c *Config, fail func(Code, Path, string
 	}
 
 	if r, ok := c.Routes[string(relay)]; ok {
-		if hosts, port, ok := hopAddress(r.NextHop); ok {
+		if lp, loop := loopsBack(in, ip, c, r); loop {
+			fail(CodeConflict, rp, "a relay host whose next hop is not a listener of this instance", at(lp))
+		}
+	}
+}
+
+// loopsBack reports a listener of in that route r reaches: its own next
+// hop, or for an srsmail route the next hop of its unmarked route, which
+// takes vacation replies and notifications (RFC 5321 §6.3).
+func loopsBack(in Instance, ip Path, c *Config, r Route) (Path, bool) {
+	hops := []string{r.NextHop}
+	if u, ok := c.Routes[string(r.SRSMail.UnmarkedRoute)]; ok && r.Transport == "srsmail" {
+		hops = append(hops, u.NextHop)
+	}
+
+	for _, h := range hops {
+		if hosts, port, ok := hopAddress(h); ok {
 			if lp, loop := listensOn(in, ip, hosts, port); loop {
-				fail(CodeConflict, rp, "a relay host whose next hop is not a listener of this instance", at(lp))
+				return lp, true
 			}
 		}
 	}
+
+	return nil, false
 }
 
 // listensOn reports the first listener address of in that one of hosts

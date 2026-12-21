@@ -272,6 +272,19 @@ func TestFinalRoutes(t *testing.T) {
 	}
 }
 
+// TestReturnRoutes: only srsmail routes in return mode are return
+// routes (M6.1).
+func TestReturnRoutes(t *testing.T) {
+	got := returnRoutes(map[string]config.Route{
+		"relay": {Transport: "smtp"}, "forward": {Transport: "srsmail", SRSMail: config.SRSMailRoute{Mode: "redirect"}},
+		"returns": {Transport: "srsmail", SRSMail: config.SRSMailRoute{Mode: "return"}},
+	})
+
+	if len(got) != 1 || !got["returns"] {
+		t.Fatalf("return %v", got)
+	}
+}
+
 // TestPerRecipient: Delivered-To and X-Original-To give every recipient
 // a lease of its own; Return-Path alone does not (M4.1 WP-1).
 func TestPerRecipient(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -92,7 +93,7 @@ func (a *run) eligible(k int) bool {
 	// queue access").
 	// Nor does a redirect still on the relay host it was admitted for,
 	// whatever that route is now (redirectRouteLost).
-	return ok && !route.FinalDelivery && route.SRSMail == nil && a.l.Route != a.l.RedirectRoute
+	return ok && !route.FinalDelivery && route.SRSMail == nil && a.l.Route != a.l.RedirectRoute && !slices.Contains(a.l.ReturnRoutes, a.l.Route)
 }
 
 // chooseStatic walks smtp.route_selection for recipient k from entry

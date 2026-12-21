@@ -60,6 +60,8 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: BCC\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"resent-bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: Resent-Bcc\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"long identity", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"unix:/run/"+strings.Repeat("s", 500)+"/api.sock\"", 1), CodeConflict, "forward/smtp.next_hop"},
+		// Postmaster mail is no redirect: it needs the unmarked route.
+		{"postmaster without unmarked route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "core.postmaster"},
 		{"tcp next hop", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"[2001:db8::27]:25\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"delivery header", srsmailRoutes(t, "    smtp.delivery_headers: {smtp.delivered_to: true}\n"+full), CodeConflict, "routing.routes/forward"},
 		{"final delivery", srsmailRoutes(t, "    smtp.final_delivery: true\n"+full), CodeConflict, "forward/smtp.final_delivery"},
@@ -286,9 +288,11 @@ func TestSRSMailRedirectAccounts(t *testing.T) {
 		"ordinary relay host": {strings.Replace(relayed, "routing.relayhost_ref: forward", "routing.relayhost_ref: mailbox", 1), "routing.defaults/routing.relayhost_ref"},
 		"smtp listener":       {strings.Replace(relayed, "        smtpd.tls_mode: starttls\n", "        smtpd.tls_mode: starttls\n        smtpd.redirect_accounts: [svc-shardpost]\n", 1), in + "smtpd.listeners/starttls/smtpd.protocol"},
 		// Nothing that can change the marker reaches the redirect input.
-		"milter":       {strings.Replace(relayed, "        smtpd.redirect_accounts: [svc-shardpost]\n", "        smtpd.redirect_accounts: [svc-shardpost]\n        smtpd.milter_service: rspamd\n", 1), in + "smtpd.listeners/submission/smtpd.milter_service"},
-		"rcpt policy":  {strings.Replace(relayed, "    smtpd.authentication:\n", "    smtpd.rcpt_rules:\n      - smtpd.policy_service_ref: policy\n    smtpd.authentication:\n", 1), in + "smtpd.rcpt_rules/0"},
-		"cleanup edit": {strings.Replace(relayed, "    smtpd.authentication:\n", "    lookup.maps:\n      hdr:\n        lookup.type: regexp\n        lookup.entries:\n          \"/^X-A:/\": [\"IGNORE\"]\n    cleanup.before_queue_rules:\n      - cleanup.header_map_ref: hdr\n    smtpd.authentication:\n", 1), in + "cleanup.before_queue_rules/0"},
+		"milter":      {strings.Replace(relayed, "        smtpd.redirect_accounts: [svc-shardpost]\n", "        smtpd.redirect_accounts: [svc-shardpost]\n        smtpd.milter_service: rspamd\n", 1), in + "smtpd.listeners/submission/smtpd.milter_service"},
+		"rcpt policy": {strings.Replace(relayed, "    smtpd.authentication:\n", "    smtpd.rcpt_rules:\n      - smtpd.policy_service_ref: policy\n    smtpd.authentication:\n", 1), in + "smtpd.rcpt_rules/0"},
+		// Vacation replies take the unmarked route: it may not loop back.
+		"unmarked loop": {strings.Replace(strings.Replace(relayed, "      forwarding.signing_domain: forward.example.test\n", "      forwarding.signing_domain: forward.example.test\n      forwarding.unmarked_route_ref: back\n", 1), "routing.routes:\n", "routing.routes:\n  back:\n    routing.transport: smtp\n    smtp.next_hop: \"127.0.0.1:2526\"\n", 1), "routing.defaults/routing.relayhost_ref"},
+		"cleanup edit":  {strings.Replace(relayed, "    smtpd.authentication:\n", "    lookup.maps:\n      hdr:\n        lookup.type: regexp\n        lookup.entries:\n          \"/^X-A:/\": [\"IGNORE\"]\n    cleanup.before_queue_rules:\n      - cleanup.header_map_ref: hdr\n    smtpd.authentication:\n", 1), in + "cleanup.before_queue_rules/0"},
 	} {
 		if g, diags := compileString(c.src); g != nil || !hasDiag(diags, CodeConflict, c.path) {
 			t.Errorf("%s: want conflict at %s, got %v", name, c.path, diags)

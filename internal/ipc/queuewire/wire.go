@@ -609,6 +609,9 @@ type Lease struct {
 	// RedirectRoute names the relay host at admission: a lease of that
 	// route defers unless it still is an srsmail route (M6.1).
 	RedirectRoute string `json:"redirect_route,omitempty"`
+	// ReturnRoutes name the srsmail return routes at publication: a
+	// lease of one defers unless it still is a return route (M6.1).
+	ReturnRoutes []string `json:"return_routes,omitempty"`
 	// Prepared: a copy srsmail prepared leaves as queued (M6.1); an
 	// older deliver refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`

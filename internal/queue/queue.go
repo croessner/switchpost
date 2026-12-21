@@ -90,6 +90,10 @@ type Envelope struct {
 	// RedirectRoute names the relay host at admission: a recipient still
 	// on that route defers when it no longer is an srsmail route.
 	RedirectRoute string `json:"redirect_route,omitempty"`
+	// ReturnRoutes name the srsmail return routes recipients were
+	// published on (M6.1): one still on such a route defers once it is
+	// no return route any more, never delivering an SRS address as is.
+	ReturnRoutes []string `json:"return_routes,omitempty"`
 	// Prepared marks a copy srsmail prepared (smtpd.prepared, M6.1):
 	// delivery sends it as queued, without delivery headers or
 	// outbound.transmit edits that could break its signatures.

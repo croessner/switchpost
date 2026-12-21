@@ -1584,6 +1584,34 @@ func TestSRSMailRouteChanged(t *testing.T) {
 	}
 }
 
+// TestSRSMailReturnRouteChanged: a bounce published on a return route
+// waits when that route is no return route any more, never delivering
+// its SRS address as is; no route choice moves it either.
+func TestSRSMailReturnRouteChanged(t *testing.T) {
+	f := newFixture(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	qid := f.publishEnv(queue.Envelope{ReturnRoutes: []string{"returns"}}, bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	f.delivererSel(map[string]Route{"returns": {NextHop: addr}, "other": {NextHop: addr}}, []Choice{{Map: map[string]string{"srs.example.test": "other"}}})
+
+	if j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged || j.RouteOf(0) != "returns" {
+		t.Fatalf("bounce %+v %s", j.Rcpts[0], j.RouteOf(0))
+	}
+
+	// An srsmail route in redirect mode is no return route either.
+	g := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	qid = g.publishEnv(queue.Envelope{ReturnRoutes: []string{"forward"}}, bounce, "forward", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	g.deliverer(srsRoutes(sock, ""))
+
+	if j := g.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged {
+		t.Fatalf("redirect mode %+v", j.Rcpts[0])
+	}
+}
+
 // TestSRSMailChoiceDeferred: a route choice onto an srsmail route is
 // ignored also when a scanner defers the recipient, so its retry stays
 // on its own route.

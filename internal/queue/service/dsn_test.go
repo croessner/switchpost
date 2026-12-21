@@ -244,3 +244,32 @@ func TestEnvelopePaths(t *testing.T) {
 		t.Fatalf("via %+v", got)
 	}
 }
+
+// TestReturnRoutes: publication names each return route its recipients
+// take once, sorted (M6.1).
+func TestReturnRoutes(t *testing.T) {
+	e := queue.Envelope{Recipients: []queue.Recipient{{Route: "ret-b"}, {Route: "mailbox"}, {Route: "ret-a"}, {Route: "ret-b"}}}
+	if got := returnRoutes(e, map[string]bool{"ret-a": true, "ret-b": true}); !slices.Equal(got, []string{"ret-a", "ret-b"}) {
+		t.Fatalf("%v", got)
+	}
+
+	if got := returnRoutes(e, nil); got != nil {
+		t.Fatalf("%v", got)
+	}
+}
+
+// TestPublishReturnRoutes: ingest records the return routes of a
+// publication with the job (M6.1).
+func TestPublishReturnRoutes(t *testing.T) {
+	f := newFixture(t, Limits{})
+	f.stop()
+	f.returnRoutes = map[string]bool{"relay": true}
+	f.start()
+
+	in := f.dial(f.ingestP, queuewire.RoleCleanup)
+	_, qid := in.accept("x\r\n", "b@y.test")
+
+	if j, ok := f.store.Job(queue.QueueID(qid)); !ok || !slices.Equal(j.Env.ReturnRoutes, []string{"relay"}) {
+		t.Fatalf("return routes %v", j.Env.ReturnRoutes)
+	}
+}

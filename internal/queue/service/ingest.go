@@ -114,6 +114,22 @@ func (s *Service) content(c *ipc.Conn, m ipc.Message) error {
 	return s.reply(c, queuewire.OpStored, queuewire.Stored{Length: n, SHA256: sum}, nil)
 }
 
+// returnRoutes names, sorted, the srsmail return routes among the
+// recipients' routes.
+func returnRoutes(e queue.Envelope, ret map[string]bool) []string {
+	var out []string
+
+	for _, r := range e.Recipients {
+		if ret[r.Route] && !slices.Contains(out, r.Route) {
+			out = append(out, r.Route)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
 func envelope(e queuewire.Envelope) queue.Envelope {
 	out := queue.Envelope{From: e.From, Sender: e.Sender, EightBit: e.EightBit, SMTPUTF8: e.SMTPUTF8, UTF8Header: e.UTF8Header, RequireTLS: e.RequireTLS, TLSOptional: e.TLSOptional && !e.RequireTLS, RedirectInput: e.RedirectInput, RedirectMarker: e.RedirectMarker, RedirectRoute: e.RedirectRoute, Prepared: e.Prepared, Ret: e.Ret, EnvID: e.EnvID, Account: e.Account, Client: e.Client, Recipients: make([]queue.Recipient, len(e.Recipients))}
 	if e.Report != nil {
@@ -279,7 +295,10 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	ctx, cancel := s.decide()
 	defer cancel()
 
-	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), envelope(env), req.Length, req.SHA256, s.policy(env.Report != nil))
+	qe := envelope(env)
+	qe.ReturnRoutes = returnRoutes(qe, s.cfg.ReturnRoutes)
+
+	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
 	if err == nil {
 		failpoint.Hit(failpoint.QueueAfterPublish)
 		s.cfg.OnPublish(Published{QID: qid, Recipients: len(env.Recipients), Length: req.Length})
