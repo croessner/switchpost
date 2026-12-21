@@ -24,7 +24,9 @@ type Store interface {
 	// Load returns the stored policy of domain; ok is false when none is
 	// stored. An error means the record exists but cannot be used.
 	Load(domain string) (s Stored, ok bool, err error)
-	Save(domain string, s Stored) error
+	// Save stores s unless a policy fetched later is stored, and returns
+	// the policy stored afterwards: s, or the later one.
+	Save(domain string, s Stored) (Stored, error)
 }
 
 // Stored is a policy with the times that bound it.
@@ -56,9 +58,9 @@ const maxRecordBytes = 128 << 10
 // (temporary file, fsync, rename, directory fsync), so processes of one
 // instance on one host share it and a crash leaves the old or the new
 // record. Writers take an exclusive lock on Dir/.lock, so a policy
-// fetched earlier never replaces one fetched later, and expired records
-// are reclaimed every reclaimEvery writes; at MaxEntries live records a
-// new domain is not stored, as the memory cache does. File names are
+// fetched earlier never replaces one fetched later. Expired records are
+// reclaimed at open and, at most once a minute, when MaxEntries records
+// are stored; a new domain is then not stored, as in the memory cache. File names are
 // digests of the domain, never the domain.
 type DirStore struct {
 	Dir string
@@ -67,13 +69,10 @@ type DirStore struct {
 	// Now defaults to time.Now; it decides what has expired.
 	Now func() time.Time
 
-	mu     sync.Mutex
-	writes int
-	full   bool
+	mu        sync.Mutex
+	live      int       // record files when last counted, and new ones since
+	reclaimed time.Time // the last reclaim
 }
-
-// reclaimEvery spaces the scans for expired records.
-const reclaimEvery = 256
 
 // OpenDirStore creates dir (mode 0700) if needed and reclaims expired
 // records.
@@ -107,11 +106,7 @@ func (d *DirStore) Load(domain string) (Stored, bool, error) {
 		return Stored{}, false, ErrCorrupt
 	}
 
-	return Stored{
-		Policy:  Policy{Mode: r.Mode, MX: r.MX, MaxAge: time.Duration(r.MaxAge) * time.Second, ID: r.ID, ageSet: true},
-		Fetched: r.Fetched,
-		Expires: r.Expires,
-	}, true, nil
+	return r.stored(), true, nil
 }
 
 // readRecord reads at most maxRecordBytes of a record and checks it.
@@ -161,9 +156,12 @@ func validStored(r storedRecord) bool {
 }
 
 // Save writes the record of domain atomically, unless the stored record
-// was fetched later.
-func (d *DirStore) Save(domain string, s Stored) error {
-	return d.locked(func() error {
+// was fetched later, and returns the record stored afterwards. A new
+// domain is not stored while MaxEntries live records are.
+func (d *DirStore) Save(domain string, s Stored) (Stored, error) {
+	kept := s
+
+	err := d.locked(func() error {
 		path := d.path(domain)
 
 		old, ok, err := readRecord(path)
@@ -172,23 +170,101 @@ func (d *DirStore) Save(domain string, s Stored) error {
 		}
 
 		if ok && old.Domain == domain && old.Fetched.After(s.Fetched) {
+			kept = old.stored()
+
 			return nil
 		}
 
-		if !ok && d.full {
-			return nil
+		if !ok {
+			if room, err := d.room(); err != nil || !room {
+				return err
+			}
+
+			d.live++
 		}
 
-		if err := d.write(path, domain, s); err != nil {
-			return err
-		}
-
-		if d.writes++; d.writes%reclaimEvery == 0 {
-			return d.reclaim()
-		}
-
-		return nil
+		return d.write(path, domain, s)
 	})
+
+	return kept, err
+}
+
+func (r storedRecord) stored() Stored {
+	return Stored{
+		Policy:  Policy{Mode: r.Mode, MX: r.MX, MaxAge: time.Duration(r.MaxAge) * time.Second, ID: r.ID, ageSet: true},
+		Fetched: r.Fetched,
+		Expires: r.Expires,
+	}
+}
+
+// room reports whether a new domain fits; the lock is held. Near the
+// limit it counts the records again, since other processes write too,
+// and at the limit it reclaims expired ones at most once a minute.
+func (d *DirStore) room() (bool, error) {
+	limit := d.limit()
+	if d.live+1 < limit*9/10 {
+		return true, nil
+	}
+
+	n, err := d.count()
+	if err != nil {
+		return false, err
+	}
+
+	if d.live = n; n < limit {
+		return true, nil
+	}
+
+	if now := d.now(); now.Sub(d.reclaimed) >= time.Minute {
+		if err := d.reclaim(); err != nil {
+			return false, err
+		}
+	}
+
+	return d.live < limit, nil
+}
+
+// count counts the record files.
+func (d *DirStore) count() (int, error) {
+	names, err := os.ReadDir(d.Dir)
+	if err != nil {
+		return 0, err
+	}
+
+	n := 0
+
+	for _, e := range names {
+		if recordName(e.Name()) {
+			n++
+		}
+	}
+
+	return n, nil
+}
+
+func (d *DirStore) limit() int {
+	if d.MaxEntries > 0 {
+		return d.MaxEntries
+	}
+
+	return 100000
+}
+
+// recordName reports whether name is a record file: 32 lower-case hex
+// digits and ".json".
+func recordName(name string) bool {
+	hexPart, ok := strings.CutSuffix(name, ".json")
+	if !ok || len(hexPart) != 32 {
+		return false
+	}
+
+	for _, c := range hexPart {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (d *DirStore) write(path, domain string, s Stored) error {
@@ -200,7 +276,7 @@ func (d *DirStore) write(path, domain string, s Stored) error {
 		return err
 	}
 
-	f, err := os.CreateTemp(d.Dir, ".tmp-*")
+	f, err := os.CreateTemp(d.Dir, tempPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -232,9 +308,12 @@ func (d *DirStore) write(path, domain string, s Stored) error {
 	return syncDir(d.Dir)
 }
 
+// tempPrefix starts the store's temporary files.
+const tempPrefix = ".mtasts-tmp-"
+
 // reclaim removes expired and corrupt records and left-over temporary
-// files, and notes whether the live records fill MaxEntries; the lock is
-// held.
+// files of the store, never another file, and counts the live records;
+// the lock is held.
 func (d *DirStore) reclaim() error {
 	names, err := os.ReadDir(d.Dir)
 	if err != nil {
@@ -248,9 +327,9 @@ func (d *DirStore) reclaim() error {
 		path := filepath.Join(d.Dir, name)
 
 		switch {
-		case strings.HasPrefix(name, ".tmp-"):
+		case strings.HasPrefix(name, tempPrefix):
 			_ = os.Remove(path)
-		case strings.HasSuffix(name, ".json"):
+		case recordName(name):
 			r, ok, err := readRecord(path)
 			if errors.Is(err, ErrCorrupt) || (ok && !now.Before(r.Expires)) {
 				_ = os.Remove(path)
@@ -260,12 +339,7 @@ func (d *DirStore) reclaim() error {
 		}
 	}
 
-	limit := d.MaxEntries
-	if limit <= 0 {
-		limit = 100000
-	}
-
-	d.full = live >= limit
+	d.live, d.reclaimed = live, now
 
 	return nil
 }

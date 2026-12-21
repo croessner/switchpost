@@ -2,9 +2,11 @@ package mtasts
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -194,8 +196,8 @@ func TestStoreShared(t *testing.T) {
 	old := Stored{Policy: Policy{Mode: ModeTesting, MX: []string{"mx.example.test"}, MaxAge: 2 * time.Hour, ID: "one"}, Fetched: now.Add(-5 * time.Minute)}
 	old.Expires = old.Fetched.Add(2 * time.Hour)
 
-	if err := st.Save("example.test", old); err != nil {
-		t.Fatal(err)
+	if kept, err := st.Save("example.test", old); err != nil || kept.Policy.ID != "two" {
+		t.Fatalf("save of a stale policy returned %+v, %v", kept, err)
 	}
 
 	if s, _, _ := st.Load("example.test"); s.Policy.ID != "two" {
@@ -218,7 +220,7 @@ func TestStoreReclaim(t *testing.T) {
 		s := Stored{Policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: age, ID: "one"}, Fetched: now}
 		s.Expires = now.Add(age)
 
-		if err := st.Save(domain, s); err != nil {
+		if _, err := st.Save(domain, s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,6 +230,12 @@ func TestStoreReclaim(t *testing.T) {
 
 	if err := os.WriteFile(st.path("big.test"), make([]byte, maxRecordBytes+10), 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	for _, name := range []string{"settings.json", ".tmp-other", strings.Repeat("A", 32) + ".json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if _, _, err := st.Load("big.test"); !errors.Is(err, ErrCorrupt) {
@@ -247,11 +255,6 @@ func TestStoreReclaim(t *testing.T) {
 	}
 
 	put("second.test", time.Hour)
-
-	if err := st.locked(st.reclaim); err != nil || !st.full {
-		t.Fatalf("not full: %v", err)
-	}
-
 	put("third.test", time.Hour)
 	put("long.test", 2*time.Hour)
 
@@ -261,6 +264,20 @@ func TestStoreReclaim(t *testing.T) {
 
 	if s, ok, _ := st.Load("long.test"); !ok || s.Policy.MaxAge != 2*time.Hour {
 		t.Errorf("a known domain was not updated in a full store: %+v", s)
+	}
+
+	// Once the stored policies expire, new domains fit again.
+	now = now.Add(3 * time.Hour)
+	put("fourth.test", time.Hour)
+
+	if _, ok, _ := st.Load("fourth.test"); !ok {
+		t.Error("a full store did not take a new domain after its records expired")
+	}
+
+	for _, name := range []string{"settings.json", ".tmp-other", strings.Repeat("A", 32) + ".json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("reclaim removed a file the store does not own: %s", name)
+		}
 	}
 }
 
@@ -287,4 +304,87 @@ type failStore struct{}
 func (failStore) Load(string) (Stored, bool, error) {
 	return Stored{}, false, errors.New("permission denied")
 }
-func (failStore) Save(string, Stored) error { return nil }
+func (failStore) Save(_ string, s Stored) (Stored, error) { return s, nil }
+
+// hookSource runs during before it answers a fetch.
+type hookSource struct {
+	fakeSource
+
+	during func()
+}
+
+func (h *hookSource) FetchPolicy(ctx context.Context, domain string) (Policy, error) {
+	if h.during != nil {
+		h.during()
+	}
+
+	return h.fakeSource.FetchPolicy(ctx, domain)
+}
+
+// TestStoreRace: a lookup whose fetch completes after another process
+// stored a policy it fetched later answers with that later policy, in
+// memory too.
+func TestStoreRace(t *testing.T) {
+	st, _ := OpenDirStore(t.TempDir())
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	enforce := Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour}
+	b := &Cache{Source: &fakeSource{txt: []string{"v=STSv1; id=two"}, policy: enforce}, Now: func() time.Time { return now }, Store: st}
+	slow := &hookSource{fakeSource: fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeTesting, MX: []string{"mx.example.test"}, MaxAge: time.Hour}}}
+	a := &Cache{Source: slow, Now: func() time.Time { return now }, Store: st}
+
+	slow.during = func() {
+		now = now.Add(time.Second)
+
+		b.Lookup(t.Context(), "example.test")
+	}
+
+	if r := a.Lookup(t.Context(), "example.test"); r.Policy.Mode != ModeEnforce || r.Policy.ID != "two" {
+		t.Fatalf("a answered %+v", r)
+	}
+
+	slow.during = nil
+
+	if e := a.get("example.test", now); e.p.ID != "two" {
+		t.Fatalf("a keeps %+v", e.p)
+	}
+}
+
+// flipStore fails reads once broken is set.
+type flipStore struct {
+	*DirStore
+
+	broken bool
+}
+
+func (f *flipStore) Load(domain string) (Stored, bool, error) {
+	if f.broken {
+		return Stored{}, false, errors.New("input/output error")
+	}
+
+	return f.DirStore.Load(domain)
+}
+
+// TestStoreUnreadableBackoff: a policy that expires during the backoff
+// after a failed fetch leaves the state unknown when the store cannot be
+// read.
+func TestStoreUnreadableBackoff(t *testing.T) {
+	dir, _ := OpenDirStore(t.TempDir())
+	st := &flipStore{DirStore: dir}
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	src := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: 10 * time.Minute}}
+	c := &Cache{Source: src, Now: func() time.Time { return now }, Store: st, FailureBackoff: time.Hour}
+
+	c.Lookup(t.Context(), "example.test")
+
+	now = now.Add(9 * time.Minute)
+	src.txt, src.fetchErr = []string{"v=STSv1; id=two"}, errors.New("offline")
+
+	c.Lookup(t.Context(), "example.test")
+
+	now = now.Add(2 * time.Minute)
+	st.broken = true
+
+	if r := c.Lookup(t.Context(), "example.test"); r.Found || !r.StateUnknown {
+		t.Fatalf("expired during backoff: %+v", r)
+	}
+}

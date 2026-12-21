@@ -341,12 +341,14 @@ func (c *Cache) Lookup(ctx context.Context, domain string) Result {
 	now := c.now()
 	e := c.get(domain, now)
 
+	// An expired policy still in memory is reconciled with the store in
+	// kept, when no new one can be fetched.
 	var stateErr error
 	if !e.valid && c.Store != nil {
 		e, stateErr = c.load(domain, e, now)
 	}
 
-	r := c.resolve(ctx, domain, e, now)
+	r := c.resolve(ctx, domain, e, now, &stateErr)
 	if stateErr != nil && !r.Found {
 		// The stored state could not be read and nothing replaced it:
 		// whether a policy is in force is unknown, not absent.
@@ -357,12 +359,13 @@ func (c *Cache) Lookup(ctx context.Context, domain string) Result {
 }
 
 // resolve answers from e, the policy known for domain, or fetches anew.
-func (c *Cache) resolve(ctx context.Context, domain string, e entry, now time.Time) Result {
+// A store read error that leaves no policy known goes to *stateErr.
+func (c *Cache) resolve(ctx context.Context, domain string, e entry, now time.Time, stateErr *error) Result {
 	have := e.valid && now.Before(e.expires)
 
 	records, err := c.Source.DiscoveryRecords(ctx, domain)
 	if err != nil {
-		return c.kept(domain, e, now, Result{Policy: e.p, Found: have, Err: err})
+		return c.kept(domain, e, now, stateErr, Result{Policy: e.p, Found: have, Err: err})
 	}
 
 	id, has := DiscoveryID(records)
@@ -370,11 +373,11 @@ func (c *Cache) resolve(ctx context.Context, domain string, e entry, now time.Ti
 	switch {
 	case !has:
 		// No record: the cached policy stays until it expires (§5.1).
-		return c.kept(domain, e, now, Result{Policy: e.p, Found: have})
+		return c.kept(domain, e, now, stateErr, Result{Policy: e.p, Found: have})
 	case have && id == e.p.ID && now.Before(e.fetched.Add(e.p.MaxAge/2)):
 		return Result{Policy: e.p, Found: true}
 	case id == e.failedID && now.Before(e.retry):
-		return c.kept(domain, e, now, Result{Policy: e.p, Found: have, Err: cmp.Or(e.failedErr, errRecent), Fetch: true})
+		return c.kept(domain, e, now, stateErr, Result{Policy: e.p, Found: have, Err: cmp.Or(e.failedErr, errRecent), Fetch: true})
 	}
 
 	p, err := c.Source.FetchPolicy(ctx, domain)
@@ -382,27 +385,32 @@ func (c *Cache) resolve(ctx context.Context, domain string, e entry, now time.Ti
 		e.failedID, e.failedErr, e.retry = id, err, now.Add(c.backoff())
 		c.put(domain, e)
 
-		return c.kept(domain, e, now, Result{Policy: e.p, Found: have, Err: err, Fetch: true})
+		return c.kept(domain, e, now, stateErr, Result{Policy: e.p, Found: have, Err: err, Fetch: true})
 	}
 
 	p.ID = id
 	fresh := entry{p: p, valid: true, fetched: now, expires: now.Add(p.MaxAge)}
 
 	if c.Store != nil {
-		if err := c.Store.Save(domain, Stored{Policy: p, Fetched: now, Expires: fresh.expires}); err != nil {
+		st, err := c.Store.Save(domain, Stored{Policy: p, Fetched: now, Expires: fresh.expires})
+		if err != nil {
 			c.storeError(domain, err)
+		} else if st.Fetched.After(now) && now.Before(st.Expires) {
+			// Another process fetched later and stored first: its policy
+			// is in force.
+			fresh = entry{p: st.Policy, valid: true, fetched: st.Fetched, expires: st.Expires}
 		}
 	}
 
 	c.put(domain, fresh)
 
-	return Result{Policy: p, Found: true}
+	return Result{Policy: fresh.p, Found: true}
 }
 
 // kept answers with the policy in force when no new one could be
 // fetched: another process sharing the store may have fetched a newer
 // one meanwhile, which then replaces e in memory and in r.
-func (c *Cache) kept(domain string, e entry, now time.Time, r Result) Result {
+func (c *Cache) kept(domain string, e entry, now time.Time, stateErr *error, r Result) Result {
 	if c.Store == nil {
 		return r
 	}
@@ -412,6 +420,7 @@ func (c *Cache) kept(domain string, e entry, now time.Time, r Result) Result {
 		if !errors.Is(err, ErrCorrupt) {
 			// A corrupt record was reported when it was read.
 			c.storeError(domain, err)
+			*stateErr = cmp.Or(*stateErr, err)
 		}
 
 		return r

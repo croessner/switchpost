@@ -225,6 +225,10 @@ func mxConfig(c config.Config, ic config.Instance) (MXConfig, error) {
 	m.STS = &mtasts.Cache{Source: STSSource{Resolver: r}}
 
 	if ic.STSStateDirectory != "" {
+		if !filepath.IsLocal(string(ic.DNSProfile)) {
+			return m, fmt.Errorf("deliver: resolver profile %q is not a directory name", ic.DNSProfile)
+		}
+
 		st, err := mtasts.OpenDirStore(filepath.Join(ic.STSStateDirectory, string(ic.DNSProfile)))
 		if err != nil {
 			return m, fmt.Errorf("deliver: %w", err)

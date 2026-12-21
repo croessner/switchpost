@@ -207,7 +207,7 @@ func (brokenStore) Load(string) (mtasts.Stored, bool, error) {
 	return mtasts.Stored{}, false, errors.New("input/output error")
 }
 
-func (brokenStore) Save(string, mtasts.Stored) error { return nil }
+func (brokenStore) Save(_ string, s mtasts.Stored) (mtasts.Stored, error) { return s, nil }
 
 // TestMXSTSStateUnknown (release gate 18, ARCHITECTURE "DNS and STS"):
 // when the stored policy state cannot be read and the policy host is

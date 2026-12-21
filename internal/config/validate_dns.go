@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -60,6 +61,9 @@ func validateDNSInstances(c *Config, mx bool, fail func(Code, Path, string, ...S
 			fail(CodeRequired, ip.Child("dns.profile_ref"), "a resolver profile; a route resolves mail exchangers")
 		case in.DNSProfile != "" && in.STSStateDirectory == "":
 			fail(CodeRequired, ip.Child("smtp.sts_state_directory"), "a directory for the MTA-STS policies in force")
+		case in.DNSProfile != "" && !pathComponent(string(in.DNSProfile)):
+			// The profile names the subdirectory of its MTA-STS state.
+			fail(CodeInvalidValue, ip.Child("dns.profile_ref"), "a profile name usable as a directory name: no path separator, not . or ..")
 		}
 	}
 }
@@ -180,4 +184,10 @@ func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) 
 			dirs[o.Directory] = name
 		}
 	}
+}
+
+// pathComponent reports whether name is one file name within a
+// directory.
+func pathComponent(name string) bool {
+	return name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
