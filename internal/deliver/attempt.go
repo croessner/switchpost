@@ -317,8 +317,8 @@ func (a *run) deliver(ctx context.Context) []queuewire.Result {
 		return luaDeferFill(results, sendIdx)
 	}
 
-	if route.SRSMail != nil {
-		return a.viaSRSMail(ctx, route, &env, sendIdx, results)
+	if res, done := a.viaForwarding(ctx, route, &env, sendIdx, results); done {
+		return res
 	}
 
 	defer a.releaseSign()
@@ -867,4 +867,37 @@ func stopReason(ctx context.Context, held bool, r *queuewire.Result) {
 	case ctx.Err() != nil && (r.Reason == queuewire.ReasonGreeting || r.Reason == queuewire.ReasonHello || queuewire.TLSHandshakeReason(r.Reason)):
 		r.Reason = queuewire.ReasonCancelled
 	}
+}
+
+// viaForwarding settles what the forwarding overlay owns (M6.1): a
+// redirect whose relay host lost its srsmail route waits, an srsmail
+// route sends its own way. done reports that nothing else runs.
+func (a *run) viaForwarding(ctx context.Context, route Route, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) ([]queuewire.Result, bool) {
+	if a.redirectRouteLost(route, sendIdx, results) {
+		return results, true
+	}
+
+	if route.SRSMail != nil {
+		return a.viaSRSMail(ctx, route, env, sendIdx, results), true
+	}
+
+	return nil, false
+}
+
+// redirectRouteLost holds a redirect still on the relay host it was
+// admitted for when that is no srsmail route in redirect mode any more:
+// it would leave without SRS (M6.1). RedirectRoute is set only for a
+// redirect input (cleanup).
+func (a *run) redirectRouteLost(route Route, sendIdx []int, results []queuewire.Result) bool {
+	if a.l.Route != a.l.RedirectRoute || route.SRSMail.redirect() {
+		return false
+	}
+
+	a.s.cfg.Log.Warn("redirect relay host is no srsmail route since admission", "queue_id", a.l.QueueID, "route", a.l.Route)
+
+	for _, k := range sendIdx {
+		results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeDeferred, 451, "4.3.5", reasonSRSRouteChanged
+	}
+
+	return true
 }

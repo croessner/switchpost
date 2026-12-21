@@ -491,7 +491,7 @@ func firstDomain(c *queue.Candidate) {
 func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	w := queuewire.Lease{
 		Token: l.Token, QueueID: string(c.QID), Route: c.Route, Deadline: l.Deadline, FixedEnd: l.FixedEnd,
-		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, RedirectInput: j.Env.RedirectInput, RedirectMarker: j.Env.RedirectMarker, Prepared: j.Env.Prepared, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
+		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, RedirectInput: j.Env.RedirectInput, RedirectMarker: j.Env.RedirectMarker, RedirectRoute: j.Env.RedirectRoute, Prepared: j.Env.Prepared, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
 	}
 
 	// An administrative alert is no DSN: it passes the ordinary
@@ -502,7 +502,7 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 
 	// Outbound MAIL FROM is the canonical sender; reports still go to From.
 	if j.Env.Sender != "" {
-		w.From = j.Env.Sender
+		w.From, w.ReceivedFrom = j.Env.Sender, j.Env.From
 	}
 
 	// A lease of automatic copies (never mixed with visible recipients)
@@ -510,7 +510,7 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	// NOTIFY=NEVER binds only DSN-capable hops, and a later hop could
 	// still report a copy to the sender (RFC 3461 §5.2.7.4, blind-copy isolation).
 	if c.Hidden {
-		w.From = ""
+		w.From, w.ReceivedFrom = "", ""
 	}
 
 	splits := splitOrigins(j.Env)

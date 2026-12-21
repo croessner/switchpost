@@ -176,8 +176,10 @@ type session struct {
 	// redirectMarker is the marker field of the instance's relay host,
 	// recorded with a redirect input's message.
 	redirectMarker string
-	hooks          *hookSession // the session's MTA hook state
-	lua            *luaUse      // Lua calls and time of the current message
+	// redirectRoute is the instance's relay host, recorded likewise.
+	redirectRoute string
+	hooks         *hookSession // the session's MTA hook state
+	lua           *luaUse      // Lua calls and time of the current message
 }
 
 func newSession(p *Policy, client string, lmtp bool) *session {
@@ -690,7 +692,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
 

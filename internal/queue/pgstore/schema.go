@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 29
+const schemaVersion = 30
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -285,6 +285,9 @@ var schema = []string{
 	// Version 29 (M6.1): the marker field a redirect input's relay host
 	// read at admission (queue.Envelope.RedirectMarker).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS redirect_marker text NOT NULL DEFAULT ''`,
+	// Version 30 (M6.1): the relay host of a redirect input at admission
+	// (queue.Envelope.RedirectRoute).
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS redirect_route text NOT NULL DEFAULT ''`,
 }
 
 // migrate creates or checks the schema under the migration lock.

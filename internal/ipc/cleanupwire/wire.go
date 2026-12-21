@@ -126,6 +126,9 @@ type Begin struct {
 	// RedirectMarker names the marker field of the redirect input's
 	// relay host at admission, set exactly with RedirectInput.
 	RedirectMarker string `json:"redirect_marker,omitempty"`
+	// RedirectRoute names that relay host, set exactly with
+	// RedirectInput.
+	RedirectRoute string `json:"redirect_route,omitempty"`
 	// Report, on the queue role only, links the generated report to the
 	// original job's recipients; such a message has origin system and no
 	// session facts (M3.5 WP-2).

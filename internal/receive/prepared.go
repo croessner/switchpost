@@ -79,3 +79,13 @@ func (s *session) redirectMarkerName() string {
 
 	return s.redirectMarker
 }
+
+// redirectRouteName is the relay host recorded with a redirect input's
+// message, empty for any other.
+func (s *session) redirectRouteName() string {
+	if !s.redirectInput() {
+		return ""
+	}
+
+	return s.redirectRoute
+}

@@ -76,6 +76,7 @@ const (
 	reasonSRSUnmarked      = "srsmail.unmarked"
 	reasonSRSMarker        = "srsmail.marker"
 	reasonSRSMarkerChanged = "srsmail.marker_changed"
+	reasonSRSRouteChanged  = "srsmail.route_changed"
 	reasonSRSORCPT         = "srsmail.orcpt"
 	reasonSRSSize          = "srsmail.size"
 	reasonSRSBusy          = "srsmail.busy"
@@ -851,13 +852,23 @@ func (a *run) srsContext(s *SRSMail, plan srsPlan, k int) srsContext {
 	return srsContext{
 		Version: 3, ID: "sp-" + a.srsDerive("switchpost-srsmail-context", k)[:40], Generation: "sp-" + a.srsDerive("switchpost-srsmail-generation", k),
 		Instance: s.Instance, Operation: plan.operation, Complete: true, Message: plan.message, MessageSHA256: plan.digest,
-		Incoming: srsEnvelope{Attributes: plan.attrs, MailFrom: a.l.From, Recipients: []srsInputs{{ID: srsInput, Address: plan.from, DSN: unknown}}},
+		Incoming: srsEnvelope{Attributes: plan.attrs, MailFrom: a.receivedFrom(), Recipients: []srsInputs{{ID: srsInput, Address: plan.from, DSN: unknown}}},
 		Branches: []srsBranchSpec{{
 			ID: srsBranch, Kind: "external", MailFrom: a.l.From, Recipient: r.Address, NativeOriginalAddress: plan.from,
 			Message: plan.message, MessageSHA256: plan.digest, Attributes: plan.attrs, DSN: srsRecipientDSN(r),
 			Policy: srsPolicy{Route: s.Route, SigningDomain: s.SigningDomain, RequireTLS: s.RequireTLS || a.l.RequireTLS, Archive: "none"},
 		}},
 	}
+}
+
+// receivedFrom is the reverse-path as received: srsmail checks the
+// incoming envelope against it, while the branch leaves with From.
+func (a *run) receivedFrom() string {
+	if a.l.ReceivedFrom != "" {
+		return a.l.ReceivedFrom
+	}
+
+	return a.l.From
 }
 
 // srsRecipientDSN passes the recipient's NOTIFY and ORCPT as received.

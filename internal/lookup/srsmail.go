@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/croessner/switchpost/smtp"
 )
 
 // SRSReturnMap is the one data set of an srsmail connection: whether an
@@ -163,19 +165,14 @@ func srsReturnResult(status int, code, target string) Result {
 	return Result{Kind: Unavailable, Detail: "srsmail " + http.StatusText(status)}
 }
 
-// srsTarget reports a usable issued target: local part and domain around
-// the last @, valid UTF-8 within the address limit, no space or control.
+// srsTarget reports a usable issued target: a mailbox by the RCPT path
+// grammar (RFC 5321 §4.1.2) within the address limit.
 func srsTarget(v string) bool {
-	at := strings.LastIndexByte(v, '@')
-	if at <= 0 || at == len(v)-1 || len(v) > 256 || !utf8.ValidString(v) {
+	if len(v) > 256 || !utf8.ValidString(v) {
 		return false
 	}
 
-	for _, r := range v {
-		if r <= ' ' || r == 0x7f || r == '<' || r == '>' {
-			return false
-		}
-	}
+	_, err := smtp.ParseMailbox(v)
 
-	return true
+	return err == nil
 }

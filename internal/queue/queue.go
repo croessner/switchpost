@@ -87,6 +87,9 @@ type Envelope struct {
 	// host read at admission; delivery fails closed when the route now
 	// names another, which would let a redirect pass as unmarked.
 	RedirectMarker string `json:"redirect_marker,omitempty"`
+	// RedirectRoute names the relay host at admission: a recipient still
+	// on that route defers when it no longer is an srsmail route.
+	RedirectRoute string `json:"redirect_route,omitempty"`
 	// Prepared marks a copy srsmail prepared (smtpd.prepared, M6.1):
 	// delivery sends it as queued, without delivery headers or
 	// outbound.transmit edits that could break its signatures.

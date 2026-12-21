@@ -670,11 +670,16 @@ func TestBeforeQueuePrepared(t *testing.T) {
 		"redirect": func(b *cleanupwire.Begin) { b.Prepared, b.RedirectInput = true, true },
 		"prepend":  func(b *cleanupwire.Begin) { b.Prepared, b.Prepend = true, []string{"X-Tag: added"} },
 		// A redirect input is a login.
-		"redirect without login": func(b *cleanupwire.Begin) { b.RedirectInput, b.RedirectMarker = true, "X-Sieve-Redirected-From" },
+		"redirect without login": func(b *cleanupwire.Begin) {
+			b.RedirectInput, b.RedirectMarker, b.RedirectRoute = true, "X-Sieve-Redirected-From", "forward"
+		},
 		// The marker name travels exactly with the redirect mark.
 		"redirect without marker": func(b *cleanupwire.Begin) { redirectBegin(b); b.RedirectMarker = "" },
 		"marker without redirect": func(b *cleanupwire.Begin) { b.RedirectMarker = "X-Sieve-Redirected-From" },
 		"marker not a token":      func(b *cleanupwire.Begin) { redirectBegin(b); b.RedirectMarker = "X Bad" },
+		"redirect without route":  func(b *cleanupwire.Begin) { redirectBegin(b); b.RedirectRoute = "" },
+		"route without redirect":  func(b *cleanupwire.Begin) { b.RedirectRoute = "forward" },
+		"route not a token":       func(b *cleanupwire.Begin) { redirectBegin(b); b.RedirectRoute = "a b" },
 		"redirect with prepend": func(b *cleanupwire.Begin) {
 			redirectBegin(b)
 			b.Prepend = []string{"X-Sieve-Redirected-From: <a@b>"}
@@ -695,5 +700,5 @@ func TestBeforeQueuePrepared(t *testing.T) {
 
 // redirectBegin makes b a message a redirect account submitted.
 func redirectBegin(b *cleanupwire.Begin) {
-	b.RedirectInput, b.RedirectMarker, b.Ingress, b.Account = true, "X-Sieve-Redirected-From", "submission", "u-anna"
+	b.RedirectInput, b.RedirectMarker, b.RedirectRoute, b.Ingress, b.Account = true, "X-Sieve-Redirected-From", "forward", "submission", "u-anna"
 }

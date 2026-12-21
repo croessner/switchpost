@@ -140,6 +140,9 @@ func TestSRSMailReturnsMalformed(t *testing.T) {
 		"status only":  `{"status":"accepted",` + target + `}`,
 		"no mailbox":   `{"recipient":"not-an-address"}`,
 		"no domain":    `{"recipient":"user@"}`,
+		"two ats":      `{"recipient":"user@@example.test"}`,
+		"root domain":  `{"recipient":"user@."}`,
+		"bad local":    `{"recipient":"us er@example.test"}`,
 		"target twice": `{` + target + `,"Recipient":"other@origin.test"}`,
 		// A refusal that names a target or says it succeeded.
 		"refusal with target":   "403" + `{"status":"error","code":"invalid_srs_token",` + target + `}`,

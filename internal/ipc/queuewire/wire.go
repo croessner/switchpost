@@ -382,6 +382,8 @@ type Envelope struct {
 	RedirectInput bool `json:"redirect_input,omitempty"`
 	// RedirectMarker names the marker field read at admission (M6.1).
 	RedirectMarker string `json:"redirect_marker,omitempty"`
+	// RedirectRoute names the relay host at admission (M6.1).
+	RedirectRoute string `json:"redirect_route,omitempty"`
 	// Prepared marks a copy srsmail prepared (M6.1); an older queue
 	// refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
@@ -582,7 +584,11 @@ type Lease struct {
 	Deadline time.Time `json:"deadline"`
 	FixedEnd time.Time `json:"fixed_end"`
 	From     string    `json:"from"`
-	EightBit bool      `json:"eight_bit,omitempty"`
+	// ReceivedFrom is the reverse-path as received when canonical
+	// rewriting changed From, empty otherwise: srsmail registers the
+	// received envelope (M6.1). An older deliver refuses it as unknown.
+	ReceivedFrom string `json:"received_from,omitempty"`
+	EightBit     bool   `json:"eight_bit,omitempty"`
 	// SMTPUTF8 records the MAIL parameter SMTPUTF8 (RFC 6531 §3.4) and
 	// UTF8Header a header section with non-ASCII octets (RFC 6532); the
 	// client decides the next hop from both. An older peer refuses them
@@ -600,6 +606,9 @@ type Lease struct {
 	// RedirectMarker names the marker field read at admission; the
 	// srsmail route fails closed when it names another (M6.1).
 	RedirectMarker string `json:"redirect_marker,omitempty"`
+	// RedirectRoute names the relay host at admission: a lease of that
+	// route defers unless it still is an srsmail route (M6.1).
+	RedirectRoute string `json:"redirect_route,omitempty"`
 	// Prepared: a copy srsmail prepared leaves as queued (M6.1); an
 	// older deliver refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
