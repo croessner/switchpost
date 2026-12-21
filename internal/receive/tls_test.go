@@ -552,9 +552,8 @@ func TestClientCertificateRelay(t *testing.T) {
 
 // TestClientCertificateCRLChecks: a CRL must be signed by the client CA
 // and decode completely, or the file is refused and a renewal keeps the
-// last lists; a CRL not yet current fails closed; a certificate naming
-// the CRL's issuer that does not chain keeps no fingerprint; and a TLS
-// handshake after XCLIENT keeps the fingerprint suppressed.
+// last lists; a CRL not yet current fails closed; and a certificate
+// naming the CRL's issuer that does not chain keeps no fingerprint.
 func TestClientCertificateCRLChecks(t *testing.T) {
 	ca, profiles := tlsProfiles(t, "verify_if_given")
 	good := ca.Client(t, "good.example.test")
@@ -629,14 +628,26 @@ func TestClientCertificateCRLChecks(t *testing.T) {
 	if v, fp := lt.clientCert(handshakeState(t, ca, lt.cfg, &good.Cert)); v || fp != "" {
 		t.Errorf("CRL not yet current: %v %q", v, fp)
 	}
+}
 
-	// XCLIENT before STARTTLS: the handshake is the intermediary's.
+// TestClientCertificateXClientTLS: XCLIENT before STARTTLS keeps the
+// fingerprint suppressed, since the handshake is the intermediary's.
+func TestClientCertificateXClientTLS(t *testing.T) {
+	ca, profiles := tlsProfiles(t, "none")
+	p := profiles["mail"]
+	p.ClientAuth = "request"
+
+	lt, err := serverTLS(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client := testpki.NewCA(t, "self").Client(t, "client.example.test")
 	r, _ := testRules(t, nil)
 	s := newSession(&Policy{Rules: r}, "127.0.0.1", false)
 	s.tlsInfo, s.delegated = lt, true
-	clock = time.Now()
 
-	s.TLSStarted(context.Background(), handshakeState(t, ca, lt.cfg, &good.Cert))
+	s.TLSStarted(context.Background(), handshakeState(t, ca, lt.cfg, &client.Cert))
 
 	if s.certFP != "" {
 		t.Errorf("fingerprint after XCLIENT then STARTTLS: %q", s.certFP)
