@@ -1215,6 +1215,15 @@ func listenerWithoutAuth(in Instance, w MailCondition) (string, bool) {
 	return "", false
 }
 
+// validateRcptCondition checks the condition of one RCPT rule.
+func validateRcptCondition(in Instance, w RcptCondition, wp Path, fail func(Code, Path, string, ...Source)) {
+	checkListenerRefs(in, w.Listeners, wp.Child("smtpd.listener_in_ref"), fail)
+
+	if w.SenderIsNull && w.SenderIsNotNull {
+		fail(CodeConflict, wp.Child("smtpd.sender_is_not_null"), "at most one of smtpd.sender_is_null and smtpd.sender_is_not_null")
+	}
+}
+
 // validateRcptRules checks the RCPT rules and the policy services they
 // may name.
 func validateRcptRules(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
@@ -1222,11 +1231,7 @@ func validateRcptRules(in Instance, ip Path, fail func(Code, Path, string, ...So
 
 	for i, r := range in.RcptRules {
 		p := rcp.Index(i)
-		checkListenerRefs(in, r.When.Listeners, p.Child("smtpd.when").Child("smtpd.listener_in_ref"), fail)
-
-		if r.When.SenderIsNull && r.When.SenderIsNotNull {
-			fail(CodeConflict, p.Child("smtpd.when").Child("smtpd.sender_is_not_null"), "at most one of smtpd.sender_is_null and smtpd.sender_is_not_null")
-		}
+		validateRcptCondition(in, r.When, p.Child("smtpd.when"), fail)
 
 		if r.PolicyServiceRef != "" || r.NauthilusRef != "" || r.MilterRef != "" || r.HookRef != "" || r.LuaRef != "" || r.Overrides.IsSet() || r.OnError != "" {
 			if r.Use != "" {
