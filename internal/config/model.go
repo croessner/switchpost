@@ -1566,6 +1566,11 @@ type CleanupRule struct {
 	// messages, unfolded, like Postfix mime_header_checks: REJECT or
 	// DEFER refuses the message, INFO logs, OK and DUNNO go on.
 	MIMEHeaderMapRef string `cfg:"cleanup.mime_header_map_ref,maxlen=255,reload=next_transaction"`
+	// HeaderMapRef and BodyMapRef (M5) work the same way on every field
+	// of the message's own header section and on every body line, like
+	// Postfix header_checks and body_checks.
+	HeaderMapRef string `cfg:"cleanup.header_map_ref,maxlen=255,reload=next_transaction"`
+	BodyMapRef   string `cfg:"cleanup.body_map_ref,maxlen=255,reload=next_transaction"`
 	// HookRef names a local hook adapter for this stage (not
 	// implemented: no adapter contract supports before_queue yet).
 	HookRef string `cfg:"cleanup.hook_ref,maxlen=255,reload=next_transaction"`

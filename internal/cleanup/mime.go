@@ -55,31 +55,57 @@ type mimeScanner struct {
 	bounds  []mimeBound
 	depth   int // encapsulated messages open
 	eight   bool
-	// onField, when set, receives every Content-* field of every header
-	// section, unfolded and at most maxMIMECheck octets, for the MIME
-	// header rules; lineMax is then maxMIMECheck too.
-	onField func(field string)
+	// onField, when set, receives the text the content rules check:
+	// every field of the message's own header section (textHeader),
+	// every Content-* field of every header section (textMIME), each
+	// unfolded, and every body line (textBody), each at most
+	// maxMIMECheck octets; lineMax is then maxMIMECheck too.
+	onField func(kind textKind, text string)
 	lineMax int
 	// fieldMax bounds a Content-Type, Content-Transfer-Encoding or
 	// TLS-Required field the scanner reads: maxMIMEField, or
-	// maxMIMECheck for the MIME header rules, so that a long field does
-	// not hide the parts behind it from them.
+	// maxMIMECheck for the content rules, so that a long field does not
+	// hide the parts behind it from them.
 	fieldMax int
-	inAll    bool   // the current field goes to onField
-	all      []byte // the current field for onField: name, colon, value
+	// incomplete marks, per textKind, text the content rules could not
+	// see whole: a field or line beyond maxMIMECheck, a structure the
+	// scanner cannot follow, or the part and field budgets spent.
+	incomplete [textBody + 1]bool
+	parts      int    // body parts and encapsulated messages seen
+	fields     int    // fields passed to onField
+	inAll      bool   // the current field goes to onField
+	inMIME     bool   // the current field is a Content-* field
+	all        []byte // the current field for onField: name, colon, value
 }
 
-// maxMIMECheck bounds the line and field octets a MIME header rule
-// sees; beyond it a field is checked by its beginning.
-const maxMIMECheck = 16 << 10
+// Content rule bounds: the line and field octets a rule sees, and the
+// body parts and fields of one message, nested ones included. Beyond
+// them the inspection is incomplete and an applying rule refuses the
+// message (ARCHITECTURE "Bounded parsing").
+const (
+	maxMIMECheck  = 16 << 10
+	maxMIMEParts  = 1000
+	maxMIMEFields = 10000
+)
 
 func newMIMEScanner() *mimeScanner {
 	return &mimeScanner{header: true, top: true, line: make([]byte, 0, 128), lineMax: maxMIMELine, fieldMax: maxMIMEField}
 }
 
-// newMIMEFieldScanner is a scanner that passes the Content-* fields to
-// onField.
-func newMIMEFieldScanner(onField func(string)) *mimeScanner {
+// textKind is what a content rule checks: header fields, MIME header
+// fields or body lines (Postfix header_checks, mime_header_checks,
+// body_checks).
+type textKind int
+
+const (
+	textHeader textKind = iota + 1
+	textMIME
+	textBody
+)
+
+// newMIMEFieldScanner is a scanner that passes the text the content
+// rules check to onField.
+func newMIMEFieldScanner(onField func(textKind, string)) *mimeScanner {
 	m := newMIMEScanner()
 	m.onField, m.lineMax, m.fieldMax = onField, maxMIMECheck, maxMIMECheck
 
@@ -181,7 +207,8 @@ func (m *mimeScanner) headerLine(line []byte) {
 		m.inCTE = strings.EqualFold(string(name), "Content-Transfer-Encoding")
 		m.inTLS = m.top && strings.EqualFold(string(name), "TLS-Required")
 		m.field, m.over = m.field[:0], false
-		m.inAll = m.onField != nil && len(name) > 8 && strings.EqualFold(string(name[:8]), "Content-")
+		m.inMIME = len(name) > 8 && strings.EqualFold(string(name[:8]), "Content-")
+		m.inAll = m.onField != nil && (m.top || m.inMIME)
 
 		if m.inAll {
 			m.all = append(append(m.all[:0], name...), ':')
@@ -200,6 +227,10 @@ func (m *mimeScanner) headerLine(line []byte) {
 // the field incomplete.
 func (m *mimeScanner) keep(line []byte) {
 	if m.inAll {
+		if m.cut || len(m.all)+len(line) > maxMIMECheck {
+			m.fieldIncomplete()
+		}
+
 		m.all = append(m.all, line[:min(len(line), max(maxMIMECheck-len(m.all), 0))]...)
 	}
 
@@ -223,7 +254,18 @@ func (m *mimeScanner) keep(line []byte) {
 // header section: receivers differ in which one they honour.
 func (m *mimeScanner) endField() {
 	if m.inAll {
-		m.onField(string(m.all))
+		if m.fields++; m.fields > maxMIMEFields {
+			m.fieldIncomplete()
+		}
+
+		if m.top {
+			m.onField(textHeader, string(m.all))
+		}
+
+		if m.inMIME {
+			m.onField(textMIME, string(m.all))
+		}
+
 		m.inAll = false
 	}
 
@@ -239,12 +281,17 @@ func (m *mimeScanner) endField() {
 
 		if m.ctN++; m.ctN > 1 || m.over {
 			m.eight = true
+			m.structureIncomplete()
 
 			break
 		}
 
 		m.bound, m.digest, m.message, known = contentType(string(m.field))
 		m.eight = m.eight || !known
+
+		if !known {
+			m.structureIncomplete()
+		}
 	}
 
 	m.inCT, m.inCTE, m.inTLS, m.over = false, false, false, false
@@ -297,6 +344,7 @@ func (m *mimeScanner) endHeader() {
 	case bound != "":
 		if len(m.bounds) >= maxMIMEDepth {
 			m.eight = true
+			m.structureIncomplete()
 
 			return
 		}
@@ -306,6 +354,7 @@ func (m *mimeScanner) endHeader() {
 		// The body is a message: its header section follows directly.
 		if m.depth++; m.depth > maxMIMEDepth {
 			m.eight = true
+			m.structureIncomplete()
 
 			return
 		}
@@ -315,6 +364,14 @@ func (m *mimeScanner) endHeader() {
 }
 
 func (m *mimeScanner) bodyLine(line []byte) {
+	if m.onField != nil {
+		if m.cut {
+			m.incomplete[textBody] = true
+		}
+
+		m.onField(textBody, string(line))
+	}
+
 	if len(m.bounds) == 0 || !bytes.HasPrefix(line, []byte("--")) {
 		return
 	}
@@ -330,6 +387,10 @@ func (m *mimeScanner) bodyLine(line []byte) {
 			// A new part: messages opened inside the previous one end; a
 			// digest's part is a message unless its header says otherwise.
 			m.bounds, m.depth, m.header, m.message = m.bounds[:i+1], b.depth, true, b.digest
+
+			if m.parts++; m.parts > maxMIMEParts {
+				m.structureIncomplete()
+			}
 
 			return
 		case len(line) == len(b.b)+2 && string(line[:len(b.b)]) == b.b && string(line[len(b.b):]) == "--":
@@ -495,5 +556,20 @@ func (t *tokenizer) plain(c byte) {
 	default:
 		t.inValue = t.inValue || c == '='
 		t.cur.WriteByte(c)
+	}
+}
+
+// fieldIncomplete marks the current field as not seen whole by the
+// rules of its kinds.
+func (m *mimeScanner) fieldIncomplete() {
+	m.incomplete[textMIME] = m.incomplete[textMIME] || m.inMIME
+	m.incomplete[textHeader] = m.incomplete[textHeader] || m.top
+}
+
+// structureIncomplete marks a MIME structure the scanner cannot follow:
+// the parts behind it stay unseen by the MIME header and body rules.
+func (m *mimeScanner) structureIncomplete() {
+	if m.onField != nil {
+		m.incomplete[textMIME], m.incomplete[textBody] = true, true
 	}
 }

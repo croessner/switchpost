@@ -37,9 +37,9 @@ type staged struct {
 	end       int64 // offset of the empty line ending the header section
 	sectionOK bool
 	eight     bool // a non-ASCII octet in the received header section
-	// mime is the MIME header rules' result per rule, filled while the
-	// content is staged (Policy.mimeChecker).
-	mime []string
+	// content is the content rules' result per rule, filled while the
+	// content is staged (Policy.contentChecker).
+	content *contentFindings
 }
 
 func (st *staged) close() {
@@ -60,7 +60,7 @@ func (st *staged) close() {
 func (m *msg) facts(st *staged) facts {
 	f := facts{
 		sender: m.b.From, headers: st.fields, sectionOK: st.sectionOK, size: st.n,
-		ingress: m.b.Ingress, messageKind: messageKind(st.fields), origin: "external", mime: st.mime,
+		ingress: m.b.Ingress, messageKind: messageKind(st.fields), origin: "external", content: st.content,
 	}
 
 	if m.system {
@@ -190,12 +190,16 @@ func (m *msg) stage() (*staged, streamResult) {
 
 	var mime *mimeScanner
 
-	if onField, found := m.g.policy.mimeChecker(); onField != nil {
-		mime, st.mime = newMIMEFieldScanner(onField), found
+	if onField, found := m.g.policy.contentChecker(); onField != nil {
+		mime, st.content = newMIMEFieldScanner(onField), found
 	}
 
 	if r := st.read(m.c.Content(cleanupwire.OpEnd), mime); r != streamOK {
 		return st, r
+	}
+
+	if mime != nil {
+		st.content.incomplete = mime.incomplete
 	}
 
 	head := make([]byte, min(st.n, maxHeaderSection+2))
@@ -225,7 +229,7 @@ func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner) streamResult {
 			headerOK = headerOK && scan.scan(buf[:n])
 			full = full || !st.reserve(int64(n))
 
-			mime.scan(buf[:n])
+			mime = scanWhileStaged(mime, full || failed, buf[:n])
 
 			if headerOK && !full && !failed {
 				_, werr := st.f.Write(buf[:n])
@@ -436,4 +440,17 @@ func (m *msg) seal(st *staged) (int64, string, streamResult) {
 	}
 
 	return length, sum, streamOK
+}
+
+// scanWhileStaged passes content to the content rules' scanner until
+// staging fails: the message is refused then, so no more lookups. It
+// returns the scanner still in use.
+func scanWhileStaged(mime *mimeScanner, failed bool, p []byte) *mimeScanner {
+	if failed {
+		return nil
+	}
+
+	mime.scan(p)
+
+	return mime
 }

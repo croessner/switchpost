@@ -2289,6 +2289,8 @@ func TestCleanupBeforeQueueRules(t *testing.T) {
         cleanup.action: defer
       - cleanup.lua_ref: final
       - cleanup.mime_header_map_ref: mime
+      - cleanup.header_map_ref: mime
+      - cleanup.body_map_ref: mime
     smtpd.inbound_domains:
 `, 1)
 
@@ -2317,6 +2319,9 @@ func TestCleanupBeforeQueueRules(t *testing.T) {
 		"call at list":      {"      - lua.stage: cleanup.committed\n        lua.binding_ref: committed\n", "      - lua.stage: cleanup.before_queue\n        lua.binding_ref: final\n", CodeConflict, in + "lua.calls/0/lua.stage"},
 		"bad kind":          {"[dsn]", "[report]", CodeInvalidValue, in + "cleanup.before_queue_rules/0/cleanup.when/cleanup.message_kind_in/0"},
 		"sender field":      {`lua.header_names: ["X-Local-Review"]`, `lua.header_names: ["X-Local-Review", "From"]`, CodeConflict, in + "lua.bindings/final/lua.header_names/1"},
+		"header static map": {"      - cleanup.header_map_ref: mime\n", "      - cleanup.header_map_ref: reviewed\n", CodeConflict, in + "cleanup.before_queue_rules/3/cleanup.header_map_ref"},
+		"body unknown map":  {"      - cleanup.body_map_ref: mime\n", "      - cleanup.body_map_ref: nothing\n", CodeUnknownReference, in + "cleanup.before_queue_rules/4/cleanup.body_map_ref"},
+		"header and body":   {"      - cleanup.body_map_ref: mime\n", "      - cleanup.body_map_ref: mime\n        cleanup.header_map_ref: mime\n", CodeConflict, in + "cleanup.before_queue_rules/4"},
 		"mime and action":   {"      - cleanup.mime_header_map_ref: mime\n", "      - cleanup.mime_header_map_ref: mime\n        cleanup.action: permit\n", CodeConflict, in + "cleanup.before_queue_rules/2"},
 		"mime unknown map":  {"      - cleanup.mime_header_map_ref: mime\n", "      - cleanup.mime_header_map_ref: nothing\n", CodeUnknownReference, in + "cleanup.before_queue_rules/2/cleanup.mime_header_map_ref"},
 		"mime static map":   {"      - cleanup.mime_header_map_ref: mime\n", "      - cleanup.mime_header_map_ref: reviewed\n", CodeConflict, in + "cleanup.before_queue_rules/2/cleanup.mime_header_map_ref"},

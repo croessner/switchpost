@@ -41,7 +41,11 @@ type rule struct {
 	id, mode, action string
 	when             config.CleanupCondition
 	lua              *luaapi.Binding
-	mime             lookup.Map // cleanup.mime_header_map_ref
+	// check is a content map (cleanup.header_map_ref,
+	// cleanup.mime_header_map_ref, cleanup.body_map_ref) and kind the
+	// text it checks.
+	check lookup.Map
+	kind  textKind
 }
 
 // noticeQueue bounds the committed notices waiting for a worker; a full
@@ -60,9 +64,7 @@ func NewPolicy(ic config.Instance, rt *luahost.Runtime, log *slog.Logger) *Polic
 	for i, r := range ic.BeforeQueueRules {
 		c := rule{id: cmp.Or(r.ID, "before_queue/"+strconv.Itoa(i)), mode: cmp.Or(r.Mode, "enforce"), action: r.Action, when: r.When}
 
-		if r.MIMEHeaderMapRef != "" {
-			c.mime = mimeMap(ic.Maps[r.MIMEHeaderMapRef])
-		}
+		c.check, c.kind = contentRule(ic, r)
 
 		if r.LuaRef != "" {
 			if rt == nil {
@@ -137,9 +139,9 @@ type facts struct {
 	// origin is external for receive's messages and system for the queue
 	// manager's reports (ARCHITECTURE "Origin of reports").
 	origin string
-	// mime holds, per rule, the action the MIME header rule found:
-	// reject, defer or empty.
-	mime []string
+	// content is what the content rules found while the message was
+	// staged; nil without such rules.
+	content *contentFindings
 }
 
 // outcome is the stage's decision: the action and the header section to
@@ -184,12 +186,8 @@ func (p *Policy) decide(ctx context.Context, f facts) (out outcome) {
 
 		action := r.action
 
-		if r.mime != nil {
-			// A rule without its scan result defers rather than passing.
-			action = "defer"
-			if i < len(f.mime) {
-				action = cmp.Or(f.mime[i], "continue")
-			}
+		if r.check != nil {
+			action = p.contentAction(i, r, f.content)
 		}
 
 		if r.lua != nil {
@@ -507,9 +505,24 @@ func onError(b luaapi.Binding) string {
 	return "defer"
 }
 
-// mimeMap compiles a MIME header map; validation compiled its patterns,
+// contentRule compiles the content map of a rule and the text it checks;
+// nil for a rule without one.
+func contentRule(ic config.Instance, r config.CleanupRule) (lookup.Map, textKind) {
+	for _, cm := range []struct {
+		ref  string
+		kind textKind
+	}{{r.HeaderMapRef, textHeader}, {r.MIMEHeaderMapRef, textMIME}, {r.BodyMapRef, textBody}} {
+		if cm.ref != "" {
+			return contentMap(ic.Maps[cm.ref]), cm.kind
+		}
+	}
+
+	return nil, 0
+}
+
+// contentMap compiles a content map; validation compiled its patterns,
 // so a failure leaves a map that defers every message.
-func mimeMap(m config.LookupMap) lookup.Map {
+func contentMap(m config.LookupMap) lookup.Map {
 	ps := make([]lookup.Pattern, len(m.Patterns))
 	for i, p := range m.Patterns {
 		ps[i] = lookup.Pattern(p)
@@ -529,51 +542,85 @@ func (failedMap) Lookup(context.Context, string) lookup.Result {
 	return lookup.Result{Kind: lookup.Unavailable, Detail: "map unavailable"}
 }
 
-// mimeChecker returns the field callback of a staging scan for the
-// rules with a MIME header map, and the per-rule results it fills; nil
-// without such rules. The first REJECT or DEFER of a rule stands; an
-// INFO is logged without the field, which is message content.
-func (p *Policy) mimeChecker() (func(string), []string) {
-	if p == nil || !slices.ContainsFunc(p.rules, func(r rule) bool { return r.mime != nil }) {
+// contentFindings are the content rules' results for one message: per
+// rule the first REJECT or DEFER and whether an INFO matched, and per
+// kind of text whether the scan saw it whole.
+type contentFindings struct {
+	action     []string
+	info       []bool
+	incomplete [textBody + 1]bool
+}
+
+// contentAction is the action of content rule i once the list reaches
+// it: its REJECT or DEFER, reject when the scan could not see the text
+// it checks whole (ARCHITECTURE "Bounded parsing"), else continue after
+// logging an INFO match. A rule without its scan result defers.
+func (p *Policy) contentAction(i int, r *rule, cf *contentFindings) string {
+	switch {
+	case cf == nil || i >= len(cf.action):
+		return "defer"
+	case cf.action[i] != "":
+		return cf.action[i]
+	case cf.incomplete[r.kind]:
+		p.log.Warn("content rule could not inspect the whole message", "rule", r.id)
+
+		return "reject"
+	case cf.info[i]:
+		p.log.Info("content rule matched", "rule", r.id, "action", "info")
+	}
+
+	return "continue"
+}
+
+// contentChecker returns the text callback of a staging scan for the
+// content rules, and the findings it fills; nil without such rules.
+// Logging waits for the list, which knows whether a rule applies.
+func (p *Policy) contentChecker() (func(textKind, string), *contentFindings) {
+	if p == nil || !slices.ContainsFunc(p.rules, func(r rule) bool { return r.check != nil }) {
 		return nil, nil
 	}
 
-	found := make([]string, len(p.rules))
+	cf := &contentFindings{action: make([]string, len(p.rules)), info: make([]bool, len(p.rules))}
 
-	return func(field string) {
+	return func(kind textKind, text string) {
 		for i, r := range p.rules {
-			if r.mime == nil || found[i] != "" {
+			if r.check == nil || r.kind != kind || cf.action[i] != "" {
 				continue
 			}
 
-			res := r.mime.Lookup(context.Background(), field)
-
-			switch res.Kind {
-			case lookup.Hit:
-			case lookup.Miss:
-				continue
-			default:
-				p.log.Warn("mime header rule failed", "rule", r.id, "kind", res.Kind.String())
-
-				found[i] = "defer"
-
-				continue
-			}
-
-			action, _, ok := config.MIMEHeaderAction(res.List[0])
-
-			switch {
-			case !ok:
-				p.log.Warn("mime header rule gave an unknown action", "rule", r.id)
-
-				found[i] = "defer"
-			case action == "REJECT":
-				found[i] = "reject"
-			case action == "DEFER":
-				found[i] = "defer"
-			case action == "INFO":
-				p.log.Info("mime header rule matched", "rule", r.id, "action", "info")
-			}
+			cf.action[i], cf.info[i] = p.contentLookup(r, text, cf.info[i])
 		}
-	}, found
+	}, cf
+}
+
+// contentLookup searches one text in a rule's map: the action it sets
+// (reject, defer or empty) and whether an INFO matched so far. A failed
+// lookup or a value without a known action defers.
+func (p *Policy) contentLookup(r rule, text string, info bool) (string, bool) {
+	res := r.check.Lookup(context.Background(), text)
+
+	switch res.Kind {
+	case lookup.Hit:
+	case lookup.Miss:
+		return "", info
+	default:
+		p.log.Warn("content rule failed", "rule", r.id, "kind", res.Kind.String())
+
+		return "defer", info
+	}
+
+	action, _, ok := config.MIMEHeaderAction(res.List[0])
+
+	switch {
+	case !ok:
+		p.log.Warn("content rule gave an unknown action", "rule", r.id)
+
+		return "defer", info
+	case action == "REJECT":
+		return "reject", info
+	case action == "DEFER":
+		return "defer", info
+	}
+
+	return "", info || action == "INFO"
 }
