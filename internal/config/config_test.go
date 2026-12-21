@@ -347,6 +347,7 @@ func TestInvalidConfigurations(t *testing.T) {
 		{"mx without a resolver", "\"[2001:db8::25]:2525\"", "mx", CodeRequired, "core.instances/mx.Kunde.example/dns.profile_ref", 0},
 		{"mx with an unknown resolver", "    smtp.ehlo_name:", "    dns.profile_ref: nothing\n    smtp.ehlo_name:", CodeUnknownReference, "core.instances/mx.Kunde.example/dns.profile_ref", 0},
 		{"mx over lmtp", "routing.transport: smtp\n    smtp.next_hop: \"[2001:db8::25]:2525\"", "routing.transport: lmtp\n    smtp.next_hop: mx", CodeConflict, "routing.routes/relay.example.test/routing.transport", 0},
+		{"temporary reply not RE2", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.temporary_replies: [\"^final 554 (?=x)\"]", CodeInvalidValue, "routing.routes/relay.example.test/smtp.temporary_replies/0", 0},
 		{"mx with verify", "\"[2001:db8::25]:2525\"", "mx\n    smtp.tls_policy: verify", CodeConflict, "routing.routes/relay.example.test/smtp.tls_policy", 0},
 		{"bind not an address", "smtp.next_hop: \"[2001:db8::25]:2525\"", "smtp.next_hop: \"[2001:db8::25]:2525\"\n    smtp.bind_ipv4: \"192.0.2.300\"", CodeInvalidValue, "routing.routes/relay.example.test/smtp.bind_ipv4", 0},
 		{"bind wrong family", "smtp.next_hop: \"[2001:db8::25]:2525\"", "smtp.next_hop: \"[2001:db8::25]:2525\"\n    smtp.bind_ipv4: \"2001:db8::10\"", CodeInvalidValue, "routing.routes/relay.example.test/smtp.bind_ipv4", 0},

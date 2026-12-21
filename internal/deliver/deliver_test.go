@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
@@ -931,5 +932,60 @@ func TestRelayDSNParameters(t *testing.T) {
 		if strings.Contains(l, "NOTIFY") || strings.Contains(l, "RET=") || strings.Contains(l, "ENVID") || strings.Contains(l, "ORCPT") {
 			t.Errorf("plain peer got DSN parameters: %q", l)
 		}
+	}
+}
+
+// TestTemporaryReplies: smtp.temporary_replies retries a matching
+// permanent reply of the next hop as temporary, with temporary codes;
+// other permanent replies and local refusals stay permanent.
+func TestTemporaryReplies(t *testing.T) {
+	exprs := temporaryReplies([]string{`^data 5\d\d 5\.5\.0 Protocol error`})
+	proto := smtp.RecipientResult{Outcome: smtp.OutcomePermanent, Phase: smtp.PhaseContent, Reply: smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 5, Detail: 0}, Lines: []string{"5.5.0 Protocol error: bare LF"}}}
+
+	if got := soften(proto, exprs); got.Outcome != smtp.OutcomePermanent {
+		t.Errorf("content phase matched a data expression: %+v", got)
+	}
+
+	proto.Phase = smtp.PhaseData
+
+	got := soften(proto, exprs)
+	if got.Outcome != smtp.OutcomeTemporary || got.Reply.Code != 454 || got.Reply.Enhanced.String() != "4.5.0" {
+		t.Errorf("softened: %+v", got)
+	}
+
+	if r := mapResult(0, got, false); r.Outcome != "deferred" || r.Code != 454 || r.Enhanced != "4.5.0" {
+		t.Errorf("result: %+v", r)
+	}
+
+	for name, rr := range map[string]smtp.RecipientResult{
+		"other text": {Outcome: smtp.OutcomePermanent, Phase: smtp.PhaseData, Reply: smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 5, Detail: 0}, Lines: []string{"5.5.0 Mailbox unavailable"}}},
+		"local":      {Outcome: smtp.OutcomePermanent, Phase: smtp.PhaseData, Local: true, Reply: proto.Reply},
+		"temporary":  {Outcome: smtp.OutcomeTemporary, Phase: smtp.PhaseData, Reply: smtp.Reply{Code: 451, Lines: []string{"Protocol error"}}},
+	} {
+		if got := soften(rr, exprs); got.Outcome != rr.Outcome || got.Reply.Code != rr.Reply.Code {
+			t.Errorf("%s changed: %+v", name, got)
+		}
+	}
+
+	if got := soften(proto, nil); got.Outcome != smtp.OutcomePermanent {
+		t.Error("softened without expressions")
+	}
+
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"relay": {NextHop: "relay.example.test:25", TLSPolicy: "none", TemporaryReplies: []string{"^final 554 "}}}}, config.Instance{})
+	if err != nil || len(routes["relay"].Temporary) != 1 {
+		t.Errorf("route expressions: %v %v", routes["relay"].Temporary, err)
+	}
+
+	// Over the wire: the peer's 554 after the content is retried.
+	f := newFixture(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"554 5.5.0 Protocol error: bare LF"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	qid := f.publish("a@example.test", message, "relay", "x@remote.test")
+	f.deliverer(map[string]Route{"relay": {NextHop: addr, Temporary: temporaryReplies([]string{`^final 554 5\.5\.0 Protocol error`})}})
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 })
+	if j.Rcpts[0].State != queue.StateDeferred {
+		t.Fatalf("state %+v", j.Rcpts[0])
 	}
 }

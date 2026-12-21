@@ -133,6 +133,12 @@ type Route struct {
 	// domain's mail exchangers on port 25 (M3.4 WP-2b).
 	NextHop       string `cfg:"smtp.next_hop,required,format=nexthop,reload=next_attempt"`
 	FinalDelivery bool   `cfg:"smtp.final_delivery,default=false,reload=next_attempt"`
+	// TemporaryReplies (M5) are regular expressions (RE2) over
+	// "phase code text" of a permanent reply of the next hop, the text
+	// as received with its enhanced code, such as
+	// "final 554 5.5.0 Protocol error"; a match is retried as temporary,
+	// like Postfix smtp_delivery_status_filter.
+	TemporaryReplies []string `cfg:"smtp.temporary_replies,max=32,maxlen=512,reload=next_attempt"`
 	// DeliveryHeaders are the fields deliver adds to the outbound copy
 	// (M4.1 WP-1, ARCHITECTURE "Final delivery and delivery headers per
 	// route").

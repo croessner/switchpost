@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,9 @@ type Route struct {
 	// never sends AUTH. The configuration allows it only with a fixed TCP
 	// next hop and verify.
 	Auth *smtp.ClientAuth
+	// Temporary turns matching permanent replies of the next hop into
+	// temporary ones (smtp.temporary_replies, M5).
+	Temporary []*regexp.Regexp
 }
 
 // Config configures the deliver service.

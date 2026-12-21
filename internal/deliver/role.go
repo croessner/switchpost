@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -77,7 +78,7 @@ func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) 
 
 		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
-			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name]}
+			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies)}
 	}
 
 	return routes, nil
@@ -513,4 +514,15 @@ func routeLimits(c config.Config, ic config.Instance, routes map[string]Route) (
 	}
 
 	return horizon, nil
+}
+
+// temporaryReplies compiles smtp.temporary_replies; the configuration
+// has checked every expression.
+func temporaryReplies(exprs []string) []*regexp.Regexp {
+	out := make([]*regexp.Regexp, 0, len(exprs))
+	for _, e := range exprs {
+		out = append(out, regexp.MustCompile(e))
+	}
+
+	return out
 }

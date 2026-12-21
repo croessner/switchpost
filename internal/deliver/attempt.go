@@ -6,7 +6,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -594,7 +597,7 @@ func (a *run) collect(ctx context.Context, res smtp.Result, route Route, sendIdx
 	progress := slices.ContainsFunc(res.Recipients, func(r smtp.RecipientResult) bool { return r.Outcome == smtp.OutcomeAccepted })
 
 	for i, rr := range res.Recipients {
-		results[sendIdx[i]] = mapResult(results[sendIdx[i]].Recipient, rr, route.FinalDelivery)
+		results[sendIdx[i]] = mapResult(results[sendIdx[i]].Recipient, soften(rr, route.Temporary), route.FinalDelivery)
 		// A next hop that offered DSN got the recipient's DSN parameters
 		// (dsn): a NOTIFY=SUCCESS the queue owes is its to answer now
 		// (RFC 3461 §5.2.2, §6.2.1; M3.5 WP-3).
@@ -717,6 +720,33 @@ func (a *run) risk(sendIdx, accepted []int) error {
 	}
 
 	return nil
+}
+
+// soften applies smtp.temporary_replies: a permanent reply of the next
+// hop that one expression matches over "phase code text" (the text as
+// received, so with its enhanced code) is
+// retried, with its codes in the temporary class (RFC 5321 §4.2.1,
+// RFC 3463 §3.1). A local refusal is never softened.
+func soften(rr smtp.RecipientResult, exprs []*regexp.Regexp) smtp.RecipientResult {
+	if len(exprs) == 0 || rr.Outcome != smtp.OutcomePermanent || rr.Local || rr.Reply.Code/100 != 5 {
+		return rr
+	}
+
+	// The lines are as received, an enhanced code prefix included.
+	line := rr.Phase.String() + " " + strconv.Itoa(rr.Reply.Code) + " " + strings.Join(rr.Reply.Lines, " ")
+
+	if !slices.ContainsFunc(exprs, func(re *regexp.Regexp) bool { return re.MatchString(line) }) {
+		return rr
+	}
+
+	rr.Outcome = smtp.OutcomeTemporary
+	rr.Reply.Code -= 100
+
+	if !rr.Reply.Enhanced.IsZero() {
+		rr.Reply.Enhanced.Class = 4
+	}
+
+	return rr
 }
 
 // mapResult turns a client result into a report entry. A positive reply
