@@ -210,6 +210,9 @@ func (m *mimeScanner) headerLine(line []byte) {
 // notField ends a header section at a line that is no field: the
 // section ends without a separator and this line is body.
 func (m *mimeScanner) notField(line []byte) {
+	// The field before this line goes to the rules first.
+	m.endField()
+
 	if m.cut && m.onField != nil {
 		// A name longer than the line limit hides its colon: what
 		// follows may be fields the rules never see.

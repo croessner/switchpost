@@ -73,6 +73,7 @@ func TestMIMEHeaderRule(t *testing.T) {
 		"nesting reversed": {strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 9) + strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 9) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
 		"mixed at limit":   {strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 8) + strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 8) + "Subject: x\r\n\r\nhi\r\n", ""},
 		"message parts":    {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: message/rfc822\r\n\r\nSubject: x\r\n\r\nhi\r\n", 600) + "--b--\r\n", "content/cleanup.policy_denied"},
+		"defer then long":  {"Subject: s\r\nContent-Type: application/x-later\r\n" + strings.Repeat("X", 17000) + ": v\r\n\r\nA\r\n", "content/cleanup.policy_deferred"},
 		"not a content":    {"X-Note: name=\"a.exe\"\r\n\r\nbody\r\n", ""},
 	} {
 		if _, reason := sendStaged(t, f.dial(), tc.body); reason != tc.reason {
