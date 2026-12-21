@@ -13,6 +13,7 @@ import (
 const (
 	reasonSRSSender  = "srsmail.sender"
 	reasonSRSExpired = "srsmail.expired"
+	reasonSRSTLS     = "srsmail.requiretls"
 )
 
 // srsReturnMisses are srsmail's refusals that name the return address:
@@ -44,6 +45,17 @@ func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, content []byte, send
 		// is no return (RCPT should already have refused it).
 		for _, k := range sendIdx {
 			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 550, "5.7.1", reasonSRSSender
+		}
+
+		return results
+	}
+
+	if a.l.RequireTLS {
+		// srsmail's return delivery carries no TLS requirement, so it
+		// cannot promise one (RFC 8689 §4.2.1): fail rather than send
+		// without it.
+		for _, k := range sendIdx {
+			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 550, "5.7.30", reasonSRSTLS
 		}
 
 		return results

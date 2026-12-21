@@ -975,3 +975,26 @@ func srsReturnRouteBuilt(t *testing.T) {
 		t.Fatalf("return mode lost: %v", err)
 	}
 }
+
+// TestSRSMailReturnRequireTLS: srsmail's return carries no TLS
+// requirement, so a REQUIRETLS bounce fails unsent (RFC 8689 §4.2.1).
+func TestSRSMailReturnRequireTLS(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+
+	qid := f.publishEnv(queue.Envelope{RequireTLS: true}, bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	f.deliverer(returnRoutes(sock))
+
+	j := f.waitFinal(qid, settled(1))
+	if j.Rcpts[0].State != queue.StateFailed || j.Rcpts[0].Reason != reasonSRSTLS || j.Rcpts[0].Enhanced != "5.7.30" {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.calls) != 0 {
+		t.Fatalf("calls %v", srs.calls)
+	}
+}

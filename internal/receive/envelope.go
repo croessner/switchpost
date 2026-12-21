@@ -390,7 +390,7 @@ func (s *session) addEdited(ctx context.Context, addr string) (origin, string, s
 		o.canonical = target
 	}
 
-	leaves, rp := s.p.Rules.resolveAdded(ctx, o.canonical, final, s.p.Domains)
+	leaves, rp := s.p.Rules.resolveAdded(ctx, s.facts(), o.canonical, final, s.p.Domains)
 	if rp.Code != 0 {
 		return o, "directory", replyDataDefer
 	}

@@ -34,7 +34,14 @@ func srsReturnPeer(t *testing.T) string {
 		_ = json.NewDecoder(r.Body).Decode(&in)
 
 		switch {
-		case strings.Contains(in.Recipient, "forged"):
+		case strings.Contains(in.Recipient, "MiXed"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"recipient": "user@origin.test"})
+		case strings.Contains(in.Recipient, "forged"), strings.Contains(in.Recipient, "mixed"):
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "code": "invalid_srs_token"})
+		case strings.HasPrefix(in.Recipient, "postmaster@"):
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "code": "return_not_authorized"})
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "code": "invalid_srs_token"})
 		case strings.Contains(in.Recipient, "valid"):
@@ -95,13 +102,63 @@ func TestSRSReturnRecipients(t *testing.T) {
 		{valid, false, 550},
 		{"SRS0=valid=AA=origin.test=user+x@srs.example.test", true, 0},
 		{"SRS0=valid=AA=origin.test=user+forged@srs.example.test", true, 550},
+		// The token keeps its case; only the domain folds.
+		{"SRS0=MiXed=AA=origin.test=user@SRS.example.test", true, 0},
+		// Postmaster stays reachable from any sender.
+		{"postmaster@srs.example.test", false, 0},
 	} {
-		if _, rp := r.recipient(context.Background(), sessionFacts{nullSender: c.null}, c.rcpt, true, ""); rp.Code != c.want {
+		if _, rp := r.recipient(context.Background(), sessionFacts{nullSender: c.null}, c.rcpt, true, "admin@example.test"); rp.Code != c.want {
 			t.Errorf("%s null=%v: %d, want %d", c.rcpt, c.null, rp.Code, c.want)
 		}
 	}
 
 	if strings.Contains(logs.String(), "origin.test") {
 		t.Fatalf("log shows an address: %s", logs)
+	}
+}
+
+// TestSRSReturnAddedAndLeaves: an envelope change that adds a return
+// address, and an alias leaf at the return domain, need the null
+// sender too.
+func TestSRSReturnAddedAndLeaves(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := srsReturnPeer(t)
+
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.Connections = map[string]config.LookupConnection{"srs": {Type: "srsmail", Endpoint: "unix:" + sock, Token: config.SecretFile(token),
+			MaxReplyBytes: 4096, LookupTimeout: config.Duration(2 * time.Second)}}
+		ic.Maps["returns"] = config.LookupMap{ConnectionRef: "srs", Name: lookup.SRSReturnMap, Service: "map"}
+		ic.InboundDomains = []config.InboundDomain{{Domain: "srs.example.test", Route: "returns", RecipientsMap: "returns"}, {Domain: "example.test", Route: "mailbox"}}
+		ic.LookupParallel, ic.LookupWaiting, ic.LookupWait = 4, 4, config.Duration(1e8)
+		ic.Maps["aliases"] = config.LookupMap{Type: "static", Entries: map[string][]string{"fwd@example.test": {"SRS0=valid=AA=origin.test=user@srs.example.test"}}}
+		ic.AliasMap = "aliases"
+		ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
+	})
+
+	domains := map[string]string{"srs.example.test": "returns", "example.test": "mailbox"}
+	if _, _, rp := r.recipientLeaves(context.Background(), sessionFacts{}, "fwd@example.test", "fwd@example.test", true, "", domains); rp.Code != 550 {
+		t.Fatalf("alias to a return address with a sender: %d", rp.Code)
+	}
+
+	if _, leaves, rp := r.recipientLeaves(context.Background(), sessionFacts{nullSender: true}, "fwd@example.test", "fwd@example.test", true, "", domains); rp.Code != 0 || len(leaves) != 1 {
+		t.Fatalf("alias to a return address for a bounce: %d %v", rp.Code, leaves)
+	}
+
+	valid := "SRS0=valid=AA=origin.test=user@srs.example.test"
+	if _, rp := r.resolveAdded(context.Background(), sessionFacts{}, valid, true, nil); rp.Code != 550 {
+		t.Fatalf("added with a sender: %d", rp.Code)
+	}
+
+	if _, rp := r.resolveAdded(context.Background(), sessionFacts{nullSender: true}, valid, true, nil); rp.Code != 0 {
+		t.Fatalf("added to a bounce: %d", rp.Code)
+	}
+
+	if !r.returnsRefused(sessionFacts{}, []leaf{{address: "a@example.test"}, {address: valid}}) || r.returnsRefused(sessionFacts{nullSender: true}, []leaf{{address: valid}}) ||
+		r.returnsRefused(sessionFacts{}, []leaf{{address: "a@example.test"}}) {
+		t.Fatal("leaves")
 	}
 }

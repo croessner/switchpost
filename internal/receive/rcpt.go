@@ -272,7 +272,15 @@ func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
 		return smtp.Reply{}, true
 	}
 
-	res := d.m.Lookup(ctx, recipientKey(rcpt))
+	key := recipientKey(rcpt)
+	if d.returns {
+		// An SRS token is case-sensitive to its provider: only the
+		// domain compares case-insensitively (RFC 5321 §2.3.11).
+		at := strings.LastIndexByte(rcpt, '@')
+		key = rcpt[:at] + "@" + config.DomainKey(rcpt[at+1:])
+	}
+
+	res := d.m.Lookup(ctx, key)
 	if base, _, ok := r.extension(rcpt); ok && res.Kind == lookup.Miss && !d.returns {
 		res = d.m.Lookup(ctx, recipientKey(base))
 	}
@@ -327,6 +335,10 @@ func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, targe
 		}
 
 		if leaves != nil {
+			if r.returnsRefused(f, leaves) {
+				return "", nil, replyRcptDenied
+			}
+
 			return target, leaves, r.rcpt(ctx, f, rcpt, target, final, role)
 		}
 	}
@@ -345,9 +357,7 @@ func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, targe
 // and returns the effective recipient: the target, or for a postmaster
 // role address the directory misses the instance's postmaster.
 func (r *rules) confirm(ctx context.Context, f sessionFacts, target string, role bool, postmaster string) (string, smtp.Reply) {
-	if !f.nullSender && r.dirs[domainOf(target)].returns {
-		// srsmail returns bounces only (ARCHITECTURE "Reserved return
-		// path").
+	if !role && r.returnsRefused(f, []leaf{{address: target}}) {
 		return "", replyRcptDenied
 	}
 
@@ -377,12 +387,16 @@ func (r *rules) confirm(ctx context.Context, f sessionFacts, target string, role
 // domain (final) without the RCPT rules and without postmaster
 // fallback: its alias leaves, or the directory's confirmation (M3.4
 // WP-9b). Nil leaves mean the address itself.
-func (r *rules) resolveAdded(ctx context.Context, addr string, final bool, domains map[string]string) ([]leaf, smtp.Reply) {
+func (r *rules) resolveAdded(ctx context.Context, f sessionFacts, addr string, final bool, domains map[string]string) ([]leaf, smtp.Reply) {
 	if !final {
 		return nil, smtp.Reply{}
 	}
 
 	leaves, rp := r.expand(ctx, addr, domains)
+	if rp.Code == 0 && r.returnsRefused(f, append(leaves, leaf{address: addr})) {
+		return nil, replyRcptDenied
+	}
+
 	if rp.Code != 0 || leaves != nil {
 		return leaves, rp
 	}
@@ -390,6 +404,24 @@ func (r *rules) resolveAdded(ctx context.Context, addr string, final bool, domai
 	rp, _ = r.directory(ctx, addr)
 
 	return nil, rp
+}
+
+// returnsRefused reports a non-null sender to one of srsmail's return
+// addresses among leaves: srsmail returns bounces only (ARCHITECTURE
+// "Reserved return path"). Alias leaves and added recipients count as
+// much as the received address.
+func (r *rules) returnsRefused(f sessionFacts, leaves []leaf) bool {
+	if f.nullSender {
+		return false
+	}
+
+	for _, l := range leaves {
+		if r.dirs[domainOf(l.address)].returns {
+			return true
+		}
+	}
+
+	return false
 }
 
 // rcpt runs the RCPT rules for one recipient after the relay check and
