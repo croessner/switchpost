@@ -122,6 +122,25 @@ func TestFitFrame(t *testing.T) {
 		t.Errorf("lease of %d recipients, %d octets", len(l.Recipients), len(b))
 	}
 
+	// Stored identities count with their actual length (M6.1).
+	bound := queue.Job{Env: env, Rcpts: make([]queue.RecipientInfo, len(env.Recipients))}
+	for i := range bound.Rcpts {
+		bound.Rcpts[i].Binding = strings.Repeat("b", queuewire.MaxBinding)
+	}
+
+	var bc queue.Candidate
+	for i := range queue.MaxBundle {
+		bc.Rcpts, bc.Addrs = append(bc.Rcpts, i), append(bc.Addrs, env.Recipients[i].Effective)
+	}
+
+	fitFrame(bound, &bc)
+
+	if bl := wireLease(bound, bc, queue.Lease{Rcpts: bc.Rcpts}); len(bc.Rcpts) >= len(c.Rcpts) {
+		t.Errorf("bound lease kept %d, unbound %d", len(bc.Rcpts), len(c.Rcpts))
+	} else if b, err := json.Marshal(bl); err != nil || len(b) > ipc.MaxControl {
+		t.Errorf("bound lease of %d octets", len(b))
+	}
+
 	short := queue.Candidate{Rcpts: []int{0, 1}, Addrs: c.Addrs[:2]}
 	if fitFrame(j, &short); len(short.Rcpts) != 2 {
 		t.Errorf("small lease trimmed to %d", len(short.Rcpts))

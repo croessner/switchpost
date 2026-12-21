@@ -7,6 +7,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 )
 
 // srsmail return reasons: fixed diagnostic keys.
@@ -141,8 +142,10 @@ func (a *run) srsReturnRoute(ctx context.Context, s *SRSMail, classic bool, addr
 		return "", false
 	}
 
+	// The same mailbox check as at RCPT: a malformed target defers
+	// before any handoff, never choosing a route.
 	at := strings.LastIndexByte(reply.Recipient, '@')
-	if at < 1 {
+	if !lookup.SRSTarget(reply.Recipient) {
 		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSTemporary
 
 		return "", false

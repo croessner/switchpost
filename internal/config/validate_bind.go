@@ -1,8 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
 
 // validateBind checks the outbound source bindings of instances and
@@ -21,6 +24,16 @@ func validateBind(c *Config, fail func(Code, Path, string, ...Source)) {
 		r, rp := c.Routes[rname], Path{"routing.routes", rname}
 		checkBind(r.BindIPv4, false, rp.Child("smtp.bind_ipv4"), fail)
 		checkBind(r.BindIPv6, true, rp.Child("smtp.bind_ipv6"), fail)
+
+		// The queue budgets each recipient's stored identity in a lease
+		// frame (queuewire.MaxBinding).
+		for _, iname := range sortedKeys(c.Instances) {
+			if len(EgressIdentity(rname, r, c.Instances[iname])) > queuewire.MaxBinding {
+				fail(CodeConflict, rp.Child("smtp.next_hop"), fmt.Sprintf("an egress identity of at most %d bytes for instance %s: a shorter route name, socket path or EHLO name", queuewire.MaxBinding, iname))
+
+				break
+			}
+		}
 
 		if strings.HasPrefix(r.NextHop, "unix:") {
 			if r.BindIPv4 != "" || r.BindIPv6 != "" {

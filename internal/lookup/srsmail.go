@@ -145,7 +145,7 @@ func srsReturnContradiction(status int, replyStatus, code, target string) string
 // address.
 func srsReturnResult(status int, code, target string) Result {
 	switch {
-	case status == http.StatusOK && srsTarget(target):
+	case status == http.StatusOK && SRSTarget(target):
 		return Result{Kind: Hit, Value: []byte("1")}
 	case status == http.StatusOK:
 		// No mailbox, or none a bounce could reach: RCPT defers rather
@@ -165,9 +165,9 @@ func srsReturnResult(status int, code, target string) Result {
 	return Result{Kind: Unavailable, Detail: "srsmail " + http.StatusText(status)}
 }
 
-// srsTarget reports a usable issued target: a mailbox by the RCPT path
+// SRSTarget reports a usable issued target: a mailbox by the RCPT path
 // grammar (RFC 5321 §4.1.2) within the address limit.
-func srsTarget(v string) bool {
+func SRSTarget(v string) bool {
 	if len(v) > 256 || !utf8.ValidString(v) {
 		return false
 	}

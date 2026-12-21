@@ -725,6 +725,11 @@ type Report struct {
 	Results []Result `json:"results"`
 }
 
+// MaxBinding bounds an egress identity (LeaseRecipient.Binding): load
+// refuses a route whose identity is longer, and the queue budgets it in
+// every lease entry.
+const MaxBinding = 512
+
 // NewID returns a random 128-bit ID in lower-case hex: acceptance IDs,
 // queue IDs and lease tokens.
 func NewID() string {

@@ -470,6 +470,10 @@ func TestRedirectedFrom(t *testing.T) {
 		{"in the body", "Subject: s\r\n\r\nX-Sieve-Redirected-From: <a@b.test>\r\n", "", markerAbsent},
 		{"only trace", "Received: x\r\n\r\nbody\r\n", "", markerAbsent},
 		{"not a field", "From user@hosted.test\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", markerAbsent},
+		// The header section ends at a line that is no field, as cleanup
+		// ends it, also without an empty line.
+		{"body without separator", "Subject: test\r\nbody text\r\nX-Sieve-Redirected-From: <a@b.test>\r\n", "", markerAbsent},
+		{"below a continued field", "Subject: a\r\n b\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", markerInvalid},
 		{"two addresses", "X-Sieve-Redirected-From: <a@b.test>, <c@d.test>\r\n\r\n", "", markerInvalid},
 		{"quoted local part", "X-Sieve-Redirected-From: <\"a b\"@b.test>\r\n\r\n", "", markerInvalid},
 		{"no domain", "X-Sieve-Redirected-From: <a>\r\n\r\n", "", markerInvalid},
@@ -987,6 +991,9 @@ func TestSRSMailReturnOutcomes(t *testing.T) {
 		{"token", "", "user@origin.test", []fakeReply{{http.StatusUnauthorized, "return_not_authorized", ""}}, queue.StateDeferred, reasonSRSPolicy, 0},
 		{"not accepted", "", "user@origin.test", []fakeReply{{http.StatusOK, "", "attempting"}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
 		{"no target", "", "", nil, queue.StateDeferred, reasonSRSUnavailable, 0},
+		// A target that is no mailbox defers before any handoff.
+		{"bad local target", "", "bad address@local.test", nil, queue.StateDeferred, reasonSRSTemporary, 0},
+		{"bad remote target", "", "user@@origin.test", nil, queue.StateDeferred, reasonSRSTemporary, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)

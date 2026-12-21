@@ -141,7 +141,7 @@ func fitFrame(j queue.Job, c *queue.Candidate) {
 	for k, i := range c.Rcpts {
 		lr := queuewire.LeaseRecipient{Index: i, Address: j.Env.Recipients[i].Effective, Original: j.Env.Recipients[i].Original,
 			Attempts: math.MaxInt64, Code: 999, Enhanced: "5.999.999", Expires: time.Unix(math.MaxInt32, 0), Hidden: true,
-			Binding: strings.Repeat("x", 128), Selected: true}
+			Binding: frameBinding(j, *c, i), Selected: true}
 		lr.Notify, lr.ORCPT = forwardDSN(j.Env, splits, i)
 
 		// Encoded as ipc encodes frames: without HTML escaping.
@@ -170,9 +170,21 @@ func fitFrame(j queue.Job, c *queue.Candidate) {
 	}
 }
 
+// frameBinding is the identity recipient i's lease entry carries: the
+// one stored at its first lease, else the route's current one (empty
+// for a route without one); load bounds both (queuewire.MaxBinding).
+func frameBinding(j queue.Job, c queue.Candidate, i int) string {
+	if i < len(j.Rcpts) && j.Rcpts[i].Binding != "" {
+		return j.Rcpts[i].Binding
+	}
+
+	return c.Binding
+}
+
 // leaseOverhead bounds the lease outside its recipients: token, queue
-// ID, route, times, sender, RET, ENVID, digest and the frame's own JSON.
-const leaseOverhead = 4096
+// ID, route, times, sender and received sender, RET, ENVID, digest, the
+// redirect marker and route and the frame's own JSON.
+const leaseOverhead = 4096 + 1024
 
 // splitOrigins reports the visible origins that reach more than one
 // recipient, computed once per lease.

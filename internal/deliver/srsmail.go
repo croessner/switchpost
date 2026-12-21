@@ -512,7 +512,9 @@ func redirectedFrom(content []byte, field string) (string, markerState) {
 }
 
 // markerBelow reports a marker field anywhere in the rest of the header
-// section as invalid, its absence as absent.
+// section as invalid, its absence as absent. The section ends at the
+// first line that neither starts a field nor continues one, as cleanup
+// and headerEnd end it.
 func markerBelow(rest []byte, field string) (string, markerState) {
 	for len(rest) > 0 {
 		line := rest
@@ -522,16 +524,39 @@ func markerBelow(rest []byte, field string) (string, markerState) {
 			rest = nil
 		}
 
-		if len(line) == 0 {
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			continue
+		}
+
+		// A name may end in white space before the colon (RFC 5322
+		// §4.5.3, obsolete syntax), which still counts as a marker.
+		name, _, ok := bytes.Cut(line, []byte(":"))
+		if name = bytes.TrimRight(name, " \t"); !ok || !fieldName(name) {
 			break
 		}
 
-		if name, _, ok := bytes.Cut(line, []byte(":")); ok && bytes.EqualFold(bytes.TrimRight(name, " \t"), []byte(field)) {
+		if bytes.EqualFold(name, []byte(field)) {
 			return "", markerInvalid
 		}
 	}
 
 	return "", markerAbsent
+}
+
+// fieldName reports a header field name: printable characters other
+// than the colon (RFC 5322 §2.2).
+func fieldName(name []byte) bool {
+	if len(name) == 0 {
+		return false
+	}
+
+	for _, c := range name {
+		if c < 33 || c > 126 || c == ':' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // markerAddress is the address of a marker value: one mailbox (RFC 5321

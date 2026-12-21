@@ -59,6 +59,7 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"received marker", srsmailRoutes(t, full+"      forwarding.marker_field: received\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: BCC\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"resent-bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: Resent-Bcc\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
+		{"long identity", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"unix:/run/"+strings.Repeat("s", 500)+"/api.sock\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"tcp next hop", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"[2001:db8::27]:25\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"delivery header", srsmailRoutes(t, "    smtp.delivery_headers: {smtp.delivered_to: true}\n"+full), CodeConflict, "routing.routes/forward"},
 		{"final delivery", srsmailRoutes(t, "    smtp.final_delivery: true\n"+full), CodeConflict, "forward/smtp.final_delivery"},
