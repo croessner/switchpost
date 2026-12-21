@@ -126,7 +126,7 @@ func envelope(e queuewire.Envelope) queue.Envelope {
 		for _, v := range r.Via {
 			out.Recipients[i].Via = append(out.Recipients[i].Via, queue.Via{
 				Origin: v.Origin, Address: v.Address, ORCPT: v.ORCPT, Notify: v.Notify,
-				Path: slices.Clone(v.Path), Rule: v.Rule, RuleID: v.RuleID, Hidden: v.Hidden,
+				Path: slices.Clone(v.Path), Rule: v.Rule, RuleID: v.RuleID, Hidden: v.Hidden, Expanded: v.Expanded,
 			})
 		}
 	}

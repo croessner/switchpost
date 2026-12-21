@@ -257,6 +257,9 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 		a.srsTaken[k] = true
 	}
 
+	// outbound.transmit sees only the recipients of this copy.
+	a.envTo(env, sendIdx)
+
 	if content, sendIdx = a.luaContent(ctx, route, env, content, sendIdx, results); len(sendIdx) == 0 {
 		return results
 	}

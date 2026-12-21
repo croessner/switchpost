@@ -411,6 +411,8 @@ func (s *session) addEdited(ctx context.Context, addr string) (origin, string, s
 	for _, l := range leaves {
 		lv := v
 		lv.Path = slices.Clone(l.path[min(skip, len(l.path)):])
+		// Leaves exist only for an alias: each is an alias target (M6.1).
+		lv.Expanded = true
 		s.mergeEdited(cleanupwire.Recipient{Original: addr, Effective: l.address, Route: l.route}, lv)
 	}
 

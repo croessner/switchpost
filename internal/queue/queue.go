@@ -205,6 +205,8 @@ type Via struct {
 	Rule    string   `json:"rule,omitempty"`
 	RuleID  string   `json:"rule_id,omitempty"`
 	Hidden  bool     `json:"hidden,omitempty"`
+	// Expanded marks an "edit" path the alias map expanded (M6.1).
+	Expanded bool `json:"expanded,omitempty"`
 }
 
 // NoOrigin is the Origin of an automatic copy that no single RCPT caused.

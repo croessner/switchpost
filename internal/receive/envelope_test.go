@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
@@ -34,6 +35,7 @@ function p.inbound.end_of_message(ctx, params)
     { "quoted", { { op = "add_recipient", address = "\"x y\"@example.test" } } },
     { "sender", { { op = "set_sender", address = "b@example.org" } } },
     { "renamed", { { op = "add_recipient", address = "renamed@example.test" } } },
+    { "team", { { op = "add_recipient", address = "team@example.test" } } },
     { "twice", { { op = "add_recipient", address = "extra@example.test" }, { op = "add_recipient", address = "extra@EXAMPLE.test" } } },
     { "blocked", { { op = "add_recipient", address = "trap@example.test" } } },
     { "null", { { op = "set_sender", address = "" } } },
@@ -89,6 +91,9 @@ func TestLuaEnvelopeChanges(t *testing.T) {
 			"away@example.test": {"x@elsewhere.test"}, "renamed@example.test": {"extra@example.test"},
 		}}
 		ic.CanonicalClasses, ic.CanonicalRcptMap = []string{"envelope_recipient"}, "rcpt-names"
+		ic.Maps["aliases"] = config.LookupMap{Type: "static", Entries: map[string][]string{"team@example.test": {"extra@example.test"}}}
+		ic.AliasMap = "aliases"
+		ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
 		ic.MailFromRules = []config.MailFromRule{{ID: "no-c", Mode: "enforce", When: config.MailCondition{SenderAddresses: []string{"c@example.org"}}, Action: "reject"}}
 	}, nil)
 
@@ -139,8 +144,8 @@ func TestLuaEnvelopeChanges(t *testing.T) {
 		qids[cd.QID] = true
 	}
 
-	if len(qids) != 5 {
-		t.Fatalf("%d messages, want the five valid changes", len(qids))
+	if len(qids) != 6 {
+		t.Fatalf("%d messages, want the six valid changes", len(qids))
 	}
 }
 
@@ -179,8 +184,21 @@ func checkEditedJobs(t *testing.T, job func(string) queue.Envelope) {
 	}
 
 	// A canonical target is resolved like the address itself.
-	if e := job("renamed"); len(e.Recipients) < 3 || e.Recipients[2].Original != "renamed@example.test" || e.Recipients[2].Effective != "extra@example.test" {
+	if e := job("renamed"); len(e.Recipients) < 3 || e.Recipients[2].Original != "renamed@example.test" || e.Recipients[2].Effective != "extra@example.test" || e.Recipients[2].Via[0].Expanded {
 		t.Errorf("renamed: %+v", e.Recipients)
+	}
+
+	checkEditedAlias(t, job)
+}
+
+// checkEditedAlias: an alias target of an added address records the
+// expansion (M6.1).
+func checkEditedAlias(t *testing.T, job func(string) queue.Envelope) {
+	t.Helper()
+
+	if e := job("team"); len(e.Recipients) < 3 || e.Recipients[2].Original != "team@example.test" || e.Recipients[2].Effective != "extra@example.test" ||
+		e.Recipients[2].Via[0].Rule != "edit" || !e.Recipients[2].Via[0].Expanded {
+		t.Errorf("team: %+v", e.Recipients)
 	}
 }
 
@@ -196,7 +214,7 @@ func checkAdded(t *testing.T, e queue.Envelope) {
 	}
 
 	if strings.Join(got, ",") != "user@example.test,other@example.test,extra@example.test,arch-a@company.test,rec-o@company.test,desk@company.test" ||
-		len(e.Recipients[2].Via) != 1 || e.Recipients[2].Via[0].Rule != "edit" || e.Recipients[2].Via[0].Origin != queuewire.NoOrigin ||
+		len(e.Recipients[2].Via) != 1 || e.Recipients[2].Via[0].Rule != "edit" || e.Recipients[2].Via[0].Expanded || e.Recipients[2].Via[0].Origin != queuewire.NoOrigin ||
 		e.Recipients[4].Via[0].Origin != 1 || e.Recipients[5].Via[0].Origin != queuewire.NoOrigin {
 		t.Errorf("add: %+v", e.Recipients)
 	}

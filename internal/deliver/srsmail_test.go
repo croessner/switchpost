@@ -1404,26 +1404,33 @@ func TestSRSMailProducerAlias(t *testing.T) {
 		{Original: "y@remote.test", Effective: "y@remote.test", Route: "forward", Via: []queue.Via{{Origin: 1, Address: "y@remote.test"}}},
 		// A job of an older receive names no paths: no proof of alias.
 		{Original: "old@hosted.test", Effective: "z@remote.test", Route: "forward"},
+		// An alias an envelope edit added expands as at RCPT; an address
+		// it added and canonical rewriting moved does not.
+		{Original: "crew@hosted.test", Effective: "w@remote.test", Route: "forward", Via: []queue.Via{{Origin: queue.NoOrigin, Address: "crew@hosted.test", Rule: "edit", Expanded: true}}},
+		{Original: "moved@hosted.test", Effective: "v@remote.test", Route: "forward", Via: []queue.Via{{Origin: queue.NoOrigin, Address: "moved@hosted.test", Rule: "edit"}}},
 	}}
 	qid := f.publishEnv(e, plain, "forward")
 	f.deliverer(routes)
 
-	j := f.waitFinal(qid, settled(3))
-	if j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "forward" || j.Rcpts[1].State != queue.StateRelayed || j.RouteOf(1) != "direct" || j.RouteOf(2) != "direct" {
-		t.Fatalf("states %+v routes %s %s %s", j.Rcpts, j.RouteOf(0), j.RouteOf(1), j.RouteOf(2))
+	j := f.waitFinal(qid, settled(5))
+	if j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "forward" || j.Rcpts[1].State != queue.StateRelayed || j.RouteOf(1) != "direct" || j.RouteOf(2) != "direct" ||
+		j.RouteOf(3) != "forward" || j.RouteOf(4) != "direct" {
+		t.Fatalf("states %+v routes %s %s %s %s %s", j.Rcpts, j.RouteOf(0), j.RouteOf(1), j.RouteOf(2), j.RouteOf(3), j.RouteOf(4))
 	}
 
 	srs.mu.Lock()
 	defer srs.mu.Unlock()
 
-	if len(srs.contexts) != 1 {
+	if len(srs.contexts) != 2 {
 		t.Fatalf("contexts %d", len(srs.contexts))
 	}
 
+	alias := map[string]string{"x@remote.test": "team@hosted.test", "w@remote.test": "crew@hosted.test"}
+
 	for _, c := range srs.contexts {
 		b := c.Branches[0]
-		if c.Operation != "producer_alias_expansion" || c.Incoming.Recipients[0].Address != "team@hosted.test" || b.NativeOriginalAddress != "team@hosted.test" ||
-			b.Recipient != "x@remote.test" || b.MailFrom != "sender@origin.test" || string(c.Message) != plain {
+		if c.Operation != "producer_alias_expansion" || c.Incoming.Recipients[0].Address != alias[b.Recipient] || b.NativeOriginalAddress != alias[b.Recipient] ||
+			b.MailFrom != "sender@origin.test" || string(c.Message) != plain {
 			t.Fatalf("context %+v", c)
 		}
 	}
@@ -1476,5 +1483,44 @@ func TestSRSMailMarkerChanged(t *testing.T) {
 
 	if len(srs.calls) != 0 {
 		t.Fatalf("srsmail %v", srs.calls)
+	}
+}
+
+// TestSRSMailProducerAliasLuaRecipients: outbound.transmit on the
+// forwarded copy sees only its own recipient, not the direct one that
+// took the unmarked route.
+func TestSRSMailProducerAliasLuaRecipients(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	routes := srsRoutes(sock, "direct")
+	routes["direct"] = Route{NextHop: addr}
+
+	const policy = `
+local p = { outbound = {} }
+function p.outbound.transmit(ctx, params)
+  if ctx.route.name == "forward" then
+    for _, r in ipairs(ctx.recipients) do
+      if r == "y@remote.test" then return { action = "defer", reason = "ok" } end
+    end
+  end
+  return { action = "continue", reason = "ok" }
+end
+return p
+`
+	f.luaDeliverer(routes, luaInstance(t, "transmit.lua", policy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+
+	plain := "Received: from mx by forward\r\nFrom: sender@origin.test\r\nSubject: s\r\n\r\nbody\r\n"
+	e := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{
+		{Original: "team@hosted.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "team@hosted.test", Rule: "alias", Path: []string{"x@remote.test"}}}},
+		{Original: "y@remote.test", Effective: "y@remote.test", Route: "forward", Via: []queue.Via{{Origin: 1, Address: "y@remote.test"}}},
+	}}
+	qid := f.publishEnv(e, plain, "forward")
+
+	if j := f.waitFinal(qid, settled(2)); j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "forward" || j.Rcpts[1].State != queue.StateRelayed {
+		t.Fatalf("states %+v", j.Rcpts)
 	}
 }

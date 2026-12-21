@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -210,5 +211,17 @@ func TestReportEnvelope(t *testing.T) {
 
 	if got := envelope(ok); got.Report == nil || got.Report.QueueID != "abc" || got.Report.Recipients[0] != 0 {
 		t.Errorf("mapped %+v", got.Report)
+	}
+}
+
+// TestEnvelopePaths: ingest keeps every path field, the alias mark of an
+// edit included (M6.1).
+func TestEnvelopePaths(t *testing.T) {
+	v := queuewire.Via{Origin: queuewire.NoOrigin, Address: "team@example.test", Path: []string{"crew@example.test"}, Rule: "edit", Expanded: true}
+	e := envelope(queuewire.Envelope{Recipients: []queuewire.Recipient{{Original: "team@example.test", Effective: "x@remote.test", Via: []queuewire.Via{v}}}})
+
+	got := e.Recipients[0].Via[0]
+	if got.Origin != v.Origin || got.Address != v.Address || !slices.Equal(got.Path, v.Path) || got.Rule != v.Rule || !got.Expanded {
+		t.Fatalf("via %+v", got)
 	}
 }

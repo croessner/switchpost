@@ -44,29 +44,9 @@ func (a *run) capRecipients(route Route, env *smtp.Envelope, sendIdx []int, resu
 	return sendIdx
 }
 
-// deliveryHeaders adds the route's delivery header fields to the copy
-// of the one recipient it carries (M4.1 WP-1): Return-Path, X-Original-To
-// and Delivered-To in this order, above every existing field. Delivered-To
-// is refused for a recipient already named in one (a loop); Return-Path
-// replaces the fields of that name the message carries (RFC 5321 §4.4).
-// The queued original is never changed; every attempt builds the copy
-// anew. It returns the recipients still to send.
-func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) []int {
-	h := route.Headers
-	if !h.DeliveredTo && !h.XOriginalTo && !h.ReturnPath && len(h.Remove) == 0 || a.l.Prepared {
-		// A copy srsmail prepared leaves as queued: its signatures
-		// cover fields a route would add or remove (M6.1).
-		return sendIdx
-	}
-
-	// The queue leases one recipient on such a route; a lease of an older
-	// queue that carries more sends the first and makes the others due
-	// again at once.
-	if h.PerRecipient() && len(sendIdx) > 1 {
-		a.fill(results, sendIdx[1:], queuewire.OutcomeDeferred, reasonLimited)
-		sendIdx, env.To = sendIdx[:1], env.To[:1]
-	}
-
+// readHead reads the header section of the copy; on failure it settles
+// the recipients of sendIdx and reports false.
+func (a *run) readHead(ctx context.Context, data *queueConn, sendIdx []int, results []queuewire.Result) ([]byte, io.Reader, bool) {
 	// A stalled queue stream must not outlive the attempt, as in transact.
 	stop := context.AfterFunc(ctx, func() { _ = data.c.SetDeadline(time.Unix(1, 0)) })
 	head, rest, err := a.headerSection(data)
@@ -79,12 +59,44 @@ func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn,
 			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.4", reasonHeaderTooLong
 		}
 
-		return nil
+		return nil, nil, false
 	}
 
 	if err != nil {
 		a.fill(results, sendIdx, queuewire.OutcomeDeferred, "queue.unavailable")
 
+		return nil, nil, false
+	}
+
+	return head, rest, true
+}
+
+// deliveryHeaders adds the route's delivery header fields to the copy
+// of the one recipient it carries (M4.1 WP-1): Return-Path, X-Original-To
+// and Delivered-To in this order, above every existing field. Delivered-To
+// is refused for a recipient already named in one (a loop); Return-Path
+// replaces the fields of that name the message carries (RFC 5321 §4.4).
+// The queued original is never changed; every attempt builds the copy
+// anew. It returns the recipients still to send.
+func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) []int {
+	h := route.Headers
+	// A copy srsmail prepared leaves as queued: its signatures cover
+	// fields a route would add or remove (M6.1); only the Delivered-To
+	// loop check still reads it.
+	if !h.DeliveredTo && (a.l.Prepared || !h.XOriginalTo && !h.ReturnPath && len(h.Remove) == 0) {
+		return sendIdx
+	}
+
+	// The queue leases one recipient on such a route; a lease of an older
+	// queue that carries more sends the first and makes the others due
+	// again at once.
+	if h.PerRecipient() && len(sendIdx) > 1 {
+		a.fill(results, sendIdx[1:], queuewire.OutcomeDeferred, reasonLimited)
+		sendIdx, env.To = sendIdx[:1], env.To[:1]
+	}
+
+	head, rest, ok := a.readHead(ctx, data, sendIdx, results)
+	if !ok {
 		return nil
 	}
 
@@ -95,6 +107,12 @@ func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn,
 		}
 
 		return nil
+	}
+
+	if a.l.Prepared {
+		a.stream = io.MultiReader(bytes.NewReader(head), rest)
+
+		return sendIdx
 	}
 
 	before := len(head)

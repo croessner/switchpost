@@ -355,7 +355,7 @@ func TestPreparedUnchanged(t *testing.T) {
 		addr := p.listen(t, "tcp", "127.0.0.1:0")
 
 		qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", Prepared: prepared}, content, "out", "x@remote.test")
-		f.deliverer(map[string]Route{"out": {NextHop: addr, Headers: config.DeliveryHeaders{ReturnPath: true, Remove: []string{"x-remove"}}}})
+		f.deliverer(map[string]Route{"out": {NextHop: addr, Headers: config.DeliveryHeaders{ReturnPath: true, DeliveredTo: true, Remove: []string{"x-remove"}}}})
 
 		if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
 			t.Fatalf("prepared=%v: %+v", prepared, j.Rcpts[0])
@@ -368,5 +368,14 @@ func TestPreparedUnchanged(t *testing.T) {
 		if (got == content) != prepared {
 			t.Errorf("prepared=%v: %q", prepared, got)
 		}
+	}
+
+	// The Delivered-To loop check still reads a prepared copy.
+	f := newFixture(t)
+	qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", Prepared: true}, "Delivered-To: x@remote.test\r\n"+content, "out", "x@remote.test")
+	f.deliverer(map[string]Route{"out": {NextHop: "127.0.0.1:1", Headers: config.DeliveryHeaders{DeliveredTo: true}}})
+
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateFailed || j.Rcpts[0].Reason != reasonDeliveryLoop {
+		t.Fatalf("loop: %+v", j.Rcpts[0])
 	}
 }

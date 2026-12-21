@@ -689,14 +689,20 @@ func (a *run) recipients(ctx context.Context, route Route, env *smtp.Envelope, r
 	}
 
 	sendIdx = a.transmit(ctx, sendIdx)
+	a.envTo(env, sendIdx)
+
+	return sendIdx
+}
+
+// envTo sets the envelope's recipients to those of sendIdx, whose
+// addresses recipients already checked.
+func (a *run) envTo(env *smtp.Envelope, sendIdx []int) {
 	env.To = env.To[:0]
 
 	for _, k := range sendIdx {
 		p, _ := path(a.l.Recipients[k].Address, false)
 		env.To = append(env.To, p)
 	}
-
-	return sendIdx
 }
 
 var errLeaseShort = errors.New("deliver: lease too short for the terminator")

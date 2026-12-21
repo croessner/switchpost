@@ -542,14 +542,16 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 }
 
 // aliasOnly reports a recipient every path of which is an alias
-// expansion: no received RCPT named it directly.
+// expansion, of a received RCPT or of an address an envelope edit added:
+// nothing named it directly.
 func aliasOnly(r queue.Recipient) bool {
 	if len(r.Via) == 0 {
 		return false
 	}
 
 	for _, v := range r.Via {
-		if v.Rule != "alias" {
+		// Expanded marks only "edit" paths (queuewire.ValidVias).
+		if v.Rule != "alias" && !v.Expanded {
 			return false
 		}
 	}

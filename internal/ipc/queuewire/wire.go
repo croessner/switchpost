@@ -152,6 +152,10 @@ type Via struct {
 	// Hidden marks a path whose recipient appears in no header and in no
 	// report to the sender.
 	Hidden bool `json:"hidden,omitempty"`
+	// Expanded marks an "edit" path the alias map expanded (M6.1): the
+	// recipient is an alias target as at RCPT, not the added address
+	// itself; an older queue refuses it as an unknown field.
+	Expanded bool `json:"expanded,omitempty"`
 }
 
 // NoOrigin is the Origin of an automatic copy that no single RCPT caused
@@ -267,6 +271,11 @@ func validCopy(v Via) bool {
 		// Added by an envelope change: no RCPT, no DSN parameters, and
 		// visible like a recipient the client named (M3.4 WP-9b).
 		return v.Origin == NoOrigin && v.RuleID == "" && !v.Hidden && v.ORCPT == "" && v.Notify == ""
+	}
+
+	if v.Expanded {
+		// Only an added address records its expansion so.
+		return false
 	}
 
 	if v.Rule != "bcc" {

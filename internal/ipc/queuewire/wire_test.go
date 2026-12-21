@@ -31,7 +31,7 @@ func TestTLSOptionalWire(t *testing.T) {
 // TestValidVias bounds the paths of a recipient.
 func TestValidVias(t *testing.T) {
 	ok := []Via{{Origin: 0, Address: "team@example.test", Path: []string{"crew@example.test"}, Rule: "alias"}, {Origin: 1, Address: "a@example.test"}}
-	edit := []Via{{Origin: NoOrigin, Address: "added@example.test", Path: []string{"list@example.test"}, Rule: "edit"}}
+	edit := []Via{{Origin: NoOrigin, Address: "added@example.test", Path: []string{"list@example.test"}, Rule: "edit", Expanded: true}}
 
 	if !ValidVias(ok) || !ValidVias(nil) || !ValidVias(edit) {
 		t.Fatal("valid paths refused")
@@ -60,6 +60,7 @@ func TestValidVias(t *testing.T) {
 		"edit with RCPT":    {{Origin: 0, Address: "a@example.test", Rule: "edit"}},
 		"edit with NOTIFY":  {{Origin: NoOrigin, Address: "a@example.test", Rule: "edit", Notify: "NEVER"}},
 		"edit hidden":       {{Origin: NoOrigin, Address: "a@example.test", Rule: "edit", Hidden: true}},
+		"alias expanded":    {{Origin: 0, Address: "a@example.test", Rule: "alias", Expanded: true}},
 	} {
 		if ValidVias(v) {
 			t.Errorf("%s: accepted", name)
