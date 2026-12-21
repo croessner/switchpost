@@ -7,6 +7,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -104,5 +105,40 @@ func TestRuntimeErrorIsFailure(t *testing.T) {
 	code := Run(newTestRoot(t, errors.New("boom"), &called), nil, &stdout, &stderr)
 	if code != ExitFailure {
 		t.Fatalf("exit code = %d, want %d", code, ExitFailure)
+	}
+}
+
+// TestReference (release gate 10): the reference lists every visible
+// command with its flags, in a stable order, and the hidden reference
+// command itself stays out of help and the reference.
+func TestReference(t *testing.T) {
+	root := NewRoot("switchpost-test", "Test program", func(*cobra.Command) error { return nil })
+	AddConfigCommands(root, "receive")
+
+	var out, help bytes.Buffer
+	if code := Run(root, []string{"__cli-reference"}, &out, io.Discard); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+
+	ref := out.String()
+	for _, want := range []string{"# switchpost-test command reference", "## switchpost-test config check", "`--config string`", "Inherited flags:"} {
+		if !strings.Contains(ref, want) {
+			t.Errorf("missing %q in\n%s", want, ref)
+		}
+	}
+
+	if strings.Contains(ref, "__cli-reference") || strings.Contains(ref, buildinfo.Effective()) {
+		t.Errorf("reference names the hidden command or the build:\n%s", ref)
+	}
+
+	Run(root, []string{"--help"}, &help, io.Discard)
+
+	if strings.Contains(help.String(), "__cli-reference") {
+		t.Errorf("hidden command in help:\n%s", help.String())
+	}
+
+	var again bytes.Buffer
+	if err := Reference(&again, root); err != nil || again.String() != ref {
+		t.Fatalf("not stable: %v\n%s\n----\n%s", err, ref, again.String())
 	}
 }

@@ -50,7 +50,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 .DEFAULT_GOAL := build
 
 .PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual \
-	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-generate check-workflows check-scripts \
+	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
 
@@ -198,7 +198,15 @@ check-proto:
 generate-proto:
 	@$(PROTO_ENV) ./scripts/check-proto.sh --write
 
-check-generate: check-docs check-openapi check-proto
+## check-cli: compare docs/cli with the command reference of every role program.
+check-cli:
+	@./scripts/check-cli.sh
+
+## generate-cli: regenerate docs/cli from the command trees.
+generate-cli:
+	@./scripts/check-cli.sh --write
+
+check-generate: check-docs check-openapi check-proto check-cli
 
 ## check-workflows: validate the GitHub Actions workflows with the pinned actionlint.
 check-workflows:
