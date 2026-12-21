@@ -82,7 +82,7 @@ func TestSRSMailRouteRefused(t *testing.T) {
 // provider socket and producer instance, so a recipient attempted with
 // one provider never retries with another.
 func TestSRSMailEgressIdentity(t *testing.T) {
-	r := Route{Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: SRSMailRoute{Instance: "mx-1"}}
+	r := Route{Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: SRSMailRoute{Instance: "mx-1", Mode: "redirect", MarkerField: "X-Sieve-Redirected-From"}}
 	id := EgressIdentity("forward", r, Instance{})
 
 	r2 := r
@@ -91,7 +91,18 @@ func TestSRSMailEgressIdentity(t *testing.T) {
 	r3 := r
 	r3.SRSMail.Instance = "mx-2"
 
-	if id == "" || id == EgressIdentity("forward", r2, Instance{}) || id == EgressIdentity("forward", r3, Instance{}) {
+	// The mode and the marker field classify a queued message.
+	r4 := r
+	r4.SRSMail.MarkerField = "X-Other-Marker"
+
+	r5 := r
+	r5.SRSMail.Mode = "return"
+
+	r6 := r
+	r6.SRSMail.MarkerField = "x-sieve-redirected-from"
+
+	if id == "" || id == EgressIdentity("forward", r2, Instance{}) || id == EgressIdentity("forward", r3, Instance{}) ||
+		id == EgressIdentity("forward", r4, Instance{}) || id == EgressIdentity("forward", r5, Instance{}) || id != EgressIdentity("forward", r6, Instance{}) {
 		t.Fatalf("identity %q", id)
 	}
 

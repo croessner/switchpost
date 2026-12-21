@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -996,5 +998,137 @@ func TestSRSMailReturnRequireTLS(t *testing.T) {
 
 	if len(srs.calls) != 0 {
 		t.Fatalf("calls %v", srs.calls)
+	}
+}
+
+// srsTransmitPolicy holds a message whose Subject is "hold" and
+// otherwise removes the redirect marker and adds X-Policy; srsDSNPolicy
+// holds every report.
+const srsTransmitPolicy = `
+local p = { outbound = {} }
+function p.outbound.transmit(ctx, params)
+  local subject, marker
+  for _, h in ipairs(ctx.headers) do
+    if h.name == "Subject" then subject = h end
+    if h.name == "X-Sieve-Redirected-From" then marker = h end
+  end
+  if subject.value == "hold" then return { action = "defer", reason = "ok" } end
+  local changes = { { op = "add_header", name = "X-Policy", value = "checked" } }
+  if marker then changes[2] = { op = "remove_header", id = marker.id } end
+  return { action = "edit", changes = changes, reason = "ok" }
+end
+return p
+`
+
+const srsDSNPolicy = `
+local p = { dsn = {} }
+function p.dsn.transmit(ctx, params) return { action = "defer", reason = "ok" } end
+return p
+`
+
+// TestSRSMailLuaTransmit: outbound.transmit runs on the copy srsmail
+// gets: an edit changes it after the marker was read from the queued
+// message, a defer holds the recipient without a handoff.
+func TestSRSMailLuaTransmit(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	f.luaDeliverer(srsRoutes(sock, ""), luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.NewTextHandler(testWriter{t}, nil)))
+
+	edited := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, marked, "forward", "x@remote.test")
+	if j := f.waitFinal(edited, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+		t.Fatalf("edited: %+v", j.Rcpts[0])
+	}
+
+	held := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, strings.Replace(marked, "Subject: synthetic", "Subject: hold", 1), "forward", "y@remote.test")
+	if j := f.waitFinal(held, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred }); j.Rcpts[0].Reason != reasonLuaDeferred {
+		t.Fatalf("held: %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	want := "Received: from shardpost by mx\r\n\tfor <t@remote.test>\r\nSubject: synthetic\r\nX-Policy: checked\r\n\r\nbody\r\n"
+
+	if len(srs.contexts) != 1 {
+		t.Fatalf("contexts %d", len(srs.contexts))
+	}
+
+	for _, c := range srs.contexts {
+		if string(c.Message) != want || c.Operation != "relayed_redirect" {
+			t.Fatalf("message %q", c.Message)
+		}
+	}
+}
+
+// TestSRSMailLuaDSNTransmit: dsn.transmit holds a generated report on
+// an srsmail route before srsmail sees it.
+func TestSRSMailLuaDSNTransmit(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+
+	f.luaDeliverer(returnRoutes(sock), luaInstance(t, "dsn.lua", srsDSNPolicy, false, "dsn.transmit"), slog.New(slog.DiscardHandler))
+
+	// A non-null sender fails unsent and owes the report.
+	orig := f.publishEnv(queue.Envelope{From: "a@example.test"}, bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	f.waitFinal(orig, settled(1))
+
+	report := f.publishEnv(queue.Envelope{Report: &queue.ReportOf{QueueID: orig, Recipients: []int{0}, Return: "headers"}}, strings.Replace(bounce, "Undelivered", "Report", 1), "returns", "SRS0=abcd=AA=origin.test=other@srs.example.test")
+	if j := f.waitFinal(report, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred }); j.Rcpts[0].Reason != reasonLuaDeferred {
+		t.Fatalf("report: %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.calls) != 0 {
+		t.Fatalf("calls %v", srs.calls)
+	}
+}
+
+// TestSRSMailLuaTransmitEdges: outbound.transmit also holds a return,
+// edits a message of header fields only, and a header section over the
+// limit fails as on a streamed copy.
+func TestSRSMailLuaTransmitEdges(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+	ic := luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit")
+
+	routes := srsRoutes(sock, "")
+	routes["forward"].SRSMail.MaxBytes, routes["forward"].SRSMail.Budget = 8<<20, dkim2.NewBudget(128<<20)
+	maps.Copy(routes, returnRoutes(sock))
+	f.luaDeliverer(routes, ic, slog.New(slog.DiscardHandler))
+
+	held := f.publishEnv(queue.Envelope{}, strings.Replace(bounce, "Undelivered", "hold", 1), "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	if j := f.waitFinal(held, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred }); j.Rcpts[0].Reason != reasonLuaDeferred {
+		t.Fatalf("held return: %+v", j.Rcpts[0])
+	}
+
+	headOnly := "X-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: synthetic\r\n"
+	if j := f.waitFinal(f.publishEnv(queue.Envelope{From: "sender@origin.test"}, headOnly, "forward", "x@remote.test"), settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+		t.Fatalf("header only: %+v", j.Rcpts[0])
+	}
+
+	long := "X-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: synthetic\r\n" + strings.Repeat("X-Pad: "+strings.Repeat("a", 990)+"\r\n", 4300) + "\r\nbody\r\n"
+	if j := f.waitFinal(f.publishEnv(queue.Envelope{From: "sender@origin.test"}, long, "forward", "y@remote.test"), settled(1)); j.Rcpts[0].Reason != reasonHeaderTooLong {
+		t.Fatalf("long header: %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.returnCalls) != 0 || len(srs.contexts) != 1 {
+		t.Fatalf("returns %d contexts %d", len(srs.returnCalls), len(srs.contexts))
+	}
+
+	for _, c := range srs.contexts {
+		// srsPlan ends a message of header fields only with the empty
+		// line srsmail takes.
+		if string(c.Message) != "Subject: synthetic\r\nX-Policy: checked\r\n\r\n" {
+			t.Fatalf("message %q", c.Message)
+		}
 	}
 }

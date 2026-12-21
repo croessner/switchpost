@@ -86,6 +86,9 @@ func TestSRSMailReturns(t *testing.T) {
 		{http.StatusForbidden, "return_not_authorized", Miss},
 		{http.StatusForbidden, "return_binding_mismatch", Miss},
 		{http.StatusForbidden, "other_policy", Unavailable},
+		// A miss code under a failure status is the failure.
+		{http.StatusServiceUnavailable, "return_not_authorized", Unavailable},
+		{http.StatusUnprocessableEntity, "invalid_srs_token", Unavailable},
 		{http.StatusUnauthorized, "", Permission},
 		{http.StatusBadRequest, "request_schema_invalid", Contract},
 		{http.StatusServiceUnavailable, "store_unavailable", Unavailable},

@@ -328,7 +328,9 @@ func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, targe
 	_, receivedServed := domains[domainOf(rcpt)]
 	role := final && (receivedServed || rcpt == target) && strings.EqualFold(rcpt[:strings.LastIndexByte(rcpt, '@')], "postmaster")
 
-	if final && domains != nil {
+	// An address at srsmail's return domain is never an alias: only the
+	// issued address itself, or Postmaster, is a recipient there.
+	if final && domains != nil && !r.dirs[domainOf(target)].returns {
 		leaves, rp := r.expand(ctx, target, domains)
 		if rp.Code != 0 {
 			return "", nil, rp
@@ -392,8 +394,18 @@ func (r *rules) resolveAdded(ctx context.Context, f sessionFacts, addr string, f
 		return nil, smtp.Reply{}
 	}
 
+	if r.dirs[domainOf(addr)].returns {
+		if !f.nullSender {
+			return nil, replyRcptDenied
+		}
+
+		rp, _ := r.directory(ctx, addr)
+
+		return nil, rp
+	}
+
 	leaves, rp := r.expand(ctx, addr, domains)
-	if rp.Code == 0 && r.returnsRefused(f, append(leaves, leaf{address: addr})) {
+	if rp.Code == 0 && r.returnsRefused(f, leaves) {
 		return nil, replyRcptDenied
 	}
 

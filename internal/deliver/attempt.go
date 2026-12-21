@@ -310,12 +310,12 @@ func (a *run) deliver(ctx context.Context) []queuewire.Result {
 		return results
 	}
 
-	if route.SRSMail != nil {
-		return a.viaSRSMail(ctx, route, sendIdx, results)
-	}
-
 	if a.luaDSNTransmit(ctx, route, env) {
 		return luaDeferFill(results, sendIdx)
+	}
+
+	if route.SRSMail != nil {
+		return a.viaSRSMail(ctx, route, &env, sendIdx, results)
 	}
 
 	defer a.releaseSign()

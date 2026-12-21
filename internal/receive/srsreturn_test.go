@@ -42,8 +42,6 @@ func srsReturnPeer(t *testing.T) string {
 		case strings.HasPrefix(in.Recipient, "postmaster@"):
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "code": "return_not_authorized"})
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "code": "invalid_srs_token"})
 		case strings.Contains(in.Recipient, "valid"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"recipient": "user@origin.test"})
 		default:
@@ -134,7 +132,8 @@ func TestSRSReturnAddedAndLeaves(t *testing.T) {
 		ic.Maps["returns"] = config.LookupMap{ConnectionRef: "srs", Name: lookup.SRSReturnMap, Service: "map"}
 		ic.InboundDomains = []config.InboundDomain{{Domain: "srs.example.test", Route: "returns", RecipientsMap: "returns"}, {Domain: "example.test", Route: "mailbox"}}
 		ic.LookupParallel, ic.LookupWaiting, ic.LookupWait = 4, 4, config.Duration(1e8)
-		ic.Maps["aliases"] = config.LookupMap{Type: "static", Entries: map[string][]string{"fwd@example.test": {"SRS0=valid=AA=origin.test=user@srs.example.test"}}}
+		ic.Maps["aliases"] = config.LookupMap{Type: "static", Entries: map[string][]string{"fwd@example.test": {"SRS0=valid=AA=origin.test=user@srs.example.test"},
+			"forged@srs.example.test": {"user@example.test"}, "SRS0=valid=AA=origin.test=user@srs.example.test": {"user@example.test"}}}
 		ic.AliasMap = "aliases"
 		ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
 	})
@@ -148,6 +147,8 @@ func TestSRSReturnAddedAndLeaves(t *testing.T) {
 		t.Fatalf("alias to a return address for a bounce: %d %v", rp.Code, leaves)
 	}
 
+	checkReturnDomainAliases(t, r, domains)
+
 	valid := "SRS0=valid=AA=origin.test=user@srs.example.test"
 	if _, rp := r.resolveAdded(context.Background(), sessionFacts{}, valid, true, nil); rp.Code != 550 {
 		t.Fatalf("added with a sender: %d", rp.Code)
@@ -160,5 +161,35 @@ func TestSRSReturnAddedAndLeaves(t *testing.T) {
 	if !r.returnsRefused(sessionFacts{}, []leaf{{address: "a@example.test"}, {address: valid}}) || r.returnsRefused(sessionFacts{nullSender: true}, []leaf{{address: valid}}) ||
 		r.returnsRefused(sessionFacts{}, []leaf{{address: "a@example.test"}}) {
 		t.Fatal("leaves")
+	}
+}
+
+// checkReturnDomainAliases: an alias at the return domain is no
+// recipient there.
+func checkReturnDomainAliases(t *testing.T, r *rules, domains map[string]string) {
+	t.Helper()
+
+	// An alias at the return domain is no recipient: never expanded, the
+	// sender rule and the exact lookup apply to the address itself.
+	for _, c := range []struct {
+		rcpt string
+		null bool
+		want int
+	}{
+		{"forged@srs.example.test", false, 550},
+		{"forged@srs.example.test", true, 550},
+		{"SRS0=valid=AA=origin.test=user@srs.example.test", false, 550},
+	} {
+		if _, leaves, rp := r.recipientLeaves(context.Background(), sessionFacts{nullSender: c.null}, c.rcpt, c.rcpt, true, "", domains); rp.Code != c.want || leaves != nil {
+			t.Errorf("%s null=%v: %d %v", c.rcpt, c.null, rp.Code, leaves)
+		}
+	}
+
+	if _, leaves, rp := r.recipientLeaves(context.Background(), sessionFacts{nullSender: true}, "SRS0=valid=AA=origin.test=user@srs.example.test", "SRS0=valid=AA=origin.test=user@srs.example.test", true, "", domains); rp.Code != 0 || leaves != nil {
+		t.Errorf("issued address expanded: %d %v", rp.Code, leaves)
+	}
+
+	if _, rp := r.resolveAdded(context.Background(), sessionFacts{nullSender: true}, "forged@srs.example.test", true, domains); rp.Code != 550 {
+		t.Errorf("added alias at the return domain: %d", rp.Code)
 	}
 }

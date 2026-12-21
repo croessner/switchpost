@@ -185,9 +185,15 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 		return nil
 	}
 
-	targets, err := x.lookupAlias(ctx, addr)
-	if err != nil {
-		return err
+	var targets []string
+
+	if !x.r.dirs[domain].returns {
+		// srsmail's return addresses are never aliases (rcpt.go
+		// returnsRefused).
+		var err error
+		if targets, err = x.lookupAlias(ctx, addr); err != nil {
+			return err
+		}
 	}
 
 	if targets == nil {

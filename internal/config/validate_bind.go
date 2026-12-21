@@ -56,10 +56,14 @@ func validateBind(c *Config, fail func(Code, Path, string, ...Source)) {
 // Unix-socket next hop has none, except an srsmail route: its provider
 // socket and producer instance hold the contexts a retry must find
 // again, so another provider never sees a recipient the first one may
-// have sent (M6.1).
+// have sent, and its mode and marker field the classification a retry
+// must keep (M6.1).
 func EgressIdentity(name string, r Route, in Instance) string {
 	if r.Transport == "srsmail" {
-		return "route=" + name + " srsmail=" + r.NextHop + " instance=" + r.SRSMail.Instance
+		// The mode and the marker field decide what a queued message
+		// is: a reload that changes either never reinterprets one an
+		// earlier attempt has seen.
+		return "route=" + name + " srsmail=" + r.NextHop + " instance=" + r.SRSMail.Instance + " mode=" + r.SRSMail.Mode + " marker=" + strings.ToLower(r.SRSMail.MarkerField)
 	}
 
 	if strings.HasPrefix(r.NextHop, "unix:") {

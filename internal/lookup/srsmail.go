@@ -109,7 +109,7 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 }
 
 // srsReturnResult maps the API's answer like srsmail's own return map:
-// only a refusal that names the address is a miss, every other refusal
+// only a policy refusal (403) that names the address is a miss, every other refusal
 // an error. Its codes are fixed keys; the detail never carries the
 // address.
 func srsReturnResult(status int, code, target string) Result {
@@ -120,7 +120,10 @@ func srsReturnResult(status int, code, target string) Result {
 		return Result{Kind: Contract, Detail: "srsmail return without its target"}
 	case status == http.StatusUnauthorized:
 		return Result{Kind: Permission, Detail: "srsmail refused the return token"}
-	case slices.Contains(srsReturnMisses, code):
+	case status == http.StatusForbidden && slices.Contains(srsReturnMisses, code):
+		// srsmail refuses an address it never issued, or no longer
+		// returns, as a policy refusal; the same code with another
+		// status is a failure, never a miss.
 		return Result{Kind: Miss}
 	case status == http.StatusBadRequest:
 		return Result{Kind: Contract, Detail: "srsmail refused the request"}

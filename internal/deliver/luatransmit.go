@@ -92,6 +92,51 @@ func (a *run) luaTransmit(ctx context.Context, route Route, data *queueConn, env
 	return sendIdx
 }
 
+// luaContent runs outbound.transmit on a copy srsmail takes whole, as
+// luaTransmit does on a streamed one (M6.1): enforced edits change only
+// this attempt's copy, a defer holds the recipients. It returns the
+// copy and the recipients still to send. A changed edit after an
+// uncertain handoff reaches srsmail as another request under the same
+// context, which it refuses as a conflict, never as a second copy.
+func (a *run) luaContent(ctx context.Context, route Route, env *smtp.Envelope, content []byte, sendIdx []int, results []queuewire.Result) ([]byte, []int) {
+	if !a.g.lua.has("outbound.transmit") || a.hiddenLease() {
+		return content, sendIdx
+	}
+
+	n := headerEnd(content)
+	if n < 0 {
+		n = len(content) // a message of header fields only
+	}
+
+	if n > maxHeaderPeek {
+		for _, k := range sendIdx {
+			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.4", reasonHeaderTooLong
+		}
+
+		return nil, nil
+	}
+
+	current, changed, deferred := a.luaEdits(ctx, route, env, splitFields(content[:n]))
+	if deferred {
+		luaDeferFill(results, sendIdx)
+
+		return nil, nil
+	}
+
+	if !changed {
+		return content, sendIdx
+	}
+
+	var out bytes.Buffer
+	for _, f := range current {
+		out.Write(f.Raw)
+	}
+
+	out.Write(content[n:])
+
+	return out.Bytes(), sendIdx
+}
+
 // hiddenLease reports a lease of automatic copies: scripts never see
 // their addresses or change their copy, as at cleanup; a lease never mixes them with visible recipients.
 func (a *run) hiddenLease() bool {

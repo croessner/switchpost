@@ -155,7 +155,7 @@ func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, er
 // without it, such as a vacation reply of the same mailbox server, waits
 // for the unmarked route instead. Until the content was read the
 // recipients stay unbound, so that such a move remains possible.
-func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, results []queuewire.Result) []queuewire.Result {
+func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) []queuewire.Result {
 	s := route.SRSMail
 
 	// A message over the limit is never read; the budget covers the
@@ -180,9 +180,15 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, result
 	}
 
 	if s.Return {
+		if content, sendIdx = a.luaContent(ctx, route, env, content, sendIdx, results); len(sendIdx) == 0 {
+			return results
+		}
+
 		return a.viaSRSReturn(ctx, s, content, sendIdx, results)
 	}
 
+	// The marker is read from the message as queued, before a script
+	// could remove it.
 	from, marker := redirectedFrom(content, s.MarkerField)
 
 	switch marker {
@@ -201,6 +207,11 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, result
 	}
 
 	a.srsPending = false
+
+	if content, sendIdx = a.luaContent(ctx, route, env, content, sendIdx, results); len(sendIdx) == 0 {
+		return results
+	}
+
 	plan := a.srsPlan(content, from)
 
 	for _, k := range sendIdx {

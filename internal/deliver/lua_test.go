@@ -173,7 +173,7 @@ func luaInstance(t *testing.T, file, source string, observe bool, stages ...stri
 		if st == "outbound.transmit" {
 			b.Actions = append(b.Actions, "edit")
 			b.Operations = []string{"add_header", "replace_header", "remove_header"}
-			b.HeaderNames = []string{"X-Policy", "Subject", "X-Trace"}
+			b.HeaderNames = []string{"X-Policy", "Subject", "X-Trace", "X-Sieve-Redirected-From"}
 		}
 
 		ic.LuaBindings[st] = b
