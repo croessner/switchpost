@@ -18,6 +18,21 @@ func validatePolicy(in Instance, ip Path, c *Config, fail func(Code, Path, strin
 	checkRoute(c, in.RoutingDefaults.RelayHost, ip.Child("routing.defaults").Child("routing.relayhost_ref"), fail)
 	checkRoute(c, c.RoutingDefaults.RelayHost, Path{"routing.defaults", "routing.relayhost_ref"}, fail)
 
+	// A return route takes only bounces to the addresses srsmail issued,
+	// which RCPT validates at their own domain; relayed recipients would
+	// reach it unvalidated (M6.1).
+	for _, rh := range []struct {
+		route Ref
+		path  Path
+	}{
+		{in.RoutingDefaults.RelayHost, ip.Child("routing.defaults").Child("routing.relayhost_ref")},
+		{c.RoutingDefaults.RelayHost, Path{"routing.defaults", "routing.relayhost_ref"}},
+	} {
+		if r := c.Routes[string(rh.route)]; r.Transport == "srsmail" && r.SRSMail.Mode == "return" {
+			fail(CodeConflict, rh.path, "a relay host that is no srsmail route in forwarding.mode: return")
+		}
+	}
+
 	validateRelayRules(in, ip, c, fail)
 	validateCleanupRules(in, ip, fail)
 

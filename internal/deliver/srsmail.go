@@ -113,7 +113,11 @@ func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, er
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+s.Token)
 
-	client := http.Client{Transport: &http.Transport{
+	// A redirection is never followed: it could repeat the request or
+	// let another endpoint decide; it fails the call.
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return errors.New("deliver: srsmail redirection refused")
+	}, Transport: &http.Transport{
 		Proxy: nil, DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
@@ -151,30 +155,44 @@ func readSRSReply(resp *http.Response) (srsReply, error) {
 		return srsReply{}, fmt.Errorf("deliver: srsmail reply: %w", err)
 	}
 
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusCreated:
+	switch {
+	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:
 		if (r.Status == "") == (r.Recipient == "") || r.Status == "error" || r.Code != "" {
 			// A success names its state, or for a validated return only
 			// its target, and carries no refusal code.
 			return srsReply{}, errors.New("deliver: srsmail success with a refusal")
 		}
+
+		return r, nil
+	case resp.StatusCode < 400 || r.Status != "error" || r.Code == "" || r.Recipient != "":
+		// Only an error Result with its code is a refusal; any other
+		// answer, a redirection included, proves nothing either way.
+		return srsReply{}, fmt.Errorf("deliver: srsmail reply with status %d is no refusal", resp.StatusCode)
+	}
+
+	r.Kind = srsRefusalKind(resp.StatusCode)
+
+	return r, nil
+}
+
+// srsRefusalKind is the refusal class of an HTTP status.
+func srsRefusalKind(status int) string {
+	switch status {
 	case http.StatusConflict:
-		r.Kind = "conflict"
+		return "conflict"
 	case http.StatusUnprocessableEntity:
-		r.Kind = "permanent"
+		return "permanent"
 	case http.StatusBadRequest:
-		r.Kind = "invalid"
+		return "invalid"
 	case http.StatusForbidden:
-		r.Kind = "policy"
+		return "policy"
 	case http.StatusUnauthorized:
 		// The service credential, never the recipient: a deferral
 		// keeps the message while the operator renews the token.
-		r.Kind = "auth"
-	default:
-		r.Kind = "temporary"
+		return "auth"
 	}
 
-	return r, nil
+	return "temporary"
 }
 
 // viaSRSMail hands each recipient of the lease to srsmail. The message

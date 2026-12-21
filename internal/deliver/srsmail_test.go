@@ -50,7 +50,8 @@ type fakeReply struct {
 	status int
 	code   string
 	// result replaces "error" as the status of the Result; with the
-	// prefix "raw:" the rest is the whole reply body.
+	// prefix "raw:" the rest is the whole reply body, and code, if set,
+	// its Location.
 	result string
 }
 
@@ -179,6 +180,10 @@ func (f *fakeSRSMail) serveDeliver(w http.ResponseWriter, dec *json.Decoder) {
 	case ok && cut:
 		f.accepted[id] = true
 
+		if rep.code != "" {
+			w.Header().Set("Location", rep.code)
+		}
+
 		w.WriteHeader(rep.status)
 		_, _ = w.Write([]byte(raw))
 	case ok:
@@ -299,6 +304,12 @@ func TestSRSMailOutcomes(t *testing.T) {
 		// is no proof either way.
 		{"accepted with code", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "store_unavailable", "accepted"}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 		{"trailing data", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", `raw:{"status":"accepted"}{"status":"error"}`}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		// A refusal must be an error Result with its code; a redirection
+		// is never followed.
+		{"refusal saying accepted", &fakeSRSMail{deliver: []fakeReply{{http.StatusUnprocessableEntity, "", `raw:{"status":"accepted","code":"invalid_srs_token"}`}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		{"refusal without code", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "", `raw:{"status":"error"}`}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		{"refusal null", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "", `raw:null`}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		{"redirection", &fakeSRSMail{deliver: []fakeReply{{http.StatusTemporaryRedirect, "/v1/deliver", `raw:{"status":"error","code":"moved"}`}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 		{"over limit", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", `raw:{"status":"accepted"}` + strings.Repeat(" ", maxSRSReply)}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 	}
 

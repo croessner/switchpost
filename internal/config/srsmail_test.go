@@ -192,6 +192,7 @@ func TestSRSMailReturnRoute(t *testing.T) {
 		{"bad classic", srsmailRoutes(t, base+"      forwarding.classic_local_route: \"a.b\"\n      forwarding.local_domains: [\"example.test\"]\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.classic_local_route"},
 		{"classic on redirect", srsmailRoutes(t, redirect+classic), CodeConflict, "forward/forwarding.srsmail/forwarding.classic_local_route"},
 		{"no route", srsmailRoutes(t, strings.Replace(base, "      forwarding.route: return\n", "", 1)), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.route"},
+		{"return route as relay host", strings.Replace(srsmailRoutes(t, base), "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1), CodeConflict, "routing.defaults/routing.relayhost_ref"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, diags := compileString(c.src)
