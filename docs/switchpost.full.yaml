@@ -375,6 +375,19 @@ routing.routes:
   #     # Larger messages fail unread; the working set (at least 7x) bounds the requests held at once.
   #     forwarding.max_message_bytes: 52428800
   #     forwarding.working_set_bytes: 1073741824
+  # On the MX the SRS domain's route returns bounces through srsmail: only the null sender, one return per
+  # recipient with the address still encoded; a local target of a message without DKIM2 fields may take
+  # srsmail's classic local route. RCPT checks the addresses with an srsmail lookup connection.
+  # srs-returns:
+  #   routing.transport: srsmail
+  #   smtp.next_hop: "unix:/run/srsmail/api.sock"
+  #   forwarding.srsmail:
+  #     forwarding.mode: return
+  #     forwarding.token: "${file:/run/secrets/srsmail-return-token}"
+  #     forwarding.instance: mx-1
+  #     forwarding.route: return
+  #     forwarding.classic_local_route: return-classic-local
+  #     forwarding.local_domains: ["example.org"]
   company-hub:
     routing.transport: smtp
     smtp.next_hop: "hub.company.example:25"
@@ -776,8 +789,9 @@ core.instances:
         lookup.max_connection_age: "100s"
       # An srsmail connection (M6.1) validates SRS return addresses at RCPT: its one map srs_return hits an
       # address srsmail issued and still honors, misses a forged, expired or foreign one (550 at RCPT through
-      # smtpd.recipients_map_ref of the SRS domain), and fails otherwise (451). The token is srsmail's separate
-      # return principal; the endpoint is its private API socket, never TCP.
+      # smtpd.recipients_map_ref of the SRS domain), and fails otherwise (451). Only the null sender reaches
+      # that domain, and only the exact address counts. The token is srsmail's separate return principal; the
+      # endpoint is its private API socket, never TCP.
       # srsmail:
       #   lookup.type: srsmail
       #   lookup.endpoint: "unix:/run/srsmail/api.sock"

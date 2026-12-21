@@ -41,7 +41,39 @@ func validateRouteSRSMail(routes map[string]Route, name string, fail func(Code, 
 	}
 
 	validateSRSMailProvider(r.SRSMail, sp, fail)
+
+	if r.SRSMail.Mode == "return" {
+		validateSRSMailReturn(r.SRSMail, sp, fail)
+
+		return
+	}
+
+	if r.SRSMail.ClassicLocalRoute != "" || len(r.SRSMail.LocalDomains) > 0 {
+		fail(CodeConflict, sp.Child("forwarding.classic_local_route"), "forwarding.mode: return")
+	}
+
+	if r.SRSMail.SigningDomain == "" {
+		fail(CodeRequired, sp.Child("forwarding.signing_domain"), "the signing domain of the forwarded copies")
+	}
+
 	validateUnmarkedRoute(routes, r.SRSMail.UnmarkedRoute, sp.Child("forwarding.unmarked_route_ref"), fail)
+}
+
+// validateSRSMailReturn checks a return route: srsmail's routes, and no
+// setting of the redirect mode, which a return never reads.
+func validateSRSMailReturn(s SRSMailRoute, sp Path, fail func(Code, Path, string, ...Source)) {
+	if s.SigningDomain != "" || s.UnmarkedRoute != "" || s.RequireTLS {
+		fail(CodeConflict, sp, "no forwarding.signing_domain, forwarding.unmarked_route_ref or forwarding.require_tls on a return route: srsmail's return route decides them")
+	}
+
+	switch {
+	case s.ClassicLocalRoute == "" && len(s.LocalDomains) > 0:
+		fail(CodeRequired, sp.Child("forwarding.classic_local_route"), "the classic local route the local domains take")
+	case s.ClassicLocalRoute != "" && !srsmailIdentifier(s.ClassicLocalRoute):
+		fail(CodeInvalidValue, sp.Child("forwarding.classic_local_route"), "1 to 64 characters a-z, A-Z, 0-9, '_' or '-'")
+	case s.ClassicLocalRoute != "" && len(s.LocalDomains) == 0:
+		fail(CodeRequired, sp.Child("forwarding.local_domains"), "the domains whose return targets take the classic local route")
+	}
 }
 
 // validateSRSMailProvider checks the producer identity and the marker.
@@ -56,12 +88,8 @@ func validateSRSMailProvider(s SRSMailRoute, sp Path, fail func(Code, Path, stri
 		}
 	}
 
-	if s.SigningDomain == "" {
-		fail(CodeRequired, sp.Child("forwarding.signing_domain"), "the signing domain of the forwarded copies")
-	}
-
-	if strings.IndexFunc(s.MarkerField, func(r rune) bool { return r < 33 || r > 126 || r == ':' }) >= 0 {
-		fail(CodeInvalidValue, sp.Child("forwarding.marker_field"), "the header field name the mailbox server prepends to a redirect")
+	if strings.IndexFunc(s.MarkerField, func(r rune) bool { return r < 33 || r > 126 || r == ':' }) >= 0 || strings.EqualFold(s.MarkerField, "Received") {
+		fail(CodeInvalidValue, sp.Child("forwarding.marker_field"), "the header field name the mailbox server prepends to a redirect, not Received, which deliver reads as trace")
 	}
 
 	if s.WorkingSetBytes < SRSMailCharge*s.MaxMessageBytes {

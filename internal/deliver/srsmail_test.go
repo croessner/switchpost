@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,12 @@ type fakeSRSMail struct {
 	// next calls, one by one; an empty script succeeds.
 	register []fakeReply
 	deliver  []fakeReply
+	// returns keeps return deliveries by ID; target is the issued target
+	// a validation names, returnsScript answers return deliveries.
+	returns       map[string]srsReturn
+	target        string
+	returnsScript []fakeReply
+	returnCalls   []srsReturn
 }
 
 type fakeReply struct {
@@ -54,7 +61,7 @@ func (f *fakeSRSMail) listen(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	f.contexts, f.accepted, f.complete = map[string]srsContext{}, map[string]bool{}, map[string]bool{}
+	f.contexts, f.accepted, f.complete, f.returns = map[string]srsContext{}, map[string]bool{}, map[string]bool{}, map[string]srsReturn{}
 	srv := &http.Server{Handler: http.HandlerFunc(f.serve), ReadHeaderTimeout: time.Second}
 
 	go func() { _ = srv.Serve(l) }()
@@ -67,6 +74,14 @@ func (f *fakeSRSMail) listen(t *testing.T) string {
 func (f *fakeSRSMail) reply(w http.ResponseWriter, status int, s, code string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
+
+	if s == "" {
+		// A ReturnResult: the issued target.
+		_ = json.NewEncoder(w).Encode(map[string]string{"recipient": f.target, "issued_at": "2026-12-21T00:00:00Z", "expires_at": "2027-01-11T00:00:00Z"})
+
+		return
+	}
+
 	_ = json.NewEncoder(w).Encode(srsReply{Status: s, Code: code})
 }
 
@@ -114,6 +129,10 @@ func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
 
 		f.contexts[c.ID] = c
 		f.reply(w, http.StatusCreated, "registered", "")
+	case "/v1/returns/validate":
+		f.reply(w, http.StatusOK, "", "")
+	case "/v1/returns/deliver":
+		f.serveReturn(w, raw)
 	case "/v1/contexts/commit":
 		_ = raw.Decode(&body)
 
@@ -454,13 +473,16 @@ func TestSRSPendingUnbound(t *testing.T) {
 // TestSRSMailRouteBuilt: an srsmail route reads its token at activation
 // and takes the socket of its next hop; a missing token file fails it.
 func TestSRSMailRouteBuilt(t *testing.T) {
+	t.Run("return", srsReturnRouteBuilt)
+
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte("synthetic-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	r := config.Route{Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: config.SRSMailRoute{Token: config.SecretFile(token), Instance: "mx-1", Route: "egress",
-		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", UnmarkedRoute: "direct", MaxMessageBytes: 4096, WorkingSetBytes: 1 << 20}}
+		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", UnmarkedRoute: "direct", MaxMessageBytes: 4096, WorkingSetBytes: 1 << 20,
+		ClassicLocalRoute: "return-classic-local", LocalDomains: []string{"Local.Test"}}}
 
 	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{})
 	if err != nil {
@@ -469,7 +491,7 @@ func TestSRSMailRouteBuilt(t *testing.T) {
 
 	s := routes["forward"].SRSMail
 	if s == nil || s.Socket != "/run/srsmail/api.sock" || s.Token != "synthetic-token" || s.Unmarked != "direct" || s.Instance != "mx-1" ||
-		s.MaxBytes != 4096 || s.Budget.Size() != 1<<20 {
+		s.MaxBytes != 4096 || s.Budget.Size() != 1<<20 || s.Return || s.ClassicLocal != "return-classic-local" || !s.Local["local.test"] {
 		t.Fatalf("%+v", s)
 	}
 
@@ -705,5 +727,251 @@ func TestSRSMailRouteSelectionIgnored(t *testing.T) {
 func TestSRSLogCode(t *testing.T) {
 	if srsLogCode("context_reuse_conflict") != "context_reuse_conflict" || srsLogCode("user@example.test") != "other" || srsLogCode("") != "other" {
 		t.Fatal("log code")
+	}
+}
+
+// TestSRSMailMixedHookDefer: with a route choice for both recipients
+// of a marked redirect and a hook that defers one, neither takes the
+// chosen route: both leave through srsmail, the deferred one on its
+// retry.
+func TestSRSMailMixedHookDefer(t *testing.T) {
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.Retry = fastRetry })
+	f.retry = &fastRetry
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	_, b, sentB := countingPeer(t)
+
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+
+	sc := startScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if calls++; calls > 1 {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"x@remote.test": `status="deferred"`})
+	})
+	reg := sc.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/envelope"}, Grants: outboundGrants, OnFailure: "tempfail"})
+
+	routes := srsRoutes(sock, "")
+	routes["direct"] = Route{NextHop: b}
+
+	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test", "y@remote.test")
+	f.delivererSel(routes, []Choice{{Map: map[string]string{"remote.test": "direct"}}}, reg)
+
+	j := f.waitFinal(qid, settled(2))
+	for i := range 2 {
+		if j.Rcpts[i].State != queue.StateRelayed || j.RouteOf(i) != "forward" {
+			t.Fatalf("recipient %d: %+v %s", i, j.Rcpts[i], j.RouteOf(i))
+		}
+	}
+
+	if len(sentB()) != 0 {
+		t.Fatalf("sent without SRS: %v", sentB())
+	}
+}
+
+// returnRoutes is an srsmail route in mode return with a classic local
+// route for local.test.
+func returnRoutes(sock string) map[string]Route {
+	return map[string]Route{"returns": {NextHop: "unix:" + sock, SRSMail: &SRSMail{Socket: sock, Token: "synthetic-return-token", Instance: "mx-1", Route: "return",
+		Timeout: 5 * time.Second, MaxBytes: 1 << 20, Budget: dkim2.NewBudget(64 << 20),
+		Return: true, ClassicLocal: "return-classic-local", Local: map[string]bool{"local.test": true}}}}
+}
+
+const bounce = "Received: from mx.origin.test by mx\r\nFrom: MAILER-DAEMON@origin.test\r\nSubject: Undelivered\r\n\r\nbody\r\n"
+
+// TestSRSMailReturn: a bounce to an SRS address goes to srsmail as one
+// return per recipient, the queued bytes as both messages and the
+// address still encoded; a local target without DKIM2 fields takes the
+// classic local route, a remote one or a DKIM2 message the primary; a
+// retry is the same return.
+func TestSRSMailReturn(t *testing.T) {
+	for _, c := range []struct {
+		name, target, msg, route string
+	}{
+		{"local classic", "user@local.test", bounce, "return-classic-local"},
+		{"remote", "user@origin.test", bounce, "return"},
+		{"dkim2", "user@local.test", "DKIM2-Signature: i=1\r\n" + bounce, "return"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			srs := &fakeSRSMail{target: c.target}
+			sock := srs.listen(t)
+
+			rcpt := "SRS0=abcd=AA=origin.test=user@srs.example.test"
+			qid := f.publish("", c.msg, "returns", rcpt)
+			f.deliverer(returnRoutes(sock))
+
+			j := f.waitFinal(qid, settled(1))
+			if j.Rcpts[0].State != queue.StateRelayed {
+				t.Fatalf("state %+v", j.Rcpts[0])
+			}
+
+			srs.mu.Lock()
+			defer srs.mu.Unlock()
+
+			if len(srs.returns) != 1 {
+				t.Fatalf("returns %d", len(srs.returns))
+			}
+
+			for _, in := range srs.returns {
+				if in.Route != c.route || in.Recipient != rcpt || in.MailFrom != "" || string(in.Message) != c.msg || string(in.OriginalMessage) != c.msg ||
+					in.NativeID != string(qid) || in.Attributes.Profile != "smtp_dsn_7bit_v1" || len(in.ID) < 16 || len(in.Generation) < 16 {
+					t.Fatalf("return %+v", in)
+				}
+			}
+
+			if srs.auth[0] != "Bearer synthetic-return-token" {
+				t.Fatalf("auth %v", srs.auth)
+			}
+		})
+	}
+}
+
+// TestSRSMailReturnOutcomes: a non-null sender fails unsent, an address
+// srsmail no longer honors fails as unknown, a lost answer is
+// uncertain, a retired return uncertain and a temporary refusal defers.
+func TestSRSMailReturnOutcomes(t *testing.T) {
+	for _, c := range []struct {
+		name, from string
+		target     string
+		script     []fakeReply
+		want       queue.State
+		reason     string
+		code       int
+	}{
+		{"sender", "someone@origin.test", "user@origin.test", nil, queue.StateFailed, reasonSRSSender, 550},
+		{"expired", "", "user@origin.test", []fakeReply{{http.StatusForbidden, "invalid_srs_token", ""}}, queue.StateFailed, reasonSRSExpired, 550},
+		{"lost", "", "user@origin.test", []fakeReply{{-1, "", ""}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
+		{"retired", "", "user@origin.test", []fakeReply{{http.StatusConflict, "return_context_retired", ""}}, queue.StateUncertain, reasonSRSRetired, 0},
+		{"temporary", "", "user@origin.test", []fakeReply{{http.StatusServiceUnavailable, "return_delivery_uncertain", ""}}, queue.StateDeferred, reasonSRSTemporary, 0},
+		{"not accepted", "", "user@origin.test", []fakeReply{{http.StatusOK, "", "attempting"}}, queue.StateDeferred, reasonSRSTemporary, 0},
+		{"no target", "", "", nil, queue.StateDeferred, reasonSRSTemporary, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			srs := &fakeSRSMail{target: c.target, returnsScript: c.script}
+			sock := srs.listen(t)
+
+			qid := f.publish(c.from, bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+			f.deliverer(returnRoutes(sock))
+
+			j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady })
+			// A return has no marker to read: its first result binds.
+			if j.Rcpts[0].State != c.want || j.Rcpts[0].Reason != c.reason || j.Rcpts[0].Code != c.code || !j.Rcpts[0].Selected {
+				t.Fatalf("state %+v", j.Rcpts[0])
+			}
+		})
+	}
+}
+
+// TestDKIM2Fields: only a DKIM2-Signature or Message-Instance field of
+// the header section counts.
+func TestDKIM2Fields(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"From: a\r\n\r\nbody\r\n":                         false,
+		"dkim2-signature : x\r\n\r\n":                     true,
+		"Message-Instance: 1\r\n\r\n":                     true,
+		"Subject: x\r\n DKIM2-Signature: folded\r\n\r\n":  false,
+		"From: a\r\n\r\nDKIM2-Signature: in the body\r\n": false,
+	} {
+		if dkim2Fields([]byte(msg)) != want {
+			t.Errorf("%q: want %v", msg, want)
+		}
+	}
+}
+
+// TestSRSMailReturnRetry: after a temporary refusal the retry sends the
+// very same return, which srsmail takes as a replay.
+func TestSRSMailReturnRetry(t *testing.T) {
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.Retry = fastRetry })
+	f.retry = &fastRetry
+	srs := &fakeSRSMail{target: "user@origin.test", returnsScript: []fakeReply{{http.StatusServiceUnavailable, "store_unavailable", ""}}}
+	sock := srs.listen(t)
+
+	qid := f.publish("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	f.deliverer(returnRoutes(sock))
+
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.returnCalls) != 2 || !reflect.DeepEqual(srs.returnCalls[0], srs.returnCalls[1]) {
+		t.Fatalf("calls %v", srs.calls)
+	}
+}
+
+// TestSRSMailReturnHeld: a hold set since the lease stops a return
+// before srsmail sees it.
+func TestSRSMailReturnHeld(t *testing.T) {
+	f := newWrappedFixture(t, func(s queue.Store) queue.Store { return heldAtRisk{s} })
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+
+	qid := f.publish("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	f.deliverer(returnRoutes(sock))
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred })
+	if j.Rcpts[0].Reason != queue.ReasonHeld || j.Rcpts[0].Risk {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.returnCalls) != 0 {
+		t.Fatalf("returned while held: %v", srs.calls)
+	}
+}
+
+// serveReturn keeps a return delivery by ID; a different input under
+// the same ID is a reuse conflict, as in srsmail.
+func (f *fakeSRSMail) serveReturn(w http.ResponseWriter, raw *json.Decoder) {
+	var in srsReturn
+	if err := raw.Decode(&in); err != nil {
+		f.reply(w, http.StatusBadRequest, "error", "invalid_json_document")
+
+		return
+	}
+
+	f.returnCalls = append(f.returnCalls, in)
+
+	if rep, ok := next(&f.returnsScript); ok {
+		f.reply(w, rep.status, cmp.Or(rep.result, "error"), rep.code)
+
+		return
+	}
+
+	if old, ok := f.returns[in.ID]; ok && !reflect.DeepEqual(old, in) {
+		f.reply(w, http.StatusConflict, "error", "return_context_reuse")
+
+		return
+	}
+
+	f.returns[in.ID] = in
+	f.reply(w, http.StatusOK, "accepted", "")
+}
+
+// srsReturnRouteBuilt: forwarding.mode return reaches the route.
+func srsReturnRouteBuilt(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := config.Route{Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: config.SRSMailRoute{Mode: "return", Token: config.SecretFile(token), Instance: "mx-1", Route: "return"}}
+
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"returns": r}}, config.Instance{})
+	if err != nil || !routes["returns"].SRSMail.Return {
+		t.Fatalf("return mode lost: %v", err)
 	}
 }

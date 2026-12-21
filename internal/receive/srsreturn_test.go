@@ -15,8 +15,8 @@ import (
 	"github.com/croessner/switchpost/internal/lookup"
 )
 
-// srsReturnPeer answers /v1/returns/validate: an address with "valid"
-// in its local part is issued, "forged" is refused, anything else
+// srsReturnPeer answers /v1/returns/validate: an address with "forged"
+// in its local part is refused, one with "valid" issued, anything else
 // finds the store down.
 func srsReturnPeer(t *testing.T) string {
 	t.Helper()
@@ -34,11 +34,11 @@ func srsReturnPeer(t *testing.T) string {
 		_ = json.NewDecoder(r.Body).Decode(&in)
 
 		switch {
-		case strings.Contains(in.Recipient, "valid"):
-			_ = json.NewEncoder(w).Encode(map[string]string{"recipient": "user@origin.test"})
 		case strings.Contains(in.Recipient, "forged"):
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "code": "invalid_srs_token"})
+		case strings.Contains(in.Recipient, "valid"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"recipient": "user@origin.test"})
 		default:
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "code": "store_unavailable"})
@@ -69,6 +69,7 @@ func TestSRSReturnRecipients(t *testing.T) {
 		ic.Maps["returns"] = config.LookupMap{ConnectionRef: "srs", Name: lookup.SRSReturnMap, Service: "map"}
 		ic.InboundDomains = []config.InboundDomain{{Domain: "srs.example.test", RecipientsMap: "returns"}}
 		ic.LookupParallel, ic.LookupWaiting, ic.LookupWait = 4, 4, config.Duration(1e8)
+		ic.RecipientDelimiter = "+"
 	})
 
 	for rcpt, want := range map[string]int{
@@ -79,6 +80,24 @@ func TestSRSReturnRecipients(t *testing.T) {
 		rp, _ := r.directory(context.Background(), rcpt)
 		if rp.Code != want {
 			t.Errorf("%s: %d, want %d", rcpt, rp.Code, want)
+		}
+	}
+
+	// At RCPT only the null sender reaches a return address, and an
+	// extension never falls back to an issued base address.
+	valid := "SRS0=valid=AA=origin.test=user@srs.example.test"
+	for _, c := range []struct {
+		rcpt string
+		null bool
+		want int
+	}{
+		{valid, true, 0},
+		{valid, false, 550},
+		{"SRS0=valid=AA=origin.test=user+x@srs.example.test", true, 0},
+		{"SRS0=valid=AA=origin.test=user+forged@srs.example.test", true, 550},
+	} {
+		if _, rp := r.recipient(context.Background(), sessionFacts{nullSender: c.null}, c.rcpt, true, ""); rp.Code != c.want {
+			t.Errorf("%s null=%v: %d, want %d", c.rcpt, c.null, rp.Code, c.want)
 		}
 	}
 

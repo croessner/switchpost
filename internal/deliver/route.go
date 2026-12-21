@@ -86,7 +86,11 @@ func (a *run) eligible(k int) bool {
 
 	route, ok := a.g.routes[a.l.Route]
 
-	return ok && !route.FinalDelivery
+	// A recipient on an srsmail route never takes part in route
+	// selection: no choice can bind it to a route without SRS, also
+	// after a hook deferred it (ARCHITECTURE "Forwarding without shared
+	// queue access").
+	return ok && !route.FinalDelivery && route.SRSMail == nil
 }
 
 // chooseStatic walks smtp.route_selection for recipient k from entry

@@ -56,6 +56,7 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"no route", srsmailRoutes(t, strings.Replace(full, "      forwarding.route: egress\n", "", 1)), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.route"},
 		{"no signing domain", srsmailRoutes(t, strings.Replace(full, "      forwarding.signing_domain: forward.example.test\n", "", 1)), CodeRequired, "forward/forwarding.srsmail/forwarding.signing_domain"},
 		{"bad marker", srsmailRoutes(t, full+"      forwarding.marker_field: \"X-A:B\"\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
+		{"received marker", srsmailRoutes(t, full+"      forwarding.marker_field: received\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"tcp next hop", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"[2001:db8::27]:25\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"delivery header", srsmailRoutes(t, "    smtp.delivery_headers: {smtp.delivered_to: true}\n"+full), CodeConflict, "routing.routes/forward"},
 		{"final delivery", srsmailRoutes(t, "    smtp.final_delivery: true\n"+full), CodeConflict, "forward/smtp.final_delivery"},
@@ -134,6 +135,51 @@ func TestSRSMailConnection(t *testing.T) {
 		{"other map", srsmailConnection(t, sock+tok, "transport"), CodeConflict, "lookup.maps/returns/lookup.name"},
 		{"token on socketmap", strings.Replace(srsmailConnection(t, sock+tok, "srs_return"), "lookup.type: srsmail", "lookup.type: socketmap", 1), CodeConflict, "lookup.connections/srs/lookup.token"},
 		{"token on grpc", strings.Replace(srsmailConnection(t, "        lookup.endpoint: \"directory.example.test:8443\"\n"+tok, "srs_return"), "lookup.type: srsmail", "lookup.type: grpc", 1), CodeConflict, "lookup.connections/srs/lookup.token"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, diags := compileString(c.src)
+			if g != nil || !hasDiag(diags, c.code, c.path) {
+				t.Fatalf("want %s at %s, got %v", c.code, c.path, diags)
+			}
+		})
+	}
+}
+
+// TestSRSMailReturnRoute: a return route needs srsmail's routes and
+// takes no setting of the redirect mode; the classic local route and
+// its domains come together; neither is allowed on a redirect route.
+func TestSRSMailReturnRoute(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	base := "    forwarding.srsmail:\n      forwarding.mode: return\n      forwarding.token: \"${file:" + token + "}\"\n      forwarding.instance: mx-1\n      forwarding.route: return\n"
+	classic := "      forwarding.classic_local_route: return-classic-local\n      forwarding.local_domains: [\"example.test\"]\n"
+
+	g, diags := compileString(srsmailRoutes(t, base+classic))
+	if g == nil {
+		t.Fatalf("refused: %v", diags)
+	}
+
+	if s := g.model.Routes["forward"].SRSMail; s.Mode != "return" || s.ClassicLocalRoute != "return-classic-local" || len(s.LocalDomains) != 1 {
+		t.Fatalf("%+v", s)
+	}
+
+	redirect := "    forwarding.srsmail:\n      forwarding.token: \"${file:" + token + "}\"\n      forwarding.instance: mx-1\n      forwarding.route: egress\n      forwarding.signing_domain: forward.example.test\n"
+
+	for _, c := range []struct {
+		name, src string
+		code      Code
+		path      string
+	}{
+		{"signing domain", srsmailRoutes(t, base+"      forwarding.signing_domain: forward.example.test\n"), CodeConflict, "forward/forwarding.srsmail"},
+		{"unmarked route", srsmailRoutes(t, base+"      forwarding.unmarked_route_ref: direct\n"), CodeConflict, "forward/forwarding.srsmail"},
+		{"classic without domains", srsmailRoutes(t, base+"      forwarding.classic_local_route: return-classic-local\n"), CodeRequired, "forward/forwarding.srsmail/forwarding.local_domains"},
+		{"domains without classic", srsmailRoutes(t, base+"      forwarding.local_domains: [\"example.test\"]\n"), CodeRequired, "forward/forwarding.srsmail/forwarding.classic_local_route"},
+		{"bad classic", srsmailRoutes(t, base+"      forwarding.classic_local_route: \"a.b\"\n      forwarding.local_domains: [\"example.test\"]\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.classic_local_route"},
+		{"classic on redirect", srsmailRoutes(t, redirect+classic), CodeConflict, "forward/forwarding.srsmail/forwarding.classic_local_route"},
+		{"no route", srsmailRoutes(t, strings.Replace(base, "      forwarding.route: return\n", "", 1)), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.route"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, diags := compileString(c.src)

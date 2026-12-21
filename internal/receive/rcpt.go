@@ -27,6 +27,10 @@ var (
 type rcptDir struct {
 	name string
 	m    lookup.Map
+	// returns marks srsmail's return addresses (M6.1): only the null
+	// sender may reach them, and only the exact address counts, never
+	// one without its extension.
+	returns bool
 }
 
 type rcptRule struct {
@@ -46,7 +50,9 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 
 	for _, d := range ic.InboundDomains {
 		if d.RecipientsMap != "" {
-			r.dirs[config.DomainKey(d.Domain)] = rcptDir{name: d.RecipientsMap, m: directoryMap(ic.Maps[d.RecipientsMap], lk.maps[d.RecipientsMap])}
+			m := ic.Maps[d.RecipientsMap]
+			r.dirs[config.DomainKey(d.Domain)] = rcptDir{name: d.RecipientsMap, m: directoryMap(m, lk.maps[d.RecipientsMap]),
+				returns: m.ConnectionRef != "" && ic.Connections[m.ConnectionRef].Type == "srsmail"}
 		}
 	}
 
@@ -267,7 +273,7 @@ func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
 	}
 
 	res := d.m.Lookup(ctx, recipientKey(rcpt))
-	if base, _, ok := r.extension(rcpt); ok && res.Kind == lookup.Miss {
+	if base, _, ok := r.extension(rcpt); ok && res.Kind == lookup.Miss && !d.returns {
 		res = d.m.Lookup(ctx, recipientKey(base))
 	}
 
@@ -326,30 +332,45 @@ func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, targe
 	}
 
 	if final {
-		rp, ok := r.directory(ctx, target)
-
-		switch {
-		case ok:
-		case role && rp.Code == replyUnknownRecipient.Code:
-			if postmaster == "" {
-				return "", nil, replyLookup // like the bare <Postmaster>: a configuration gap
-			}
-
-			if rp, ok := r.directory(ctx, postmaster); !ok {
-				if rp.Code == replyUnknownRecipient.Code {
-					return "", nil, replyLookup // configuration gap: the target has no mailbox
-				}
-
-				return "", nil, rp
-			}
-
-			effective = postmaster
-		default:
+		var rp smtp.Reply
+		if effective, rp = r.confirm(ctx, f, target, role, postmaster); rp.Code != 0 {
 			return "", nil, rp
 		}
 	}
 
 	return effective, nil, r.rcpt(ctx, f, rcpt, effective, final, role)
+}
+
+// confirm checks a recipient at a served domain against the directory
+// and returns the effective recipient: the target, or for a postmaster
+// role address the directory misses the instance's postmaster.
+func (r *rules) confirm(ctx context.Context, f sessionFacts, target string, role bool, postmaster string) (string, smtp.Reply) {
+	if !f.nullSender && r.dirs[domainOf(target)].returns {
+		// srsmail returns bounces only (ARCHITECTURE "Reserved return
+		// path").
+		return "", replyRcptDenied
+	}
+
+	rp, ok := r.directory(ctx, target)
+
+	switch {
+	case ok:
+		return target, smtp.Reply{}
+	case !role || rp.Code != replyUnknownRecipient.Code:
+		return "", rp
+	case postmaster == "":
+		return "", replyLookup // like the bare <Postmaster>: a configuration gap
+	}
+
+	if rp, ok := r.directory(ctx, postmaster); !ok {
+		if rp.Code == replyUnknownRecipient.Code {
+			return "", replyLookup // configuration gap: the target has no mailbox
+		}
+
+		return "", rp
+	}
+
+	return postmaster, smtp.Reply{}
 }
 
 // resolveAdded resolves an address an envelope change added at a served

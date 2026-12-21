@@ -46,11 +46,21 @@ type SRSMail struct {
 	Unmarked    string
 	// Timeout bounds one API call.
 	Timeout time.Duration
+	// Return hands bounces to srsmail's return addresses back through
+	// srsmail; ClassicLocal is its route for a target in Local (lower
+	// case) when neither message carries DKIM2 fields.
+	Return       bool
+	ClassicLocal string
+	Local        map[string]bool
 	// MaxBytes is the largest message handed over; Budget bounds what
 	// the route's attempts hold for requests at once.
 	MaxBytes int64
 	Budget   *dkim2.Budget
 }
+
+// redirect reports a route that forwards redirects, whose marker must be
+// read before a result binds a recipient.
+func (s *SRSMail) redirect() bool { return s != nil && !s.Return }
 
 // srsmail reasons: fixed diagnostic keys, never srsmail's codes.
 const (
@@ -78,7 +88,9 @@ const maxSRSReply = 64 << 10
 type srsReply struct {
 	Status string `json:"status"`
 	Code   string `json:"code,omitempty"`
-	Kind   string `json:"-"`
+	// Recipient is a validated return's issued target.
+	Recipient string `json:"recipient,omitempty"`
+	Kind      string `json:"-"`
 }
 
 // srsCall posts body to path and reads the Result. A transport failure
@@ -165,6 +177,10 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, result
 	content, ok := a.readContent(ctx)
 	if !ok {
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, "queue.unavailable")
+	}
+
+	if s.Return {
+		return a.viaSRSReturn(ctx, s, content, sendIdx, results)
 	}
 
 	from, marker := redirectedFrom(content, s.MarkerField)
@@ -443,28 +459,12 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 	// The handoff boundary: a hold set since the lease stops it here, and
 	// a crash after it leaves the recipient uncertain, never resent
 	// blindly (ARCHITECTURE "Handoff risk").
-	if err := a.risk([]int{k}, []int{0}); err != nil {
-		a.mu.Lock()
-		held := a.held
-		a.mu.Unlock()
-
-		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSUnavailable
-		stopReason(ctx, held, res)
-
+	if !a.srsHandoff(ctx, k, res) {
 		return
 	}
 
 	reply, err = s.call(ctx, "/v1/deliver", map[string]string{"context_id": c.ID, "branch_id": srsBranch})
-	if err != nil && !srsNotSent(err) {
-		// srsmail may have accepted the copy before the answer was lost:
-		// the recipient stays uncertain, and a retry finds the same
-		// context (POLICY "Preserve uncertainty").
-		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSUnconfirmed
-
-		return
-	}
-
-	if a.srsFailed(err, reply, res) {
+	if srsLost(err, res) || a.srsFailed(err, reply, res) {
 		return
 	}
 
@@ -727,4 +727,37 @@ func srsLogCode(code string) string {
 	}
 
 	return "other"
+}
+
+// srsHandoff records the handoff risk of recipient k before the call
+// that may hand it over: a hold set since the lease stops it here, and
+// a crash after it leaves the recipient uncertain, never resent blindly
+// (ARCHITECTURE "Handoff risk"). False means res holds the deferral.
+func (a *run) srsHandoff(ctx context.Context, k int, res *queuewire.Result) bool {
+	if err := a.risk([]int{k}, []int{0}); err != nil {
+		a.mu.Lock()
+		held := a.held
+		a.mu.Unlock()
+
+		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSUnavailable
+		stopReason(ctx, held, res)
+
+		return false
+	}
+
+	return true
+}
+
+// srsLost reports a handing-over call whose answer was lost after the
+// request reached srsmail: srsmail may have accepted the copy, so the
+// recipient stays uncertain and a retry finds the same context or
+// return (POLICY "Preserve uncertainty").
+func srsLost(err error, res *queuewire.Result) bool {
+	if err == nil || srsNotSent(err) {
+		return false
+	}
+
+	res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSUnconfirmed
+
+	return true
 }

@@ -195,8 +195,12 @@ type Route struct {
 // each target as its own srsmail context, which applies SRS and DKIM2
 // and hands the copy to egress.
 type SRSMailRoute struct {
-	// Token is the bearer token of the srsmail producer principal; it is
-	// read when deliver activates the generation.
+	// Mode redirect forwards relayed redirects; return hands bounces to
+	// srsmail's return addresses back through srsmail (MX).
+	Mode string `cfg:"forwarding.mode,enum=redirect|return,default=redirect,reload=next_attempt"`
+	// Token is the bearer token of the srsmail producer principal (the
+	// return principal in mode return); it is read when deliver
+	// activates the generation.
 	Token Secret `cfg:"forwarding.token,reload=next_attempt"`
 	// Instance, Route and SigningDomain are the principal's instance,
 	// the srsmail egress route and the signing domain of the copies.
@@ -218,8 +222,13 @@ type SRSMailRoute struct {
 	// MaxMessageBytes is the largest message deliver hands over: the
 	// request carries it twice in base64. WorkingSetBytes bounds what
 	// the route's attempts hold for requests at once.
-	MaxMessageBytes int64 `cfg:"forwarding.max_message_bytes,min=1024,max=268435456,default=52428800,reload=next_attempt"`
-	WorkingSetBytes int64 `cfg:"forwarding.working_set_bytes,min=1048576,max=68719476736,default=1073741824,reload=next_attempt"`
+	// ClassicLocalRoute is srsmail's route for a return to a target in
+	// LocalDomains when neither message carries DKIM2 fields (mode
+	// return); without it every return takes Route.
+	ClassicLocalRoute string   `cfg:"forwarding.classic_local_route,maxlen=64,reload=next_attempt"`
+	LocalDomains      []string `cfg:"forwarding.local_domains,format=hostname,max=1024,reload=next_attempt"`
+	MaxMessageBytes   int64    `cfg:"forwarding.max_message_bytes,min=1024,max=268435456,default=52428800,reload=next_attempt"`
+	WorkingSetBytes   int64    `cfg:"forwarding.working_set_bytes,min=1048576,max=68719476736,default=1073741824,reload=next_attempt"`
 	// present records the key itself, so a block of defaulted values
 	// alone is still refused on another transport.
 	present bool `cfg:"-"`
@@ -228,7 +237,8 @@ type SRSMailRoute struct {
 // Set reports whether the block is configured, also one of defaulted
 // values only.
 func (s SRSMailRoute) Set() bool {
-	return s.present || s.Token.IsSet() || s.Instance != "" || s.Route != "" || s.SigningDomain != "" || s.UnmarkedRoute != ""
+	return s.present || s.Token.IsSet() || s.Instance != "" || s.Route != "" || s.SigningDomain != "" || s.UnmarkedRoute != "" ||
+		s.ClassicLocalRoute != "" || len(s.LocalDomains) > 0
 }
 
 func (s *SRSMailRoute) markPresent() { s.present = true }

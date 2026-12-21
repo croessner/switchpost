@@ -107,7 +107,19 @@ func routeSRSMail(r config.Route) (*SRSMail, error) {
 
 	return &SRSMail{Socket: strings.TrimPrefix(r.NextHop, "unix:"), Token: token, Instance: s.Instance, Route: s.Route, SigningDomain: s.SigningDomain,
 		RequireTLS: s.RequireTLS, MarkerField: s.MarkerField, Unmarked: string(s.UnmarkedRoute), Timeout: s.Timeout.Std(),
-		MaxBytes: s.MaxMessageBytes, Budget: dkim2.NewBudget(s.WorkingSetBytes)}, nil
+		MaxBytes: s.MaxMessageBytes, Budget: dkim2.NewBudget(s.WorkingSetBytes),
+		Return: s.Mode == "return", ClassicLocal: s.ClassicLocalRoute, Local: localDomains(s.LocalDomains)}, nil
+}
+
+// localDomains is the set of a return route's local domains in their
+// comparable spelling.
+func localDomains(ds []string) map[string]bool {
+	m := make(map[string]bool, len(ds))
+	for _, d := range ds {
+		m[config.DomainKey(d)] = true
+	}
+
+	return m
 }
 
 // routeAuth reads the service account of a route with smtp.auth; the
