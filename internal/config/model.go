@@ -509,7 +509,8 @@ type Listener struct {
 	TraceClient string `cfg:"smtpd.trace_client,enum=show|hide,default=show,reload=next_session"`
 	// GreetingDelay (M5) waits before the 220 greeting and refuses a
 	// client that talks first (RFC 5321 §4.3.1), like Postfix "sleep"
-	// before the greeting or postscreen's pregreet test; 0 greets at once.
+	// before the greeting or postscreen's pregreet test; without it the
+	// greeting comes at once.
 	GreetingDelay Duration `cfg:"smtpd.greeting_delay,max=30s,reload=next_session"`
 	// AuthMechanisms are the SASL mechanisms a submission listener offers
 	// after TLS, in EHLO order, before the capability rules narrow them.
@@ -785,6 +786,10 @@ type Staging struct {
 	Directory     string `cfg:"cleanup.directory,required,format=abspath,reload=restart"`
 	MaxBytes      int64  `cfg:"cleanup.max_bytes,min=1048576,max=1125899906842624,default=10737418240,reload=next_transaction"`
 	MaxConcurrent int64  `cfg:"cleanup.max_concurrent_messages,min=1,max=100000,default=100,reload=next_transaction"`
+	// MinFreeBytes (M5) is the free space the staging directory's file
+	// system must keep: below it a new message gets 452 4.3.1 before any
+	// content, like Postfix queue_minfree; 0 checks nothing.
+	MinFreeBytes int64 `cfg:"cleanup.min_free_bytes,min=0,max=1125899906842624,reload=restart"`
 }
 
 // PostgreSQLProfile is a database endpoint (M2.1: a local Unix socket,

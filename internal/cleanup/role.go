@@ -140,6 +140,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		MaxConcurrent: int(ic.Staging.MaxConcurrent), MaxRecipients: int(ic.MaxFinalRecipient),
 		HandoffTimeout: ic.HandoffTimeout.Std(),
 		Policy:         policy, StagingDir: ic.Staging.Directory, StagingMax: ic.Staging.MaxBytes,
+		StagingMinFree: ic.Staging.MinFreeBytes,
 		OnError: func(component string, err error) {
 			o.Log.Warn("cleanup connection failed", "component", component, "error", err)
 		},

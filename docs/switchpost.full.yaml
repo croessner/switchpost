@@ -606,7 +606,7 @@ core.instances:
         smtpd.tls_profile_ref: public-mail
         smtpd.tls_mode: starttls
         smtpd.max_connections: 600
-        # M5: hold the greeting and refuse a client that talks first (421, RFC 5321 §4.3.1); 0 greets at once.
+        # M5: hold the greeting and refuse a client that talks first (421, RFC 5321 §4.3.1); omit it to greet at once.
         smtpd.greeting_delay: "3s"
 
     # Capability ceiling only. Advertise only usable features for this listener and TLS state. CHUNKING and BINARYMIME are separate gates.
@@ -1073,6 +1073,9 @@ core.instances:
       cleanup.directory: "/var/spool/switchpost/ingress/tmp"
       cleanup.max_bytes: 10737418240
       cleanup.max_concurrent_messages: 100
+      # M5: free space the staging file system keeps; below it a new message gets 452 4.3.1 before
+      # any content (Postfix queue_minfree). Omitted or 0 checks nothing. Restart only.
+      cleanup.min_free_bytes: 2147483648
     cleanup.max_parallel: 16
     cleanup.max_waiting: 8
     cleanup.wait_timeout: "500ms"

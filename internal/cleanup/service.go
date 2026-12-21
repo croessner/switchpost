@@ -77,6 +77,11 @@ type Config struct {
 	Policy     *Policy
 	StagingDir string
 	StagingMax int64
+	// StagingMinFree is cleanup.staging.min_free_bytes: a message starts
+	// only while the staging file system has this much free space.
+	// FreeBytes measures it; nil uses statfs.
+	StagingMinFree int64
+	FreeBytes      func(dir string) (int64, error)
 }
 
 // Service is the cleanup role.
@@ -370,6 +375,10 @@ func (s *Service) message(ctx context.Context, c *ipc.Conn, m ipc.Message, batch
 		return refuse(c, cleanupwire.CodeBusy, "")
 	}
 	defer inflight.Release()
+
+	if code := s.spaceCheck(); code != "" {
+		return refuse(c, code, "")
+	}
 
 	m1 := &msg{s: s, g: g, c: c, b: b, acc: queuewire.NewID(), system: system, outcome: outcomeNotReleased}
 	start := s.cfg.Clock.Now()

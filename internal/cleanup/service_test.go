@@ -786,6 +786,7 @@ func TestRunRole(t *testing.T) {
 	ic.Hostname, ic.CleanupParallel, ic.Staging.MaxConcurrent, ic.MaxFinalRecipient = "mx.example.test", 2, 2, 10
 	ic.CleanupWait, ic.HandoffTimeout = config.Duration(time.Second), config.Duration(time.Second)
 	ic.Staging.Directory = filepath.Join(filepath.Dir(ic.RuntimeDirectory), "staging")
+	ic.Staging.MinFreeBytes = 1 << 50 // more than any test disk has
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan struct{}), make(chan error, 1)
@@ -803,10 +804,11 @@ func TestRunRole(t *testing.T) {
 	f := &fixture{t: t, sock: filepath.Join(ic.RuntimeDirectory, Socket)}
 	r := f.dial()
 
-	// No queue is running: the message is refused before any content.
+	// The staging reserve is short: the message is refused before any
+	// content, ahead of the queue that is not running either.
 	r.send(cleanupwire.OpBegin, begin("a@example.test"))
 
-	if code := r.errCode(r.read()); code != cleanupwire.CodeUnavailable {
+	if code := r.errCode(r.read()); code != cleanupwire.CodeFull {
 		t.Fatalf("code %q", code)
 	}
 
