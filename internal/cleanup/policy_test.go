@@ -249,6 +249,21 @@ func queuedTLS(st *filestore.Store, q string, want bool) bool {
 	return ok && j.Env.TLSOptional == want
 }
 
+// prependMark: PREPEND fields count in the sealed header too (M5).
+func prependMark(t *testing.T, r *receiver, st *filestore.Store) {
+	t.Helper()
+
+	pre := func(f string) func(*cleanupwire.Begin) { return func(b *cleanupwire.Begin) { b.Prepend = []string{f} } }
+
+	if q, _ := sendStaged(t, r, "Subject: keep\r\nTLS-Required: No\r\n\r\nbody\r\n", pre("TLS-Required: Yes")); !queuedTLS(st, q, false) {
+		t.Fatal("prepended second field kept the tag")
+	}
+
+	if q, _ := sendStaged(t, r, "Subject: keep\r\n\r\nbody\r\n", pre("TLS-Required: No")); !queuedTLS(st, q, true) {
+		t.Fatal("prepended field not seen")
+	}
+}
+
 func headerMark(t *testing.T, r *receiver, st *filestore.Store, ascii string) {
 	t.Helper()
 
@@ -270,16 +285,7 @@ func headerMark(t *testing.T, r *receiver, st *filestore.Store, ascii string) {
 		}
 	}
 
-	// PREPEND fields count in the sealed header too (M5).
-	pre := func(f string) func(*cleanupwire.Begin) { return func(b *cleanupwire.Begin) { b.Prepend = []string{f} } }
-
-	if q, _ = sendStaged(t, r, "Subject: keep\r\nTLS-Required: No\r\n\r\nbody\r\n", pre("TLS-Required: Yes")); !queuedTLS(st, q, false) {
-		t.Fatal("prepended second field kept the tag")
-	}
-
-	if q, _ = sendStaged(t, r, "Subject: keep\r\n\r\nbody\r\n", pre("TLS-Required: No")); !queuedTLS(st, q, true) {
-		t.Fatal("prepended field not seen")
-	}
+	prependMark(t, r, st)
 
 	// A binding that adds the field tags the message; one that makes it
 	// a second field untags it.
