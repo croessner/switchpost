@@ -367,7 +367,10 @@ func TestAliasPatterns(t *testing.T) {
 			{Expr: `^(postmaster|abuse)@example\.test$`, Values: []string{"user@example.test"}},
 			{Expr: `^box-([a-z]+)@example\.test$`, Values: []string{"$1@example.test"}},
 			{Expr: `^abuse@`, Values: []string{"ben@other.test"}},
+			{Expr: `^dup@example\.test$`, Values: []string{"$0@partner.test"}},
 		}}
+		ic.AliasForwardDomains = []string{"partner.test"}
+		ic.RoutingDefaults.RelayHost = "smarthost"
 	})
 
 	c := dial(t, addr)
@@ -377,6 +380,8 @@ func TestAliasPatterns(t *testing.T) {
 	expect(t, c.cmd("RCPT TO:<box-anna@example.test>"), "250 ")
 	// A target the directory does not know is a broken mapping.
 	expect(t, c.cmd("RCPT TO:<box-nobody@example.test>"), "451 4.3.0")
+	// A substitution that is no mailbox is a contract error.
+	expect(t, c.cmd("RCPT TO:<dup@example.test>"), "451 4.3.0")
 	expect(t, c.cmd("DATA"), "354")
 
 	got := c.cmd(content + ".")
@@ -394,4 +399,21 @@ func TestAliasPatterns(t *testing.T) {
 	if !slices.Equal(eff, []string{"anna@example.test", "user@example.test"}) {
 		t.Fatalf("recipients: %q", eff)
 	}
+}
+
+// TestDirectoryPatternEmpty: a regexp recipients map whose substitution
+// is empty defers the recipient, never accepts it.
+func TestDirectoryPatternEmpty(t *testing.T) {
+	addr, _ := aliasPipeline(t, map[string][]string{"team@example.test": {"anna@example.test"}}, func(ic *config.Instance) {
+		ic.Maps["dir"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{
+			{Expr: `^(x-)?(anna|user)@example\.test$`, Values: []string{"$1"}},
+		}}
+	})
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<x-user@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "451 4.3.0")
+	expect(t, c.cmd("RCPT TO:<carla@example.test>"), "550 5.0.0")
 }

@@ -43,8 +43,14 @@ func NewRegexp(ps []Pattern) (*Regexp, error) {
 	return r, nil
 }
 
+// MaxExpansion bounds the values of one hit: every $ reference counts
+// as the whole key, so the bound holds before anything is expanded.
+const MaxExpansion = 64 << 10
+
 // Lookup returns the values of the first matching pattern, with its
-// submatches substituted; no match is a miss.
+// submatches substituted; no match is a miss. A substitution that
+// yields an empty value or could exceed MaxExpansion is a contract
+// error, never a hit.
 func (r *Regexp) Lookup(_ context.Context, key string) Result {
 	for _, e := range r.entries {
 		m := e.re.FindStringSubmatchIndex(key)
@@ -52,11 +58,24 @@ func (r *Regexp) Lookup(_ context.Context, key string) Result {
 			continue
 		}
 
+		bound := 0
+		for _, v := range e.values {
+			bound += len(v) + strings.Count(v, "$")*len(key)
+		}
+
+		if bound > MaxExpansion {
+			return Result{Kind: Contract, Detail: "substitution too long"}
+		}
+
 		list := make([]string, len(e.values))
 
 		for i, v := range e.values {
 			if strings.Contains(v, "$") {
 				v = string(e.re.ExpandString(nil, v, key, m))
+			}
+
+			if v == "" {
+				return Result{Kind: Contract, Detail: "empty substitution"}
 			}
 
 			list[i] = v

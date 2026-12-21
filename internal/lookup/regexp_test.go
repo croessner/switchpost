@@ -3,6 +3,7 @@ package lookup
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -35,6 +36,24 @@ func TestRegexp(t *testing.T) {
 
 	if got := r.Lookup(ctx, "user@example.org"); got.Kind != Miss {
 		t.Errorf("miss: %+v", got)
+	}
+
+	// An optional group that did not take part leaves an empty value; a
+	// value that could outgrow the bound is refused before expansion.
+	opt, _ := NewRegexp([]Pattern{
+		{Expr: `^x(y)?$`, Values: []string{"$1"}},
+		{Expr: `^long`, Values: []string{strings.Repeat("$0", 200)}},
+	})
+	if got := opt.Lookup(ctx, "x"); got.Kind != Contract {
+		t.Errorf("empty substitution: %+v", got)
+	}
+
+	if got := opt.Lookup(ctx, "xy"); got.Kind != Hit || got.List[0] != "y" {
+		t.Errorf("substitution: %+v", got)
+	}
+
+	if got := opt.Lookup(ctx, "long"+strings.Repeat("k", 400)); got.Kind != Contract {
+		t.Errorf("overlong substitution: %+v", got)
 	}
 
 	if _, err := NewRegexp([]Pattern{{Expr: `(`}}); err == nil {

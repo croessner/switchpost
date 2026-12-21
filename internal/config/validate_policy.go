@@ -480,7 +480,10 @@ func validateRegexpMap(m LookupMap, mp Path, fail func(Code, Path, string, ...So
 			fail(CodeInvalidValue, pp.Child("lookup.pattern"), "an RE2 regular expression")
 		}
 
-		if slices.Contains(p.Values, "") {
+		switch {
+		case len(p.Values) == 0:
+			fail(CodeRequired, pp.Child("lookup.values"), "at least one value")
+		case slices.Contains(p.Values, ""):
 			fail(CodeInvalidValue, pp.Child("lookup.values"), "non-empty values")
 		}
 	}

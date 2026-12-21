@@ -87,7 +87,7 @@ func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, err
 	}
 
 	for _, t := range targets {
-		if at := strings.LastIndexByte(t, '@'); at <= 0 || at == len(t)-1 || len(t) > queuewire.MaxAddress || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c > '~' }) {
+		if _, err := smtp.ParseMailbox(t); err != nil || len(t) > queuewire.MaxAddress || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c > '~' }) {
 			x.r.lookupFailed("aliases", x.a.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
 
 			return nil, errAlias

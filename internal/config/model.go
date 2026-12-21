@@ -1330,7 +1330,7 @@ type LookupMap struct {
 // MapPattern is one entry of a regexp map.
 type MapPattern struct {
 	Expr   string   `cfg:"lookup.pattern,required,maxlen=1024,reload=next_transaction"`
-	Values []string `cfg:"lookup.values,required,max=100,maxlen=320,reload=next_transaction"`
+	Values []string `cfg:"lookup.values,required,format=template,max=100,maxlen=320,reload=next_transaction"`
 }
 
 // Regexp reports a regexp map.

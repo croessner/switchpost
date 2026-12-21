@@ -377,7 +377,8 @@ func (d *decoder) decodeText(sp *spec, n *cnode, v reflect.Value, path Path) {
 func (d *decoder) plainText(sp *spec, n *cnode, path Path) bool {
 	s := n.Value
 
-	if strings.HasPrefix(s, "${") {
+	// A regexp map value may start with a named submatch, ${name}.
+	if strings.HasPrefix(s, "${") && (sp.format != "template" || strings.HasPrefix(s, "${file:")) {
 		code := CodeUnsupportedSubst
 		if strings.HasPrefix(s, "${file:") {
 			code = CodeFileRefNotAllowed
@@ -528,7 +529,7 @@ func validHostname(s string) bool {
 // expected form for the diagnostic.
 func checkFormat(format, s string) (string, bool) {
 	switch format {
-	case "", "text":
+	case "", "text", "template":
 		// A text value is checked by plainText (LF allowed).
 		return "", true
 	case "hostname":

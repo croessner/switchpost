@@ -2722,6 +2722,8 @@ func regexpVariants(t *testing.T, src string) {
             lookup.values: ["anna@example.test"]
           - lookup.pattern: '^box-([a-z]+)@example\.test$'
             lookup.values: ["$1@example.test"]
+          - lookup.pattern: '^(?P<user>[a-z]+)\.old@example\.test$'
+            lookup.values: ["${user}@example.test"]
       names:
         lookup.type: regexp
         lookup.patterns:
@@ -2734,7 +2736,7 @@ func regexpVariants(t *testing.T, src string) {
 		t.Fatalf("regexp maps refused: %v", diags)
 	}
 
-	if m := g.model.Instances["mx.Kunde.example"].Maps["aliases"]; !m.Regexp() || len(m.Patterns) != 2 || m.Patterns[1].Values[0] != "$1@example.test" {
+	if m := g.model.Instances["mx.Kunde.example"].Maps["aliases"]; !m.Regexp() || len(m.Patterns) != 3 || m.Patterns[1].Values[0] != "$1@example.test" || m.Patterns[2].Values[0] != "${user}@example.test" {
 		t.Fatalf("model: %+v", m)
 	}
 
@@ -2746,6 +2748,8 @@ func regexpVariants(t *testing.T, src string) {
 		"invalid expression":       {`'^box-([a-z]+)@example\.test$'`, `'^box-([a-z]+@'`, CodeInvalidValue, in + "lookup.maps/aliases/lookup.patterns/1/lookup.pattern"},
 		"literal target":           {`["anna@example.test"]`, `["anna"]`, CodeInvalidValue, in + "lookup.maps/aliases/lookup.patterns/0/lookup.values/0"},
 		"empty value":              {`["anna@example.test"]`, `[""]`, CodeInvalidValue, in + "lookup.maps/aliases/lookup.patterns/0/lookup.values"},
+		"empty value list":         {`["anna@example.test"]`, `[]`, CodeRequired, in + "lookup.maps/aliases/lookup.patterns/0/lookup.values"},
+		"file reference value":     {`["anna@example.test"]`, `["${file:/etc/x}"]`, CodeFileRefNotAllowed, in + "lookup.maps/aliases/lookup.patterns/0/lookup.values/0"},
 		"no values":                {`            lookup.values: ["anna@example.test"]`, "", CodeRequired, in + "lookup.maps/aliases/lookup.patterns/0/lookup.values"},
 		"canonical list":           {`["@example.test"]`, `["@example.test", "@other.test"]`, CodeInvalidValue, in + "lookup.maps/names/lookup.patterns/0/lookup.values"},
 		"patterns without type":    {"      names:\n        lookup.type: regexp\n", "      names:\n", CodeConflict, in + "lookup.maps/names/lookup.patterns"},
