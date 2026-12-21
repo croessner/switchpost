@@ -351,6 +351,25 @@ routing.routes:
   #     smtp.mechanism: plain
   #     smtp.username: "versand@example.org"
   #     smtp.password: "${file:/run/secrets/provider-password}"
+  # Alternative (M6.1): relayed redirects of the mailbox server through srsmail, which applies SRS and DKIM2.
+  # Use it as the routing.relayhost_ref of a dedicated, authenticated input that only the mailbox server
+  # reaches; its served domains keep their mailbox route, so a redirect to a hosted address never takes it.
+  # Each target becomes its own srsmail context, derived from the queue job, so a retry never sends twice.
+  # A message without the marker as its first field after the Received fields (a vacation reply or a
+  # notification of the same server) moves to forwarding.unmarked_route_ref while it is unbound, else fails.
+  # The next hop is srsmail's private API socket; no delivery headers, login or TLS policy of its own.
+  # redirects:
+  #   routing.transport: srsmail
+  #   smtp.next_hop: "unix:/run/srsmail/api.sock"
+  #   forwarding.srsmail:
+  #     forwarding.token: "${file:/run/secrets/srsmail-producer-token}"
+  #     forwarding.instance: mx-1
+  #     forwarding.route: egress
+  #     forwarding.signing_domain: "forward.example.org"
+  #     forwarding.require_tls: false
+  #     forwarding.marker_field: "X-Sieve-Redirected-From"
+  #     forwarding.unmarked_route_ref: customer-server
+  #     forwarding.timeout: "2m"
   company-hub:
     routing.transport: smtp
     smtp.next_hop: "hub.company.example:25"

@@ -79,9 +79,34 @@ func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) 
 		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
 			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies)}
+
+		if r.Transport == "srsmail" {
+			s, err := routeSRSMail(r)
+			if err != nil {
+				return nil, fmt.Errorf("deliver: route %s: %w", name, err)
+			}
+
+			rt := routes[name]
+			rt.SRSMail = s
+			routes[name] = rt
+		}
 	}
 
 	return routes, nil
+}
+
+// routeSRSMail reads the srsmail settings of a route; the token file is
+// read again at every activation, so a reload picks up a rotated token.
+func routeSRSMail(r config.Route) (*SRSMail, error) {
+	token, err := credfile.ReadSecret(r.SRSMail.Token, "forwarding.token")
+	if err != nil {
+		return nil, err
+	}
+
+	s := r.SRSMail
+
+	return &SRSMail{Socket: strings.TrimPrefix(r.NextHop, "unix:"), Token: token, Instance: s.Instance, Route: s.Route, SigningDomain: s.SigningDomain,
+		RequireTLS: s.RequireTLS, MarkerField: s.MarkerField, Unmarked: string(s.UnmarkedRoute), Timeout: s.Timeout.Std()}, nil
 }
 
 // routeAuth reads the service account of a route with smtp.auth; the

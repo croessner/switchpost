@@ -128,7 +128,9 @@ type AdminRole struct {
 
 // Route is one transport and one logical next hop.
 type Route struct {
-	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp,later=grpc,reload=next_attempt"`
+	// Transport srsmail (M6.1) hands each relayed redirect to the srsmail
+	// forwarding service, whose private API is the Unix socket NextHop.
+	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp|srsmail,later=grpc,reload=next_attempt"`
 	// NextHop is a fixed host:port, a Unix socket, or mx: the recipient
 	// domain's mail exchangers on port 25 (M3.4 WP-2b).
 	NextHop       string `cfg:"smtp.next_hop,required,format=nexthop,reload=next_attempt"`
@@ -180,6 +182,44 @@ type Route struct {
 	// ARCHITECTURE "Outbound SMTP AUTH for a fixed relay host"). The
 	// password is read when deliver activates the generation.
 	Auth RouteAuth `cfg:"smtp.auth,reload=next_attempt"`
+	// SRSMail is the forwarding service of a route with
+	// routing.transport: srsmail (M6.1, ARCHITECTURE "Forwarding without
+	// shared queue access").
+	SRSMail SRSMailRoute `cfg:"forwarding.srsmail,reload=next_attempt"`
+}
+
+// SRSMailRoute configures the srsmail forwarding service of a route. A
+// redirect a mailbox server executed arrives on a dedicated input with
+// the original envelope sender and the redirecting hosted address in the
+// first field after the trace fields, MarkerField; deliver registers
+// each target as its own srsmail context, which applies SRS and DKIM2
+// and hands the copy to egress.
+type SRSMailRoute struct {
+	// Token is the bearer token of the srsmail producer principal; it is
+	// read when deliver activates the generation.
+	Token Secret `cfg:"forwarding.token,reload=next_attempt"`
+	// Instance, Route and SigningDomain are the principal's instance,
+	// the srsmail egress route and the signing domain of the copies.
+	Instance      string `cfg:"forwarding.instance,maxlen=64,reload=next_attempt"`
+	Route         string `cfg:"forwarding.route,maxlen=64,reload=next_attempt"`
+	SigningDomain string `cfg:"forwarding.signing_domain,format=hostname,reload=next_attempt"`
+	// RequireTLS asks srsmail's egress route to enforce TLS; a message
+	// with REQUIRETLS asks it too.
+	RequireTLS bool `cfg:"forwarding.require_tls,reload=next_attempt"`
+	// MarkerField names the field the mailbox server prepends to a
+	// redirect (ShardPost: X-Sieve-Redirected-From).
+	MarkerField string `cfg:"forwarding.marker_field,nonempty,maxlen=64,default=X-Sieve-Redirected-From,reload=next_attempt"`
+	// UnmarkedRoute takes a message without the marker on the first
+	// attempt, such as a vacation or notify reply of the same mailbox
+	// server; without it such a message fails.
+	UnmarkedRoute Ref `cfg:"forwarding.unmarked_route_ref,ref=routing.routes,reload=next_attempt"`
+	// Timeout bounds one call to the API.
+	Timeout Duration `cfg:"forwarding.timeout,min=1s,max=10m,default=2m,reload=next_attempt"`
+}
+
+// Set reports whether the block is configured.
+func (s SRSMailRoute) Set() bool {
+	return s.Token.IsSet() || s.Instance != "" || s.Route != "" || s.SigningDomain != "" || s.UnmarkedRoute != ""
 }
 
 // RouteAuth is the service account of a fixed relay host.

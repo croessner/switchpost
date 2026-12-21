@@ -1,0 +1,538 @@
+package deliver
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/smtp"
+)
+
+// SRSMail is the forwarding service of a route with routing.transport
+// srsmail (M6.1, ARCHITECTURE "Forwarding without shared queue
+// access"). Deliver registers each target of a relayed redirect as its
+// own version-3 relayed_redirect context, commits it with the queue ID
+// and asks srsmail to deliver it; srsmail applies SRS and DKIM2 and
+// reports when its egress accepted the copy.
+type SRSMail struct {
+	// Socket is the Unix socket of the private API, Token the producer's
+	// bearer token.
+	Socket string
+	Token  string
+	// Instance, Route and SigningDomain name the producer instance, the
+	// egress route and the signing domain of the copies; RequireTLS asks
+	// the egress route to enforce TLS.
+	Instance      string
+	Route         string
+	SigningDomain string
+	RequireTLS    bool
+	// MarkerField is the field the mailbox server prepends to a redirect;
+	// Unmarked is the route of a message without it ("" fails such a
+	// message).
+	MarkerField string
+	Unmarked    string
+	// Timeout bounds one API call.
+	Timeout time.Duration
+}
+
+// srsmail reasons: fixed diagnostic keys, never srsmail's codes.
+const (
+	reasonSRSUnavailable = "srsmail.unavailable"
+	reasonSRSTemporary   = "srsmail.temporary"
+	reasonSRSPolicy      = "srsmail.policy"
+	reasonSRSInvalid     = "srsmail.invalid"
+	reasonSRSConflict    = "srsmail.conflict"
+	reasonSRSRejected    = "srsmail.rejected"
+	reasonSRSRefused     = "srsmail.refused"
+	reasonSRSRetired     = "srsmail.retired"
+	reasonSRSUnmarked    = "srsmail.unmarked"
+)
+
+// maxSRSReply bounds a reply body of the API.
+const maxSRSReply = 64 << 10
+
+// srsReply is the API's Result: a status and, for a refusal, its code.
+// Kind is the refusal class the HTTP status gives; "" is success.
+type srsReply struct {
+	Status string `json:"status"`
+	Code   string `json:"code,omitempty"`
+	Kind   string `json:"-"`
+}
+
+// srsCall posts body to path and reads the Result. A transport failure
+// or an unreadable reply is an error: srsmail may have acted, and every
+// call is idempotent, so the attempt is simply repeated.
+func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return srsReply{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://srsmail"+path, bytes.NewReader(raw))
+	if err != nil {
+		return srsReply{}, err
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+
+	client := http.Client{Transport: &http.Transport{
+		Proxy: nil, DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+
+			return d.DialContext(ctx, "unix", s.Socket)
+		},
+	}}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return srsReply{}, err
+	}
+	defer resp.Body.Close()
+
+	var r srsReply
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSRSReply)).Decode(&r); err != nil {
+		return srsReply{}, fmt.Errorf("deliver: srsmail reply: %w", err)
+	}
+
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated:
+	case http.StatusConflict:
+		r.Kind = "conflict"
+	case http.StatusUnprocessableEntity:
+		r.Kind = "permanent"
+	case http.StatusBadRequest:
+		r.Kind = "invalid"
+	case http.StatusForbidden, http.StatusUnauthorized:
+		r.Kind = "policy"
+	default:
+		r.Kind = "temporary"
+	}
+
+	return r, nil
+}
+
+// viaSRSMail hands each recipient of the lease to srsmail. The message
+// must carry the marker field first after the trace fields; a message
+// without it, such as a vacation reply of the same mailbox server, waits
+// for the unmarked route instead. Until the content was read the
+// recipients stay unbound, so that such a move remains possible.
+func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, results []queuewire.Result) []queuewire.Result {
+	a.srsPending = true
+
+	content, ok := a.readContent(ctx)
+	if !ok {
+		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, "queue.unavailable")
+	}
+
+	s := route.SRSMail
+
+	from, ok := redirectedFrom(content, s.MarkerField)
+	if !ok {
+		return a.unmarked(s, sendIdx, results)
+	}
+
+	a.srsPending = false
+	plan := a.srsPlan(content, from)
+
+	for _, k := range sendIdx {
+		if ctx.Err() != nil {
+			results[k].Outcome, results[k].Reason = queuewire.OutcomeDeferred, reasonSRSUnavailable
+
+			continue
+		}
+
+		a.srsDeliver(ctx, s, plan, k, &results[k])
+	}
+
+	return results
+}
+
+// unmarked moves the recipients of a message without the marker to the
+// unmarked route while they are unbound; a bound one, or one without
+// such a route, fails: srsmail cannot forward it, and sending it
+// without SRS from a forwarding route is not this route's choice.
+func (a *run) unmarked(s *SRSMail, sendIdx []int, results []queuewire.Result) []queuewire.Result {
+	to, known := a.g.routes[s.Unmarked]
+
+	for _, k := range sendIdx {
+		r := a.l.Recipients[k]
+
+		if s.Unmarked != "" && known && !to.Archive && to.SRSMail == nil && !r.Selected {
+			results[k] = queuewire.Result{Recipient: r.Index, Outcome: queuewire.OutcomeDeferred, Reason: reasonRouteSelected, Route: s.Unmarked}
+
+			continue
+		}
+
+		results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSUnmarked
+	}
+
+	a.s.cfg.Log.Warn("message without the redirect marker on an srsmail route", "queue_id", a.l.QueueID, "route", a.l.Route, "moved", s.Unmarked != "" && known)
+
+	return results
+}
+
+// readContent reads the whole message of the lease, checked against its
+// length and digest.
+func (a *run) readContent(ctx context.Context) ([]byte, bool) {
+	data, err := a.s.dialQueue(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer data.close()
+
+	stop := context.AfterFunc(ctx, func() { _ = data.c.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
+
+	if err := data.c.WriteMessage(queuewire.OpFetch, queuewire.Fetch{Token: a.l.Token}); err != nil || data.c.Flush() != nil {
+		return nil, false
+	}
+
+	content, err := io.ReadAll(&contentReader{cr: data.c.Content(queuewire.OpEnd), length: a.l.Length, sum: a.l.SHA256})
+	if err != nil {
+		return nil, false
+	}
+
+	return content, true
+}
+
+// redirectedFrom returns the redirecting address the mailbox server put
+// in field: the first field of the header section after the Received
+// fields this MTA and its inputs added. A field further down came from
+// the message itself, or from a notification a user composed, and
+// names nobody.
+func redirectedFrom(content []byte, field string) (string, bool) {
+	end := bytes.Index(content, []byte("\r\n\r\n"))
+	if end < 0 {
+		end = len(content)
+	}
+
+	for _, f := range headerFields(content[:end]) {
+		name, value, ok := strings.Cut(f, ":")
+		if !ok {
+			return "", false
+		}
+
+		name = strings.TrimRight(name, " \t")
+		if strings.EqualFold(name, "Received") {
+			continue
+		}
+
+		if !strings.EqualFold(name, field) {
+			return "", false
+		}
+
+		addr := strings.TrimSpace(strings.NewReplacer("\r\n", "", "\t", " ").Replace(value))
+		addr = strings.TrimSuffix(strings.TrimPrefix(addr, "<"), ">")
+
+		if _, valid := path(addr, false); !valid || strings.ContainsAny(addr, " <>\",") {
+			return "", false
+		}
+
+		return addr, true
+	}
+
+	return "", false
+}
+
+// headerFields splits a header section into its fields, folded lines
+// joined with CRLF.
+func headerFields(h []byte) []string {
+	var out []string
+
+	for line := range strings.SplitSeq(string(h), "\r\n") {
+		if line == "" {
+			continue
+		}
+
+		if (line[0] == ' ' || line[0] == '\t') && len(out) > 0 {
+			out[len(out)-1] += "\r\n" + line
+
+			continue
+		}
+
+		out = append(out, line)
+	}
+
+	return out
+}
+
+// srsPlan is what every context of one lease shares.
+type srsPlan struct {
+	message []byte
+	digest  string
+	from    string
+	attrs   srsAttributes
+}
+
+func (a *run) srsPlan(content []byte, from string) srsPlan {
+	if !bytes.Contains(content, []byte("\r\n\r\n")) {
+		// A message of header fields only gets its empty body line, the
+		// form srsmail takes (RFC 5322 §3.5 allows both).
+		content = append(content, "\r\n"...)
+	}
+
+	sum := sha256.Sum256(content)
+
+	return srsPlan{message: content, digest: hex.EncodeToString(sum[:]), from: from, attrs: a.srsAttributes()}
+}
+
+// srsDeliver registers, commits and delivers the context of recipient k
+// and completes it once accepted. Context ID and generation derive from
+// the instance, the queue ID and the recipient, so a retry registers the
+// same context and srsmail never sends an accepted branch twice: no
+// handoff risk is recorded, the uncertainty stays with srsmail.
+func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, res *queuewire.Result) {
+	c := a.srsContext(s, plan, k)
+	ref := map[string]string{"context_id": c.ID, "generation": c.Generation, "message_sha256": plan.digest}
+
+	reply, err := s.call(ctx, "/v3/contexts", c)
+	if err == nil && reply.Kind == "conflict" && reply.Code == "context_completed" {
+		// Completed only after every branch was accepted: this very plan
+		// went out before.
+		res.Outcome, res.Code, res.Enhanced = queuewire.OutcomeRelayed, 250, "2.0.0"
+
+		return
+	}
+
+	if a.srsFailed(err, reply, res) {
+		return
+	}
+
+	commit := map[string]string{"context_id": c.ID, "generation": c.Generation, "message_sha256": plan.digest, "native_id": srsNativeID(a.l.QueueID, c.ID)}
+	if reply, err = s.call(ctx, "/v1/contexts/commit", commit); a.srsFailed(err, reply, res) {
+		return
+	}
+
+	if reply, err = s.call(ctx, "/v1/deliver", map[string]string{"context_id": c.ID, "branch_id": srsBranch}); a.srsFailed(err, reply, res) {
+		return
+	}
+
+	if reply.Status != "accepted" {
+		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSTemporary
+
+		return
+	}
+
+	res.Outcome, res.Code, res.Enhanced = queuewire.OutcomeRelayed, 250, "2.0.0"
+
+	// Completion only releases srsmail's copy; a failure leaves it to
+	// srsmail's own reconciliation.
+	if reply, err = s.call(ctx, "/v1/contexts/complete", ref); err != nil || reply.Kind != "" {
+		a.s.cfg.Log.Debug("srsmail completion not confirmed", "queue_id", a.l.QueueID)
+	}
+}
+
+// srsFailed maps a failed call onto res and reports whether it failed.
+// A temporary condition, an unreachable or confused service and the
+// operator's own grants defer; srsmail's permanent refusal fails; a
+// context srsmail retired without proof of acceptance is uncertain.
+func (a *run) srsFailed(err error, r srsReply, res *queuewire.Result) bool {
+	if err == nil && r.Kind == "" {
+		return false
+	}
+
+	res.Outcome = queuewire.OutcomeDeferred
+
+	switch {
+	case err != nil:
+		res.Reason = reasonSRSUnavailable
+	case r.Kind == "permanent" && r.Code == "egress_rejected":
+		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 554, "5.0.0", reasonSRSRejected
+	case r.Kind == "permanent":
+		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSRefused
+	case r.Kind == "conflict" && r.Code == "context_retired":
+		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSRetired
+	case r.Kind == "conflict":
+		res.Reason = reasonSRSConflict
+	case r.Kind == "policy":
+		res.Reason = reasonSRSPolicy
+	case r.Kind == "invalid":
+		res.Reason = reasonSRSInvalid
+	default:
+		res.Reason = reasonSRSTemporary
+	}
+
+	if res.Reason == reasonSRSPolicy || res.Reason == reasonSRSInvalid || res.Reason == reasonSRSConflict {
+		// The operator's grants, or a plan srsmail does not take: a
+		// deferral keeps the message while someone looks.
+		a.s.cfg.Log.Warn("srsmail refused a relayed redirect", "queue_id", a.l.QueueID, "reason", res.Reason, "code", r.Code)
+	}
+
+	return true
+}
+
+// srsBranch and srsInput name the single branch and input of a context.
+const (
+	srsBranch = "r1"
+	srsInput  = "i1"
+)
+
+var srsIdentifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// srsNativeID is the queue ID when srsmail takes it as an identifier,
+// else the context ID.
+func srsNativeID(qid, contextID string) string {
+	if srsIdentifier.MatchString(qid) {
+		return qid
+	}
+
+	return contextID
+}
+
+// srsDerive is a stable identifier of the recipient's context.
+func (a *run) srsDerive(salt string, s *SRSMail, k int) string {
+	r := a.l.Recipients[k]
+	sum := sha256.Sum256([]byte(salt + "\x00" + s.Instance + "\x00" + a.l.QueueID + "\x00" + fmt.Sprint(r.Index) + "\x00" + r.Address))
+
+	return hex.EncodeToString(sum[:])
+}
+
+// srsContext is the version-3 relayed_redirect context of recipient k.
+type srsContext struct {
+	Version       int             `json:"version"`
+	ID            string          `json:"id"`
+	Generation    string          `json:"generation"`
+	Instance      string          `json:"instance"`
+	Operation     string          `json:"operation"`
+	Complete      bool            `json:"complete"`
+	Message       []byte          `json:"message"`
+	MessageSHA256 string          `json:"message_sha256"`
+	Incoming      srsEnvelope     `json:"incoming"`
+	Branches      []srsBranchSpec `json:"branches"`
+}
+
+type srsEnvelope struct {
+	Attributes srsAttributes `json:"attributes"`
+	MailFrom   string        `json:"mail_from"`
+	Recipients []srsInputs   `json:"recipients"`
+}
+
+type srsInputs struct {
+	ID      string       `json:"id"`
+	Address string       `json:"address"`
+	DSN     srsRecipient `json:"dsn"`
+}
+
+type srsBranchSpec struct {
+	ID                    string        `json:"id"`
+	Kind                  string        `json:"kind"`
+	MailFrom              string        `json:"mail_from"`
+	Recipient             string        `json:"recipient"`
+	NativeOriginalAddress string        `json:"native_original_address"`
+	Message               []byte        `json:"message"`
+	MessageSHA256         string        `json:"message_sha256"`
+	Attributes            srsAttributes `json:"attributes"`
+	DSN                   srsRecipient  `json:"dsn"`
+	Policy                srsPolicy     `json:"policy"`
+}
+
+type srsPolicy struct {
+	Route         string `json:"route"`
+	SigningDomain string `json:"signing_domain"`
+	RequireTLS    bool   `json:"require_tls"`
+	Archive       string `json:"archive"`
+}
+
+type srsParameter struct {
+	Presence string `json:"presence"`
+	Source   string `json:"source"`
+	Value    string `json:"value"`
+}
+
+type srsNotify struct {
+	Presence string   `json:"presence"`
+	Source   string   `json:"source"`
+	Values   []string `json:"values"`
+}
+
+type srsRecipient struct {
+	Notify srsNotify    `json:"notify"`
+	ORCPT  srsParameter `json:"orcpt"`
+}
+
+type srsAttributes struct {
+	Profile  string       `json:"profile"`
+	Body     string       `json:"body"`
+	SMTPUTF8 bool         `json:"smtp_utf8"`
+	EnvID    srsParameter `json:"envid"`
+	Ret      srsParameter `json:"ret"`
+}
+
+// observed is a DSN parameter this MTA received from its client, or
+// its absence.
+func observed(v string) srsParameter {
+	if v == "" {
+		return srsParameter{Presence: "absent", Source: "smtp_client"}
+	}
+
+	return srsParameter{Presence: "present", Source: "smtp_client", Value: v}
+}
+
+func (a *run) srsContext(s *SRSMail, plan srsPlan, k int) srsContext {
+	r := a.l.Recipients[k]
+	unknown := srsRecipient{Notify: srsNotify{Presence: "absent", Source: "unknown", Values: []string{}}, ORCPT: srsParameter{Presence: "absent", Source: "unknown"}}
+
+	return srsContext{
+		Version: 3, ID: "sp-" + a.srsDerive("switchpost-srsmail-context", s, k)[:40], Generation: "sp-" + a.srsDerive("switchpost-srsmail-generation", s, k),
+		Instance: s.Instance, Operation: "relayed_redirect", Complete: true, Message: plan.message, MessageSHA256: plan.digest,
+		Incoming: srsEnvelope{Attributes: plan.attrs, MailFrom: a.l.From, Recipients: []srsInputs{{ID: srsInput, Address: plan.from, DSN: unknown}}},
+		Branches: []srsBranchSpec{{
+			ID: srsBranch, Kind: "external", MailFrom: a.l.From, Recipient: r.Address, NativeOriginalAddress: plan.from,
+			Message: plan.message, MessageSHA256: plan.digest, Attributes: plan.attrs, DSN: srsRecipientDSN(r),
+			Policy: srsPolicy{Route: s.Route, SigningDomain: s.SigningDomain, RequireTLS: s.RequireTLS || a.l.RequireTLS, Archive: "none"},
+		}},
+	}
+}
+
+// srsRecipientDSN passes the recipient's NOTIFY and ORCPT as received;
+// an ORCPT of a type srsmail does not carry is left out.
+func srsRecipientDSN(r queuewire.LeaseRecipient) srsRecipient {
+	d := srsRecipient{Notify: srsNotify{Presence: "absent", Source: "smtp_client", Values: []string{}}, ORCPT: observed("")}
+
+	if r.Notify != "" {
+		d.Notify = srsNotify{Presence: "present", Source: "smtp_client", Values: strings.Split(strings.ToUpper(r.Notify), ",")}
+	}
+
+	if typ, addr, ok := smtp.DecodeORCPT(r.ORCPT); ok && (typ == "rfc822" || typ == "utf-8") {
+		d.ORCPT = observed(typ + ";" + addr)
+	}
+
+	return d
+}
+
+// srsAttributes are the SMTP facts of the transaction: the narrowest
+// DSN profile the message fits, and RET and ENVID as received.
+func (a *run) srsAttributes() srsAttributes {
+	at := srsAttributes{Profile: "smtp_dsn_7bit_v1", Body: "7BIT", Ret: observed(a.l.Ret), EnvID: observed("")}
+
+	if a.l.EightBit {
+		at.Profile, at.Body = "smtp_dsn_8bitmime_v1", "8BITMIME"
+	}
+
+	if a.l.SMTPUTF8 || a.l.UTF8Header {
+		at.Profile, at.SMTPUTF8 = "smtp_dsn_utf8_v1", a.l.SMTPUTF8
+	}
+
+	if a.l.EnvID != "" {
+		if v, ok := smtp.DecodeXtext(a.l.EnvID); ok {
+			at.EnvID = observed(v)
+		}
+	}
+
+	return at
+}

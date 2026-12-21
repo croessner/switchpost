@@ -210,6 +210,25 @@ func NormalizeORCPT(v string) (string, bool) {
 	return out, true
 }
 
+// DecodeORCPT splits a stored ORCPT value into its lower-case address
+// type and the decoded address: xtext for any type (RFC 3461 §4.2),
+// utf-8-addr-xtext and its escapes for utf-8 (RFC 6533 §3).
+func DecodeORCPT(v string) (typ, addr string, ok bool) {
+	typ, enc, ok := strings.Cut(v, ";")
+	if !ok || typ == "" || enc == "" {
+		return "", "", false
+	}
+
+	typ = strings.ToLower(typ)
+	if typ == "utf-8" {
+		addr, ok = decodeUTF8Addr(enc)
+	} else {
+		addr, ok = DecodeXtext(enc)
+	}
+
+	return typ, addr, ok && addr != ""
+}
+
 // decodeUTF8Addr decodes a utf-8 ORCPT address: RFC 3461 "+HH" octets,
 // raw UTF-8 characters and RFC 6533 EmbeddedUnicodeChar "\x{HEX}". A
 // backslash that starts no valid escape, a surrogate or a code point

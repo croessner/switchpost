@@ -1,0 +1,471 @@
+package deliver
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/queue/filestore"
+	"github.com/croessner/switchpost/internal/queue/service"
+)
+
+// fakeSRSMail is an independent stand-in for the srsmail API: it keeps
+// contexts by ID as srsmail does, so a repeated registration of the same
+// plan is idempotent, and answers deliver from a script.
+type fakeSRSMail struct {
+	mu       sync.Mutex
+	calls    []string
+	auth     []string
+	contexts map[string]srsContext
+	accepted map[string]bool
+	complete map[string]bool
+	// register, commit and deliver give the HTTP status and code of the
+	// next calls, one by one; an empty script succeeds.
+	register []fakeReply
+	deliver  []fakeReply
+}
+
+type fakeReply struct {
+	status int
+	code   string
+	// result replaces "error" as the status of the Result.
+	result string
+}
+
+func (f *fakeSRSMail) listen(t *testing.T) string {
+	t.Helper()
+
+	sock := filepath.Join(shortDir(t), "srs.sock")
+
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.contexts, f.accepted, f.complete = map[string]srsContext{}, map[string]bool{}, map[string]bool{}
+	srv := &http.Server{Handler: http.HandlerFunc(f.serve), ReadHeaderTimeout: time.Second}
+
+	go func() { _ = srv.Serve(l) }()
+
+	t.Cleanup(func() { _ = srv.Close() })
+
+	return sock
+}
+
+func (f *fakeSRSMail) reply(w http.ResponseWriter, status int, s, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(srsReply{Status: s, Code: code})
+}
+
+func next(script *[]fakeReply) (fakeReply, bool) {
+	if len(*script) == 0 {
+		return fakeReply{}, false
+	}
+
+	r := (*script)[0]
+	*script = (*script)[1:]
+
+	return r, true
+}
+
+func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, r.URL.Path)
+	f.auth = append(f.auth, r.Header.Get("Authorization"))
+
+	var body map[string]json.RawMessage
+
+	raw := json.NewDecoder(r.Body)
+	switch r.URL.Path {
+	case "/v3/contexts":
+		var c srsContext
+		if err := raw.Decode(&c); err != nil {
+			f.reply(w, http.StatusBadRequest, "error", "invalid_json_document")
+
+			return
+		}
+
+		if rep, ok := next(&f.register); ok {
+			f.reply(w, rep.status, "error", rep.code)
+
+			return
+		}
+
+		if f.complete[c.ID] {
+			f.reply(w, http.StatusConflict, "error", "context_completed")
+
+			return
+		}
+
+		f.contexts[c.ID] = c
+		f.reply(w, http.StatusCreated, "registered", "")
+	case "/v1/contexts/commit":
+		_ = raw.Decode(&body)
+
+		f.reply(w, http.StatusOK, "committed", "")
+	case "/v1/deliver":
+		_ = raw.Decode(&body)
+
+		var id string
+
+		_ = json.Unmarshal(body["context_id"], &id)
+
+		if rep, ok := next(&f.deliver); ok {
+			f.reply(w, rep.status, cmp.Or(rep.result, "error"), rep.code)
+
+			return
+		}
+
+		f.accepted[id] = true
+		f.reply(w, http.StatusOK, "accepted", "")
+	case "/v1/contexts/complete":
+		_ = raw.Decode(&body)
+
+		var id string
+
+		_ = json.Unmarshal(body["context_id"], &id)
+		f.complete[id] = true
+		f.reply(w, http.StatusOK, "completed", "")
+	default:
+		f.reply(w, http.StatusNotFound, "error", "unknown")
+	}
+}
+
+const marked = "Received: from shardpost by mx\r\n\tfor <t@remote.test>\r\nX-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: synthetic\r\n\r\nbody\r\n"
+
+func srsRoutes(sock, unmarked string) map[string]Route {
+	return map[string]Route{"forward": {NextHop: "unix:" + sock, SRSMail: &SRSMail{Socket: sock, Token: "synthetic-token", Instance: "mx-1", Route: "egress",
+		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", Unmarked: unmarked, Timeout: 5 * time.Second}}}
+}
+
+// TestSRSMailRelayedRedirect: each target of a marked redirect becomes
+// its own relayed_redirect context with the redirecting address as the
+// incoming recipient and the queued message unchanged; both are relayed
+// and completed.
+func TestSRSMailRelayedRedirect(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", Ret: "HDRS", EnvID: "ab+2Bc"}, marked, "forward", "x@remote.test", "y@remote.test")
+	f.deliverer(srsRoutes(sock, ""))
+
+	j := f.waitFinal(qid, settled(2))
+	for _, r := range j.Rcpts {
+		if r.State != queue.StateRelayed || !r.Selected {
+			t.Fatalf("state %+v", j.Rcpts)
+		}
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.contexts) != 2 || len(srs.complete) != 2 || srs.auth[0] != "Bearer synthetic-token" {
+		t.Fatalf("contexts %d complete %d auth %q", len(srs.contexts), len(srs.complete), srs.auth[0])
+	}
+
+	targets := map[string]bool{}
+
+	for id, c := range srs.contexts {
+		targets[c.Branches[0].Recipient] = true
+
+		checkRelayedContext(t, id, c)
+	}
+
+	if !targets["x@remote.test"] || !targets["y@remote.test"] {
+		t.Fatalf("targets %v", targets)
+	}
+}
+
+// checkRelayedContext checks one context of TestSRSMailRelayedRedirect.
+func checkRelayedContext(t *testing.T, id string, c srsContext) {
+	t.Helper()
+
+	b := c.Branches[0]
+	if c.Version != 3 || c.Operation != "relayed_redirect" || len(c.ID) < 16 || id == c.Generation || string(c.Message) != marked ||
+		c.Incoming.Recipients[0].Address != "owner@hosted.test" || b.NativeOriginalAddress != "owner@hosted.test" ||
+		b.MailFrom != "sender@origin.test" || c.Incoming.MailFrom != b.MailFrom || b.Kind != "external" || b.Policy.Route != "egress" ||
+		c.Incoming.Attributes.Profile != "smtp_dsn_7bit_v1" || c.Incoming.Attributes.Ret.Value != "HDRS" || c.Incoming.Attributes.EnvID.Value != "ab+c" {
+		t.Fatalf("context %+v", c)
+	}
+}
+
+// TestSRSMailRetrySameContext: a temporary refusal defers; the retry
+// registers the very same context, which srsmail takes as the same plan.
+func TestSRSMailRetrySameContext(t *testing.T) {
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.Retry = fastRetry })
+	f.retry = &fastRetry
+	srs := &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "egress_unavailable", ""}}}
+	sock := srs.listen(t)
+
+	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	f.deliverer(srsRoutes(sock, ""))
+
+	j := f.waitFinal(qid, settled(1))
+	if j.Rcpts[0].State != queue.StateRelayed || j.Rcpts[0].Attempts < 2 {
+		t.Fatalf("state %+v", j.Rcpts)
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.contexts) != 1 || strings.Count(strings.Join(srs.calls, " "), "/v3/contexts") != 2 {
+		t.Fatalf("contexts %d calls %v", len(srs.contexts), srs.calls)
+	}
+}
+
+// TestSRSMailOutcomes maps srsmail's answers: a completed plan was
+// relayed before, egress' refusal fails, a retired context is
+// uncertain, and the operator's grants defer.
+func TestSRSMailOutcomes(t *testing.T) {
+	cases := []struct {
+		name     string
+		srs      *fakeSRSMail
+		want     queue.State
+		reason   string
+		delivers int
+	}{
+		{"completed", &fakeSRSMail{register: []fakeReply{{http.StatusConflict, "context_completed", ""}}}, queue.StateRelayed, "", 0},
+		{"rejected", &fakeSRSMail{deliver: []fakeReply{{http.StatusUnprocessableEntity, "egress_rejected", ""}}}, queue.StateFailed, reasonSRSRejected, 1},
+		{"retired", &fakeSRSMail{register: []fakeReply{{http.StatusConflict, "context_retired", ""}}}, queue.StateUncertain, reasonSRSRetired, 0},
+		{"policy", &fakeSRSMail{register: []fakeReply{{http.StatusForbidden, "operation_not_authorized", ""}}}, queue.StateDeferred, reasonSRSPolicy, 0},
+		{"profile", &fakeSRSMail{register: []fakeReply{{http.StatusUnprocessableEntity, "unsupported_smtp_profile", ""}}}, queue.StateFailed, reasonSRSRefused, 0},
+		{"uncertain", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "smtp_acceptance_uncertain", ""}}}, queue.StateDeferred, reasonSRSTemporary, 1},
+		{"not accepted", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", "attempting"}}}, queue.StateDeferred, reasonSRSTemporary, 1},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			srs := c.srs
+			sock := srs.listen(t)
+
+			qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+			f.deliverer(srsRoutes(sock, ""))
+
+			j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady })
+			if j.Rcpts[0].State != c.want || j.Rcpts[0].Reason != c.reason {
+				t.Fatalf("state %+v", j.Rcpts[0])
+			}
+
+			srs.mu.Lock()
+			defer srs.mu.Unlock()
+
+			if n := strings.Count(strings.Join(srs.calls, " "), "/v1/deliver"); n != c.delivers {
+				t.Fatalf("deliver calls %d: %v", n, srs.calls)
+			}
+		})
+	}
+}
+
+// TestSRSMailUnavailable: an unreachable API defers; the marker was
+// read, so the recipient is bound to the srsmail route.
+func TestSRSMailUnavailable(t *testing.T) {
+	f := newFixture(t)
+	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	f.deliverer(srsRoutes(filepath.Join(shortDir(t), "none.sock"), ""))
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred })
+	if j.Rcpts[0].Reason != reasonSRSUnavailable || !j.Rcpts[0].Selected {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+}
+
+// TestSRSMailUnmarked: a message without the marker first, such as a
+// vacation reply or a notification carrying the field further down,
+// moves to the unmarked route and is sent there unchanged; without such
+// a route it fails.
+func TestSRSMailUnmarked(t *testing.T) {
+	notify := "Received: from shardpost by mx\r\nFrom: user@hosted.test\r\nX-Sieve-Redirected-From: <owner@hosted.test>\r\n\r\nbody\r\n"
+
+	t.Run("moved", func(t *testing.T) {
+		f := newFixture(t)
+		srs := &fakeSRSMail{}
+		sock := srs.listen(t)
+		p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+		addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+		routes := srsRoutes(sock, "direct")
+		routes["direct"] = Route{NextHop: addr}
+
+		qid := f.publish("", notify, "forward", "x@remote.test")
+		f.deliverer(routes)
+
+		j := f.waitFinal(qid, settled(1))
+		if j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "direct" {
+			t.Fatalf("state %+v %s", j.Rcpts[0], j.RouteOf(0))
+		}
+
+		p.mu.Lock()
+		defer p.mu.Unlock()
+
+		srs.mu.Lock()
+		defer srs.mu.Unlock()
+
+		if len(p.messages) != 1 || p.messages[0] != notify || len(srs.calls) != 0 {
+			t.Fatalf("peer %q srsmail %v", p.messages, srs.calls)
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		f := newFixture(t)
+		srs := &fakeSRSMail{}
+		sock := srs.listen(t)
+
+		qid := f.publish("", notify, "forward", "x@remote.test")
+		f.deliverer(srsRoutes(sock, ""))
+
+		j := f.waitFinal(qid, settled(1))
+		if j.Rcpts[0].State != queue.StateFailed || j.Rcpts[0].Reason != reasonSRSUnmarked {
+			t.Fatalf("state %+v", j.Rcpts[0])
+		}
+	})
+}
+
+// TestRedirectedFrom reads only the first field after the trace fields.
+func TestRedirectedFrom(t *testing.T) {
+	cases := []struct {
+		name, content, want string
+		ok                  bool
+	}{
+		{"first", "X-Sieve-Redirected-From: <a@b.test>\r\nSubject: s\r\n\r\nx\r\n", "a@b.test", true},
+		{"after trace", "Received: x\r\n\tfolded\r\nreceived: y\r\nx-sieve-redirected-from:a@b.test\r\n\r\n", "a@b.test", true},
+		{"folded value", "X-Sieve-Redirected-From:\r\n <a@b.test>\r\n\r\n", "a@b.test", true},
+		{"below another", "From: c@d.test\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", false},
+		{"none", "Subject: s\r\n\r\nX-Sieve-Redirected-From: <a@b.test>\r\n", "", false},
+		{"two addresses", "X-Sieve-Redirected-From: <a@b.test>, <c@d.test>\r\n\r\n", "", false},
+		{"no domain", "X-Sieve-Redirected-From: <a>\r\n\r\n", "", false},
+		{"headers only", "X-Sieve-Redirected-From: <a@b.test>\r\n", "a@b.test", true},
+	}
+
+	for _, c := range cases {
+		got, ok := redirectedFrom([]byte(c.content), "X-Sieve-Redirected-From")
+		if got != c.want || ok != c.ok {
+			t.Fatalf("%s: %q %v", c.name, got, ok)
+		}
+	}
+}
+
+// TestSRSAttributes chooses the narrowest profile and passes the DSN
+// parameters as received, decoded.
+func TestSRSAttributes(t *testing.T) {
+	a := &run{l: queuewire.Lease{EightBit: true}}
+	if at := a.srsAttributes(); at.Profile != "smtp_dsn_8bitmime_v1" || at.Body != "8BITMIME" || at.SMTPUTF8 || at.Ret.Presence != "absent" {
+		t.Fatalf("%+v", at)
+	}
+
+	a = &run{l: queuewire.Lease{SMTPUTF8: true}}
+	if at := a.srsAttributes(); at.Profile != "smtp_dsn_utf8_v1" || at.Body != "7BIT" || !at.SMTPUTF8 {
+		t.Fatalf("%+v", at)
+	}
+
+	a = &run{l: queuewire.Lease{UTF8Header: true}}
+	if at := a.srsAttributes(); at.Profile != "smtp_dsn_utf8_v1" || at.SMTPUTF8 {
+		t.Fatalf("%+v", at)
+	}
+
+	d := srsRecipientDSN(queuewire.LeaseRecipient{Notify: "success,FAILURE", ORCPT: "rfc822;a+2Bb@c.test"})
+	if d.Notify.Presence != "present" || strings.Join(d.Notify.Values, ",") != "SUCCESS,FAILURE" || d.ORCPT.Value != "rfc822;a+b@c.test" {
+		t.Fatalf("%+v", d)
+	}
+
+	if d = srsRecipientDSN(queuewire.LeaseRecipient{ORCPT: "x400;abc"}); d.ORCPT.Presence != "absent" || d.Notify.Presence != "absent" {
+		t.Fatalf("%+v", d)
+	}
+}
+
+// TestSRSCallContext: a call ends with its context.
+func TestSRSCallContext(t *testing.T) {
+	s := &SRSMail{Socket: filepath.Join(shortDir(t), "none.sock"), Timeout: time.Second}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := s.call(ctx, "/v1/status", map[string]string{}); err == nil {
+		t.Fatal("call succeeded")
+	}
+}
+
+// TestSRSPendingUnbound: before the marker was read no result binds a
+// recipient, so it may still move to the unmarked route.
+func TestSRSPendingUnbound(t *testing.T) {
+	a := &run{l: queuewire.Lease{Recipients: []queuewire.LeaseRecipient{{Index: 0}}}}
+	res := queuewire.Result{Outcome: queuewire.OutcomeDeferred, Reason: "queue.unavailable"}
+
+	if !a.bindable(0, res) {
+		t.Fatal("not bindable without srsmail")
+	}
+
+	a.srsPending = true
+	if a.bindable(0, res) {
+		t.Fatal("bindable before the marker was read")
+	}
+}
+
+// TestSRSMailRouteBuilt: an srsmail route reads its token at activation
+// and takes the socket of its next hop; a missing token file fails it.
+func TestSRSMailRouteBuilt(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := config.Route{Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: config.SRSMailRoute{Token: config.SecretFile(token), Instance: "mx-1", Route: "egress",
+		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", UnmarkedRoute: "direct"}}
+
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := routes["forward"].SRSMail
+	if s == nil || s.Socket != "/run/srsmail/api.sock" || s.Token != "synthetic-token" || s.Unmarked != "direct" || s.Instance != "mx-1" {
+		t.Fatalf("%+v", s)
+	}
+
+	r.SRSMail.Token = config.SecretFile(filepath.Join(t.TempDir(), "missing"))
+	if _, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{}); err == nil {
+		t.Fatal("route built without its token")
+	}
+}
+
+// TestSRSMailPolicyAndHeaderOnly: REQUIRETLS of the message reaches the
+// egress policy, and a message of header fields only gets its empty
+// body line.
+func TestSRSMailPolicyAndHeaderOnly(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	headers := "X-Sieve-Redirected-From: <owner@hosted.test>\r\nSubject: synthetic\r\n"
+
+	qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", RequireTLS: true}, headers, "forward", "x@remote.test")
+	f.deliverer(srsRoutes(sock, ""))
+	f.waitFinal(qid, settled(1))
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	for _, c := range srs.contexts {
+		if !c.Branches[0].Policy.RequireTLS || string(c.Message) != headers+"\r\n" {
+			t.Fatalf("context %+v", c)
+		}
+	}
+
+	if len(srs.contexts) != 1 {
+		t.Fatalf("contexts %d", len(srs.contexts))
+	}
+}

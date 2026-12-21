@@ -576,6 +576,7 @@ func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
 
 		validateRouteTLS(c.Routes[name], Path{"routing.routes", name}, c.TLS, fail)
 		validateRouteAuth(c.Routes[name], Path{"routing.routes", name}, fail)
+		validateRouteSRSMail(c.Routes, name, fail)
 		validateRemovedFields(c.Routes[name].DeliveryHeaders.Remove, Path{"routing.routes", name, "smtp.delivery_headers", "smtp.remove"}, fail)
 
 		for i, e := range c.Routes[name].TemporaryReplies {

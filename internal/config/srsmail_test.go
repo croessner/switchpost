@@ -1,0 +1,76 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// srsmailRoutes adds an srsmail route and a mailbox route for unmarked
+// messages beside the fixture's relay route.
+func srsmailRoutes(t *testing.T, provider string) string {
+	t.Helper()
+
+	return validWith(t, "  \"relay.example.test\":\n", "  forward:\n    routing.transport: srsmail\n    smtp.next_hop: \"unix:/run/srsmail/api.sock\"\n"+provider+
+		"  direct:\n    routing.transport: smtp\n    smtp.next_hop: \"[2001:db8::26]:25\"\n  \"relay.example.test\":\n")
+}
+
+// TestSRSMailRouteValid: a complete forwarding.srsmail block compiles,
+// with the marker field's default, and the token never renders.
+func TestSRSMailRouteValid(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g, diags := compileString(srsmailRoutes(t, "    forwarding.srsmail:\n      forwarding.token: \"${file:"+token+"}\"\n      forwarding.instance: mx-1\n      forwarding.route: egress\n      forwarding.signing_domain: forward.example.test\n      forwarding.unmarked_route_ref: direct\n"))
+	if g == nil {
+		t.Fatalf("refused: %v", diags)
+	}
+
+	s := g.model.Routes["forward"].SRSMail
+	if !s.Set() || s.MarkerField != "X-Sieve-Redirected-From" || s.UnmarkedRoute != "direct" || s.Token.FilePath() != token || s.Timeout.Std().Minutes() != 2 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// TestSRSMailRouteRefused: an incomplete provider, a TCP next hop, a
+// modified copy, an unmarked route through srsmail and a provider block
+// on an SMTP route are load errors.
+func TestSRSMailRouteRefused(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	full := "    forwarding.srsmail:\n      forwarding.token: \"${file:" + token + "}\"\n      forwarding.instance: mx-1\n      forwarding.route: egress\n      forwarding.signing_domain: forward.example.test\n"
+
+	cases := []struct {
+		name, src string
+		code      Code
+		path      string
+	}{
+		{"no provider", srsmailRoutes(t, ""), CodeRequired, "forward/forwarding.srsmail/forwarding.token"},
+		{"bad instance", srsmailRoutes(t, strings.Replace(full, "mx-1", "mx.1", 1)), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.instance"},
+		{"no route", srsmailRoutes(t, strings.Replace(full, "      forwarding.route: egress\n", "", 1)), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.route"},
+		{"no signing domain", srsmailRoutes(t, strings.Replace(full, "      forwarding.signing_domain: forward.example.test\n", "", 1)), CodeRequired, "forward/forwarding.srsmail/forwarding.signing_domain"},
+		{"bad marker", srsmailRoutes(t, full+"      forwarding.marker_field: \"X-A:B\"\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
+		{"tcp next hop", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"[2001:db8::27]:25\"", 1), CodeConflict, "forward/smtp.next_hop"},
+		{"delivery header", srsmailRoutes(t, "    smtp.delivery_headers: {smtp.delivered_to: true}\n"+full), CodeConflict, "routing.routes/forward"},
+		{"final delivery", srsmailRoutes(t, "    smtp.final_delivery: true\n"+full), CodeConflict, "forward/smtp.final_delivery"},
+		{"unmarked through srsmail", srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: forward\n"), CodeConflict, "forward/forwarding.srsmail/forwarding.unmarked_route_ref"},
+		{"unmarked gains x-original-to", strings.Replace(srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: direct\n"), "\"[2001:db8::26]:25\"\n", "\"[2001:db8::26]:25\"\n    smtp.delivery_headers: {smtp.x_original_to: true}\n", 1), CodeConflict, "forward/forwarding.srsmail/forwarding.unmarked_route_ref"},
+		{"unmarked unknown", srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: nowhere\n"), CodeUnknownReference, "forwarding.unmarked_route_ref"},
+		{"provider on smtp", validWith(t, "    smtp.next_hop: \"[2001:db8::25]:2525\"\n", "    smtp.next_hop: \"[2001:db8::25]:2525\"\n"+full), CodeConflict, "relay.example.test/forwarding.srsmail"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g, diags := compileString(c.src)
+			if g != nil || !hasDiag(diags, c.code, c.path) {
+				t.Fatalf("want %s at %s, got %v", c.code, c.path, diags)
+			}
+		})
+	}
+}

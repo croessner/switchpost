@@ -137,6 +137,9 @@ type run struct {
 	g    gen // the generation pinned for this attempt (M3.6 WP-1)
 	l    queuewire.Lease
 	ctrl *queueConn
+	// srsPending: an srsmail route has not read the redirect marker
+	// yet, so no result binds a recipient (viaSRSMail).
+	srsPending bool
 
 	// bindFailed records a failed source bind during an mx pass.
 	bindFailed bool
@@ -302,6 +305,10 @@ func (a *run) deliver(ctx context.Context) []queuewire.Result {
 
 	if len(env.To) == 0 {
 		return results
+	}
+
+	if route.SRSMail != nil {
+		return a.viaSRSMail(ctx, route, sendIdx, results)
 	}
 
 	if a.luaDSNTransmit(ctx, route, env) {

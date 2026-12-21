@@ -80,6 +80,9 @@ type Route struct {
 	// Temporary turns matching permanent replies of the next hop into
 	// temporary ones (smtp.temporary_replies, M5).
 	Temporary []*regexp.Regexp
+	// SRSMail hands relayed redirects to srsmail instead of a next hop
+	// (routing.transport srsmail, M6.1).
+	SRSMail *SRSMail
 }
 
 // Config configures the deliver service.
