@@ -980,6 +980,21 @@ func addressReply(err error, syntax Reply) Reply {
 	}
 }
 
+// rcptOverflow answers a RCPT beyond the recipient budget with 452;
+// a client that ignores it is cut off too.
+func (s *session) rcptOverflow() error {
+	s.overflow++
+	if s.overflow > recipientOvershoot {
+		return s.closeWith(replyLimit, ErrSessionLimit)
+	}
+
+	if err := s.errorDelay(); err != nil {
+		return err
+	}
+
+	return s.send(replyTooMany)
+}
+
 func (s *session) cmdRcpt(cmd Command) error {
 	// The recipient limit (RFC 5321 §4.5.3.1.10) and an exhausted error
 	// budget in a transaction that already has recipients answer 452
@@ -987,17 +1002,7 @@ func (s *session) cmdRcpt(cmd Command) error {
 	// it comes first, so a refusing gate cannot turn it into errors that
 	// close the session.
 	if s.inMail && (s.rcpts >= s.cfg.MaxRecipients || (s.rcpts > 0 && s.errors >= s.cfg.MaxErrors)) {
-		// Bounded too: a client that ignores 452 is cut off.
-		s.overflow++
-		if s.overflow > recipientOvershoot {
-			return s.closeWith(replyLimit, ErrSessionLimit)
-		}
-
-		if err := s.errorDelay(); err != nil {
-			return err
-		}
-
-		return s.send(replyTooMany)
+		return s.rcptOverflow()
 	}
 
 	// Every other RCPT command is charged, before its syntax and
