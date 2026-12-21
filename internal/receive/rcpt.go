@@ -347,7 +347,10 @@ func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, targe
 // and returns the effective recipient: the target, or for a postmaster
 // role address the directory misses the instance's postmaster.
 func (r *rules) confirm(ctx context.Context, f sessionFacts, target string, role bool, postmaster string) (string, smtp.Reply) {
-	if !role && r.returnsRefused(f, []leaf{{address: target}}) {
+	// Only the postmaster role itself passes a return domain from any
+	// sender (RFC 5321 §4.5.1); a role address mapped to an issued
+	// return address is a return address like any other.
+	if (!role || !strings.EqualFold(target[:strings.LastIndexByte(target, '@')], "postmaster")) && r.returnsRefused(f, []leaf{{address: target}}) {
 		return "", replyRcptDenied
 	}
 

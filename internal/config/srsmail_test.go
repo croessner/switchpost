@@ -193,6 +193,8 @@ func TestSRSMailReturnRoute(t *testing.T) {
 		{"classic on redirect", srsmailRoutes(t, redirect+classic), CodeConflict, "forward/forwarding.srsmail/forwarding.classic_local_route"},
 		{"no route", srsmailRoutes(t, strings.Replace(base, "      forwarding.route: return\n", "", 1)), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.route"},
 		{"return route as relay host", strings.Replace(srsmailRoutes(t, base), "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1), CodeConflict, "routing.defaults/routing.relayhost_ref"},
+		{"redirect input without a provider", redirectInput(srsmailRoutes(t, redirect)), CodeConflict, "routing.defaults/routing.relayhost_ref"},
+		{"redirect input on a return route", redirectInput(strings.Replace(srsmailRoutes(t, base), "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1)), CodeConflict, "routing.defaults/routing.relayhost_ref"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, diags := compileString(c.src)
@@ -200,6 +202,12 @@ func TestSRSMailReturnRoute(t *testing.T) {
 				t.Fatalf("want %s at %s, got %v", c.code, c.path, diags)
 			}
 		})
+	}
+
+	// A redirect input behind an srsmail redirect route loads.
+	ok := redirectInput(strings.Replace(srsmailRoutes(t, redirect), "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1))
+	if g, diags := compileString(ok); g == nil {
+		t.Fatalf("redirect input with a provider: %v", diags)
 	}
 }
 
@@ -249,4 +257,9 @@ func TestSRSMailReturnDomain(t *testing.T) {
 			t.Errorf("%s: want conflict at %s, got %v", name, c.path, diags)
 		}
 	}
+}
+
+// redirectInput marks the test instance's listener as a redirect input.
+func redirectInput(src string) string {
+	return strings.Replace(src, "        smtpd.port: 2525\n", "        smtpd.port: 2525\n        smtpd.redirect_input: true\n", 1)
 }

@@ -1855,7 +1855,8 @@ core.instances:
           smtpd.service: "filter.internal.example.org"
       # Alternative (M6.1): the authenticated input of the mailbox server that relays its Sieve redirects.
       # Only a message received here may go through an srsmail redirect route by its marker; elsewhere the
-      # marker is a client's text and the message takes the route's unmarked route.
+      # marker is a client's text and the message takes the route's unmarked route. The instance's
+      # effective relay host must then be an srsmail route in forwarding.mode: redirect.
       # shardpost-redirects:
       #   smtpd.protocol: smtp
       #   smtpd.addresses: ["10.20.4.10"]

@@ -138,11 +138,20 @@ func TestSRSMailReturnsMalformed(t *testing.T) {
 		"trailing":     `{` + target + `}{"x":`,
 		"second value": `{` + target + `} {}`,
 		"status only":  `{"status":"accepted",` + target + `}`,
+		// A refusal that names a target or says it succeeded.
+		"refusal with target":   "403" + `{"status":"error","code":"invalid_srs_token",` + target + `}`,
+		"refusal accepted":      "403" + `{"status":"accepted","code":"invalid_srs_token"}`,
+		"refusal without error": "403" + `{"code":"invalid_srs_token"}`,
 		// Valid JSON within the limit, followed by more bytes.
 		"over limit": `{` + target + `}` + strings.Repeat(" ", 200),
 	} {
+		status, body := http.StatusOK, raw
+		if r, ok := strings.CutPrefix(raw, "403"); ok {
+			status, body = http.StatusForbidden, r
+		}
+
 		f.mu.Lock()
-		f.raw = raw
+		f.status, f.raw = status, body
 		f.mu.Unlock()
 
 		if r := m.Lookup(context.Background(), "SRS0=abcd=AA=origin.test=user@srs.example.test"); r.Kind != Contract {
@@ -151,7 +160,7 @@ func TestSRSMailReturnsMalformed(t *testing.T) {
 	}
 
 	f.mu.Lock()
-	f.raw = `{` + target + `}`
+	f.status, f.raw = http.StatusOK, `{`+target+`}`
 	f.mu.Unlock()
 
 	if r := m.Lookup(context.Background(), "SRS0=abcd=AA=origin.test=user@srs.example.test"); r.Kind != Hit {

@@ -115,6 +115,35 @@ func TestSRSReturnRecipients(t *testing.T) {
 	}
 }
 
+// TestSRSReturnMappedPostmaster: a postmaster address mapped to an
+// issued return address is no postmaster any more: it needs the null
+// sender like every return address.
+func TestSRSReturnMappedPostmaster(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := srsReturnPeer(t)
+
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.Connections = map[string]config.LookupConnection{"srs": {Type: "srsmail", Endpoint: "unix:" + sock, Token: config.SecretFile(token),
+			MaxReplyBytes: 4096, LookupTimeout: config.Duration(2 * time.Second)}}
+		ic.Maps["returns"] = config.LookupMap{ConnectionRef: "srs", Name: lookup.SRSReturnMap, Service: "map"}
+		ic.InboundDomains = []config.InboundDomain{{Domain: "srs.example.test", Route: "returns", RecipientsMap: "returns"}, {Domain: "example.test", Route: "mailbox"}}
+		ic.LookupParallel, ic.LookupWaiting, ic.LookupWait = 4, 4, config.Duration(1e8)
+	})
+	domains := map[string]string{"srs.example.test": "returns", "example.test": "mailbox"}
+	target := "SRS0=valid=AA=origin.test=user@srs.example.test"
+
+	// Canonical mapped the received postmaster to the return address.
+	for null, want := range map[bool]int{false: 550, true: 0} {
+		if _, _, rp := r.recipientLeaves(context.Background(), sessionFacts{nullSender: null}, "postmaster@example.test", target, true, "admin@example.test", domains); rp.Code != want {
+			t.Errorf("null=%v: %d, want %d", null, rp.Code, want)
+		}
+	}
+}
+
 // TestSRSReturnAddedAndLeaves: an envelope change that adds a return
 // address, and an alias leaf at the return domain, need the null
 // sender too.

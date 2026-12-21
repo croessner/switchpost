@@ -112,10 +112,15 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 		return Result{Kind: Contract, Detail: "srsmail reply"}
 	}
 
-	if resp.StatusCode == http.StatusOK && (reply.Status != "" || reply.Code != "") {
+	switch {
+	case resp.StatusCode == http.StatusOK && (reply.Status != "" || reply.Code != ""):
 		// A validation carries only the target and its times; a status
 		// or code beside it contradicts the success.
 		return Result{Kind: Contract, Detail: "srsmail return with an error status"}
+	case resp.StatusCode != http.StatusOK && (reply.Status != "error" || reply.Recipient != ""):
+		// Only an error Result is a refusal: one that also names a
+		// target or another status could be a miss read wrongly.
+		return Result{Kind: Contract, Detail: "srsmail refusal without its error status"}
 	}
 
 	return srsReturnResult(resp.StatusCode, reply.Code, reply.Recipient)

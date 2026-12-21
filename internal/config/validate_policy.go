@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -32,6 +33,8 @@ func validatePolicy(in Instance, ip Path, c *Config, fail func(Code, Path, strin
 			fail(CodeConflict, rh.path, "a relay host that is no srsmail route in forwarding.mode: return")
 		}
 	}
+
+	validateRedirectProvider(in, ip, c, fail)
 
 	validateRelayRules(in, ip, c, fail)
 	validateCleanupRules(in, ip, fail)
@@ -1473,5 +1476,29 @@ func validateReturnDomain(in Instance, d InboundDomain, c *Config, p Path, fail 
 		fail(CodeConflict, p.Child("smtpd.recipients_map_ref"), "a map on an srsmail lookup connection: the route returns bounces through srsmail")
 	case validated && !returnRoute:
 		fail(CodeConflict, p.Child("smtpd.route_ref"), "a route with routing.transport: srsmail and forwarding.mode: return")
+	}
+}
+
+// validateRedirectProvider requires srsmail behind a redirect input
+// (M6.1): a marked redirect relayed through an ordinary relay host would
+// leave with its original sender and no SRS, so the instance's effective
+// relay host must be an srsmail route in forwarding.mode: redirect.
+func validateRedirectProvider(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	for _, name := range slices.Sorted(maps.Keys(in.Listeners)) {
+		if !in.Listeners[name].RedirectInput {
+			continue
+		}
+
+		rh, p := in.RoutingDefaults.RelayHost, ip.Child("routing.defaults").Child("routing.relayhost_ref")
+		if rh == "" {
+			rh, p = c.RoutingDefaults.RelayHost, Path{"routing.defaults", "routing.relayhost_ref"}
+		}
+
+		// A return-mode relay host is refused for every instance above.
+		if r, ok := c.Routes[string(rh)]; !ok || r.Transport != "srsmail" {
+			fail(CodeConflict, p, "an srsmail route in forwarding.mode: redirect: smtpd.listeners/"+name+" is a redirect input")
+		}
+
+		return
 	}
 }
