@@ -45,9 +45,9 @@ func statfsFree(dir string) (int64, error) {
 	return int64(min(free, math.MaxInt64)), nil
 }
 
-// blockSize takes the block size as Linux (signed) and Darwin (unsigned)
-// declare it.
-func blockSize[T int64 | uint32](v T) uint64 {
+// blockSize takes the block size as Linux (signed, 32 bits on 386 and
+// ARM) and Darwin (unsigned) declare it.
+func blockSize[T int64 | int32 | uint32](v T) uint64 {
 	if v <= 0 {
 		return 0
 	}

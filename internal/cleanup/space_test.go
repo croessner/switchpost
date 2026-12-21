@@ -2,6 +2,7 @@ package cleanup
 
 import (
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
@@ -14,14 +15,16 @@ func TestStagingMinFree(t *testing.T) {
 	dir := shortDir(t)
 	qs, _ := realQueue(t, dir)
 
-	var (
+	type answer struct {
 		free int64
-		ferr error
-	)
+		err  error
+	}
+
+	var cur atomic.Pointer[answer]
 
 	f := newCleanup(t, dir, qs, func(c *Config) {
 		c.StagingMinFree = 1 << 20
-		c.FreeBytes = func(string) (int64, error) { return free, ferr }
+		c.FreeBytes = func(string) (int64, error) { a := cur.Load(); return a.free, a.err }
 	})
 
 	for _, tc := range []struct {
@@ -34,7 +37,8 @@ func TestStagingMinFree(t *testing.T) {
 		{"unreadable", 1 << 30, errors.New("statfs"), cleanupwire.CodeUnavailable},
 		{"enough", 1 << 20, nil, ""},
 	} {
-		free, ferr = tc.free, tc.err
+		cur.Store(&answer{tc.free, tc.err})
+
 		r := f.dial()
 		r.send(cleanupwire.OpBegin, begin("a@example.test"))
 
