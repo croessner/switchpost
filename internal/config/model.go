@@ -413,7 +413,7 @@ type Instance struct {
 	DNSProfile Ref `cfg:"dns.profile_ref,ref=dns_profiles,reload=restart,view=deliver"`
 	// DNSCheckProfile is the resolver of receive's DNS checks (M5): the
 	// unknown_* uses of MAIL and RCPT rules.
-	DNSCheckProfile Ref `cfg:"smtpd.dns_profile_ref,ref=dns_profiles,reload=next_session,view=receive"`
+	DNSCheckProfile Ref `cfg:"smtpd.dns_profile_ref,ref=dns_profiles,reload=next_transaction,view=receive"`
 	// STSStateDirectory keeps the MTA-STS policies in force across
 	// restarts, one subdirectory per resolver profile (RFC 8461 §5.1;
 	// release gate 18). Required with a resolver profile; the deliver

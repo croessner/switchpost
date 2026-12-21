@@ -51,12 +51,15 @@ func (c resolverChecker) HasPTR(ctx context.Context, addr netip.Addr) (bool, err
 // again. Its size is bounded so a long session cannot grow it.
 type dnsMemo struct {
 	mu   sync.Mutex
+	from dnsChecker // the resolver the answers came from
 	seen map[string]string
 }
 
 const maxDNSMemo = 256
 
-func (m *dnsMemo) get(key string) (string, bool) {
+// get returns a kept answer of resolver c. A reload that changes the
+// resolver forgets the answers of the old one.
+func (m *dnsMemo) get(c dnsChecker, key string) (string, bool) {
 	if m == nil {
 		return "", false
 	}
@@ -64,18 +67,26 @@ func (m *dnsMemo) get(key string) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.from != c {
+		m.from, m.seen = c, nil
+	}
+
 	v, ok := m.seen[key]
 
 	return v, ok
 }
 
-func (m *dnsMemo) put(key, v string) {
+func (m *dnsMemo) put(c dnsChecker, key, v string) {
 	if m == nil || v == "error" {
 		return
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.from != c {
+		m.from, m.seen = c, nil
+	}
 
 	if m.seen == nil {
 		m.seen = map[string]string{}
@@ -119,7 +130,7 @@ func (r *rules) dnsCheck(ctx context.Context, use string, f sessionFacts, addr s
 		return "error"
 	}
 
-	if v, ok := f.dns.get(key); ok {
+	if v, ok := f.dns.get(r.dns, key); ok {
 		return v
 	}
 
@@ -136,7 +147,7 @@ func (r *rules) dnsCheck(ctx context.Context, use string, f sessionFacts, addr s
 		v = r.domainKnown(ctx, name)
 	}
 
-	f.dns.put(key, v)
+	f.dns.put(r.dns, key, v)
 
 	if v == "error" {
 		r.log.Warn("dns check unavailable", "check", use, "listener", f.listener)

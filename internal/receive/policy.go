@@ -391,6 +391,9 @@ func (r *rules) mailAction(ctx context.Context, c *mailRule, f sessionFacts, sen
 	case c.use == "access_map":
 		return r.accessCheck(ctx, c.id, c.mapName, c.access, accessKeys(sender))
 	case c.use == "unknown_sender_domain":
+		ctx, cancel := context.WithTimeout(ctx, stageBudget)
+		defer cancel()
+
 		return r.dnsCheck(ctx, c.use, f, sender)
 	default:
 		return c.action

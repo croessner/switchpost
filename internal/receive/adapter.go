@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -290,9 +291,11 @@ func (d *condDefer) note(action string) bool {
 	return true
 }
 
-// final applies the recorded conditions to a terminal result.
+// final applies the recorded conditions to a terminal result. A DNS
+// check's refusal is a reject too, whatever its disposition.
 func (d *condDefer) final(action string) string {
-	if (action == "permit" && d.ifPermit) || (action == "reject" && d.ifReject) {
+	reject := action == "reject" || strings.HasPrefix(action, "unknown_")
+	if (action == "permit" && d.ifPermit) || (reject && d.ifReject) {
 		return "defer"
 	}
 

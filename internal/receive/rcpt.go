@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
@@ -429,7 +430,21 @@ func rcptReply(action string) smtp.Reply {
 // rcptAction is one rule's result for rcpt. An observed policy service
 // runs on the observation queue and continues here.
 func (r *rules) rcptAction(ctx context.Context, b *budget, c *rcptRule, f sessionFacts, rcpt, target string, final bool) string {
-	if c.ext == nil || c.mode != "observe" || !c.ext.inline() {
+	switch {
+	case c.ext == nil && c.mode == "observe":
+		// An observed map or DNS check has its own bound and gives its
+		// time back, so it cannot use up an enforced entry's budget.
+		start := time.Now()
+
+		var cancel context.CancelFunc
+
+		ctx, cancel = context.WithTimeout(ctx, stageBudget)
+		defer func() {
+			cancel()
+
+			b.deadline = b.deadline.Add(time.Since(start))
+		}()
+	case c.ext == nil || c.mode != "observe" || !c.ext.inline():
 		var cancel context.CancelFunc
 
 		ctx, cancel = b.within(ctx)

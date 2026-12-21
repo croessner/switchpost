@@ -157,6 +157,20 @@ func TestDNSChecks(t *testing.T) {
 		t.Errorf("questions: %d", n)
 	}
 
+	// A reload to another resolver forgets the answers of the old one.
+	other := testDNS()
+	other.addrs["nowhere.example"] = []netip.Addr{netip.MustParseAddr("192.0.2.7")}
+	r.dns = other
+
+	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != "continue" || other.asked == 0 {
+		t.Errorf("after the resolver changed: %s, %d questions", got, other.asked)
+	}
+
+	r.dns = dns
+	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != actionUnknownDomain {
+		t.Errorf("back to the first resolver: %s", got)
+	}
+
 	// Without a resolver every check is an error.
 	r.dns = nil
 	if got := r.dnsCheck(ctx, "unknown_sender_domain", f, "a@mx.example"); got != "error" {
@@ -312,4 +326,59 @@ func TestDNSRulesWired(t *testing.T) {
 	expect(t, c.cmd("EHLO known.example"), "250 ")
 	expect(t, c.cmd("MAIL FROM:<sender@known.example>"), "250 ")
 	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+}
+
+// slowDNS answers nothing until its context ends.
+type slowDNS struct{ fakeDNS }
+
+func (s *slowDNS) HasPTR(ctx context.Context, _ netip.Addr) (bool, error) {
+	<-ctx.Done()
+
+	return false, ctx.Err()
+}
+
+// TestDNSRulesCombined: DEFER_IF_REJECT turns a permanent DNS refusal
+// into a deferral, and an observed check that hangs keeps its own bound
+// and gives its time back to the recipient's budget.
+func TestDNSRulesCombined(t *testing.T) {
+	var cond condDefer
+
+	cond.note("defer_if_reject")
+
+	for _, a := range []string{actionUnknownDomain, actionUnknownHelo, actionUnknownClient, "reject"} {
+		if got := cond.final(a); got != "defer" {
+			t.Errorf("defer_if_reject over %s: %s", a, got)
+		}
+	}
+
+	if got := (&condDefer{ifPermit: true}).final(actionUnknownHelo); got != actionUnknownHelo {
+		t.Errorf("defer_if_permit over a refusal: %s", got)
+	}
+
+	old := stageBudget
+	stageBudget = 200 * time.Millisecond
+
+	t.Cleanup(func() { stageBudget = old })
+
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.RcptDefault = "permit"
+		ic.RcptRules = []config.RcptRule{{ID: "client", Mode: "observe", Use: "unknown_reverse_client_hostname"}}
+	})
+	r.dns = &slowDNS{}
+
+	b := newBudget()
+	f := sessionFacts{listener: "mx", client: netip.MustParseAddr("198.51.100.1")}
+	start := time.Now()
+
+	if got := r.rcptAction(context.Background(), b, &r.rcptRules[0], f, "a@example.test", "a@example.test", true); got != "error" {
+		t.Errorf("hanging resolver: %s", got)
+	}
+
+	if took := time.Since(start); took > 2*stageBudget {
+		t.Errorf("observed check took %s", took)
+	}
+
+	if left := time.Until(b.deadline); left < stageBudget*3/4 {
+		t.Errorf("observed check used the budget: %s left", left)
+	}
 }
