@@ -34,7 +34,7 @@ func srsReturnPeer(t *testing.T) string {
 		_ = json.NewDecoder(r.Body).Decode(&in)
 
 		switch {
-		case strings.Contains(in.Recipient, "MiXed"):
+		case strings.Contains(in.Recipient, "MiXed"), strings.Contains(in.Recipient, "MIXED"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"recipient": "user@origin.test"})
 		case strings.Contains(in.Recipient, "forged"), strings.Contains(in.Recipient, "mixed"):
 			w.WriteHeader(http.StatusForbidden)
@@ -191,5 +191,43 @@ func checkReturnDomainAliases(t *testing.T, r *rules, domains map[string]string)
 
 	if _, rp := r.resolveAdded(context.Background(), sessionFacts{nullSender: true}, "forged@srs.example.test", true, domains); rp.Code != 550 {
 		t.Errorf("added alias at the return domain: %d", rp.Code)
+	}
+}
+
+// TestSRSReturnNotRewritten: a canonical mapping of the return domain
+// never applies, and an alias keeps two issued addresses that differ
+// only in the token's case apart.
+func TestSRSReturnNotRewritten(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := srsReturnPeer(t)
+	mixed, upper := "SRS0=MiXed=AA=origin.test=user@srs.example.test", "SRS0=MIXED=AA=origin.test=user@srs.example.test"
+
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.Connections = map[string]config.LookupConnection{"srs": {Type: "srsmail", Endpoint: "unix:" + sock, Token: config.SecretFile(token),
+			MaxReplyBytes: 4096, LookupTimeout: config.Duration(2 * time.Second)}}
+		ic.Maps["returns"] = config.LookupMap{ConnectionRef: "srs", Name: lookup.SRSReturnMap, Service: "map"}
+		ic.InboundDomains = []config.InboundDomain{{Domain: "srs.example.test", Route: "returns", RecipientsMap: "returns"}, {Domain: "example.test", Route: "mailbox"}}
+		ic.LookupParallel, ic.LookupWaiting, ic.LookupWait = 4, 4, config.Duration(1e8)
+		ic.Maps["rcpt-names"] = config.LookupMap{Type: "static", Entries: map[string][]string{"@srs.example.test": {"@example.test"}}}
+		ic.CanonicalClasses = []string{"envelope_recipient"}
+		ic.CanonicalRcptMap = "rcpt-names"
+		ic.Maps["aliases"] = config.LookupMap{Type: "static", Entries: map[string][]string{"both@example.test": {mixed, upper}}}
+		ic.AliasMap = "aliases"
+		ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
+	})
+
+	if got, ok := r.canonicalRecipient(context.Background(), "forged@srs.example.test"); !ok || got != "forged@srs.example.test" {
+		t.Fatalf("rewritten to %q", got)
+	}
+
+	domains := map[string]string{"srs.example.test": "returns", "example.test": "mailbox"}
+
+	_, leaves, rp := r.recipientLeaves(context.Background(), sessionFacts{nullSender: true}, "both@example.test", "both@example.test", true, "", domains)
+	if rp.Code != 0 || len(leaves) != 2 {
+		t.Fatalf("leaves %d %v", rp.Code, leaves)
 	}
 }

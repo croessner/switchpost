@@ -232,7 +232,7 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 func (x *expansion) add(l leaf) {
 	key := func(a string) string {
 		if _, served := x.domains[domainOf(a)]; served {
-			return recipientKey(a)
+			return x.r.directoryKey(a)
 		}
 
 		return a

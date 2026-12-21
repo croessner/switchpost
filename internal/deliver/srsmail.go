@@ -141,8 +141,12 @@ func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, er
 		r.Kind = "permanent"
 	case http.StatusBadRequest:
 		r.Kind = "invalid"
-	case http.StatusForbidden, http.StatusUnauthorized:
+	case http.StatusForbidden:
 		r.Kind = "policy"
+	case http.StatusUnauthorized:
+		// The service credential, never the recipient: a deferral
+		// keeps the message while the operator renews the token.
+		r.Kind = "auth"
 	default:
 		r.Kind = "temporary"
 	}
@@ -507,23 +511,10 @@ func (a *run) srsFailed(err error, r srsReply, res *queuewire.Result) bool {
 
 	res.Outcome = queuewire.OutcomeDeferred
 
-	switch {
-	case err != nil:
+	if err != nil {
 		res.Reason = reasonSRSUnavailable
-	case r.Kind == "permanent" && r.Code == "egress_rejected":
-		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 554, "5.0.0", reasonSRSRejected
-	case r.Kind == "permanent":
-		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSRefused
-	case r.Kind == "conflict" && r.Code == "context_retired":
-		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSRetired
-	case r.Kind == "conflict":
-		res.Reason = reasonSRSConflict
-	case r.Kind == "policy":
-		res.Reason = reasonSRSPolicy
-	case r.Kind == "invalid":
-		res.Reason = reasonSRSInvalid
-	default:
-		res.Reason = reasonSRSTemporary
+	} else {
+		srsRefusal(r, res)
 	}
 
 	if res.Reason == reasonSRSPolicy || res.Reason == reasonSRSInvalid || res.Reason == reasonSRSConflict {
@@ -533,6 +524,35 @@ func (a *run) srsFailed(err error, r srsReply, res *queuewire.Result) bool {
 	}
 
 	return true
+}
+
+// srsUncertain are srsmail's codes for a copy its egress may have handed
+// on without a confirmed outcome.
+var srsUncertain = map[string]bool{"smtp_acceptance_uncertain": true, "return_delivery_uncertain": true}
+
+// srsRefusal sets the outcome of an answer srsmail refused.
+func srsRefusal(r srsReply, res *queuewire.Result) {
+	switch {
+	case r.Kind == "permanent" && r.Code == "egress_rejected":
+		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 554, "5.0.0", reasonSRSRejected
+	case r.Kind == "permanent":
+		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSRefused
+	case r.Kind == "conflict" && r.Code == "context_retired":
+		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSRetired
+	case r.Kind == "conflict":
+		res.Reason = reasonSRSConflict
+	case r.Kind == "temporary" && srsUncertain[r.Code]:
+		// srsmail's egress may have handed the copy on: the queue keeps
+		// the doubt, never an ordinary deferral that could end in a
+		// definitive failure report.
+		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSUnconfirmed
+	case r.Kind == "policy", r.Kind == "auth":
+		res.Reason = reasonSRSPolicy
+	case r.Kind == "invalid":
+		res.Reason = reasonSRSInvalid
+	default:
+		res.Reason = reasonSRSTemporary
+	}
 }
 
 // srsBranch and srsInput name the single branch and input of a context.

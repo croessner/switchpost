@@ -126,7 +126,9 @@ func sameAddress(a, b string) bool {
 
 // canonicalRecipient is the effective form of a received recipient.
 func (r *rules) canonicalRecipient(ctx context.Context, addr string) (string, bool) {
-	if r == nil || r.canonical == nil || !r.canonical.recipient {
+	if r == nil || r.canonical == nil || !r.canonical.recipient || r.dirs[domainOf(addr)].returns {
+		// srsmail's return addresses are never rewritten: a mapping of
+		// their domain would let a forged one past its validation.
 		return addr, true
 	}
 

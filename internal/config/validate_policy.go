@@ -33,6 +33,8 @@ func validatePolicy(in Instance, ip Path, c *Config, fail func(Code, Path, strin
 		if d.RecipientsMap != "" {
 			validateRecipientsRef(in, d, ip.Child("smtpd.inbound_domains").Index(i).Child("smtpd.recipients_map_ref"), ip, fail)
 		}
+
+		validateReturnDomain(in, d, c, ip.Child("smtpd.inbound_domains").Index(i), fail)
 	}
 
 	if in.AliasMap != "" {
@@ -1427,5 +1429,27 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 		if in.RoutingDefaults.RelayHost == "" && c.RoutingDefaults.RelayHost == "" {
 			fail(CodeValueNotImplemented, rp.Index(i), "routing.defaults with routing.relayhost_ref for external recipients; delivery by MX is not implemented")
 		}
+	}
+}
+
+// validateReturnDomain binds the two halves of srsmail's reserved
+// return path (M6.1): a served domain whose route returns bounces
+// through srsmail needs srsmail's return validation as its recipients
+// map, so RCPT checks the null sender and the live issuance before
+// acceptance, and a domain validated that way needs such a route, so
+// an accepted return never leaves another way (ARCHITECTURE "Reserved
+// return path").
+func validateReturnDomain(in Instance, d InboundDomain, c *Config, p Path, fail func(Code, Path, string, ...Source)) {
+	r, ok := c.Routes[string(d.Route)]
+	returnRoute := ok && r.Transport == "srsmail" && r.SRSMail.Mode == "return"
+
+	m, mapped := in.Maps[d.RecipientsMap]
+	validated := mapped && m.ConnectionRef != "" && in.Connections[m.ConnectionRef].Type == "srsmail"
+
+	switch {
+	case returnRoute && !validated:
+		fail(CodeConflict, p.Child("smtpd.recipients_map_ref"), "a map on an srsmail lookup connection: the route returns bounces through srsmail")
+	case validated && !returnRoute:
+		fail(CodeConflict, p.Child("smtpd.route_ref"), "a route with routing.transport: srsmail and forwarding.mode: return")
 	}
 }

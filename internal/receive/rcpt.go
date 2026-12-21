@@ -272,15 +272,7 @@ func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
 		return smtp.Reply{}, true
 	}
 
-	key := recipientKey(rcpt)
-	if d.returns {
-		// An SRS token is case-sensitive to its provider: only the
-		// domain compares case-insensitively (RFC 5321 §2.3.11).
-		at := strings.LastIndexByte(rcpt, '@')
-		key = rcpt[:at] + "@" + config.DomainKey(rcpt[at+1:])
-	}
-
-	res := d.m.Lookup(ctx, key)
+	res := d.m.Lookup(ctx, r.directoryKey(rcpt))
 	if base, _, ok := r.extension(rcpt); ok && res.Kind == lookup.Miss && !d.returns {
 		res = d.m.Lookup(ctx, recipientKey(base))
 	}
@@ -416,6 +408,20 @@ func (r *rules) resolveAdded(ctx context.Context, f sessionFacts, addr string, f
 	rp, _ = r.directory(ctx, addr)
 
 	return nil, rp
+}
+
+// directoryKey is the form an address is looked up and compared in:
+// recipientKey, except at srsmail's return domain, whose tokens are
+// case-sensitive to their provider, so only the domain folds there
+// (RFC 5321 §2.3.11).
+func (r *rules) directoryKey(addr string) string {
+	if !r.dirs[domainOf(addr)].returns {
+		return recipientKey(addr)
+	}
+
+	at := strings.LastIndexByte(addr, '@')
+
+	return addr[:at] + "@" + config.DomainKey(addr[at+1:])
 }
 
 // returnsRefused reports a non-null sender to one of srsmail's return

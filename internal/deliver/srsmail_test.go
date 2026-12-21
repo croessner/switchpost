@@ -276,7 +276,9 @@ func TestSRSMailOutcomes(t *testing.T) {
 		{"retired", &fakeSRSMail{register: []fakeReply{{http.StatusConflict, "context_retired", ""}}}, queue.StateUncertain, reasonSRSRetired, 0},
 		{"policy", &fakeSRSMail{register: []fakeReply{{http.StatusForbidden, "operation_not_authorized", ""}}}, queue.StateDeferred, reasonSRSPolicy, 0},
 		{"profile", &fakeSRSMail{register: []fakeReply{{http.StatusUnprocessableEntity, "unsupported_smtp_profile", ""}}}, queue.StateFailed, reasonSRSRefused, 0},
-		{"uncertain", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "smtp_acceptance_uncertain", ""}}}, queue.StateDeferred, reasonSRSTemporary, 1},
+		{"uncertain", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "smtp_acceptance_uncertain", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		{"temporary", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "store_unavailable", ""}}}, queue.StateDeferred, reasonSRSTemporary, 1},
+		{"token", &fakeSRSMail{register: []fakeReply{{http.StatusUnauthorized, "authentication_required", ""}}}, queue.StateDeferred, reasonSRSPolicy, 0},
 		{"not accepted", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", "attempting"}}}, queue.StateDeferred, reasonSRSTemporary, 1},
 		{"answer lost", &fakeSRSMail{deliver: []fakeReply{{-1, "", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 	}
@@ -852,7 +854,10 @@ func TestSRSMailReturnOutcomes(t *testing.T) {
 		{"expired", "", "user@origin.test", []fakeReply{{http.StatusForbidden, "invalid_srs_token", ""}}, queue.StateFailed, reasonSRSExpired, 550},
 		{"lost", "", "user@origin.test", []fakeReply{{-1, "", ""}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
 		{"retired", "", "user@origin.test", []fakeReply{{http.StatusConflict, "return_context_retired", ""}}, queue.StateUncertain, reasonSRSRetired, 0},
-		{"temporary", "", "user@origin.test", []fakeReply{{http.StatusServiceUnavailable, "return_delivery_uncertain", ""}}, queue.StateDeferred, reasonSRSTemporary, 0},
+		{"uncertain", "", "user@origin.test", []fakeReply{{http.StatusServiceUnavailable, "return_delivery_uncertain", ""}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
+		{"temporary", "", "user@origin.test", []fakeReply{{http.StatusServiceUnavailable, "store_unavailable", ""}}, queue.StateDeferred, reasonSRSTemporary, 0},
+		// A refused service credential defers, never as an expired address.
+		{"token", "", "user@origin.test", []fakeReply{{http.StatusUnauthorized, "return_not_authorized", ""}}, queue.StateDeferred, reasonSRSPolicy, 0},
 		{"not accepted", "", "user@origin.test", []fakeReply{{http.StatusOK, "", "attempting"}}, queue.StateDeferred, reasonSRSTemporary, 0},
 		{"no target", "", "", nil, queue.StateDeferred, reasonSRSTemporary, 0},
 	} {

@@ -200,3 +200,44 @@ func TestSRSMailReturnRoute(t *testing.T) {
 		})
 	}
 }
+
+// TestSRSMailReturnDomain: a served domain on a return route needs
+// srsmail's return validation as its recipients map, and a domain
+// validated that way needs a return route.
+func TestSRSMailReturnDomain(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	src := srsmailRoutes(t, "    forwarding.srsmail:\n      forwarding.mode: return\n      forwarding.token: \"${file:"+token+"}\"\n      forwarding.instance: mx-1\n      forwarding.route: return\n")
+	conn := "    core.hostname: \"mx.example.test\"\n    lookup.connections:\n      srs:\n        lookup.type: srsmail\n        lookup.endpoint: \"unix:/run/srsmail/api.sock\"\n        lookup.token: \"${file:" + token + "}\"\n" +
+		"    lookup.maps:\n      returns:\n        lookup.connection_ref: srs\n        lookup.name: srs_return\n"
+	domains := "    smtpd.inbound_domains:\n"
+
+	with := func(domain string) string {
+		s := strings.Replace(src, "    core.hostname: \"mx.example.test\"\n", conn, 1)
+
+		return strings.Replace(s, domains, domains+domain, 1)
+	}
+
+	// A redirect route is no return route.
+	redirect := strings.Replace(with("      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: forward\n        smtpd.recipients_map_ref: returns\n"),
+		"      forwarding.mode: return\n", "      forwarding.signing_domain: forward.example.test\n", 1)
+	if g, diags := compileString(redirect); g != nil || !hasDiag(diags, CodeConflict, "smtpd.inbound_domains/0/smtpd.route_ref") {
+		t.Errorf("redirect route: %v", diags)
+	}
+
+	if g, diags := compileString(with("      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: forward\n        smtpd.recipients_map_ref: returns\n")); g == nil {
+		t.Fatalf("refused: %v", diags)
+	}
+
+	for name, c := range map[string]struct{ domain, path string }{
+		"route without validation": {"      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: forward\n", "smtpd.inbound_domains/0/smtpd.recipients_map_ref"},
+		"validation without route": {"      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: mailbox\n        smtpd.recipients_map_ref: returns\n", "smtpd.inbound_domains/0/smtpd.route_ref"},
+	} {
+		if g, diags := compileString(with(c.domain)); g != nil || !hasDiag(diags, CodeConflict, c.path) {
+			t.Errorf("%s: want conflict at %s, got %v", name, c.path, diags)
+		}
+	}
+}
