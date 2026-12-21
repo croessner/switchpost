@@ -105,6 +105,67 @@ type sessionFacts struct {
 	certFP string
 	// encrypted says the connection to this server runs over TLS.
 	encrypted bool
+	// prepend collects the transaction's PREPEND header fields; nil in
+	// tests that build facts by hand.
+	prepend *prependSet
+}
+
+// prependAction marks an access map's PREPEND result; the header field
+// follows it.
+const prependAction = "prepend:"
+
+// maxPrepends bounds the header fields PREPEND actions add to one
+// message; further ones are dropped with a warning.
+const maxPrepends = 64
+
+// prependSet is the header fields PREPEND actions added to the current
+// transaction, each once, in the order they came.
+type prependSet struct {
+	fields []string
+	log    *slog.Logger
+}
+
+// list is the collected fields; nil without any.
+func (p *prependSet) list() []string {
+	if p == nil {
+		return nil
+	}
+
+	return p.fields
+}
+
+func (p *prependSet) add(fields []string) {
+	if p == nil {
+		return
+	}
+
+	for _, f := range fields {
+		switch {
+		case slices.Contains(p.fields, f):
+		case len(p.fields) >= maxPrepends:
+			p.log.Warn("PREPEND header field dropped, limit reached", "limit", maxPrepends)
+		default:
+			p.fields = append(p.fields, f)
+		}
+	}
+}
+
+// prepended takes a PREPEND result of an enforced rule for the
+// transaction and reports that the list goes on; an observed one is
+// only logged, without its field.
+func (r *rules) prepended(id, mode, action string, added *[]string) bool {
+	field, ok := strings.CutPrefix(action, prependAction)
+	if !ok {
+		return false
+	}
+
+	if mode == "observe" {
+		r.log.Info("rule observed", "rule", id, "intended", "prepend")
+	} else {
+		*added = append(*added, field)
+	}
+
+	return true
 }
 
 // formName names the sender form a MAIL rule saw, for observe lines.
@@ -299,6 +360,17 @@ func (c *relayRule) applies(f sessionFacts, final, static bool) bool {
 // mail decides MAIL FROM: rules in order, observe rules only log, the
 // default applies at the normal end of the list.
 func (r *rules) mail(ctx context.Context, f sessionFacts, sender string, options []string) smtp.Reply {
+	var added []string
+
+	rp := r.mailList(ctx, f, sender, options, &added)
+	if rp.Code == 0 {
+		f.prepend.add(added)
+	}
+
+	return rp
+}
+
+func (r *rules) mailList(ctx context.Context, f sessionFacts, sender string, options []string, added *[]string) smtp.Reply {
 	// A Lua permit ends the list for the later Lua rules only: the
 	// static rules behind it still apply, so a script cannot bypass
 	// submission checks or empty reverse-path rules (ARCHITECTURE "inbound.mail_from").
@@ -311,7 +383,7 @@ func (r *rules) mail(ctx context.Context, f sessionFacts, sender string, options
 		}
 
 		action := r.mailAction(ctx, c, f, sender, options)
-		if action == "continue" {
+		if r.prepended(c.id, c.mode, action, added) || action == "continue" {
 			continue
 		}
 
@@ -350,7 +422,7 @@ func (r *rules) mailStatic(ctx context.Context, f sessionFacts, sender string) s
 		}
 
 		action := r.mailAction(ctx, c, f, sender, nil)
-		if action == "continue" || c.mode == "observe" {
+		if _, ok := strings.CutPrefix(action, prependAction); ok || action == "continue" || c.mode == "observe" {
 			continue
 		}
 

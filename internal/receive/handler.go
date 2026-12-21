@@ -106,6 +106,8 @@ type session struct {
 	// certFP is the SHA-256 fingerprint of the client certificate,
 	// empty without one or when it is revoked.
 	certFP string
+	// prepend is the current transaction's PREPEND header fields.
+	prepend *prependSet
 	// mechs caches the AUTH offer narrowed by Lua for the current hello,
 	// so EHLO and AUTH see the same set (ARCHITECTURE
 	// "inbound.auth_capabilities"); nil until computed.
@@ -256,7 +258,7 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, certFP: s.certFP, encrypted: s.tls != nil}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, certFP: s.certFP, encrypted: s.tls != nil, prepend: s.prepend}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.
@@ -272,6 +274,7 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	s.pinTransaction()
 	s.txn++
+	s.prepend = &prependSet{log: s.logger()}
 	// A fresh budget: an observation of the last message still queued
 	// keeps charging its own (PR 3 review).
 	s.lua = &luaUse{}
@@ -662,7 +665,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(), Prepend: s.prepend.list(),
 	}
 }
 

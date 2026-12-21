@@ -214,6 +214,10 @@ func (r *rules) accessCheck(ctx context.Context, f sessionFacts, rule, mapName s
 			return "continue"
 		case action == "plaintext":
 			return "defer"
+		case action == "prepend":
+			field, _ := config.AccessPrepend(v)
+
+			return prependAction + field
 		}
 
 		return action
@@ -340,6 +344,17 @@ func (r *rules) resolveAdded(ctx context.Context, addr string, final bool, domai
 // the directory: the first terminal result applies, observe rules only
 // log, and smtpd.rcpt_default applies at the normal end of the list.
 func (r *rules) rcpt(ctx context.Context, f sessionFacts, rcpt, target string, final, role bool) smtp.Reply {
+	var added []string
+
+	rp := r.rcptList(ctx, f, rcpt, target, final, role, &added)
+	if rp.Code == 0 {
+		f.prepend.add(added)
+	}
+
+	return rp
+}
+
+func (r *rules) rcptList(ctx context.Context, f sessionFacts, rcpt, target string, final, role bool, added *[]string) smtp.Reply {
 	b := newBudget() // one budget per recipient
 
 	// defer_if_permit and defer_if_reject from a policy service turn a
@@ -360,7 +375,7 @@ func (r *rules) rcpt(ctx context.Context, f sessionFacts, rcpt, target string, f
 		reached[i] = true
 
 		action := r.rcptAction(ctx, b, c, f, rcpt, target, final)
-		if action == "continue" || cond.note(action) {
+		if r.prepended(c.id, c.mode, action, added) || action == "continue" || cond.note(action) {
 			continue
 		}
 
@@ -397,7 +412,7 @@ func (r *rules) rcptStatic(ctx context.Context, f sessionFacts, rcpt, target str
 		}
 
 		action := r.rcptAction(ctx, b, c, f, rcpt, target, final)
-		if action == "continue" || c.mode == "observe" {
+		if _, ok := strings.CutPrefix(action, prependAction); ok || action == "continue" || c.mode == "observe" {
 			continue
 		}
 

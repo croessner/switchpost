@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/clock"
+	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/failpoint"
 	"github.com/croessner/switchpost/internal/generation"
 	"github.com/croessner/switchpost/internal/ipc"
@@ -506,7 +507,7 @@ const (
 // and hashes both versions: the raw one is compared with receive's end
 // frame, the sealed one is what the queue must have stored.
 func (m *msg) stream() (int64, string, streamResult) {
-	hdr := []byte(Received(m.trace()))
+	hdr := m.traceHeader(m.trace())
 	sealed, raw := sha256.New(), sha256.New()
 	_, _ = sealed.Write(hdr)
 
@@ -875,7 +876,7 @@ func validBegin(b cleanupwire.Begin) bool {
 		return false
 	}
 
-	if !validSessionFacts(b) {
+	if !validSessionFacts(b) || !validPrepend(b.Prepend) {
 		return false
 	}
 
@@ -920,7 +921,27 @@ func validSystemBegin(b cleanupwire.Begin) bool {
 // sessionless reports a Begin without reverse-path and session facts.
 func sessionless(b cleanupwire.Begin) bool {
 	return b.From == "" && b.Sender == "" && b.Helo == "" && b.Protocol == "" && b.ClientAddress == "" &&
-		b.Ingress == "" && b.TLS == nil && b.Account == "" && b.Ret == "" && b.EnvID == ""
+		b.Ingress == "" && b.TLS == nil && b.Account == "" && b.Ret == "" && b.EnvID == "" && b.Prepend == nil
+}
+
+// maxPrepend bounds the PREPEND header fields of one message, as receive
+// does.
+const maxPrepend = 64
+
+// validPrepend checks receive's PREPEND header fields as the access map
+// parser does, so none can end the header or carry another field.
+func validPrepend(fields []string) bool {
+	if len(fields) > maxPrepend {
+		return false
+	}
+
+	for _, f := range fields {
+		if got, ok := config.AccessPrepend("PREPEND " + f); !ok || got != f {
+			return false
+		}
+	}
+
+	return true
 }
 
 // visible returns the recipients that are not automatic copies only.

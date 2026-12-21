@@ -344,7 +344,7 @@ func sealedUTF8(hdr []byte, st *staged) bool {
 // checks what it stored.
 func (m *msg) seal(st *staged) (int64, string, streamResult) {
 	trace := m.trace()
-	hdr := []byte(Received(trace))
+	hdr := m.traceHeader(trace)
 	sealed := sha256.New()
 
 	var length int64

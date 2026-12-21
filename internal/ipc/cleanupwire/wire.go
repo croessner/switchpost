@@ -109,6 +109,10 @@ type Begin struct {
 	// one (M4.2 WP-1). An older cleanup refuses the
 	// field as unknown.
 	NoBcc bool `json:"no_bcc,omitempty"`
+	// Prepend are header fields PREPEND access actions added (M5), each
+	// "Name: value" on one line; cleanup writes them below its Received
+	// field. An older cleanup refuses the field as unknown.
+	Prepend []string `json:"prepend,omitempty"`
 	// Report, on the queue role only, links the generated report to the
 	// original job's recipients; such a message has origin system and no
 	// session facts (M3.5 WP-2).

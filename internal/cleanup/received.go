@@ -25,6 +25,21 @@ type Trace struct {
 	Local bool
 }
 
+// traceHeader is the Received field and below it the header fields of
+// receive's PREPEND actions (M5), each on its own line.
+func (m *msg) traceHeader(t Trace) []byte {
+	var b strings.Builder
+
+	b.WriteString(Received(t))
+
+	for _, f := range m.b.Prepend {
+		b.WriteString(f)
+		b.WriteString("\r\n")
+	}
+
+	return []byte(b.String())
+}
+
 // Received renders the trace field that cleanup prepends (RFC 5321 §4.4,
 // with-protocols per RFC 3848). Only validated values appear: the hello
 // name the session checked, the client address as a literal, the instance

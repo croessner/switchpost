@@ -919,7 +919,7 @@ func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, P
 	case !ok:
 		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
 	case m.Regexp():
-		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT, DEFER or REJECT_PLAINTEXT_SESSION, optionally followed by a space and text", fail)
+		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION, optionally followed by a space and text, or PREPEND followed by a header field", fail)
 	case m.ConnectionRef == "":
 		validateAccessMap(m, mp, fail)
 	case m.Service == "sender":
@@ -993,9 +993,33 @@ func validateAccessMap(m LookupMap, p Path, fail func(Code, Path, string, ...Sou
 		if v := m.Entries[k]; len(v) != 1 {
 			fail(CodeInvalidValue, ep, "exactly one access action")
 		} else if _, ok := AccessAction(v[0]); !ok {
-			fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER or REJECT_PLAINTEXT_SESSION, optionally followed by a space and text")
+			fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION, optionally followed by a space and text, or PREPEND followed by a header field")
 		}
 	}
+}
+
+// AccessPrepend returns the header field of a PREPEND access value (M5,
+// Postfix access(5) PREPEND): "PREPEND Name: value" with a field name of
+// printable ASCII without a colon, a value of printable ASCII or tabs,
+// and at most 998 octets in all (RFC 5322 §2.1.1, §2.2).
+func AccessPrepend(v string) (string, bool) {
+	word, field, _ := strings.Cut(v, " ")
+	if !strings.EqualFold(word, "PREPEND") {
+		return "", false
+	}
+
+	name, value, ok := strings.Cut(field, ":")
+
+	switch {
+	case !ok, name == "", len(field) > 998:
+		return "", false
+	case strings.ContainsFunc(name, func(c rune) bool { return c <= ' ' || c > '~' }):
+		return "", false
+	case strings.ContainsFunc(value, func(c rune) bool { return c != '\t' && (c < ' ' || c > '~') }):
+		return "", false
+	}
+
+	return field, true
 }
 
 // AccessAction parses an access map value: OK or PERMIT (permit), DUNNO
@@ -1007,6 +1031,10 @@ func AccessAction(v string) (string, bool) {
 	word, _, _ := strings.Cut(v, " ")
 
 	switch strings.ToUpper(word) {
+	case "PREPEND":
+		_, ok := AccessPrepend(v)
+
+		return "prepend", ok
 	case "REJECT_PLAINTEXT_SESSION":
 		return "plaintext", true
 	case "OK", "PERMIT":

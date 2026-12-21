@@ -2,9 +2,12 @@ package cleanup
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
 
@@ -58,5 +61,55 @@ func TestStagingMinFree(t *testing.T) {
 
 	if n, err := statfsFree(dir); err != nil || n <= 0 {
 		t.Errorf("statfs: %d %v", n, err)
+	}
+}
+
+// TestPrependFields: receive's PREPEND fields land below the Received
+// field; a field that could end the header or smuggle another one, or
+// too many, refuse the Begin.
+func TestPrependFields(t *testing.T) {
+	dir := shortDir(t)
+	qs, st := realQueue(t, dir)
+	f := newCleanup(t, dir, qs, nil)
+
+	for name, fields := range map[string][]string{
+		"line break": {"X-A: v\r\nBcc: x@example.test"},
+		"no name":    {": v"},
+		"too many":   slices.Repeat([]string{"X-N: v"}, maxPrepend+1),
+	} {
+		r := f.dial()
+		b := begin("a@example.test")
+		b.Prepend = fields
+		r.send(cleanupwire.OpBegin, b)
+
+		if code := r.errCode(r.read()); code != cleanupwire.CodeProtocol {
+			t.Errorf("%s: code %q", name, code)
+		}
+	}
+
+	// A report the queue manager submits has no session and no fields.
+	if sessionless(cleanupwire.Begin{Prepend: []string{"X-A: v"}}) || !sessionless(cleanupwire.Begin{}) {
+		t.Error("PREPEND fields on a sessionless Begin")
+	}
+
+	r := f.dial()
+	b := begin("a@example.test")
+	b.Prepend = []string{"X-Account: u-1", "X-Sender-ID: s-1"}
+	r.send(cleanupwire.OpBegin, b)
+
+	if m := r.read(); m.Op != cleanupwire.OpReady {
+		t.Fatalf("begin: %q", m.Op)
+	}
+
+	r.content(message, 0)
+
+	var rel cleanupwire.Released
+	if m := r.read(); m.Op != cleanupwire.OpReleased || ipc.DecodeBody(m, &rel) != nil {
+		t.Fatalf("outcome %q", m.Op)
+	}
+
+	got := readAll(t, st, rel.QueueID)
+	if i := strings.Index(got, "\r\nX-Account: u-1\r\nX-Sender-ID: s-1\r\n"); i < 0 || !strings.HasPrefix(got, "Received: ") || !strings.HasSuffix(got, message) {
+		t.Errorf("stored %q", got)
 	}
 }
