@@ -668,10 +668,12 @@ func TestBeforeQueuePrepared(t *testing.T) {
 	// The srsmail routes at admission reach the queue (M6.1).
 	routes := func(b *cleanupwire.Begin) {
 		b.Prepared, b.ReturnRoutes, b.ForwardRoutes = true, []string{"returns"}, []string{"forward"}
+		b.ReturnBindings = []string{"route=returns srsmail=unix:/a"}
 	}
 
 	qid, reason := sendStaged(t, f.dial(), "Subject: t\r\n\r\nbody\r\n", routes)
-	if j, ok := st.Job(queue.QueueID(qid)); !ok || !slices.Equal(j.Env.ReturnRoutes, []string{"returns"}) || !slices.Equal(j.Env.ForwardRoutes, []string{"forward"}) {
+	if j, ok := st.Job(queue.QueueID(qid)); !ok || !slices.Equal(j.Env.ReturnRoutes, []string{"returns"}) || !slices.Equal(j.Env.ForwardRoutes, []string{"forward"}) ||
+		!slices.Equal(j.Env.ReturnBindings, []string{"route=returns srsmail=unix:/a"}) {
 		t.Fatalf("routes not published (%q): %+v", reason, j.Env)
 	}
 
@@ -695,6 +697,10 @@ func TestBeforeQueuePrepared(t *testing.T) {
 		"unsorted return routes": func(b *cleanupwire.Begin) { b.ReturnRoutes = []string{"b", "a"} },
 		"forward route twice":    func(b *cleanupwire.Begin) { b.ForwardRoutes = []string{"a", "a"} },
 		"empty return route":     func(b *cleanupwire.Begin) { b.ReturnRoutes = []string{""} },
+		// A return binding names its own route, one per return route.
+		"binding of another route": func(b *cleanupwire.Begin) {
+			b.ReturnRoutes, b.ReturnBindings = []string{"a"}, []string{"route=b srsmail=unix:/a"}
+		},
 		"redirect with prepend": func(b *cleanupwire.Begin) {
 			redirectBegin(b)
 			b.Prepend = []string{"X-Sieve-Redirected-From: <a@b>"}

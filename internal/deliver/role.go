@@ -81,7 +81,7 @@ func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) 
 			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies)}
 
 		if r.Transport == "srsmail" {
-			s, err := routeSRSMail(r)
+			s, err := routeSRSMail(r, served(ic, name))
 			if err != nil {
 				return nil, fmt.Errorf("deliver: route %s: %w", name, err)
 			}
@@ -97,7 +97,7 @@ func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) 
 
 // routeSRSMail reads the srsmail settings of a route; the token file is
 // read again at every activation, so a reload picks up a rotated token.
-func routeSRSMail(r config.Route) (*SRSMail, error) {
+func routeSRSMail(r config.Route, served map[string]bool) (*SRSMail, error) {
 	token, err := credfile.ReadSecret(r.SRSMail.Token, "forwarding.token")
 	if err != nil {
 		return nil, err
@@ -108,7 +108,21 @@ func routeSRSMail(r config.Route) (*SRSMail, error) {
 	return &SRSMail{Socket: strings.TrimPrefix(r.NextHop, "unix:"), Token: token, Instance: s.Instance, Route: s.Route, SigningDomain: s.SigningDomain,
 		RequireTLS: s.RequireTLS, MarkerField: s.MarkerField, Unmarked: string(s.UnmarkedRoute), Timeout: s.Timeout.Std(),
 		MaxBytes: s.MaxMessageBytes, Budget: dkim2.NewBudget(s.WorkingSetBytes),
-		Return: s.Mode == "return", ClassicLocal: s.ClassicLocalRoute, Local: localDomains(s.LocalDomains)}, nil
+		Return: s.Mode == "return", ClassicLocal: s.ClassicLocalRoute, Local: localDomains(s.LocalDomains), Served: served}, nil
+}
+
+// served is the set of ic's served domains routed to route, in their
+// comparable spelling.
+func served(ic config.Instance, route string) map[string]bool {
+	m := map[string]bool{}
+
+	for _, d := range ic.InboundDomains {
+		if string(d.Route) == route {
+			m[config.DomainKey(d.Domain)] = true
+		}
+	}
+
+	return m
 }
 
 // localDomains is the set of a return route's local domains in their

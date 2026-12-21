@@ -134,6 +134,9 @@ type Begin struct {
 	// admission (M6.1), sorted.
 	ReturnRoutes  []string `json:"return_routes,omitempty"`
 	ForwardRoutes []string `json:"forward_routes,omitempty"`
+	// ReturnBindings are the egress identities of ReturnRoutes, in
+	// order: the providers that validated the return addresses.
+	ReturnBindings []string `json:"return_bindings,omitempty"`
 	// Report, on the queue role only, links the generated report to the
 	// original job's recipients; such a message has origin system and no
 	// session facts (M3.5 WP-2).

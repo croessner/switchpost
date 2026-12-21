@@ -179,6 +179,9 @@ type session struct {
 	// srsModes holds the generation's srsmail route modes: Begin names
 	// the srsmail routes the recipients take (M6.1).
 	srsModes map[string]string
+	// srsBindings holds the srsmail routes' egress identities: Begin
+	// names the providers that validated return addresses.
+	srsBindings map[string]string
 	// redirectRoute is the instance's relay host, recorded likewise.
 	redirectRoute string
 	hooks         *hookSession // the session's MTA hook state
@@ -711,6 +714,7 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 
 	b := s.beginFrame()
 	b.ReturnRoutes, b.ForwardRoutes = srsRoutes(all, s.srsModes)
+	b.ReturnBindings = returnBindings(b.ReturnRoutes, s.srsBindings)
 
 	// The batches are written under this message's deadline, not the
 	// previous one's.
@@ -1141,7 +1145,7 @@ func (s *session) pinTransaction() {
 	s.txGen, s.p = g, g.p
 	// The forwarding facts publication records come from the same
 	// generation as the routes RCPT uses (M6.1).
-	s.redirectMarker, s.redirectRoute, s.srsModes = g.redirectMarker, string(g.cfg.RoutingDefaults.RelayHost), g.srsModes
+	s.redirectMarker, s.redirectRoute, s.srsModes, s.srsBindings = g.redirectMarker, string(g.cfg.RoutingDefaults.RelayHost), g.srsModes, g.srsBindings
 
 	if g.p.Rules != nil {
 		s.dnsMemo.use(g.p.Rules.dnsProfile)

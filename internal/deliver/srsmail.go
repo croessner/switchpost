@@ -55,6 +55,10 @@ type SRSMail struct {
 	Return       bool
 	ClassicLocal string
 	Local        map[string]bool
+	// Served holds the served domains routed here (lower case): an
+	// alias target there is a local mailbox, never the producer's
+	// forward.
+	Served map[string]bool
 	// MaxBytes is the largest message handed over; Budget bounds what
 	// the route's attempts hold for requests at once.
 	MaxBytes int64
@@ -344,7 +348,7 @@ func (a *run) srsTargets(s *SRSMail, content []byte, sendIdx []int, results []qu
 		// forward of the hosted alias address; anything else unmarked
 		// takes the unmarked route.
 		var aliased []int
-		if aliased, sendIdx = a.srsAliased(sendIdx); len(sendIdx) > 0 {
+		if aliased, sendIdx = a.srsAliased(s, sendIdx); len(sendIdx) > 0 {
 			a.unmarked(s, sendIdx, results)
 		}
 
@@ -706,10 +710,13 @@ const (
 )
 
 // srsAliased splits sendIdx into the recipients only alias expansion
-// reached, with their hosted address, and the rest.
-func (a *run) srsAliased(sendIdx []int) (aliased, rest []int) {
+// reached, with their hosted address, and the rest; an alias target at
+// a served domain is local and goes with the rest (ARCHITECTURE "Local
+// delivery").
+func (a *run) srsAliased(s *SRSMail, sendIdx []int) (aliased, rest []int) {
 	for _, k := range sendIdx {
-		if a.l.Recipients[k].Alias {
+		addr := a.l.Recipients[k].Address
+		if a.l.Recipients[k].Alias && !s.Served[config.DomainKey(addr[strings.LastIndexByte(addr, '@')+1:])] {
 			aliased = append(aliased, k)
 		} else {
 			rest = append(rest, k)

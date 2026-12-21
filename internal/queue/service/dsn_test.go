@@ -296,6 +296,21 @@ func TestPublishReturnRoutes(t *testing.T) {
 		t.Fatalf("joined routes %v %v", j.Env.ReturnRoutes, j.Env.ForwardRoutes)
 	}
 
+	// Receive's binding is the provider that validated the address; it
+	// stands over the queue's current one.
+	f.stop()
+	f.bindings = map[string]string{"relay": "route=relay srsmail=unix:/b"}
+	f.start()
+
+	in = f.dial(f.ingestP, queuewire.RoleCleanup)
+	e = wireEnv("d@y.test")
+	e.ReturnRoutes, e.ReturnBindings = []string{"relay"}, []string{"route=relay srsmail=unix:/a"}
+	_, qid = in.acceptEnv("x\r\n", e)
+
+	if j, ok := f.store.Job(queue.QueueID(qid)); !ok || !slices.Equal(j.Env.ReturnBindings, []string{"route=relay srsmail=unix:/a"}) {
+		t.Fatalf("return bindings %v", j.Env.ReturnBindings)
+	}
+
 	// An unsorted list is refused as malformed.
 	e.ReturnRoutes = []string{"b", "a"}
 	acc := queuewire.NewID()

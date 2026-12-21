@@ -91,6 +91,18 @@ func (s *session) redirectRouteName() string {
 	return s.redirectRoute
 }
 
+// returnBindings are the egress identities of the return routes, in
+// order: the providers that validate their return addresses at RCPT.
+func returnBindings(routes []string, bindings map[string]string) []string {
+	var out []string
+
+	for _, r := range routes {
+		out = append(out, bindings[r])
+	}
+
+	return out
+}
+
 // srsRoutes names, sorted, the srsmail return routes the recipients
 // take and the redirect routes alias forwards take (M6.1): the queue
 // keeps the admitting generation's view across a reload.

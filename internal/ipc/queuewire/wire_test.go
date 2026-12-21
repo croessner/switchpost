@@ -93,3 +93,25 @@ func TestConsistentOrigins(t *testing.T) {
 		t.Fatal("added recipient refused")
 	}
 }
+
+// TestValidReturnBindings: none, or one per return route naming it.
+func TestValidReturnBindings(t *testing.T) {
+	routes := []string{"a", "b"}
+
+	for name, c := range map[string]struct {
+		bs   []string
+		want bool
+	}{
+		"none":          {nil, true},
+		"one per route": {[]string{"route=a srsmail=unix:/s", "route=b srsmail=unix:/s"}, true},
+		"too few":       {[]string{"route=a srsmail=unix:/s"}, false},
+		"other route":   {[]string{"route=b srsmail=unix:/s", "route=a srsmail=unix:/s"}, false},
+		"prefix only":   {[]string{"route=ab srsmail=unix:/s", "route=b srsmail=unix:/s"}, false},
+		"control":       {[]string{"route=a srsmail=unix:/s\n", "route=b srsmail=unix:/s"}, false},
+		"too long":      {[]string{"route=a " + strings.Repeat("x", MaxBinding), "route=b srsmail=unix:/s"}, false},
+	} {
+		if got := ValidReturnBindings(routes, c.bs); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

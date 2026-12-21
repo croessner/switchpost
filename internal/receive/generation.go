@@ -40,8 +40,10 @@ type generation struct {
 	// redirectMarker is the marker field of the relay host's srsmail
 	// route (M6.1), empty without one.
 	redirectMarker string
-	// srsModes holds the forwarding mode of the srsmail routes.
-	srsModes map[string]string
+	// srsModes holds the forwarding mode of the srsmail routes,
+	// srsBindings their egress identities.
+	srsModes    map[string]string
+	srsBindings map[string]string
 
 	closed  func(id uint64) // test hook
 	refs    int             // guarded by gens.mu
@@ -149,7 +151,7 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 
 	// Load binds a redirect input to an srsmail relay host (M6.1).
 	marker := o.Routes[string(o.Config.RoutingDefaults.RelayHost)].SRSMail.MarkerField
-	g := &generation{id: id, cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes)}
+	g := &generation{id: id, cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config)}
 
 	if o.built != nil {
 		o.built(g)
@@ -200,6 +202,19 @@ func restartBound(o RoleOptions, c Candidate) []string {
 func listenerBound(a, b config.Listener) bool {
 	return a.Protocol != b.Protocol || a.Port != b.Port || !slices.Equal(a.Addresses, b.Addresses) || a.MaxConnections != b.MaxConnections ||
 		a.TLSProfile != b.TLSProfile || a.TLSMode != b.TLSMode || !reflect.DeepEqual(a.ProxyProtocol, b.ProxyProtocol)
+}
+
+// srsBindings holds the egress identities of the srsmail routes (M6.1).
+func srsBindings(routes map[string]config.Route, ic config.Instance) map[string]string {
+	out := map[string]string{}
+
+	for name, r := range routes {
+		if r.Transport == "srsmail" {
+			out[name] = config.EgressIdentity(name, r, ic)
+		}
+	}
+
+	return out
 }
 
 // srsModes holds the forwarding.mode of the srsmail routes (M6.1).

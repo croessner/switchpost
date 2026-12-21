@@ -133,13 +133,19 @@ func srsRoutes(e queue.Envelope, modes map[string]string) (ret, fwd []string) {
 	return ret, fwd
 }
 
-// returnBindings are the current egress identities of the return
-// routes, in route order.
-func returnBindings(routes []string, bindings map[string]string) []string {
+// returnBindings are the egress identities of the return routes, in
+// route order: the one receive validated the addresses under, else the
+// queue's current one.
+func returnBindings(routes []string, env queuewire.Envelope, bindings map[string]string) []string {
 	var out []string
 
 	for _, r := range routes {
-		if b := bindings[r]; b != "" {
+		b := bindings[r]
+		if i := slices.Index(env.ReturnRoutes, r); i >= 0 && i < len(env.ReturnBindings) {
+			b = env.ReturnBindings[i]
+		}
+
+		if b != "" {
 			out = append(out, b)
 		}
 	}
@@ -218,7 +224,7 @@ func validEnvelope(e queuewire.Envelope) bool {
 		return false
 	}
 
-	if !validReport(e) || !queuewire.ValidRouteList(e.ReturnRoutes) || !queuewire.ValidRouteList(e.ForwardRoutes) {
+	if !validReport(e) || !queuewire.ValidRouteList(e.ReturnRoutes) || !queuewire.ValidRouteList(e.ForwardRoutes) || !queuewire.ValidReturnBindings(e.ReturnRoutes, e.ReturnBindings) {
 		return false
 	}
 
@@ -325,7 +331,7 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	// either takes as srsmail keeps the requirement (M6.1).
 	ret, fwd := srsRoutes(qe, s.cfg.SRSModes)
 	qe.ReturnRoutes, qe.ForwardRoutes = union(ret, env.ReturnRoutes), union(fwd, env.ForwardRoutes)
-	qe.ReturnBindings = returnBindings(qe.ReturnRoutes, s.cfg.Bindings)
+	qe.ReturnBindings = returnBindings(qe.ReturnRoutes, env, s.cfg.Bindings)
 
 	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
 	if err == nil {

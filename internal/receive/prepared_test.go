@@ -133,7 +133,8 @@ func TestRedirectInput(t *testing.T) {
 		}
 
 		// Receive names the srsmail return route its recipient takes.
-		if j, _ := st.Job(queue.QueueID(qid)); !slices.Equal(j.Env.ReturnRoutes, []string{"mailbox"}) || j.Env.ForwardRoutes != nil {
+		if j, _ := st.Job(queue.QueueID(qid)); !slices.Equal(j.Env.ReturnRoutes, []string{"mailbox"}) || j.Env.ForwardRoutes != nil ||
+			len(j.Env.ReturnBindings) != 1 || !strings.HasPrefix(j.Env.ReturnBindings[0], "route=mailbox srsmail=") {
 			t.Errorf("%s: srsmail routes %v %v", name, j.Env.ReturnRoutes, j.Env.ForwardRoutes)
 		}
 

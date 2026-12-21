@@ -390,6 +390,9 @@ type Envelope struct {
 	// routes of alias forwards (M6.1); the queue adds its own view.
 	ReturnRoutes  []string `json:"return_routes,omitempty"`
 	ForwardRoutes []string `json:"forward_routes,omitempty"`
+	// ReturnBindings are the egress identities of ReturnRoutes, in
+	// order, as receive validated the return addresses (M6.1).
+	ReturnBindings []string `json:"return_bindings,omitempty"`
 	// Prepared marks a copy srsmail prepared (M6.1); an older queue
 	// refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
@@ -811,6 +814,28 @@ func ValidRouteList(rs []string) bool {
 
 	for _, r := range rs {
 		if r == "" || len(r) > 64 || strings.IndexFunc(r, func(c rune) bool { return c <= ' ' || c > '~' }) >= 0 {
+			return false
+		}
+	}
+
+	return true
+}
+
+// ValidReturnBindings checks the egress identities receive validated
+// return addresses under (M6.1): none (an older receive) or one per
+// return route, in its order, each naming its route and fitting a
+// lease.
+func ValidReturnBindings(routes, bindings []string) bool {
+	if len(bindings) == 0 {
+		return true
+	}
+
+	if len(bindings) != len(routes) {
+		return false
+	}
+
+	for i, b := range bindings {
+		if len(b) > MaxBinding || !strings.HasPrefix(b, "route="+routes[i]+" ") || strings.IndexFunc(b, func(c rune) bool { return c < ' ' || c > '~' }) >= 0 {
 			return false
 		}
 	}
