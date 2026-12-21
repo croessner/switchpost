@@ -91,6 +91,24 @@ func addressMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
 
 // recipientKey is a recipient directory key: local part and domain
 // lower-cased like a sender key (a deviation from exact local parts, and a case variant must not bounce permanently).
+// extension splits an address at the first lookup.recipient_delimiter
+// character of its local part (Postfix recipient_delimiter): the address
+// without the extension, and the extension with its delimiter. A quoted
+// local part or one that starts with a delimiter is not split.
+func (r *rules) extension(addr string) (base, ext string, ok bool) {
+	at := strings.LastIndexByte(addr, '@')
+	if r.delimiters == "" || at < 0 || strings.HasPrefix(addr, `"`) {
+		return "", "", false
+	}
+
+	i := strings.IndexAny(addr[:at], r.delimiters)
+	if i <= 0 {
+		return "", "", false
+	}
+
+	return addr[:i] + addr[at:], addr[i:at], true
+}
+
 func recipientKey(addr string) string {
 	at := strings.LastIndexByte(addr, '@')
 
@@ -206,6 +224,9 @@ func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
 	}
 
 	res := d.m.Lookup(ctx, recipientKey(rcpt))
+	if base, _, ok := r.extension(rcpt); ok && res.Kind == lookup.Miss {
+		res = d.m.Lookup(ctx, recipientKey(base))
+	}
 
 	switch {
 	case res.Kind == lookup.Miss:

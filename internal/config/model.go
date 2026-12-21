@@ -355,6 +355,13 @@ type Instance struct {
 	// AliasForwardDomains are the external domains an alias may forward
 	// to (proposal); an external target elsewhere is a broken mapping.
 	AliasForwardDomains []string `cfg:"lookup.alias_forward_domains,draft,format=hostname,max=1024,reload=next_transaction,view=receive"`
+	// RecipientDelimiter (M5) lists the characters that start an address
+	// extension, such as "+" in user+tag@example.org, like Postfix
+	// recipient_delimiter: the recipient directory and the alias map are
+	// asked for the address without its extension when the full one
+	// misses, and an alias found that way passes the extension on to its
+	// targets.
+	RecipientDelimiter string `cfg:"lookup.recipient_delimiter,maxlen=8,reload=next_transaction,view=receive"`
 	// Canonical rewrites envelope addresses one to one
 	// (ARCHITECTURE "Canonical rewriting and automatic blind copies").
 	CanonicalClasses   []string `cfg:"canonical.classes,draft,enum=envelope_sender|envelope_recipient,later=header_sender|header_recipient,max=2,reload=next_transaction,view=receive"`

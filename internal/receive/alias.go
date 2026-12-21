@@ -57,14 +57,22 @@ func compileAliases(r *rules, ic config.Instance, lk *lookups) {
 // lookupAlias asks the alias map for an address: its targets, nil for a
 // genuine miss, or errAlias.
 func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, error) {
-	x.calls++
-	if x.calls > x.a.limits.MaxCalls || !time.Now().Before(x.deadline) {
-		x.r.aliasAlarm("limit of map calls or time", addr)
-
-		return nil, errAlias
+	res, err := x.query(ctx, addr)
+	if err != nil {
+		return nil, err
 	}
 
-	res := x.a.m.Lookup(ctx, recipientKey(addr))
+	// The address without its extension, which an alias found that way
+	// passes on to its targets (Postfix propagate_unmatched_extensions).
+	ext := ""
+
+	if base, e, ok := x.r.extension(addr); ok && res.Kind == lookup.Miss {
+		if res, err = x.query(ctx, base); err != nil {
+			return nil, err
+		}
+
+		ext = e
+	}
 
 	switch {
 	case res.Kind == lookup.Miss:
@@ -80,6 +88,10 @@ func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, err
 	}
 
 	targets := res.Items()
+	if ext != "" {
+		targets = withExtension(targets, ext)
+	}
+
 	if int64(len(targets)) > x.a.limits.MaxDirectTargets {
 		x.r.aliasAlarm("limit of direct targets", addr)
 
@@ -95,6 +107,35 @@ func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, err
 	}
 
 	return targets, nil
+}
+
+// query asks the alias map for one key within the expansion's limits.
+func (x *expansion) query(ctx context.Context, addr string) (lookup.Result, error) {
+	x.calls++
+	if x.calls > x.a.limits.MaxCalls || !time.Now().Before(x.deadline) {
+		x.r.aliasAlarm("limit of map calls or time", addr)
+
+		return lookup.Result{}, errAlias
+	}
+
+	return x.a.m.Lookup(ctx, recipientKey(addr)), nil
+}
+
+// withExtension inserts ext before the domain of each target; a quoted
+// local part stays as it is.
+func withExtension(targets []string, ext string) []string {
+	out := make([]string, 0, len(targets))
+
+	for _, t := range targets {
+		at := strings.LastIndexByte(t, '@')
+		if at > 0 && !strings.HasPrefix(t, `"`) {
+			t = t[:at] + ext + t[at:]
+		}
+
+		out = append(out, t)
+	}
+
+	return out
 }
 
 // walk expands addr reached along path. A served address with a mapping

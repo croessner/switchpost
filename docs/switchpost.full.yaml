@@ -794,6 +794,9 @@ core.instances:
     # Proposal: external domains an alias may forward to, routed via the relay host.
     # An external target elsewhere defers the RCPT (451 4.3.0) and raises an alarm.
     # lookup.alias_forward_domains: ["partner.example"]  # draft
+    # M5: address extensions (Postfix recipient_delimiter): anna+news@ reaches the mailbox anna@ when
+    # the full address misses; an alias found that way passes "+news" on to its targets.
+    lookup.recipient_delimiter: "+"
     lookup.max_parallel: 64
     lookup.max_waiting: 32
     lookup.wait_timeout: "200ms"

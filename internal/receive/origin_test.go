@@ -417,3 +417,78 @@ func TestDirectoryPatternEmpty(t *testing.T) {
 	expect(t, c.cmd("RCPT TO:<user@example.test>"), "451 4.3.0")
 	expect(t, c.cmd("RCPT TO:<carla@example.test>"), "550 5.0.0")
 }
+
+// TestRecipientDelimiter (Postfix recipient_delimiter): with
+// lookup.recipient_delimiter the directory and the alias map are asked
+// for the address without its extension when the full one misses; the
+// extension stays on the mailbox and passes on to an alias's targets.
+// Without the setting, or for a full-address hit, nothing is split.
+func TestRecipientDelimiter(t *testing.T) {
+	entries := map[string][]string{
+		"team@example.test":     {"user@example.test", "ben@other.test"},
+		"team+ops@example.test": {"admin@example.test"},
+	}
+
+	addr, st := aliasPipeline(t, entries, func(ic *config.Instance) { ic.RecipientDelimiter = "+-" })
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<anna+news@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<anna-x+y@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<team+dev@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<team+ops@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<nobody+x@example.test>"), "550 ")
+	expect(t, c.cmd("RCPT TO:<+anna@example.test>"), "550 ")
+	expect(t, c.cmd("DATA"), "354")
+
+	got := c.cmd(content + ".")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+
+	var eff []string
+	for _, r := range j.Env.Recipients {
+		eff = append(eff, r.Effective)
+	}
+
+	slices.Sort(eff)
+
+	if want := []string{"admin@example.test", "anna+news@example.test", "anna-x+y@example.test", "ben+dev@other.test", "user+dev@example.test"}; !slices.Equal(eff, want) {
+		t.Errorf("recipients %v, want %v", eff, want)
+	}
+
+	plain, _ := aliasPipeline(t, entries, nil)
+	c = dial(t, plain)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<anna+news@example.test>"), "550 ")
+}
+
+// TestExtension: the split itself; a leading delimiter and a quoted
+// local part are never split, and a quoted target keeps its form.
+func TestExtension(t *testing.T) {
+	r := &rules{delimiters: "+"}
+
+	for in, want := range map[string][2]string{
+		"anna+news@example.test": {"anna@example.test", "+news"},
+		"anna@example.test":      {"", ""},
+		"+anna@example.test":     {"", ""},
+		`"anna+x"@example.test`:  {"", ""},
+		"a+b+c@example.test":     {"a@example.test", "+b+c"},
+		"anna@sub+x.example":     {"", ""},
+	} {
+		base, ext, ok := r.extension(in)
+		if base != want[0] || ext != want[1] || ok != (want[0] != "") {
+			t.Errorf("%s: %q %q %v", in, base, ext, ok)
+		}
+	}
+
+	if _, _, ok := (&rules{}).extension("anna+news@example.test"); ok {
+		t.Error("split without a delimiter")
+	}
+
+	if got := withExtension([]string{"ben@other.test", `"b c"@other.test`}, "+x"); !slices.Equal(got, []string{"ben+x@other.test", `"b c"@other.test`}) {
+		t.Errorf("targets %q", got)
+	}
+}

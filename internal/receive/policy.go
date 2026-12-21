@@ -36,6 +36,7 @@ type rules struct {
 	rcptOK                                  bool               // smtpd.rcpt_default permit
 	dirs                                    map[string]rcptDir // served domain → recipient directory
 	aliases                                 *aliases           // nil without lookup.alias_map_ref
+	delimiters                              string             // lookup.recipient_delimiter
 	canonical                               *canonical         // nil without canonical.classes
 	bcc                                     []bccRule
 	headerRules                             []headerRule         // smtpd.end_of_headers_rules
@@ -158,6 +159,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 	}
 
 	compileRcpt(r, ic, lk)
+	r.delimiters = ic.RecipientDelimiter
 	compileAliases(r, ic, lk)
 	compileCanonical(r, ic, lk)
 	compileBcc(r, ic, lk)

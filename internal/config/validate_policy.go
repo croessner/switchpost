@@ -39,6 +39,12 @@ func validatePolicy(in Instance, ip Path, c *Config, fail func(Code, Path, strin
 		validateAliasRef(in, ip, fail)
 	}
 
+	// Characters of a dot-atom other than letters, digits and the dot,
+	// so that a delimiter never splits a domain or a quoted local part.
+	if strings.Trim(in.RecipientDelimiter, "!#$%&'*+-/=?^_`{|}~") != "" {
+		fail(CodeInvalidValue, ip.Child("lookup.recipient_delimiter"), "characters of !#$%&'*+-/=?^_`{|}~")
+	}
+
 	validateCanonical(in, ip, fail)
 	validateBcc(in, ip, fail)
 	validateArchive(in, ip, c, fail)
