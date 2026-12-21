@@ -664,7 +664,7 @@ func (a *run) routeChoices(reg string, ks []int, sub *hooks.Subscription, patch 
 		a.hk[k].routes[reg] = r
 
 		a.s.cfg.Log.Info("outbound hook chose route", "registration", reg, "queue_id", a.l.QueueID,
-			"recipient", a.l.Recipients[k].Address, "route", r)
+			"recipient", a.logAddress(k), "route", r)
 	}
 
 	return nil

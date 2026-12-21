@@ -52,6 +52,7 @@ func TestRevision(t *testing.T) {
 		"submitted":    {svc, job(func(e *queue.Envelope) { e.Account = "acct" }), nil},
 		"report":       {svc, job(func(e *queue.Envelope) { e.Report = &queue.ReportOf{QueueID: "Q"} }), nil},
 		"null sender":  {svc, job(func(e *queue.Envelope) { e.From = "" }), nil},
+		"prepared":     {svc, job(func(e *queue.Envelope) { e.Prepared = true }), nil},
 		"final route":  {svc, job(nil), func(c *queue.Candidate) { c.Route = "local" }},
 		"hidden":       {svc, job(nil), func(c *queue.Candidate) { c.Hidden = true }},
 		"not replaced": {svc, job(func(e *queue.Envelope) { e.Recipients[1].Effective = "Team@forwarder.test" }), nil},

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/croessner/switchpost/internal/hookhost"
@@ -328,7 +329,7 @@ func (a *run) apply(stage, label string, ks []int, orig, res any) {
 
 		if hooks.Equal(without(olds[i], "route", "nextDsnAt"), without(news[i], "route", "nextDsnAt")) {
 			a.s.cfg.Log.Info("outbound hook rescheduled delay notice", "stage", stage, "registration", label, "queue_id", a.l.QueueID,
-				"recipient", a.l.Recipients[k].Address, "next_dsn_at", h.dsnAt)
+				"recipient", a.logAddress(k), "next_dsn_at", h.dsnAt)
 
 			continue
 		}
@@ -339,7 +340,7 @@ func (a *run) apply(stage, label string, ks []int, orig, res any) {
 		h.by, h.decided = label, true
 
 		a.s.cfg.Log.Info("outbound hook changed recipient", "stage", stage, "registration", label, "queue_id", a.l.QueueID,
-			"recipient", a.l.Recipients[k].Address, "status_before", before, "status", h.status, "next_dsn_at", h.dsnAt)
+			"recipient", a.logAddress(k), "status_before", before, "status", h.status, "next_dsn_at", h.dsnAt)
 	}
 }
 
@@ -470,4 +471,16 @@ func without(rcpt any, keys ...string) any {
 	}
 
 	return c
+}
+
+// logAddress is recipient k as a diagnostic names it: on a return lease
+// the local part is srsmail's return token, which never reaches a log
+// (M6.1).
+func (a *run) logAddress(k int) string {
+	addr := a.l.Recipients[k].Address
+	if r, ok := a.g.routes[a.l.Route]; a.l.SRSMode == "return" || (ok && r.SRSMail != nil && r.SRSMail.Return) {
+		return "(return address)@" + addr[strings.LastIndexByte(addr, '@')+1:]
+	}
+
+	return addr
 }

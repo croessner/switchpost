@@ -1810,3 +1810,24 @@ func TestHeaderOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestLogAddress: a diagnostic names a return lease's recipient without
+// its local part, srsmail's return token; any other keeps the address.
+func TestLogAddress(t *testing.T) {
+	rcpts := []queuewire.LeaseRecipient{{Address: "SRS0=abcd=AA=origin.test=user@srs.example.test"}}
+	routes := returnRoutes("/s")
+	routes["relay"] = Route{NextHop: "127.0.0.1:25"}
+
+	for name, c := range map[string]struct {
+		l    queuewire.Lease
+		want string
+	}{
+		"return route":  {queuewire.Lease{Route: "returns", Recipients: rcpts}, "(return address)@srs.example.test"},
+		"recorded mode": {queuewire.Lease{Route: "relay", SRSMode: "return", Recipients: rcpts}, "(return address)@srs.example.test"},
+		"ordinary":      {queuewire.Lease{Route: "relay", Recipients: rcpts}, rcpts[0].Address},
+	} {
+		if got := (&run{l: c.l, g: gen{routes: routes}}).logAddress(0); got != c.want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

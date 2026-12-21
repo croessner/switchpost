@@ -36,7 +36,8 @@ import (
 // "Complete fanout revision"). Bounces from later hops come back to that
 // address, never to the originator.
 func (s *Service) revision(j queue.Job, c *queue.Candidate) *queuewire.Revision {
-	if s.cfg.ForwardReturn == "" || j.Env.Account != "" || j.Env.Report != nil || j.Env.From == "" || c.Hidden || s.cfg.FinalRoutes[c.Route] {
+	// A prepared copy leaves as srsmail prepared it (M6.1).
+	if s.cfg.ForwardReturn == "" || j.Env.Account != "" || j.Env.Report != nil || j.Env.From == "" || j.Env.Prepared || c.Hidden || s.cfg.FinalRoutes[c.Route] {
 		return nil
 	}
 
