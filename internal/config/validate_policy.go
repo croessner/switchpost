@@ -133,7 +133,7 @@ func validateArchive(in Instance, ip Path, c *Config, fail func(Code, Path, stri
 
 		// The archive keeps the sealed version: per-hop fields would name
 		// the archive target in it.
-		if h := c.Routes[string(r.Route)].DeliveryHeaders; h.DeliveredTo || h.XOriginalTo || h.ReturnPath {
+		if h := c.Routes[string(r.Route)].DeliveryHeaders; h.DeliveredTo || h.XOriginalTo || h.ReturnPath || len(h.Remove) > 0 {
 			fail(CodeConflict, rp.Child("bcc.route_ref"), "a route without smtp.delivery_headers for archive copies")
 		}
 	}

@@ -28,12 +28,10 @@ func TestPublicListener(t *testing.T) {
 		ic.Admission.MaxConnectionsPerIP, ic.Admission.MaxConnectionStarts = 2, 100
 		ic.Timeouts.Command = config.Duration(time.Second)
 	}, func(o *RoleOptions) {
-		bound := o.Bound
+		bound, once := o.Bound, sync.Once{}
 		o.Bound = func(name string, a net.Addr) {
 			// startReceiveAll waits for one address per listener.
-			if strings.HasPrefix(a.String(), "127.") {
-				bound(name, a)
-			}
+			once.Do(func() { bound(name, a) })
 		}
 		o.Listen = func(network, addr string) (net.Listener, error) {
 			mu.Lock()
@@ -43,12 +41,10 @@ func TestPublicListener(t *testing.T) {
 
 			// The test serves loopback only, so no other host reaches it;
 			// the address asked for is checked above.
-			if network == "tcp6" {
-				return net.Listen("tcp6", "[::1]:0")
-			}
-
-			l, err := net.Listen(network, "127.0.0.1:0")
-			if err == nil {
+			// Both families are served on IPv4 loopback, so the test
+			// needs no IPv6 on the host; the family asked for is checked.
+			l, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err == nil && network == "tcp4" {
 				mu.Lock()
 				v4 = l.Addr().String()
 				mu.Unlock()

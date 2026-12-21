@@ -319,7 +319,7 @@ routing.routes:
       smtp.x_original_to: true
       smtp.return_path: false
       # M5: fields the outbound copy leaves without; the queued message keeps them. From, Date, Received,
-      # DKIM-Signature and DKIM2-Signature are refused. A removed field a signature covers breaks that signature.
+      # DKIM-Signature, DKIM2-Signature and Message-Instance are refused, and so is the key on an archive route. A removed field a signature covers breaks that signature.
       smtp.remove: ["X-Rspamd-Queue-Id", "X-Rspamd-Task-Id"]
   customer-server:
     routing.transport: smtp

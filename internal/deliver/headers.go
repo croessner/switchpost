@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,15 +100,12 @@ func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn,
 // removeFields drops the fields the copy leaves without: Return-Path,
 // which the route adds anew, and the route's smtp.remove names.
 func removeFields(head []byte, h config.DeliveryHeaders) []byte {
+	names := make([]string, 0, len(h.Remove)+1)
 	if h.ReturnPath {
-		head = dropFields(head, "Return-Path")
+		names = append(names, "Return-Path")
 	}
 
-	for _, name := range h.Remove {
-		head = dropFields(head, name)
-	}
-
-	return head
+	return dropFields(head, append(names, h.Remove...)...)
 }
 
 // headerPrefix renders the added fields. Return-Path is this copy's
@@ -317,14 +315,18 @@ func unquoteLocal(addr string) string {
 }
 
 // dropFields returns head without the fields named name.
-func dropFields(head []byte, name string) []byte {
+func dropFields(head []byte, names ...string) []byte {
+	if len(names) == 0 {
+		return head
+	}
+
 	var (
 		out  []byte
 		last int
 	)
 
 	for _, f := range fields(head) {
-		if !strings.EqualFold(f.name, name) {
+		if !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(f.name, n) }) {
 			continue
 		}
 
