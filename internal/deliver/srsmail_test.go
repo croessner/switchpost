@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -1720,4 +1721,35 @@ func TestSRSMailReturnOriginalSize(t *testing.T) {
 	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateFailed || j.Rcpts[0].Reason != reasonSRSSize {
 		t.Fatalf("state %+v", j.Rcpts[0])
 	}
+}
+
+// TestReadSRSReplyValidation: a validated return names its target and
+// no status or code field at all, not even an empty or null one.
+func TestReadSRSReplyValidation(t *testing.T) {
+	for body, ok := range map[string]bool{
+		`{"recipient":"user@origin.test"}`:               true,
+		`{"recipient":"user@origin.test","status":null}`: false,
+		`{"recipient":"user@origin.test","code":""}`:     false,
+		`{"recipient":"user@origin.test","status":""}`:   false,
+	} {
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
+		if _, err := readSRSReply(resp); (err == nil) != ok {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// TestSRSFitsHeaderOnlyReturn: an unedited header-only return grows
+// once, not once per copy, so the smallest working set still takes it.
+func TestSRSFitsHeaderOnlyReturn(t *testing.T) {
+	queued := []byte("From: a@origin.test\r\n")
+	a := &run{l: queuewire.Lease{Length: int64(len(queued))}}
+	s := &SRSMail{MaxBytes: int64(len(queued)) + 2, Budget: dkim2.NewBudget(config.SRSMailCharge * 2)}
+
+	release, ok := a.srsFits(context.Background(), s, queued, queued, []int{0}, make([]queuewire.Result, 1))
+	if !ok {
+		t.Fatal("refused")
+	}
+
+	release()
 }

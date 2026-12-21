@@ -165,9 +165,7 @@ func readSRSReply(resp *http.Response) (srsReply, error) {
 
 	switch {
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:
-		if (r.Status == "") == (r.Recipient == "") || r.Status == "error" || r.Code != "" {
-			// A success names its state, or for a validated return only
-			// its target, and carries no refusal code.
+		if !srsSuccess(r, data) {
 			return srsReply{}, errors.New("deliver: srsmail success with a refusal")
 		}
 
@@ -181,6 +179,17 @@ func readSRSReply(resp *http.Response) (srsReply, error) {
 	r.Kind = srsRefusalKind(resp.StatusCode)
 
 	return r, nil
+}
+
+// srsSuccess reports a success reply that names its state, or for a
+// validated return only its target with no status or code field at
+// all, and carries no refusal code.
+func srsSuccess(r srsReply, data []byte) bool {
+	if r.Recipient != "" {
+		return r.Status == "" && r.Code == "" && !lookup.StatusFields(data)
+	}
+
+	return r.Status != "" && r.Status != "error" && r.Code == ""
 }
 
 // srsRefusalKind is the refusal class of an HTTP status.
@@ -359,9 +368,9 @@ func (a *run) srsFits(ctx context.Context, s *SRSMail, content, original []byte,
 		return nil, false
 	}
 
-	// A return also carries the original as queued, which may grow
-	// by its empty body line.
-	extra := config.SRSMailCharge * (max(n-a.l.Length, 0) + max(o-a.l.Length, 0))
+	// A return also carries the original as queued, which may grow by
+	// its empty body line: the larger copy's growth counts once.
+	extra := config.SRSMailCharge * max(max(n, o)-a.l.Length, 0)
 	if extra <= 0 {
 		return func() {}, true
 	}

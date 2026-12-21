@@ -115,6 +115,12 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 		return Result{Kind: Contract, Detail: "srsmail reply"}
 	}
 
+	// A validation names no status or code at all, not even an empty
+	// or null one.
+	if resp.StatusCode == http.StatusOK && StatusFields(body) {
+		return Result{Kind: Contract, Detail: "srsmail return with an error status"}
+	}
+
 	if detail := srsReturnContradiction(resp.StatusCode, reply.Status, reply.Code, reply.Recipient); detail != "" {
 		return Result{Kind: Contract, Detail: detail}
 	}

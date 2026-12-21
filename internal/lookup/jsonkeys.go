@@ -59,3 +59,15 @@ func ascii(s string) bool {
 
 	return true
 }
+
+// StatusFields reports whether data, a JSON object, names a status or a
+// code field at all, whatever its value: an empty or null field is
+// present too (srsmail's validation reply carries neither).
+func StatusFields(data []byte) bool {
+	var f struct {
+		Status json.RawMessage `json:"status"`
+		Code   json.RawMessage `json:"code"`
+	}
+
+	return json.Unmarshal(data, &f) != nil || f.Status != nil || f.Code != nil
+}
