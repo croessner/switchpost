@@ -1,6 +1,9 @@
 package receive
 
 import (
+	"context"
+	"io"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/smtp"
@@ -490,5 +494,42 @@ func TestExtension(t *testing.T) {
 
 	if got := withExtension([]string{"ben@other.test", `"b c"@other.test`}, "+x"); !slices.Equal(got, []string{"ben+x@other.test", `"b c"@other.test`}) {
 		t.Errorf("targets %q", got)
+	}
+}
+
+// listMap answers every key with one fixed list of values.
+type listMap []string
+
+func (m listMap) Lookup(_ context.Context, key string) lookup.Result {
+	if strings.Contains(key, "+") {
+		return lookup.Result{Kind: lookup.Miss}
+	}
+
+	return lookup.Result{Kind: lookup.Hit, List: m}
+}
+
+// TestExtensionTargets: a target the map got wrong defers even when the
+// extension would repair it, and a list over the direct-target limit is
+// refused before any target is extended.
+func TestExtensionTargets(t *testing.T) {
+	r := &rules{delimiters: "+", log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	limits := config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 2, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(time.Second)}
+
+	for name, tc := range map[string]struct {
+		targets []string
+		ok      bool
+	}{
+		"valid":    {[]string{"user@example.test"}, true},
+		"repaired": {[]string{"user.@example.test"}, false},
+		"too many": {[]string{"a@example.test", "b@example.test", "c@example.test"}, false},
+		// Valid alone, too long with the extension (RFC 5321 §4.5.3.1.1).
+		"overlong": {[]string{strings.Repeat("u", 62) + "@example.test"}, false},
+	} {
+		x := &expansion{r: r, a: &aliases{name: "aliases", m: listMap(tc.targets), limits: limits}, deadline: time.Now().Add(time.Second)}
+
+		got, err := x.lookupAlias(context.Background(), "team+news@example.test")
+		if (err == nil) != tc.ok || tc.ok && !slices.Equal(got, []string{"user+news@example.test"}) {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
 	}
 }

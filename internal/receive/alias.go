@@ -88,25 +88,38 @@ func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, err
 	}
 
 	targets := res.Items()
-	if ext != "" {
-		targets = withExtension(targets, ext)
-	}
-
 	if int64(len(targets)) > x.a.limits.MaxDirectTargets {
 		x.r.aliasAlarm("limit of direct targets", addr)
 
 		return nil, errAlias
 	}
 
-	for _, t := range targets {
-		if _, err := smtp.ParseMailbox(t); err != nil || len(t) > queuewire.MaxAddress || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c > '~' }) {
-			x.r.lookupFailed("aliases", x.a.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
+	// The map's own targets must be valid; so must each one with the
+	// extension it receives.
+	if !x.validTargets(targets) {
+		return nil, errAlias
+	}
 
+	if ext != "" {
+		if targets = withExtension(targets, ext); !x.validTargets(targets) {
 			return nil, errAlias
 		}
 	}
 
 	return targets, nil
+}
+
+// validTargets checks alias targets as addresses the queue can carry.
+func (x *expansion) validTargets(targets []string) bool {
+	for _, t := range targets {
+		if _, err := smtp.ParseMailbox(t); err != nil || len(t) > queuewire.MaxAddress || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c > '~' }) {
+			x.r.lookupFailed("aliases", x.a.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
+
+			return false
+		}
+	}
+
+	return true
 }
 
 // query asks the alias map for one key within the expansion's limits.
