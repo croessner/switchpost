@@ -279,7 +279,8 @@ func TestSRSMailOutcomes(t *testing.T) {
 		{"uncertain", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "smtp_acceptance_uncertain", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 		{"temporary", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "store_unavailable", ""}}}, queue.StateDeferred, reasonSRSTemporary, 1},
 		{"token", &fakeSRSMail{register: []fakeReply{{http.StatusUnauthorized, "authentication_required", ""}}}, queue.StateDeferred, reasonSRSPolicy, 0},
-		{"not accepted", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", "attempting"}}}, queue.StateDeferred, reasonSRSTemporary, 1},
+		// A success without acceptance never proves srsmail did not take it.
+		{"not accepted", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", "attempting"}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 		{"answer lost", &fakeSRSMail{deliver: []fakeReply{{-1, "", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 	}
 
@@ -858,7 +859,7 @@ func TestSRSMailReturnOutcomes(t *testing.T) {
 		{"temporary", "", "user@origin.test", []fakeReply{{http.StatusServiceUnavailable, "store_unavailable", ""}}, queue.StateDeferred, reasonSRSTemporary, 0},
 		// A refused service credential defers, never as an expired address.
 		{"token", "", "user@origin.test", []fakeReply{{http.StatusUnauthorized, "return_not_authorized", ""}}, queue.StateDeferred, reasonSRSPolicy, 0},
-		{"not accepted", "", "user@origin.test", []fakeReply{{http.StatusOK, "", "attempting"}}, queue.StateDeferred, reasonSRSTemporary, 0},
+		{"not accepted", "", "user@origin.test", []fakeReply{{http.StatusOK, "", "attempting"}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
 		{"no target", "", "", nil, queue.StateDeferred, reasonSRSTemporary, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1201,5 +1202,28 @@ func TestSRSMailFinalSizeHeaderOnly(t *testing.T) {
 		if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].Reason != reasonSRSSize {
 			t.Fatalf("%s: %+v", qid, j.Rcpts[0])
 		}
+	}
+}
+
+// TestSRSMailReturnLuaEdit: an edited return carries the bounce as
+// queued as its original and the edited copy as its message.
+func TestSRSMailReturnLuaEdit(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@origin.test"}
+	sock := srs.listen(t)
+
+	f.luaDeliverer(returnRoutes(sock), luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+
+	qid := f.publishEnv(queue.Envelope{}, bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	edited := strings.Replace(bounce, "Subject: Undelivered\r\n", "Subject: Undelivered\r\nX-Policy: checked\r\n", 1)
+	if len(srs.returnCalls) != 1 || string(srs.returnCalls[0].OriginalMessage) != bounce || string(srs.returnCalls[0].Message) != edited {
+		t.Fatalf("returns %+v", srs.returnCalls)
 	}
 }

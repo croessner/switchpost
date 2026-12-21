@@ -38,8 +38,9 @@ type srsReturn struct {
 // srsmail, which decodes it and returns the bounce to the original
 // sender (M6.1, the MX side of forwarding). Only the null sender
 // returns. The queue keeps the message as received after the Milter
-// stage, so it goes as both the original and the current message.
-func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, content []byte, sendIdx []int, results []queuewire.Result) []queuewire.Result {
+// stage: it goes as the original, and as the current message unless an
+// outbound.transmit script edited this attempt's copy.
+func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, queued, content []byte, sendIdx []int, results []queuewire.Result) []queuewire.Result {
 	if a.l.From != "" {
 		// srsmail returns bounces only; anything else to its addresses
 		// is no return (RCPT should already have refused it).
@@ -68,6 +69,7 @@ func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, content []byte, send
 	defer release()
 
 	plan := a.srsPlan(content, "")
+	plan.original = a.srsPlan(queued, "").message
 	classic := s.ClassicLocal != "" && !dkim2Fields(plan.message)
 
 	for _, k := range sendIdx {
@@ -98,7 +100,7 @@ func (a *run) srsReturnOne(ctx context.Context, s *SRSMail, plan srsPlan, classi
 	id := "sp-" + a.srsDerive("switchpost-srsmail-return", k)[:40]
 	in := srsReturn{
 		ID: id, Generation: "sp-" + a.srsDerive("switchpost-srsmail-return-generation", k), NativeID: srsNativeID(a.l.QueueID, id),
-		Recipient: r.Address, Route: route, OriginalMessage: plan.message, Message: plan.message, Attributes: plan.attrs, DSN: srsRecipientDSN(r),
+		Recipient: r.Address, Route: route, OriginalMessage: plan.original, Message: plan.message, Attributes: plan.attrs, DSN: srsRecipientDSN(r),
 	}
 
 	if _, ok := srsORCPT(r.ORCPT); !ok {
@@ -117,7 +119,8 @@ func (a *run) srsReturnOne(ctx context.Context, s *SRSMail, plan srsPlan, classi
 	}
 
 	if reply.Status != "accepted" {
-		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSTemporary
+		// As for a redirect: never proof that srsmail did not take it.
+		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSUnconfirmed
 
 		return
 	}

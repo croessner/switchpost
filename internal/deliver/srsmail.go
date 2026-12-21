@@ -184,11 +184,13 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 	}
 
 	if s.Return {
+		// The return carries the bounce as queued and as edited.
+		queued := content
 		if content, sendIdx = a.luaContent(ctx, route, env, content, sendIdx, results); len(sendIdx) == 0 {
 			return results
 		}
 
-		return a.viaSRSReturn(ctx, s, content, sendIdx, results)
+		return a.viaSRSReturn(ctx, s, queued, content, sendIdx, results)
 	}
 
 	// The marker is read from the message as queued, before a script
@@ -457,9 +459,11 @@ func markerAddress(value []byte, in bool) (string, markerState) {
 // srsPlan is what every context of one lease shares.
 type srsPlan struct {
 	message []byte
-	digest  string
-	from    string
-	attrs   srsAttributes
+	// original is a return's bounce as queued, before a script's edits.
+	original []byte
+	digest   string
+	from     string
+	attrs    srsAttributes
 }
 
 func (a *run) srsPlan(content []byte, from string) srsPlan {
@@ -523,7 +527,9 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 	}
 
 	if reply.Status != "accepted" {
-		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSTemporary
+		// A success without acceptance, or a status the API does not
+		// name, never shows that srsmail did not take the copy.
+		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSUnconfirmed
 
 		return
 	}

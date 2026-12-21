@@ -160,7 +160,10 @@ func TestSRSReturnAddedAndLeaves(t *testing.T) {
 		t.Errorf("forged leaf: %d", rp.Code)
 	}
 
-	if strings.Contains(logs.String(), "forged") || !strings.Contains(logs.String(), "target without mailbox") {
+	// Every alarm path keeps the token out, a limit as well.
+	r.aliasAlarm("limit of depth or references", "SRS0=secret=AA=origin.test=user@srs.example.test")
+
+	if strings.Contains(logs.String(), "forged") || strings.Contains(logs.String(), "secret") || !strings.Contains(logs.String(), "target without mailbox") {
 		t.Errorf("alarm %q", logs.String())
 	}
 

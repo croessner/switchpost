@@ -205,8 +205,7 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 		if len(path) > 0 {
 			if rp, ok := x.r.directory(ctx, addr); !ok {
 				if rp.Code == replyUnknownRecipient.Code {
-					// A return address is a token: never in a log.
-					x.r.aliasAlarm("target without mailbox", redactReturn(addr, returns))
+					x.r.aliasAlarm("target without mailbox", addr)
 				}
 
 				return errAlias
@@ -287,6 +286,12 @@ func (r *rules) expand(ctx context.Context, f sessionFacts, rcpt string, domains
 // alias map, so the mapping can be found. Message
 // content and session data never appear.
 func (r *rules) aliasAlarm(reason, addr string) {
+	if r.dirs[domainOf(addr)].returns {
+		// An address at srsmail's return domain is a return token:
+		// never in a log, on any failure path.
+		addr = "(return address)@" + domainOf(addr)
+	}
+
 	r.log.Error("alias expansion failed", "map", r.aliasesName(), "reason", reason, "address", addr)
 }
 
@@ -310,14 +315,4 @@ func (x *expansion) aliasTargets(ctx context.Context, addr string, returns bool)
 	}
 
 	return x.lookupAlias(ctx, addr)
-}
-
-// redactReturn keeps only the domain of an address at srsmail's return
-// domain, whose local part is a return token.
-func redactReturn(addr string, returns bool) string {
-	if !returns {
-		return addr
-	}
-
-	return "(return address)@" + domainOf(addr)
 }
