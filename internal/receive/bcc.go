@@ -288,10 +288,12 @@ func (r *rules) srsReturn(addr string) bool {
 	return r.dirs[domainOf(addr)].returns
 }
 
-// srsSource reports a source that is an SRS return: received or
-// rewritten to one, or resolved only to such targets.
+// srsSource reports a source that is an SRS return: resolved only to
+// such targets, or rewritten to one. A received return address that
+// resolved elsewhere, Postmaster at the return domain, is ordinary mail
+// for the copy rules.
 func (r *rules) srsSource(o origin) bool {
-	return o.returns || r.srsReturn(o.received) || r.srsReturn(o.canonical)
+	return o.returns || (!strings.EqualFold(o.canonical, o.received) && r.srsReturn(o.canonical))
 }
 
 // returnsOnly reports targets that are all SRS returns.

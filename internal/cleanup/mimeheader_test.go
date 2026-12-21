@@ -221,6 +221,10 @@ func TestDKIM2AsReceived(t *testing.T) {
 	}{
 		"plain reported":  {plain, message, true, true},
 		"plain none":      {plain, message, false, false},
+		"plain fields":    {plain, "dkim2-signature: i=1\r\n" + message, false, true},
+		"plain longer":    {plain, "Message-Instances: x\r\nX-DKIM2-Signature: y\r\n" + message, false, false},
+		"plain later":     {plain, "Subject: s\r\n Folded\r\nMessage-Instance: v=1\r\n\r\nbody\r\n", false, true},
+		"plain in body":   {plain, message + "Message-Instance: v=1\r\n", false, false},
 		"staged reported": {staged, message, true, true},
 		"staged fields":   {staged, "Message-Instance: v=1\r\n" + message, false, true},
 		"staged none":     {staged, message, false, false},

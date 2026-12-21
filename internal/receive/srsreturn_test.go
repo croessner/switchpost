@@ -307,7 +307,7 @@ func TestSRSReturnNoCopies(t *testing.T) {
 		}
 	})
 
-	ret := origin{received: "SRS0=abcd=AA=origin.test=valid@srs.example.test", canonical: "SRS0=abcd=AA=origin.test=valid@srs.example.test"}
+	ret := origin{received: "SRS0=abcd=AA=origin.test=valid@srs.example.test", canonical: "SRS0=abcd=AA=origin.test=valid@srs.example.test", returns: true}
 
 	if got, ok := r.copies(context.Background(), "", "", []origin{ret}); !ok || len(got) != 0 {
 		t.Fatalf("return alone: %v %+v", ok, got)
@@ -324,7 +324,15 @@ func TestSRSReturnNoCopies(t *testing.T) {
 		t.Fatalf("mixed: %v %+v", ok, got)
 	}
 
-	// A source rewritten to a return, or resolved only to returns, is one.
+	checkResolvedReturns(t, r, ret)
+}
+
+// checkResolvedReturns: a source rewritten to a return, or resolved only
+// to returns, is one; Postmaster at the return domain resolved to the
+// ordinary mailbox is not.
+func checkResolvedReturns(t *testing.T, r *rules, ret origin) {
+	t.Helper()
+
 	s := &session{p: &Policy{Rules: r}}
 	s.accepted("user@example.test", ret.received)
 	s.accepted("team@example.test", ret.received, ret.received)
@@ -338,6 +346,14 @@ func TestSRSReturnNoCopies(t *testing.T) {
 
 	if got, ok := r.copies(context.Background(), "", "", []origin{s.sources[0], s.sources[1], s.sources[3]}); !ok || len(got) != 0 {
 		t.Fatalf("resolved returns: %v %+v", ok, got)
+	}
+
+	// Postmaster at the return domain, resolved to the ordinary
+	// Postmaster mailbox, is ordinary mail: the copy rules apply.
+	s.accepted("postmaster@srs.example.test", "postmaster@company.test")
+
+	if got, ok := r.copies(context.Background(), "a@origin.test", "", []origin{s.sources[4]}); !ok || len(got) != 2 {
+		t.Fatalf("postmaster fallback: %v %+v", ok, got)
 	}
 }
 

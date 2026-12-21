@@ -403,6 +403,8 @@ type msg struct {
 	// dkim2 marks DKIM2 fields in the message as received, before any
 	// change by receive or a before_queue rule (M6.1).
 	dkim2 bool
+	// scanDKIM2 marks DKIM2 fields the streaming scan read.
+	scanDKIM2 bool
 	// tlsOptional marks a stored message tagged "TLS-Required: No".
 	tlsOptional bool
 	qid         string
@@ -562,6 +564,7 @@ func (m *msg) stream() (int64, string, streamResult) {
 			mime.finish()
 			m.utf8Header = !queuewire.ASCII(string(hdr)) || scan.eight || mime.eight
 			m.tlsOptional = mime.tlsOptional()
+			m.scanDKIM2 = scan.dkim2
 
 			return m.closeStream(cr, err, rawLen, raw, sealed, int64(len(hdr)), queueOK, headerOK)
 		}
@@ -618,7 +621,7 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 		return 0, "", streamMismatch
 	}
 
-	m.dkim2 = end.DKIM2
+	m.dkim2 = end.DKIM2 || m.scanDKIM2
 
 	if !queueOK {
 		return 0, "", streamQueueLost

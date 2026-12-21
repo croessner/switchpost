@@ -1,6 +1,7 @@
 package cleanup
 
 import (
+	"bytes"
 	"net/netip"
 	"strings"
 	"time"
@@ -142,9 +143,19 @@ type headerScanner struct {
 	started bool // at least one field seen
 	eight   bool // a non-ASCII octet in a header line
 	line8   bool // a non-ASCII octet in the current line, not yet known as a header line
+	// field holds the start of the current field name, dkim2 marks a
+	// DKIM2-Signature or Message-Instance field (M6.1).
+	field []byte
+	dkim2 bool
 }
 
 func newHeaderScanner() *headerScanner { return &headerScanner{first: true} }
+
+// dkim2Name reports the name of a DKIM2-Signature or Message-Instance
+// field, in any case.
+func dkim2Name(n []byte) bool {
+	return bytes.EqualFold(n, []byte("DKIM2-Signature")) || bytes.EqualFold(n, []byte("Message-Instance"))
+}
 
 // scan consumes content and reports whether the header section stayed
 // within its bound.
@@ -179,7 +190,7 @@ func (h *headerScanner) step(c byte) {
 		case (c == ' ' || c == '\t') && h.started:
 			h.name, h.valid = false, true
 		default:
-			h.name, h.valid = true, false
+			h.name, h.valid, h.field = true, false, h.field[:0]
 		}
 	}
 
@@ -195,9 +206,22 @@ func (h *headerScanner) step(c byte) {
 
 		// Only a field or continuation line marks the header section.
 		h.eight, h.line8, h.first = h.eight || h.line8, false, true
-	case h.name && c == ':' && h.lineLen > 1:
+	case h.name:
+		h.nameOctet(c)
+	}
+}
+
+// nameOctet consumes an octet of the current line's field name: a colon
+// after at least one name octet ends a field name, an octet outside it
+// ends the name without a field.
+func (h *headerScanner) nameOctet(c byte) {
+	switch {
+	case c == ':' && h.lineLen > 1:
 		h.name, h.valid, h.started = false, true, true
-	case h.name && (c < 33 || c > 126):
+		h.dkim2 = h.dkim2 || dkim2Name(h.field)
+	case c < 33 || c > 126:
 		h.name = false
+	case len(h.field) <= len("Message-Instance"):
+		h.field = append(h.field, c)
 	}
 }
