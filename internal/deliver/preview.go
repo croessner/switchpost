@@ -77,6 +77,8 @@ func PreviewRoute(c config.Config, instance, sender, recipient, route string) (P
 	switch {
 	case in.FinalDelivery:
 		p.Route, p.Why = p.Inbound, "final delivery route: never selected again"
+	case in.Transport == "srsmail":
+		p.Route, p.Why = p.Inbound, "srsmail route: its recipients take no part in route selection"
 	case len(sel) == 0:
 		p.Route, p.Why = p.Inbound, "no smtp.route_selection"
 	default:

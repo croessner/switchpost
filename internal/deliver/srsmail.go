@@ -128,13 +128,36 @@ func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, er
 	}
 	defer resp.Body.Close()
 
+	return readSRSReply(resp)
+}
+
+// readSRSReply reads the whole reply within the limit as one JSON
+// object and classes it by HTTP status: a cut, trailing or
+// contradictory reply is an error, never a success, so after the
+// handoff it leaves the recipient uncertain.
+func readSRSReply(resp *http.Response) (srsReply, error) {
 	var r srsReply
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSRSReply)).Decode(&r); err != nil {
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSRSReply+1))
+	if err != nil {
+		return srsReply{}, fmt.Errorf("deliver: srsmail reply: %w", err)
+	}
+
+	if len(data) > maxSRSReply {
+		return srsReply{}, errors.New("deliver: srsmail reply over its limit")
+	}
+
+	if err := json.Unmarshal(data, &r); err != nil {
 		return srsReply{}, fmt.Errorf("deliver: srsmail reply: %w", err)
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
+		if (r.Status == "") == (r.Recipient == "") || r.Status == "error" || r.Code != "" {
+			// A success names its state, or for a validated return only
+			// its target, and carries no refusal code.
+			return srsReply{}, errors.New("deliver: srsmail success with a refusal")
+		}
 	case http.StatusConflict:
 		r.Kind = "conflict"
 	case http.StatusUnprocessableEntity:

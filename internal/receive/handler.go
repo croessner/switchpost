@@ -576,7 +576,12 @@ func (s *session) addLeaves(to smtp.RcptTo, original, target string, leaves []le
 		return replyTooMany
 	}
 
-	s.accepted(original)
+	targets := make([]string, 0, len(leaves))
+	for _, l := range leaves {
+		targets = append(targets, l.address)
+	}
+
+	s.accepted(original, targets...)
 
 	return smtp.Reply{}
 }
@@ -588,18 +593,19 @@ func (s *session) addLeaves(to smtp.RcptTo, original, target string, leaves []le
 // separate, because one outbound RCPT carries one of each.
 func (s *session) addRecipient(r cleanupwire.Recipient, v queuewire.Via) {
 	s.merge(r, v)
-	s.accepted(v.Address)
+	s.accepted(v.Address, r.Effective)
 }
 
 // accepted counts an accepted RCPT and records its addresses for the
-// recipient copy rules.
-func (s *session) accepted(received string) {
+// recipient copy rules, with whether its targets are all SRS returns.
+func (s *session) accepted(received string, targets ...string) {
 	target := s.target
 	if target == "" {
 		target = received
 	}
 
-	s.sources = append(s.sources, origin{received: received, canonical: target})
+	returns := s.p != nil && s.p.Rules.returnsOnly(targets)
+	s.sources = append(s.sources, origin{received: received, canonical: target, returns: returns})
 	s.origins++
 	s.target = ""
 }

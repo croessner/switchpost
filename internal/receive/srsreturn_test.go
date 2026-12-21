@@ -167,6 +167,8 @@ func TestSRSReturnAddedAndLeaves(t *testing.T) {
 		t.Errorf("alarm %q", logs.String())
 	}
 
+	checkAddedReturn(t, r, domains)
+
 	valid := "SRS0=valid=AA=origin.test=user@srs.example.test"
 	if _, rp := r.resolveAdded(context.Background(), sessionFacts{}, valid, true, nil); rp.Code != 550 {
 		t.Fatalf("added with a sender: %d", rp.Code)
@@ -291,5 +293,32 @@ func TestSRSReturnNoCopies(t *testing.T) {
 
 	if !ok || len(got) != 2 || !targets["records@company.test"] || !targets["audit@company.test"] {
 		t.Fatalf("mixed: %v %+v", ok, got)
+	}
+
+	// A source rewritten to a return, or resolved only to returns, is one.
+	s := &session{p: &Policy{Rules: r}}
+	s.accepted("user@example.test", ret.received)
+	s.accepted("team@example.test", ret.received, ret.received)
+	s.accepted("crew@example.test", ret.received, "user@example.test")
+	s.target = ret.received
+	s.accepted("old@example.test", "user@example.test")
+
+	if !s.sources[0].returns || !s.sources[1].returns || s.sources[2].returns || s.sources[3].returns {
+		t.Fatalf("sources %+v", s.sources)
+	}
+
+	if got, ok := r.copies(context.Background(), "", "", []origin{s.sources[0], s.sources[1], s.sources[3]}); !ok || len(got) != 0 {
+		t.Fatalf("resolved returns: %v %+v", ok, got)
+	}
+}
+
+// checkAddedReturn: an added address resolved only to a return is one
+// for the copy rules.
+func checkAddedReturn(t *testing.T, r *rules, domains map[string]string) {
+	t.Helper()
+
+	es := &session{p: &Policy{Rules: r, Domains: domains}, inMail: true, listener: "mx"}
+	if o, check, rp := es.addEdited(context.Background(), "fwd@example.test"); rp.Code != 0 || !o.returns {
+		t.Errorf("added alias to a return: %s %d %+v", check, rp.Code, o)
 	}
 }

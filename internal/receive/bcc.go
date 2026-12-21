@@ -35,6 +35,9 @@ type origin struct {
 	// added marks an address an envelope change added: its copies name
 	// no RCPT (M3.4 WP-9b).
 	added bool
+	// returns marks a source whose every target, after canonical
+	// rewriting and aliases, is an SRS return (M6.1).
+	returns bool
 }
 
 func compileBcc(r *rules, ic config.Instance, lk *lookups) {
@@ -159,7 +162,7 @@ func (p *copyPlan) sender(ctx context.Context, b bccRule, from, canonical string
 // recipients applies a recipient rule to each accepted RCPT.
 func (p *copyPlan) recipients(ctx context.Context, b bccRule, origins []origin) bool {
 	for i, o := range origins {
-		if p.r.srsReturn(o.received) {
+		if p.r.srsSource(o) {
 			// An SRS return is no business mail (ARCHITECTURE "Automatic
 			// BCC"): no copy and no lookup.
 			continue
@@ -244,7 +247,7 @@ func (r *rules) copies(ctx context.Context, from, sender string, origins []origi
 	ctx, cancel := context.WithTimeout(ctx, bccStageTimeout)
 	defer cancel()
 
-	if len(origins) > 0 && !slices.ContainsFunc(origins, func(o origin) bool { return !r.srsReturn(o.received) }) {
+	if len(origins) > 0 && !slices.ContainsFunc(origins, func(o origin) bool { return !r.srsSource(o) }) {
 		// Only SRS returns: srsmail returns the bounce, no rule copies it.
 		return nil, true
 	}
@@ -283,6 +286,17 @@ func (r *rules) copies(ctx context.Context, from, sender string, origins []origi
 // issued for returns (M6.1); receive admits it only for the null sender.
 func (r *rules) srsReturn(addr string) bool {
 	return r.dirs[domainOf(addr)].returns
+}
+
+// srsSource reports a source that is an SRS return: received or
+// rewritten to one, or resolved only to such targets.
+func (r *rules) srsSource(o origin) bool {
+	return o.returns || r.srsReturn(o.received) || r.srsReturn(o.canonical)
+}
+
+// returnsOnly reports targets that are all SRS returns.
+func (r *rules) returnsOnly(targets []string) bool {
+	return r != nil && len(targets) > 0 && !slices.ContainsFunc(targets, func(t string) bool { return !r.srsReturn(t) })
 }
 
 // bccAlarm logs a broken copy mapping at error level with the target, the

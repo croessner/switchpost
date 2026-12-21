@@ -49,7 +49,8 @@ type fakeSRSMail struct {
 type fakeReply struct {
 	status int
 	code   string
-	// result replaces "error" as the status of the Result.
+	// result replaces "error" as the status of the Result; with the
+	// prefix "raw:" the rest is the whole reply body.
 	result string
 }
 
@@ -140,29 +141,7 @@ func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
 
 		f.reply(w, http.StatusOK, "committed", "")
 	case "/v1/deliver":
-		_ = raw.Decode(&body)
-
-		var id string
-
-		_ = json.Unmarshal(body["context_id"], &id)
-
-		if rep, ok := next(&f.deliver); ok && rep.status < 0 {
-			// The answer is lost after srsmail took the copy.
-			f.accepted[id] = true
-
-			if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
-				_ = c.Close()
-			}
-
-			return
-		} else if ok {
-			f.reply(w, rep.status, cmp.Or(rep.result, "error"), rep.code)
-
-			return
-		}
-
-		f.accepted[id] = true
-		f.reply(w, http.StatusOK, "accepted", "")
+		f.serveDeliver(w, raw)
 	case "/v1/contexts/complete":
 		_ = raw.Decode(&body)
 
@@ -173,6 +152,40 @@ func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
 		f.reply(w, http.StatusOK, "completed", "")
 	default:
 		f.reply(w, http.StatusNotFound, "error", "unknown")
+	}
+}
+
+// serveDeliver answers /v1/deliver from the script, accepting the copy
+// unless the script refuses it; the lock is held.
+func (f *fakeSRSMail) serveDeliver(w http.ResponseWriter, dec *json.Decoder) {
+	var body map[string]json.RawMessage
+
+	_ = dec.Decode(&body)
+
+	var id string
+
+	_ = json.Unmarshal(body["context_id"], &id)
+
+	rep, ok := next(&f.deliver)
+
+	switch raw, cut := strings.CutPrefix(rep.result, "raw:"); {
+	case ok && rep.status < 0:
+		// The answer is lost after srsmail took the copy.
+		f.accepted[id] = true
+
+		if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = c.Close()
+		}
+	case ok && cut:
+		f.accepted[id] = true
+
+		w.WriteHeader(rep.status)
+		_, _ = w.Write([]byte(raw))
+	case ok:
+		f.reply(w, rep.status, cmp.Or(rep.result, "error"), rep.code)
+	default:
+		f.accepted[id] = true
+		f.reply(w, http.StatusOK, "accepted", "")
 	}
 }
 
@@ -282,6 +295,11 @@ func TestSRSMailOutcomes(t *testing.T) {
 		// A success without acceptance never proves srsmail did not take it.
 		{"not accepted", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", "attempting"}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 		{"answer lost", &fakeSRSMail{deliver: []fakeReply{{-1, "", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		// A success that is cut, followed by more data or names a refusal
+		// is no proof either way.
+		{"accepted with code", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "store_unavailable", "accepted"}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		{"trailing data", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", `raw:{"status":"accepted"}{"status":"error"}`}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		{"over limit", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", `raw:{"status":"accepted"}` + strings.Repeat(" ", maxSRSReply)}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 	}
 
 	for _, c := range cases {
@@ -898,7 +916,7 @@ func TestSRSMailReturnOutcomes(t *testing.T) {
 		// A refused service credential defers, never as an expired address.
 		{"token", "", "user@origin.test", []fakeReply{{http.StatusUnauthorized, "return_not_authorized", ""}}, queue.StateDeferred, reasonSRSPolicy, 0},
 		{"not accepted", "", "user@origin.test", []fakeReply{{http.StatusOK, "", "attempting"}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
-		{"no target", "", "", nil, queue.StateDeferred, reasonSRSTemporary, 0},
+		{"no target", "", "", nil, queue.StateDeferred, reasonSRSUnavailable, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)

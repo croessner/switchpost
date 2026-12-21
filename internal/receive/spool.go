@@ -286,7 +286,8 @@ type chunker struct {
 // chunker is the session's piece cutter, or nil without body_chunk
 // calls.
 func (s *session) chunker() *chunker {
-	if !s.p.Rules.hasCalls("inbound.body_chunk") {
+	// A prepared copy (M6.1) passes no content check of its own.
+	if s.prepared || !s.p.Rules.hasCalls("inbound.body_chunk") {
 		return nil
 	}
 

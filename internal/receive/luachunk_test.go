@@ -327,3 +327,21 @@ func TestSubPieces(t *testing.T) {
 		t.Fatal("marker cut")
 	}
 }
+
+// TestLuaBodyChunkPrepared: a listener with smtpd.prepared runs no
+// inbound.body_chunk call; the same content is refused elsewhere.
+func TestLuaBodyChunkPrepared(t *testing.T) {
+	chunk := chunkInstance(t, "enforce")
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		chunk(ic)
+		ic.Listeners["prepared"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, Prepared: true}
+	}, nil)
+
+	for name, want := range map[string]string{"prepared": "250 2.0.0", "mx": "550 5.7.1"} {
+		c := dial(t, addrs[name])
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+		expect(t, sendMessage(t, c, "Subject: virus\r\n\r\nVIRUS\r\n"), want)
+	}
+}

@@ -418,6 +418,16 @@ func (s *session) addEdited(ctx context.Context, addr string) (origin, string, s
 		s.mergeEdited(cleanupwire.Recipient{Original: addr, Effective: o.canonical, Route: route}, v)
 	}
 
+	targets := []string{o.canonical}
+	if leaves != nil {
+		targets = targets[:0]
+		for _, l := range leaves {
+			targets = append(targets, l.address)
+		}
+	}
+
+	o.returns = s.p.Rules.returnsOnly(targets)
+
 	// Checked after each address, once merges and duplicates are known.
 	if s.p.MaxFinal > 0 && len(s.rcpts) > s.p.MaxFinal {
 		return o, "limit", replyTooMany

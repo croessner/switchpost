@@ -19,6 +19,7 @@ func TestPreviewRoute(t *testing.T) {
 			"hub":     {NextHop: "hub.example.test:25"},
 			"box":     {NextHop: "box.example.test:25", DeliveryHeaders: config.DeliveryHeaders{XOriginalTo: true}},
 			"vault":   {NextHop: "vault.example.test:25"},
+			"forward": {Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock"},
 		},
 		Instances: map[string]config.Instance{"mx1": {
 			InboundDomains: []config.InboundDomain{{Domain: "example.test", Route: "mailbox"}, {Domain: "Example.ORG.", Route: "relay"}},
@@ -52,6 +53,8 @@ func TestPreviewRoute(t *testing.T) {
 		{"a@x.test", "boxed@example.org", "", Preview{Inbound: "relay", Route: "relay", Entry: 1, NextHop: "relay.example.test:25"}},
 		// A choice of an archive route is ignored (M4.3 WP-2).
 		{"a@x.test", "vaulted@example.org", "", Preview{Inbound: "relay", Route: "relay", Entry: 1, NextHop: "relay.example.test:25"}},
+		// An srsmail recipient takes no part in selection (M6.1).
+		{"a@x.test", "special@example.org", "forward", Preview{Inbound: "forward", Route: "forward", NextHop: "unix:/run/srsmail/api.sock"}},
 	} {
 		p, err := PreviewRoute(c, "mx1", tc.sender, tc.rcpt, tc.route)
 		if err != nil {
