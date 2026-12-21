@@ -172,6 +172,11 @@ tls.profiles:
             tls.private_key: "${file:/etc/switchpost/tls/smtp.customer.example/key.pem}"
     tls.client_auth: verify_if_given
     tls.client_ca_file: "/etc/switchpost/tls/corporate-ca.pem"
+    # M5: CRLs of the corporate CA (a CA and CRL bundle works too). A revoked certificate does not verify and matches
+    # no smtpd.tls_client_fingerprint_in; an expired CRL fails closed. The file is read again when it changes.
+    tls.client_crl_file: "/etc/switchpost/tls/corporate-ca-crl.pem"
+    # Alternative: tls.client_auth: request asks for any certificate without a CA, for fingerprints alone
+    # (Postfix check_ccert_access on a hub without smtpd_tls_CAfile).
   internal-server:
     tls.min_version: "1.2"
     tls.reload:
@@ -1522,6 +1527,13 @@ core.instances:
       - smtpd.when:
           smtpd.listener_in_ref: [submission-465, submission-587]
           smtpd.authenticated: true
+        smtpd.action: permit
+      # M5: a pinned client certificate relays without a login, like Postfix permit_tls_clientcerts with
+      # relay_clientcerts. SHA-256 of the certificate, hex with or without colons; the rcpt rules take the same
+      # condition. After XCLIENT no fingerprint matches.
+      - smtpd.when:
+          smtpd.listener_in_ref: [submission-587]
+          smtpd.tls_client_fingerprint_in: ["3B:0C:44:29:8F:C1:1C:14:9A:FB:F4:C8:99:6F:B9:24:27:AE:41:E4:64:9B:93:4C:A4:95:99:1B:78:52:B8:55"]
         smtpd.action: permit
     smtpd.rcpt_default: permit
 

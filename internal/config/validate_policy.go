@@ -1301,8 +1301,8 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 
 		// A permit external recipients can match must name who may relay
 		// (POLICY: relay authorization stays effective).
-		if !r.When.Authenticated && len(r.When.ClientIPs) == 0 {
-			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true or smtpd.client_ip_in for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
+		if !r.When.Authenticated && len(r.When.ClientIPs) == 0 && len(r.When.ClientCerts) == 0 {
+			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true, smtpd.client_ip_in or smtpd.tls_client_fingerprint_in for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
 		}
 
 		// It also needs a relay host: MX routing is not implemented

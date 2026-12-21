@@ -57,8 +57,8 @@ func validateAdminRemote(c *Config, fail func(Code, Path, string, ...Source)) {
 		switch p, ok := c.TLS[string(r.TLSProfile)]; {
 		case !ok:
 			fail(CodeUnknownReference, rp.Child("admin.tls_profile_ref"), "the name of a tls.profiles entry")
-		case len(p.Certificates) == 0 || p.ClientAuth != "require_and_verify":
-			fail(CodeConflict, rp.Child("admin.tls_profile_ref"), "a profile with a server certificate and tls.client_auth: require_and_verify")
+		default:
+			checkServiceProfile(p, rp.Child("admin.tls_profile_ref"), fail)
 		}
 	}
 }
@@ -76,8 +76,21 @@ func validatePrometheus(c *Config, fail func(Code, Path, string, ...Source)) {
 	switch p, ok := c.TLS[string(ref)]; {
 	case !ok:
 		fail(CodeUnknownReference, at, "the name of a tls.profiles entry")
+	default:
+		checkServiceProfile(p, at, fail)
+	}
+}
+
+// checkServiceProfile checks the server profile of a service that
+// authenticates its clients by certificate: a server certificate and
+// require_and_verify; only SMTP listeners check tls.client_crl_file so
+// far.
+func checkServiceProfile(p TLSProfile, at Path, fail func(Code, Path, string, ...Source)) {
+	switch {
 	case len(p.Certificates) == 0 || p.ClientAuth != "require_and_verify":
 		fail(CodeConflict, at, "a profile with a server certificate and tls.client_auth: require_and_verify")
+	case p.ClientCRLFile != "":
+		fail(CodeValueNotImplemented, at, "a profile without tls.client_crl_file; only SMTP listeners check CRLs")
 	}
 }
 

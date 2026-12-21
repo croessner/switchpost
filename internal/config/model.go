@@ -648,8 +648,14 @@ type TLSProfile struct {
 	Certificates []TLSCertificate `cfg:"tls.certificates,max=8,reload=restart"`
 	// ClientAuth: verify_if_given requests a certificate and records
 	// whether it verified; only require_and_verify fails the handshake.
-	ClientAuth   string `cfg:"tls.client_auth,enum=none|verify_if_given|require_and_verify,default=none,reload=restart"`
+	// request (M5) asks for a certificate without a CA, for
+	// smtpd.tls_client_fingerprint_in alone.
+	ClientAuth   string `cfg:"tls.client_auth,enum=none|request|verify_if_given|require_and_verify,default=none,reload=restart"`
 	ClientCAFile string `cfg:"tls.client_ca_file,format=abspath,reload=restart"`
+	// ClientCRLFile (M5) holds CRLs of the client CA; a client certificate
+	// it revokes, or whose issuer's CRL there expired, does not verify
+	// and matches no fingerprint. It is read again when it changes.
+	ClientCRLFile string `cfg:"tls.client_crl_file,format=abspath,reload=restart"`
 	// CAFile verifies servers when the profile is used by a client; the
 	// system roots apply without it.
 	CAFile string `cfg:"tls.ca_file,format=abspath,reload=restart"`
@@ -1010,6 +1016,9 @@ type RelayCondition struct {
 	// external and match only rules without this field.
 	Destinations []string `cfg:"smtpd.destination_in,enum=final,later=relay,max=2,reload=next_transaction"`
 	ClientIPs    []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
+	// ClientCerts (M5) are SHA-256 fingerprints of client certificates,
+	// like Postfix relay_clientcerts with permit_tls_clientcerts.
+	ClientCerts []string `cfg:"smtpd.tls_client_fingerprint_in,format=sha256,max=1000,reload=next_transaction"`
 }
 
 // MailFromRule is a static rule with an action, or a built-in check
@@ -1299,6 +1308,9 @@ type RcptCondition struct {
 	Authenticated    bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
 	ClientIPs        []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
 	RecipientDomains []string `cfg:"smtpd.recipient_domain_in,format=hostname,max=1024,reload=next_transaction"`
+	// ClientCerts (M5): SHA-256 fingerprints of client certificates, like
+	// Postfix check_ccert_access.
+	ClientCerts []string `cfg:"smtpd.tls_client_fingerprint_in,format=sha256,max=1000,reload=next_transaction"`
 }
 
 // MailCondition is a conjunction; an absent field does not constrain.

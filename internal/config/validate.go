@@ -254,11 +254,15 @@ func validateProfiles(c *Config, fail func(Code, Path, string, ...Source)) {
 			fail(CodeValueNotImplemented, Path{"tls.profiles", name, "tls.verify_server"}, "true; a client always verifies the server")
 		}
 
+		verifies := p.ClientAuth == "verify_if_given" || p.ClientAuth == "require_and_verify"
+
 		switch {
-		case p.ClientAuth != "none" && p.ClientCAFile == "":
-			fail(CodeConflict, Path{"tls.profiles", name, "tls.client_ca_file"}, "a CA file when tls.client_auth is not none")
-		case p.ClientAuth == "none" && p.ClientCAFile != "":
-			fail(CodeConflict, Path{"tls.profiles", name, "tls.client_ca_file"}, "no CA file when tls.client_auth is none")
+		case verifies && p.ClientCAFile == "":
+			fail(CodeConflict, Path{"tls.profiles", name, "tls.client_ca_file"}, "a CA file when tls.client_auth verifies")
+		case !verifies && p.ClientCAFile != "":
+			fail(CodeConflict, Path{"tls.profiles", name, "tls.client_ca_file"}, "no CA file when tls.client_auth is none or request")
+		case p.ClientCRLFile != "" && p.ClientCAFile == "":
+			fail(CodeConflict, Path{"tls.profiles", name, "tls.client_crl_file"}, "a CRL file only with tls.client_ca_file")
 		}
 	}
 

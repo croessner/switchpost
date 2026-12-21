@@ -151,8 +151,8 @@ func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) 
 		fail(CodeRequired, sp.Child("tlsrpt.tls_profile_ref"), "a server profile that requires client certificates")
 	case !ok:
 		fail(CodeUnknownReference, sp.Child("tlsrpt.tls_profile_ref"), "the name of a tls.profiles entry")
-	case len(p.Certificates) == 0 || p.ClientAuth != "require_and_verify":
-		fail(CodeConflict, sp.Child("tlsrpt.tls_profile_ref"), "a profile with a server certificate and tls.client_auth: require_and_verify")
+	default:
+		checkServiceProfile(p, sp.Child("tlsrpt.tls_profile_ref"), fail)
 	}
 
 	if _, ok := c.DNS[string(svc.DNSProfile)]; !ok {

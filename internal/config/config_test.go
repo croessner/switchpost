@@ -337,6 +337,11 @@ func TestInvalidConfigurations(t *testing.T) {
 		{"LMTP with TLS", "smtpd.protocol: smtp", "smtpd.protocol: lmtp\n        smtpd.tls_mode: starttls\n        smtpd.tls_profile_ref: mail", CodeValueNotImplemented, "core.instances/mx.Kunde.example/smtpd.listeners/test/smtpd.tls_mode", 0},
 		{"client auth without CA", "logging.format: json", "logging.format: json\ntls.profiles:\n  mail:\n    tls.certificates:\n      - tls.chain: \"${file:/etc/ssl/c.pem}\"\n        tls.private_key: \"${file:/etc/ssl/k.pem}\"\n    tls.client_auth: verify_if_given", CodeConflict, "tls.profiles/mail/tls.client_ca_file", 0},
 		{"CA without client auth", "logging.format: json", "logging.format: json\ntls.profiles:\n  mail:\n    tls.certificates:\n      - tls.chain: \"${file:/etc/ssl/c.pem}\"\n        tls.private_key: \"${file:/etc/ssl/k.pem}\"\n    tls.client_ca_file: \"/etc/ssl/ca.pem\"", CodeConflict, "tls.profiles/mail/tls.client_ca_file", 0},
+		{"request with CA", "logging.format: json", "logging.format: json\ntls.profiles:\n  mail:\n    tls.certificates:\n      - tls.chain: \"${file:/etc/ssl/c.pem}\"\n        tls.private_key: \"${file:/etc/ssl/k.pem}\"\n    tls.client_auth: request\n    tls.client_ca_file: /etc/ssl/ca.pem", CodeConflict, "tls.profiles/mail/tls.client_ca_file", 0},
+		{"CRL without CA", "logging.format: json", "logging.format: json\ntls.profiles:\n  mail:\n    tls.certificates:\n      - tls.chain: \"${file:/etc/ssl/c.pem}\"\n        tls.private_key: \"${file:/etc/ssl/k.pem}\"\n    tls.client_auth: request\n    tls.client_crl_file: /etc/ssl/crl.pem", CodeConflict, "tls.profiles/mail/tls.client_crl_file", 0},
+		{"CRL for the TLS reporting service", "logging.format: json", "logging.format: json\ntls.profiles:\n  mail:\n    tls.certificates:\n      - tls.chain: \"${file:/etc/ssl/c.pem}\"\n        tls.private_key: \"${file:/etc/ssl/k.pem}\"\n    tls.client_auth: require_and_verify\n    tls.client_ca_file: /etc/ssl/ca.pem\n    tls.client_crl_file: /etc/ssl/crl.pem\ndns.profiles: {r: {dns.servers: [127.0.0.1], dns.transport: udp}}\ntlsrpt.service: {tlsrpt.listen: \"127.0.0.1:9443\", tlsrpt.tls_profile_ref: mail, tlsrpt.dns_profile_ref: r}", CodeValueNotImplemented, "tlsrpt.service/tlsrpt.tls_profile_ref", 0},
+		{"short fingerprint", "    smtpd.limits:\n      smtpd.max_message_bytes: 1048576", "    smtpd.relay_rules:\n      - smtpd.when: {smtpd.tls_client_fingerprint_in: [\"ab:cd\"]}\n        smtpd.action: permit\n    smtpd.limits:\n      smtpd.max_message_bytes: 1048576", CodeInvalidValue, "core.instances/mx.Kunde.example/smtpd.relay_rules/0/smtpd.when/smtpd.tls_client_fingerprint_in/0", 0},
+		{"fingerprint with misplaced colons", "    smtpd.limits:\n      smtpd.max_message_bytes: 1048576", "    smtpd.rcpt_rules:\n      - smtpd.when: {smtpd.tls_client_fingerprint_in: [\"a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a:a\"]}\n        smtpd.action: permit\n    smtpd.limits:\n      smtpd.max_message_bytes: 1048576", CodeInvalidValue, "core.instances/mx.Kunde.example/smtpd.rcpt_rules/0/smtpd.when/smtpd.tls_client_fingerprint_in/0", 0},
 		{"TLS 1.1", "logging.format: json", "logging.format: json\ntls.profiles:\n  mail:\n    tls.certificates:\n      - tls.chain: \"${file:/etc/ssl/c.pem}\"\n        tls.private_key: \"${file:/etc/ssl/k.pem}\"\n    tls.min_version: \"1.1\"", CodeInvalidValue, "tls.profiles/mail/tls.min_version", 0},
 		// M3.4 WP-2b: mx routes and resolver profiles.
 		{"mx without a resolver", "\"[2001:db8::25]:2525\"", "mx", CodeRequired, "core.instances/mx.Kunde.example/dns.profile_ref", 0},
@@ -1039,6 +1044,7 @@ func TestRelayAndSenderRules(t *testing.T) {
 	aliasCanonicalVariants(t, src)
 	regexpVariants(t, src)
 	dnsCheckVariants(t, src)
+	certVariants(t, src)
 	bccVariants(t, src)
 	headerVariants(t, src)
 	stageVariants(t, src)
@@ -2820,5 +2826,33 @@ func dnsCheckVariants(t *testing.T, src string) {
 		if _, diags := compileString(strings.Replace(fx, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, tc.path) {
 			t.Errorf("%s: %v", name, diags)
 		}
+	}
+}
+
+// certVariants checks smtpd.tls_client_fingerprint_in (M5) in relay and
+// RCPT rules: colon pairs in any case and bare hex compile; a colon out
+// of place does not.
+func certVariants(t *testing.T, src string) {
+	t.Helper()
+
+	fp := strings.Repeat("ab", 32)
+	pairs := strings.TrimSuffix(strings.Repeat("AB:", 32), ":")
+	in := "core.instances/mx.Kunde.example/"
+	fx := strings.Replace(src, "    smtpd.relay_rules:\n", "    smtpd.relay_rules:\n      - smtpd.when: {smtpd.tls_client_fingerprint_in: [\""+pairs+"\"]}\n        smtpd.action: permit\n", 1)
+	fx = strings.Replace(fx, "    lookup.maps:\n", "    smtpd.rcpt_rules:\n      - smtpd.when: {smtpd.tls_client_fingerprint_in: [\""+fp+"\"]}\n        smtpd.action: permit\n    lookup.maps:\n", 1)
+
+	g, diags := compileString(fx)
+	if g == nil {
+		t.Fatalf("fingerprints refused: %v", diags)
+	}
+
+	m := g.model.Instances["mx.Kunde.example"]
+	if m.RelayRules[0].When.ClientCerts[0] != pairs || m.RcptRules[0].When.ClientCerts[0] != fp {
+		t.Fatalf("model: %+v %+v", m.RelayRules[0].When, m.RcptRules[0].When)
+	}
+
+	bad := pairs[:2] + pairs[3:5] + ":" + pairs[5:]
+	if _, diags := compileString(strings.Replace(fx, pairs, bad, 1)); !hasDiag(diags, CodeInvalidValue, in+"smtpd.relay_rules/0/smtpd.when/smtpd.tls_client_fingerprint_in/0") {
+		t.Errorf("misplaced colon: %v", diags)
 	}
 }

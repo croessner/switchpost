@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"net/mail"
 	"net/netip"
 	"net/url"
@@ -552,6 +553,16 @@ func checkFormat(format, s string) (string, bool) {
 		return "host:port", !strings.HasPrefix(s, "unix:") && validNextHop(s)
 	case "httpsurl":
 		return "an https URL without user information or fragment", validHTTPSURL(s)
+	}
+
+	return checkValueFormat(format, s)
+}
+
+// checkValueFormat checks the formats of prefixes and digests.
+func checkValueFormat(format, s string) (string, bool) {
+	switch format {
+	case "sha256":
+		return "a SHA-256 fingerprint: 64 hex digits, optionally in colon-separated pairs", validSHA256(s)
 	case "cidr":
 		pr, err := netip.ParsePrefix(s)
 
@@ -559,6 +570,27 @@ func checkFormat(format, s string) (string, bool) {
 	}
 
 	panic("config: unknown format " + format)
+}
+
+// validSHA256 accepts 64 hex digits, also as 32 colon-separated pairs.
+func validSHA256(s string) bool {
+	if len(s) == 95 {
+		for i := 2; i < len(s); i += 3 {
+			if s[i] != ':' {
+				return false
+			}
+		}
+
+		s = strings.ReplaceAll(s, ":", "")
+	}
+
+	if len(s) != 64 {
+		return false
+	}
+
+	_, err := hex.DecodeString(s)
+
+	return err == nil
 }
 
 // validRouteHop accepts a route's next hop: an endpoint, or mx.

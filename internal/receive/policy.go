@@ -54,6 +54,7 @@ type relayRule struct {
 	authenticated bool
 	finalOnly     bool
 	clients       []netip.Prefix
+	certs         map[string]bool // smtpd.tls_client_fingerprint_in
 	action        string
 	id, mode      string    // a Lua rule: its index and the binding's mode
 	ext           *extEntry // a Lua rule's binding
@@ -98,6 +99,9 @@ type sessionFacts struct {
 	heloName string
 	// dns keeps the session's DNS check results; nil asks every time.
 	dns *dnsMemo
+	// certFP is the client certificate's SHA-256 fingerprint; empty
+	// without one, when it is revoked, or after XCLIENT.
+	certFP string
 }
 
 // formName names the sender form a MAIL rule saw, for observe lines.
@@ -119,7 +123,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 	for i, c := range ic.RelayRules {
 		rr := relayRule{
 			listeners: c.When.Listeners, authenticated: c.When.Authenticated,
-			finalOnly: slices.Contains(c.When.Destinations, "final"), clients: prefixes(c.When.ClientIPs), action: c.Action,
+			finalOnly: slices.Contains(c.When.Destinations, "final"), clients: prefixes(c.When.ClientIPs), certs: fingerprints(c.When.ClientCerts), action: c.Action,
 			id: "relay-" + strconv.Itoa(i), mode: c.Mode,
 		}
 		rr.ext, rr.mode = luaExtMode(c.LuaRef, c.Mode, lk)
@@ -285,7 +289,7 @@ func (r *rules) relay(ctx context.Context, f sessionFacts, final bool, rcpt stri
 // applies reports whether a relay rule runs for a recipient; static
 // skips external entries.
 func (c *relayRule) applies(f sessionFacts, final, static bool) bool {
-	return within(c.listeners, f.listener) && (!c.authenticated || f.account != "") && (!c.finalOnly || final) && inPrefixes(c.clients, f.client) && (!static || c.ext == nil)
+	return within(c.listeners, f.listener) && (!c.authenticated || f.account != "") && (!c.finalOnly || final) && inPrefixes(c.clients, f.client) && certIn(c.certs, f.certFP) && (!static || c.ext == nil)
 }
 
 // mail decides MAIL FROM: rules in order, observe rules only log, the

@@ -4,7 +4,9 @@ package receive
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/testpki"
+	"github.com/croessner/switchpost/smtp"
 )
 
 func tlsProfiles(t *testing.T, clientAuth string) (*testpki.CA, map[string]config.TLSProfile) {
@@ -163,19 +166,32 @@ func TestClientCertificateVerification(t *testing.T) {
 func handshakeState(t *testing.T, ca *testpki.CA, cfg *tls.Config, cert *tls.Certificate) tls.ConnectionState {
 	t.Helper()
 
+	return handshake(t, ca, cfg, cert, false)
+}
+
+// handshake is handshakeState that may also return a failed handshake.
+func handshake(t *testing.T, ca *testpki.CA, cfg *tls.Config, cert *tls.Certificate, allowFail bool) tls.ConnectionState {
+	t.Helper()
+
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
 
 	ccfg := &tls.Config{RootCAs: ca.Pool(), ServerName: "mx.example.test", MinVersion: tls.VersionTLS12}
 	if cert != nil {
-		ccfg.Certificates = []tls.Certificate{*cert}
+		// Sent even when the server names other CAs, as many SMTP clients do.
+		ccfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return cert, nil }
 	}
 
-	go func() { _ = tls.Client(b, ccfg).Handshake() }()
+	go func() {
+		c := tls.Client(b, ccfg)
+		if c.Handshake() == nil {
+			_, _ = io.Copy(io.Discard, c) // reads a late alert so the server never blocks
+		}
+	}()
 
 	s := tls.Server(a, cfg)
-	if err := s.Handshake(); err != nil {
+	if err := s.Handshake(); err != nil && !allowFail {
 		t.Fatal(err)
 	}
 
@@ -310,5 +326,213 @@ func TestReceiveRequireTLS(t *testing.T) {
 
 	if j, _ := st.Job(queue.QueueID(send(t, c))); j.Env.RequireTLS {
 		t.Fatal("REQUIRETLS carried into the next transaction")
+	}
+}
+
+// TestClientCertificateRevocation: tls.client_crl_file revokes a client
+// certificate (it neither verifies nor keeps its fingerprint), an expired
+// CRL fails closed, a renewed file applies without a restart, a
+// certificate outside the CA keeps its fingerprint, and require_and_verify
+// ends the handshake of a revoked one.
+func TestClientCertificateRevocation(t *testing.T) {
+	ca, profiles := tlsProfiles(t, "verify_if_given")
+	good, bad := ca.Client(t, "good.example.test"), ca.Client(t, "bad.example.test")
+	foreign := testpki.NewCA(t, "foreign").Client(t, "foreign.example.test")
+
+	crlFile := t.TempDir() + "/crl.pem"
+	write := func(b []byte) {
+		if err := os.WriteFile(crlFile, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A CA and CRL bundle, as Postfix deployments keep it.
+	write(append(append([]byte{}, ca.PEM...), ca.CRL(t, time.Now().Add(time.Hour), bad)...))
+
+	p := profiles["mail"]
+	p.ClientCRLFile = crlFile
+	profiles["mail"] = p
+
+	ic := instance(shortDir(t))
+	tlsListeners(&ic)
+
+	lts, err := buildTLS(ic.Listeners, profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lt := lts["mx"]
+	clock := time.Now()
+	lt.crl.now = func() time.Time { return clock }
+
+	check := func(name string, cert testpki.Leaf, verified, withFP bool) {
+		t.Helper()
+
+		v, fp := lt.clientCert(handshakeState(t, ca, lt.cfg, &cert.Cert))
+		if v != verified || (fp == certFingerprint(cert.Cert.Certificate[0])) != withFP {
+			t.Errorf("%s: verified %v, fingerprint %q", name, v, fp)
+		}
+	}
+
+	check("good", good, true, true)
+	check("revoked", bad, false, false)
+	check("foreign", foreign, false, true)
+
+	// An expired CRL fails closed for its issuer.
+	clock = clock.Add(2 * time.Hour)
+
+	check("good under an expired CRL", good, false, false)
+
+	// A renewed file applies after the recheck interval.
+	write(ca.CRL(t, time.Now().Add(48*time.Hour)))
+
+	future := time.Now().Add(3 * time.Hour)
+	if err := os.Chtimes(crlFile, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	clock = clock.Add(crlRecheck)
+
+	check("bad after the renewal", bad, true, true)
+
+	// require_and_verify refuses a revoked certificate in the handshake.
+	write(ca.CRL(t, time.Now().Add(time.Hour), bad))
+
+	p.ClientAuth = "require_and_verify"
+	profiles["mail"] = p
+
+	strict, err := serverTLS(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if st := handshake(t, ca, strict.cfg, &bad.Cert, true); st.HandshakeComplete {
+		t.Error("revoked certificate passed require_and_verify")
+	}
+
+	if st := handshakeState(t, ca, strict.cfg, &good.Cert); !st.HandshakeComplete {
+		t.Error("valid certificate refused")
+	}
+
+	// A file without a CRL does not load.
+	write(ca.PEM)
+
+	if _, err := serverTLS(p); err == nil || !strings.Contains(err.Error(), "no CRL") {
+		t.Errorf("no CRL: %v", err)
+	}
+}
+
+// TestClientCertificateRequest: tls.client_auth request asks for any
+// certificate and reports only its fingerprint.
+func TestClientCertificateRequest(t *testing.T) {
+	ca, profiles := tlsProfiles(t, "none")
+	p := profiles["mail"]
+	p.ClientAuth = "request"
+
+	lt, err := serverTLS(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	self := testpki.NewCA(t, "self").Client(t, "client.example.test")
+
+	v, fp := lt.clientCert(handshakeState(t, ca, lt.cfg, &self.Cert))
+	if v || fp != certFingerprint(self.Cert.Certificate[0]) {
+		t.Errorf("request: verified %v, fingerprint %q", v, fp)
+	}
+
+	if v, fp := lt.clientCert(handshakeState(t, ca, lt.cfg, nil)); v || fp != "" {
+		t.Errorf("no certificate: %v %q", v, fp)
+	}
+}
+
+// TestClientCertificateRules: smtpd.tls_client_fingerprint_in permits
+// relay and scopes RCPT rules by the session's certificate, with or
+// without colons in any case; without a certificate nothing matches.
+func TestClientCertificateRules(t *testing.T) {
+	fp := certFingerprint([]byte("client certificate"))
+
+	var colons []string
+	for i := 0; i < len(fp); i += 2 {
+		colons = append(colons, strings.ToUpper(fp[i:i+2]))
+	}
+
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.RelayDefault = "reject"
+		ic.RelayRules = []config.RelayRule{{When: config.RelayCondition{ClientCerts: []string{strings.Join(colons, ":")}}, Action: "permit"}}
+		ic.RcptDefault = "permit"
+		ic.RcptRules = []config.RcptRule{
+			{ID: "pinned", Mode: "enforce", When: config.RcptCondition{ClientCerts: []string{fp}}, Action: "permit"},
+			{ID: "rest", Mode: "enforce", Action: "defer"},
+		}
+	})
+
+	ctx := context.Background()
+	with := sessionFacts{listener: "mx", certFP: fp}
+	other := sessionFacts{listener: "mx", certFP: certFingerprint([]byte("other"))}
+
+	if _, _, ok := r.relay(ctx, with, false, "x@example.net", false); !ok {
+		t.Error("pinned certificate may not relay")
+	}
+
+	for name, f := range map[string]sessionFacts{"other": other, "none": {listener: "mx"}} {
+		if _, _, ok := r.relay(ctx, f, false, "x@example.net", false); ok {
+			t.Errorf("%s certificate relays", name)
+		}
+
+		if rp := r.rcpt(ctx, f, "a@example.test", "a@example.test", true, false); rp.Code/100 != 4 {
+			t.Errorf("%s certificate at RCPT: %+v", name, rp)
+		}
+	}
+
+	if rp := r.rcpt(ctx, with, "a@example.test", "a@example.test", true, false); rp.Code != 0 {
+		t.Errorf("pinned certificate at RCPT: %+v", rp)
+	}
+}
+
+// TestClientCertificateXClient: after XCLIENT the certificate belongs
+// to the intermediary, so no fingerprint rule matches the named client.
+func TestClientCertificateXClient(t *testing.T) {
+	r, _ := testRules(t, nil)
+	s := newSession(&Policy{Rules: r}, "127.0.0.1", false)
+	s.certFP = certFingerprint([]byte("intermediary"))
+
+	if rp := s.XClient(context.Background(), smtp.XClient{Attrs: map[string]string{"ADDR": "198.51.100.7"}}); rp.Code != 0 && rp.Code/100 != 2 {
+		t.Fatalf("XCLIENT: %+v", rp)
+	}
+
+	if s.certFP != "" || s.facts().certFP != "" {
+		t.Errorf("fingerprint kept: %q", s.certFP)
+	}
+}
+
+// TestClientCertificateRelay: over the wire, a pinned certificate on a
+// request listener permits relay; the same session without it does not.
+func TestClientCertificateRelay(t *testing.T) {
+	ca, profiles := tlsProfiles(t, "none")
+	p := profiles["mail"]
+	p.ClientAuth = "request"
+	profiles["mail"] = p
+
+	client := testpki.NewCA(t, "self").Client(t, "client.example.test")
+	fp := certFingerprint(client.Cert.Certificate[0])
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		tlsListeners(ic)
+		ic.RelayDefault = "reject"
+		ic.RelayRules = []config.RelayRule{{When: config.RelayCondition{ClientCerts: []string{fp}}, Action: "permit"}}
+	}, profiles)
+
+	for name, cert := range map[string]*tls.Certificate{"pinned": &client.Cert, "none": nil} {
+		c := dial(t, addrs["mx"])
+		c.ehlo()
+		c.startTLS(ca, cert)
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+
+		// Past the relay check this instance has no route; that is enough.
+		got := c.cmd("RCPT TO:<x@example.net>")
+		if denied := strings.Contains(got, "Relaying denied"); denied != (cert == nil) {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }

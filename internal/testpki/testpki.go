@@ -49,7 +49,7 @@ func NewCA(t testing.TB, name string) *CA {
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 	}
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -131,6 +131,24 @@ func (ca *CA) issue(t testing.TB, usage x509.ExtKeyUsage, names []string) Leaf {
 	}
 
 	return Leaf{Cert: cert, ChainPEM: chain, KeyPEM: kp}
+}
+
+// CRL returns a PEM CRL of the CA that revokes the given leaves and is
+// current until next.
+func (ca *CA) CRL(t testing.TB, next time.Time, revoked ...Leaf) []byte {
+	t.Helper()
+
+	tmpl := &x509.RevocationList{Number: serial(t), ThisUpdate: time.Now().Add(-2 * time.Hour), NextUpdate: next}
+	for _, l := range revoked {
+		tmpl.RevokedCertificateEntries = append(tmpl.RevokedCertificateEntries, x509.RevocationListEntry{SerialNumber: l.Cert.Leaf.SerialNumber, RevocationTime: time.Now().Add(-time.Minute)})
+	}
+
+	der, err := x509.CreateRevocationList(rand.Reader, tmpl, ca.Cert, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der})
 }
 
 // Write stores the leaf's chain and key as chain.pem and key.pem (mode

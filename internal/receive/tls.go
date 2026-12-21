@@ -22,6 +22,7 @@ type listenerTLS struct {
 	implicit bool
 	required bool
 	clientCA *x509.CertPool // nil without client certificates
+	crl      *crlSet        // tls.client_crl_file; nil without
 }
 
 // buildTLS reads the certificates of every profile the listeners use. A
@@ -56,7 +57,7 @@ func buildTLS(ls map[string]config.Listener, profiles map[string]config.TLSProfi
 		}
 
 		built[name] = &listenerTLS{
-			cfg: base.cfg, clientCA: base.clientCA,
+			cfg: base.cfg, clientCA: base.clientCA, crl: base.crl,
 			implicit: l.TLSMode == "implicit", required: l.TLSMode == "starttls_required",
 		}
 	}
@@ -95,22 +96,63 @@ func serverTLS(p config.TLSProfile) (*listenerTLS, error) {
 
 	out := &listenerTLS{cfg: cfg}
 
-	if p.ClientAuth == "none" || p.ClientAuth == "" {
+	switch p.ClientAuth {
+	case "none", "":
+		return out, nil
+	case "request":
+		// A certificate only for its fingerprint: nothing verifies it.
+		cfg.ClientAuth = tls.RequestClientCert
+
 		return out, nil
 	}
 
+	if err := clientAuthTLS(out, p); err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// clientAuthTLS adds the client CA, the CRL file and the handshake mode
+// of verify_if_given and require_and_verify.
+func clientAuthTLS(out *listenerTLS, p config.TLSProfile) error {
+	cfg := out.cfg
+
 	ca, err := readPEM(p.ClientCAFile)
 	if err != nil {
-		return nil, fmt.Errorf("client CA: %w", err)
+		return fmt.Errorf("client CA: %w", err)
 	}
 
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ca) {
-		return nil, errors.New("client CA: no certificate")
+		return errors.New("client CA: no certificate")
 	}
 
 	out.clientCA = pool
 	cfg.ClientCAs = pool
+
+	if p.ClientCRLFile != "" {
+		if out.crl, err = newCRLSet(p.ClientCRLFile); err != nil {
+			return err
+		}
+
+		// require_and_verify ends the handshake of a revoked
+		// certificate too.
+		crl := out.crl
+		cfg.VerifyConnection = func(st tls.ConnectionState) error {
+			for _, chain := range st.VerifiedChains {
+				if !crl.revoked(chain) {
+					return nil
+				}
+			}
+
+			if len(st.VerifiedChains) > 0 {
+				return errors.New("client certificate revoked")
+			}
+
+			return nil
+		}
+	}
 
 	// verify_if_given requests a certificate and lets the session record
 	// whether it verified; only require_and_verify ends the handshake on a
@@ -120,32 +162,58 @@ func serverTLS(p config.TLSProfile) (*listenerTLS, error) {
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert
 	}
 
-	return out, nil
+	return nil
 }
 
 func readPEM(path string) ([]byte, error) { return credfile.ReadPEM(path) }
 
 // clientVerified reports whether the client presented a certificate that
-// chains to the listener's client CA for client authentication.
+// chains to the listener's client CA for client authentication and that
+// tls.client_crl_file does not revoke.
 func (t *listenerTLS) clientVerified(st tls.ConnectionState) bool {
-	if t == nil || t.clientCA == nil || len(st.PeerCertificates) == 0 {
-		return false
+	v, _ := t.clientCert(st)
+
+	return v
+}
+
+// clientCert reports whether the client's certificate verified, and
+// its fingerprint for smtpd.tls_client_fingerprint_in. A certificate that
+// chains to the client CA but is revoked neither verifies nor has a
+// fingerprint; one outside the CA keeps its fingerprint, as with Postfix
+// relay_clientcerts.
+func (t *listenerTLS) clientCert(st tls.ConnectionState) (verified bool, fingerprint string) {
+	if t == nil || len(st.PeerCertificates) == 0 {
+		return false, ""
 	}
 
-	if len(st.VerifiedChains) > 0 {
-		return true // verified in the handshake (require_and_verify)
+	fp := certFingerprint(st.PeerCertificates[0].Raw)
+	if t.clientCA == nil {
+		return false, fp
 	}
 
-	inter := x509.NewCertPool()
-	for _, c := range st.PeerCertificates[1:] {
-		inter.AddCert(c)
+	chains := st.VerifiedChains // verified in the handshake (require_and_verify)
+	if len(chains) == 0 {
+		inter := x509.NewCertPool()
+		for _, c := range st.PeerCertificates[1:] {
+			inter.AddCert(c)
+		}
+
+		chains, _ = st.PeerCertificates[0].Verify(x509.VerifyOptions{
+			Roots: t.clientCA, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		})
 	}
 
-	_, err := st.PeerCertificates[0].Verify(x509.VerifyOptions{
-		Roots: t.clientCA, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	})
+	if len(chains) == 0 {
+		return false, fp
+	}
 
-	return err == nil
+	for _, chain := range chains {
+		if !t.crl.revoked(chain) {
+			return true, fp
+		}
+	}
+
+	return false, ""
 }
 
 // warnCertificates logs server certificates outside their validity period.

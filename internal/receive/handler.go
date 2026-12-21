@@ -103,6 +103,9 @@ type session struct {
 	verified  bool             // a client certificate verified locally
 	// certPresented: the client sent a certificate, verified or not.
 	certPresented bool
+	// certFP is the SHA-256 fingerprint of the client certificate,
+	// empty without one or when it is revoked.
+	certFP string
 	// mechs caches the AUTH offer narrowed by Lua for the current hello,
 	// so EHLO and AUTH see the same set (ARCHITECTURE
 	// "inbound.auth_capabilities"); nil until computed.
@@ -184,7 +187,7 @@ func newSession(p *Policy, client string, lmtp bool) *session {
 func (s *session) TLSStarted(_ context.Context, st tls.ConnectionState) {
 	s.helo, s.protocol, s.verb, s.mechs = "", "", "", nil
 	s.tls = &cleanupwire.TLS{Version: tls.VersionName(st.Version), Cipher: tls.CipherSuiteName(st.CipherSuite)}
-	s.verified = s.tlsInfo.clientVerified(st)
+	s.verified, s.certFP = s.tlsInfo.clientCert(st)
 	s.certPresented = len(st.PeerCertificates) > 0
 
 	if s.p.Rules.hasCalls("inbound.tls_ready") {
@@ -248,7 +251,7 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, certFP: s.certFP}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.
