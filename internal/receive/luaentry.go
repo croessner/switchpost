@@ -216,12 +216,23 @@ func luaSessionField(k string, f stageFacts) any {
 	switch k {
 	case "listener":
 		return f.listener
-	case "peer", "client":
+	case "peer":
+		if p := f.peerAddr(); p.IsValid() {
+			return map[string]any{"ip": p.String(), "provenance": "socket"}
+		}
+
+		return nil
+	case "client":
 		if !f.client.IsValid() {
 			return nil
 		}
 
-		return map[string]any{"ip": f.client.String(), "provenance": "socket"}
+		prov := "socket"
+		if f.proxied {
+			prov = "proxy"
+		}
+
+		return map[string]any{"ip": f.client.String(), "provenance": prov}
 	case "tls":
 		if f.tlsVersion == "" {
 			return nil

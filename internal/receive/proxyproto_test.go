@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,8 @@ func TestProxyHeaders(t *testing.T) {
 		{"v1 family", "v1", []byte("PROXY UDP4 198.51.100.7 192.0.2.1 1 2\r\n")},
 		{"v1 mixed", "v1", []byte("PROXY TCP4 2001:db8::7 192.0.2.1 1 2\r\n")},
 		{"v1 family mismatch", "v1", []byte("PROXY TCP4 2001:db8::7 2001:db8::1 1 2\r\n")},
+		{"v1 zone", "v1", []byte("PROXY TCP6 2001:db8::7 2001:db8::1%eth0 40000 25\r\n")},
+		{"v1 source zone", "v1", []byte("PROXY TCP6 fe80::7%eth0 2001:db8::1 40000 25\r\n")},
 		{"v1 port", "v1", []byte("PROXY TCP4 198.51.100.7 192.0.2.1 70000 25\r\n")},
 		{"v1 fields", "v1", []byte("PROXY TCP4 198.51.100.7 192.0.2.1 1\r\n")},
 		{"v1 too long", "v1", []byte("PROXY UNKNOWN " + strings.Repeat("1", 100) + "\r\n")},
@@ -260,5 +263,103 @@ func TestProxySession(t *testing.T) {
 	qid := strings.TrimPrefix(got, "250 2.0.0 Queued as ")
 	if b := readStored(t, st, qid); !strings.HasPrefix(b, "Received: from client.example.test ([IPv6:2001:db8::7])") {
 		t.Fatalf("trace field: %q", strings.SplitN(b, "\r\n", 2)[0])
+	}
+}
+
+// TestProxyLuaEndpoints (ARCHITECTURE "Common fields and types"): Lua
+// sees the socket peer as peer and the header's client as client with
+// provenance proxy; a LOCAL header leaves only the peer.
+func TestProxyLuaEndpoints(t *testing.T) {
+	proxy, client := netip.MustParseAddr("10.20.0.5"), netip.MustParseAddr("198.51.100.7")
+
+	f := stageFacts{sessionFacts: sessionFacts{client: client, peer: proxy, proxied: true}}
+	if p := luaSessionField("peer", f).(map[string]any); p["ip"] != "10.20.0.5" || p["provenance"] != "socket" {
+		t.Fatalf("peer %v", p)
+	}
+
+	if c := luaSessionField("client", f).(map[string]any); c["ip"] != "198.51.100.7" || c["provenance"] != "proxy" {
+		t.Fatalf("client %v", c)
+	}
+
+	local := stageFacts{sessionFacts: sessionFacts{peer: proxy, proxied: true}}
+	if luaSessionField("client", local) != nil || luaSessionField("peer", local).(map[string]any)["ip"] != "10.20.0.5" {
+		t.Fatal("LOCAL session endpoints")
+	}
+
+	direct := stageFacts{sessionFacts: sessionFacts{client: client}}
+	if luaSessionField("peer", direct).(map[string]any)["ip"] != "198.51.100.7" || luaSessionField("client", direct).(map[string]any)["provenance"] != "socket" {
+		t.Fatal("direct session endpoints")
+	}
+}
+
+// TestProxyBusy: a PROXY listener over its limit closes the connection
+// without a 421, which would precede a validated header.
+func TestProxyBusy(t *testing.T) {
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		proxyListener("127.0.0.0/8")(ic)
+
+		l := ic.Listeners["mx"]
+		l.MaxConnections = 1
+		ic.Listeners["mx"] = l
+	}, nil)
+
+	held, err := net.Dial("tcp", addrs["mx"])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = held.Close() }()
+
+	_ = held.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := held.Write(proxyV2(1, 0x11, netip.MustParseAddrPort("198.51.100.7:1"), nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	if line, _ := bufio.NewReader(held).ReadString('\n'); !strings.HasPrefix(line, "220 ") {
+		t.Fatalf("held: %q", line)
+	}
+
+	if got := greeting(t, addrs["mx"], nil); got != "" {
+		t.Fatalf("over the limit answered %q", got)
+	}
+}
+
+const luaProxyPolicy = `
+local p = { inbound = {} }
+
+function p.inbound.connect(ctx, params)
+  if ctx.client and ctx.client.provenance == "proxy" and ctx.peer.ip == "127.0.0.1" and ctx.client.ip == "198.51.100.7" then
+    return { action = "reject", reply_key = "connect.denied", reason = "blocked" }
+  end
+  return { action = "continue", reason = "ok" }
+end
+
+return p
+`
+
+// TestProxyLuaSession: a Lua connect entry on a PROXY listener sees the
+// proxy as peer and the header's client with provenance proxy.
+func TestProxyLuaSession(t *testing.T) {
+	mutate := luaInstance(t, luaProxyPolicy)
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		mutate(ic)
+		proxyListener("127.0.0.0/8")(ic)
+
+		ic.LuaBindings = map[string]config.LuaBinding{"connect": {
+			APIVersion: 1, Language: "lua51", File: "policy.lua", Stage: "inbound.connect", Mode: "enforce", OnError: "defer",
+			Read: []string{"peer", "client"}, Actions: []string{"reject"}, ReplyKeys: []string{"connect.denied"}, ReasonKeys: []string{"blocked", "ok"},
+			Budget: config.LuaBindingBudget{MaxLookups: -1},
+		}}
+		ic.RcptRules = slices.DeleteFunc(ic.RcptRules, func(r config.RcptRule) bool { return r.LuaRef != "" })
+		ic.EndOfMessageRules = nil
+		ic.ConnectRules = []config.StageRule{{ID: "lua", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, LuaRef: "connect"}}
+	}, nil)
+
+	if got := greeting(t, addrs["mx"], proxyV2(1, 0x11, netip.MustParseAddrPort("198.51.100.7:1"), nil)); !strings.HasPrefix(got, "554 ") {
+		t.Fatalf("proxied client: %q", got)
+	}
+
+	if got := greeting(t, addrs["mx"], proxyV2(1, 0x11, netip.MustParseAddrPort("203.0.113.9:1"), nil)); !strings.HasPrefix(got, "220 ") {
+		t.Fatalf("other client: %q", got)
 	}
 }

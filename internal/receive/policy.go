@@ -72,6 +72,7 @@ type sessionFacts struct {
 	listener, ingress, account string
 	client                     netip.Addr
 	peer                       netip.Addr // the connecting address; the proxy on a PROXY listener
+	proxied                    bool       // client came from a PROXY header
 	form                       string     // "canonical" while MAIL rules check the canonical sender
 	// stage returns the session as external entries see it; nil in
 	// tests that build facts by hand.

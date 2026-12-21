@@ -133,7 +133,7 @@ func parseProxyV1(line string) (proxyHeader, error) {
 	sport, err3 := strconv.ParseUint(f[4], 10, 16)
 	_, err4 := strconv.ParseUint(f[5], 10, 16)
 
-	if err := errors.Join(err1, err2, err3, err4); err != nil || src.Is4() != (f[1] == "TCP4") || dst.Is4() != src.Is4() || src.Zone() != "" {
+	if err := errors.Join(err1, err2, err3, err4); err != nil || src.Is4() != (f[1] == "TCP4") || dst.Is4() != src.Is4() || src.Zone() != "" || dst.Zone() != "" {
 		return proxyHeader{}, errProxyHeader
 	}
 

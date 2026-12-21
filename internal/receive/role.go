@@ -352,7 +352,7 @@ func (r *role) accept(ctx context.Context, l *listener, wg *sync.WaitGroup) {
 		}
 
 		if !admit(l.slots) {
-			busy(c, func() { r.tel.busy(l.name) })
+			r.refuse(l, c)
 
 			continue
 		}
@@ -360,7 +360,7 @@ func (r *role) accept(ctx context.Context, l *listener, wg *sync.WaitGroup) {
 		if !admit(r.instance) {
 			<-l.slots
 
-			busy(c, func() { r.tel.busy(l.name) })
+			r.refuse(l, c)
 
 			continue
 		}
@@ -372,6 +372,21 @@ func (r *role) accept(ctx context.Context, l *listener, wg *sync.WaitGroup) {
 			r.serve(ctx, l, c)
 		})
 	}
+}
+
+// refuse answers a connection over a limit with 421; a PROXY listener
+// closes it silently, because no SMTP reply may precede a validated
+// header (ARCHITECTURE "Optional PROXY protocol per listener").
+func (r *role) refuse(l *listener, c net.Conn) {
+	if v := l.cfg.ProxyProtocol.Version; v == "v1" || v == "v2" {
+		r.tel.proxyRefused(l.name)
+
+		_ = c.Close()
+
+		return
+	}
+
+	busy(c, func() { r.tel.busy(l.name) })
 }
 
 func admit(slots chan struct{}) bool {
@@ -426,7 +441,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	lc := ic.Listeners[l.name]
 	lmtp := l.cfg.Protocol == "lmtp"
 	sess := newSession(g.p, client, lmtp)
-	sess.peer = peer
+	sess.peer, sess.proxied = peer, isProxied(c)
 	sess.gens = r.gens
 	sess.tel = r.tel
 	sess.adm, sess.admLimits, sess.admExempt = r.adm, ic.Admission, rcptExempt(client, ic.Admission.RcptExemptClientIPs)
@@ -532,6 +547,12 @@ func (r *role) unwrap(l *listener, c net.Conn) (net.Conn, netip.Addr, bool) {
 	}
 
 	return pc, peer, true
+}
+
+func isProxied(c net.Conn) bool {
+	_, ok := c.(*proxiedConn)
+
+	return ok
 }
 
 // proxied checks that the peer is a trusted proxy and reads its header
