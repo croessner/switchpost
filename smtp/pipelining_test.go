@@ -21,20 +21,23 @@ func TestServerForbidUnauthPipelining(t *testing.T) {
 		calls  int // handler calls before the end
 		bad    bool
 	}{
-		"group after EHLO":   {chunks(lines("EHLO c.test"), group, lines("body", "."), lines("QUIT")), true, 5, false},
-		"EHLO with MAIL":     {chunks(lines("EHLO c.test", "MAIL FROM:<>"), lines("QUIT")), true, 0, true},
-		"HELO session group": {chunks(lines("HELO c.test"), group), true, 1, true},
-		"HELO one by one":    {chunks(lines("HELO c.test"), lines("MAIL FROM:<>"), lines("RCPT TO:<x@a.test>"), lines("DATA"), lines("body", "."), lines("QUIT")), true, 5, false},
-		"NOOP with MAIL":     {chunks(lines("EHLO c.test"), lines("NOOP", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
-		"VRFY with RSET":     {chunks(lines("EHLO c.test"), lines("VRFY x", "RSET"), lines("QUIT")), true, 1, true},
-		"RSET with MAIL":     {chunks(lines("EHLO c.test"), lines("RSET", "MAIL FROM:<>"), lines("QUIT")), true, 2, false},
-		"TURN with MAIL":     {chunks(lines("EHLO c.test"), lines("TURN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
-		"AUTH with MAIL":     {chunks(lines("EHLO c.test"), lines("AUTH LOGIN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
-		"STARTTLS with MAIL": {chunks(lines("EHLO c.test"), lines("STARTTLS", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
-		"DATA with content":  {chunks(lines("EHLO c.test"), lines("MAIL FROM:<>", "RCPT TO:<x@a.test>", "DATA", "body")), true, 3, true},
-		"unknown with MAIL":  {chunks(lines("EHLO c.test"), lines("XYZZY", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
-		"QUIT with more":     {chunks(lines("HELO c.test"), lines("QUIT", "NOOP")), true, 1, false},
-		"allowed when off":   {chunks(lines("HELO c.test"), group, lines("body", "."), lines("QUIT")), false, 5, false},
+		"group after EHLO":     {chunks(lines("EHLO c.test"), group, lines("body", "."), lines("QUIT")), true, 5, false},
+		"EHLO with MAIL":       {chunks(lines("EHLO c.test", "MAIL FROM:<>"), lines("QUIT")), true, 0, true},
+		"HELO session group":   {chunks(lines("HELO c.test"), group), true, 1, true},
+		"HELO one by one":      {chunks(lines("HELO c.test"), lines("MAIL FROM:<>"), lines("RCPT TO:<x@a.test>"), lines("DATA"), lines("body", "."), lines("QUIT")), true, 5, false},
+		"NOOP with MAIL":       {chunks(lines("EHLO c.test"), lines("NOOP", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"VRFY with RSET":       {chunks(lines("EHLO c.test"), lines("VRFY x", "RSET"), lines("QUIT")), true, 1, true},
+		"RSET with MAIL":       {chunks(lines("EHLO c.test"), lines("RSET", "MAIL FROM:<>"), lines("QUIT")), true, 2, false},
+		"TURN with MAIL":       {chunks(lines("EHLO c.test"), lines("TURN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"AUTH PLAIN with MAIL": {chunks(lines("EHLO c.test"), lines("AUTH PLAIN AGFAYg==", "MAIL FROM:<>"), lines("QUIT")), true, 2, false},
+		"AUTH LOGIN with resp": {chunks(lines("EHLO c.test"), lines("AUTH LOGIN dXNlcg==", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"AUTH PLAIN no resp":   {chunks(lines("EHLO c.test"), lines("AUTH PLAIN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"AUTH with MAIL":       {chunks(lines("EHLO c.test"), lines("AUTH LOGIN", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"STARTTLS with MAIL":   {chunks(lines("EHLO c.test"), lines("STARTTLS", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"DATA with content":    {chunks(lines("EHLO c.test"), lines("MAIL FROM:<>", "RCPT TO:<x@a.test>", "DATA", "body")), true, 3, true},
+		"unknown with MAIL":    {chunks(lines("EHLO c.test"), lines("XYZZY", "MAIL FROM:<>"), lines("QUIT")), true, 1, true},
+		"QUIT with more":       {chunks(lines("HELO c.test"), lines("QUIT", "NOOP")), true, 1, false},
+		"allowed when off":     {chunks(lines("HELO c.test"), group, lines("body", "."), lines("QUIT")), false, 5, false},
 	} {
 		cfg := testConfig()
 		cfg.ForbidUnauthPipelining = tc.forbid

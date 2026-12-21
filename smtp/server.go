@@ -589,7 +589,7 @@ func (s *session) admit(cmd Command) error {
 		return s.answer(replySequence)
 	}
 
-	if s.cfg.ForbidUnauthPipelining && s.r.Buffered() > 0 && s.groupEnds(cmd.Verb) {
+	if s.cfg.ForbidUnauthPipelining && s.r.Buffered() > 0 && s.groupEnds(cmd) {
 		return s.closeWith(replyPipelining, ErrUnauthPipeline)
 	}
 
@@ -602,13 +602,19 @@ func (s *session) admit(cmd Command) error {
 // STARTTLS (RFC 3207 §4.2), AUTH (RFC 4954 §4) and the other commands
 // that change the session (ETRN, ATRN, BDAT, XCLIENT). It is checked
 // before the command runs, so a refused or unoffered one ends the group
-// too. QUIT ends the session anyway.
-func (s *session) groupEnds(verb string) bool {
-	switch verb {
+// too. QUIT ends the session anyway. AUTH PLAIN with an initial
+// response may be followed: it completes in one exchange without a
+// security layer (RFC 4954 §4).
+func (s *session) groupEnds(cmd Command) bool {
+	switch cmd.Verb {
 	case "QUIT":
 		return false
 	case "MAIL", "RCPT", "RSET":
 		return !s.extended
+	case "AUTH":
+		mech, resp, _ := strings.Cut(cmd.Arg, " ")
+
+		return !s.extended || !strings.EqualFold(mech, "PLAIN") || resp == ""
 	}
 
 	return true
