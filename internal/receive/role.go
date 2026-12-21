@@ -409,6 +409,11 @@ func busy(c net.Conn, sent func()) {
 }
 
 func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
+	c, peer, ok := r.unwrap(l, c)
+	if !ok {
+		return
+	}
+
 	client := ""
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
 		client = ap.Addr().Unmap().String()
@@ -421,6 +426,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	lc := ic.Listeners[l.name]
 	lmtp := l.cfg.Protocol == "lmtp"
 	sess := newSession(g.p, client, lmtp)
+	sess.peer = peer
 	sess.gens = r.gens
 	sess.tel = r.tel
 	sess.adm, sess.admLimits, sess.admExempt = r.adm, ic.Admission, rcptExempt(client, ic.Admission.RcptExemptClientIPs)
@@ -501,6 +507,41 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	if err != nil && !errors.Is(err, smtp.ErrShutdown) {
 		r.o.Log.Info("session ended", "listener", l.name, "reason", err)
 	}
+}
+
+// unwrap returns the connection to serve and the connecting peer; on a
+// PROXY listener the connection names the header's client, and a refused
+// header ends the connection without a reply.
+func (r *role) unwrap(l *listener, c net.Conn) (net.Conn, netip.Addr, bool) {
+	var peer netip.Addr
+	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+		peer = ap.Addr().Unmap()
+	}
+
+	pp := l.cfg.ProxyProtocol
+	if pp.Version != "v1" && pp.Version != "v2" {
+		return c, peer, true
+	}
+
+	pc, err := r.proxied(c, peer, pp)
+	if err != nil {
+		r.tel.proxyRefused(l.name)
+		r.o.Log.Info("proxy header refused", "listener", l.name, "peer", peer.String(), "reason", err)
+
+		return nil, peer, false
+	}
+
+	return pc, peer, true
+}
+
+// proxied checks that the peer is a trusted proxy and reads its header
+// (ARCHITECTURE "Optional PROXY protocol per listener").
+func (r *role) proxied(c net.Conn, peer netip.Addr, pp config.ProxyProtocol) (net.Conn, error) {
+	if !peer.IsValid() || !slices.ContainsFunc(prefixes(pp.TrustedPeers), func(p netip.Prefix) bool { return p.Contains(peer) }) {
+		return nil, errors.New("peer is not a trusted proxy")
+	}
+
+	return readProxy(c, pp.Version, pp.HeaderTimeout.Std())
 }
 
 // connFacts are the addresses Nauthilus receives with a password check.

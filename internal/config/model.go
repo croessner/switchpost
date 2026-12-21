@@ -508,6 +508,18 @@ type Listener struct {
 	// AuthProxyDomains bounds whom those services may name: the
 	// authorization identity's domain must be one of them. Required with AuthProxyAccounts.
 	AuthProxyDomains []string `cfg:"smtpd.auth_proxy_domains,max=64,format=hostname,reload=next_session"`
+	// ProxyProtocol makes the listener expect a PROXY protocol header
+	// from a trusted proxy before anything else (ARCHITECTURE "Optional
+	// PROXY protocol per listener").
+	ProxyProtocol ProxyProtocol `cfg:"smtpd.proxy_protocol,reload=restart"`
+}
+
+// ProxyProtocol is a listener's PROXY protocol mode: none, or a required
+// header of one version from one of the trusted peers.
+type ProxyProtocol struct {
+	Version       string   `cfg:"smtpd.version,enum=none|v1|v2,default=none,reload=restart"`
+	TrustedPeers  []string `cfg:"smtpd.trusted_peers,format=cidr,max=64,reload=restart"`
+	HeaderTimeout Duration `cfg:"smtpd.header_timeout,min=100ms,max=30s,default=3s,reload=restart"`
 }
 
 // Authentication names the instance's authentication service.

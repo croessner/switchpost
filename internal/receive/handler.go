@@ -118,6 +118,9 @@ type session struct {
 	admExempt  bool // the client's recipients are not counted
 	admNoted   bool // the session logged its first admission refusal
 	clientAddr netip.Addr
+	// peer is the connecting address: the client, or the proxy on a
+	// PROXY listener (smtpd.peer_ip_in).
+	peer       netip.Addr
 	lmtp       bool
 	helo       string
 	inMail     bool // MAIL accepted in this transaction
@@ -236,7 +239,7 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.

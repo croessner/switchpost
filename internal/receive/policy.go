@@ -71,7 +71,8 @@ type mailRule struct {
 type sessionFacts struct {
 	listener, ingress, account string
 	client                     netip.Addr
-	form                       string // "canonical" while MAIL rules check the canonical sender
+	peer                       netip.Addr // the connecting address; the proxy on a PROXY listener
+	form                       string     // "canonical" while MAIL rules check the canonical sender
 	// stage returns the session as external entries see it; nil in
 	// tests that build facts by hand.
 	stage func() stageFacts

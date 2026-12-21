@@ -23,6 +23,7 @@ type Telemetry struct {
 	bytes       *metrics.Histogram
 	auth        *metrics.Counter
 	admissions  *metrics.Counter
+	proxies     *metrics.Counter
 
 	mu   sync.Mutex
 	open map[string]int
@@ -51,6 +52,7 @@ func NewTelemetry(reg *metrics.Registry) *Telemetry {
 			[]float64{4096, 65536, 1 << 20, 10 << 20, 50 << 20}, "listener"),
 		auth:       reg.Counter("switchpost_auth_checks_total", "Inbound AUTH checks by listener, mechanism and result.", "listener", "mechanism", "result"),
 		admissions: reg.Counter("switchpost_admission_refusals_total", "Commands refused by an admission limit, by listener and limit.", "listener", "limit"),
+		proxies:    reg.Counter("switchpost_proxy_refusals_total", "Connections closed for an untrusted peer or an invalid PROXY header, by listener.", "listener"),
 		open:       map[string]int{},
 	}
 }
@@ -154,6 +156,14 @@ func replyClass(code int) string {
 func (t *Telemetry) busy(listener string) {
 	if t != nil {
 		t.replies.Inc(listenerValue(listener), "connect", "4xx")
+	}
+}
+
+// proxyRefused counts a connection closed before SMTP: an untrusted
+// peer or an invalid PROXY header.
+func (t *Telemetry) proxyRefused(listener string) {
+	if t != nil {
+		t.proxies.Inc(listenerValue(listener))
 	}
 }
 

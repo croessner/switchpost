@@ -2613,3 +2613,47 @@ func TestRouteSelection(t *testing.T) {
 		t.Errorf("hook order kept: %v", diags)
 	}
 }
+
+// TestProxyProtocol: a PROXY listener needs trusted peers, peers need a
+// version, and the defaults apply.
+func TestProxyProtocol(t *testing.T) {
+	src := submissionConfig(t, t.TempDir())
+	in := "core.instances/mx.Kunde.example/smtpd.listeners/starttls/smtpd.proxy_protocol/"
+	anchor := "        smtpd.tls_mode: starttls\n"
+
+	if !strings.Contains(src, anchor) {
+		t.Fatal("fixture lacks the starttls listener")
+	}
+
+	with := func(block string) string { return strings.Replace(src, anchor, anchor+block, 1) }
+
+	g, diags := compileString(with("        smtpd.proxy_protocol:\n          smtpd.version: v2\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n"))
+	if g == nil {
+		t.Fatalf("refused: %v", diags)
+	}
+
+	if p := g.model.Instances["mx.Kunde.example"].Listeners["starttls"].ProxyProtocol; p.Version != "v2" || p.HeaderTimeout.Std() != 3*time.Second {
+		t.Fatalf("proxy protocol: %+v", p)
+	}
+
+	if g, _ := compileString(src); g == nil || g.model.Instances["mx.Kunde.example"].Listeners["starttls"].ProxyProtocol.Version != "none" {
+		t.Fatal("direct listener is not the default")
+	}
+
+	for name, tc := range map[string]struct {
+		block string
+		code  Code
+		path  string
+	}{
+		"no peers":     {"        smtpd.proxy_protocol:\n          smtpd.version: v1\n", CodeRequired, in + "smtpd.trusted_peers"},
+		"no version":   {"        smtpd.proxy_protocol:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n", CodeConflict, in + "smtpd.version"},
+		"bad version":  {"        smtpd.proxy_protocol:\n          smtpd.version: v3\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n", CodeInvalidValue, in + "smtpd.version"},
+		"host bits":    {"        smtpd.proxy_protocol:\n          smtpd.version: v2\n          smtpd.trusted_peers: [\"10.20.0.5/16\"]\n", CodeInvalidValue, in + "smtpd.trusted_peers/0"},
+		"long timeout": {"        smtpd.proxy_protocol:\n          smtpd.version: v2\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.header_timeout: 1m\n", CodeOutOfRange, in + "smtpd.header_timeout"},
+	} {
+		_, diags := compileString(with(tc.block))
+		if !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}

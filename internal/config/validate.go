@@ -383,6 +383,18 @@ func validateListeners(in Instance, ip Path, ports map[int64][]binding, tls map[
 		}
 
 		validateListenerTLS(l, lp, tls, fail)
+		validateProxyProtocol(l.ProxyProtocol, lp.Child("smtpd.proxy_protocol"), fail)
+	}
+}
+
+// validateProxyProtocol requires trusted peers for a PROXY listener and
+// refuses them without one: the header itself authenticates nobody.
+func validateProxyProtocol(p ProxyProtocol, pp Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case p.Version != "none" && len(p.TrustedPeers) == 0:
+		fail(CodeRequired, pp.Child("smtpd.trusted_peers"), "the proxies allowed to send a PROXY header")
+	case p.Version == "none" && len(p.TrustedPeers) > 0:
+		fail(CodeConflict, pp.Child("smtpd.version"), "v1 or v2 when smtpd.trusted_peers is set")
 	}
 }
 

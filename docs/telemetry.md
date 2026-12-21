@@ -130,6 +130,7 @@ Configuration validation checks, among other things, positive timeouts, ascendin
 | receive | `switchpost_message_bytes` | listener | Size of messages answered 2xx |
 | receive | `switchpost_auth_checks_total` | listener, mechanism, result | AUTH checks: `ok`, `invalid`, `unavailable`, after the Lua gate |
 | receive | `switchpost_admission_refusals_total` | listener, limit | Commands refused by an `smtpd.admission` limit: `connections_per_ip`, `connection_starts`, `tls_starts`, `auth_attempts`, `rcpt_attempts`, `rcpt_rejections`, `client_entries` (created at the first refusal) |
+| receive | `switchpost_proxy_refusals_total` | listener | Connections a PROXY listener closed before SMTP: an untrusted peer, or a missing, invalid or late header (`smtpd.proxy_protocol`) |
 | cleanup | `switchpost_cleanup_seconds`, `switchpost_cleanup_messages_total` | outcome | From the begin frame to `released`, `not_released` or `unresolved` |
 | deliver | `switchpost_delivery_attempts_total`, `switchpost_attempt_duration_seconds` | route | Attempts reported to the queue manager and their duration |
 | deliver | `switchpost_recipient_results_total` | route, outcome | Reported recipient outcomes |

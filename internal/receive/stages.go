@@ -28,7 +28,8 @@ var (
 type stageRule struct {
 	id, mode, action string
 	listeners        []string
-	peers            []netip.Prefix // peer_ip_in or client_ip_in
+	peers            []netip.Prefix // peer_ip_in: the connecting address
+	clients          []netip.Prefix // client_ip_in: the client, after a PROXY header
 	heloKind         string
 	helos            []string // lower case
 	authenticated    bool
@@ -81,7 +82,7 @@ func compileStage(name string, def string, in []config.StageRule, ic config.Inst
 		w := c.When
 		st.rules = append(st.rules, stageRule{
 			id: c.ID, mode: luaMode(c.Mode, c.LuaRef, lk), action: c.Action, listeners: w.Listeners,
-			peers: prefixes(append(slices.Clone(w.PeerIPs), w.ClientIPs...)), heloKind: w.HeloNameKind, helos: lower(w.HeloNames),
+			peers: prefixes(w.PeerIPs), clients: prefixes(w.ClientIPs), heloKind: w.HeloNameKind, helos: lower(w.HeloNames),
 			authenticated: w.Authenticated, null: w.SenderIsNull, rcptGT: w.AcceptedRcptGT,
 			ext: ruleExt(c, ic, lk),
 		})
@@ -93,7 +94,8 @@ func compileStage(name string, def string, in []config.StageRule, ic config.Inst
 func (c *stageRule) matches(f stageFacts) bool {
 	switch {
 	case len(c.listeners) > 0 && !slices.Contains(c.listeners, f.listener),
-		len(c.peers) > 0 && !slices.ContainsFunc(c.peers, func(p netip.Prefix) bool { return p.Contains(f.client) }),
+		len(c.peers) > 0 && !slices.ContainsFunc(c.peers, func(p netip.Prefix) bool { return p.Contains(f.peerAddr()) }),
+		len(c.clients) > 0 && !slices.ContainsFunc(c.clients, func(p netip.Prefix) bool { return p.Contains(f.client) }),
 		c.heloKind != "" && heloKind(f.helo) != c.heloKind,
 		len(c.helos) > 0 && !slices.Contains(c.helos, strings.ToLower(f.helo)),
 		c.authenticated && f.account == "",
@@ -103,6 +105,16 @@ func (c *stageRule) matches(f stageFacts) bool {
 	}
 
 	return true
+}
+
+// peerAddr is the connecting address; facts built without one, as in
+// tests, take the client's.
+func (f sessionFacts) peerAddr() netip.Addr {
+	if f.peer.IsValid() {
+		return f.peer
+	}
+
+	return f.client
 }
 
 // heloKind classifies a hello name for smtpd.helo_name_kind.
