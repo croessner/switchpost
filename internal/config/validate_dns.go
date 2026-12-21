@@ -44,6 +44,12 @@ func validateDNS(c *Config, fail func(Code, Path, string, ...Source)) {
 		}
 	}
 
+	validateDNSInstances(c, mx, fail)
+}
+
+// validateDNSInstances checks each instance's resolver profile and the
+// state directory its MTA-STS policies need.
+func validateDNSInstances(c *Config, mx bool, fail func(Code, Path, string, ...Source)) {
 	for _, name := range sortedKeys(c.Instances) {
 		in, ip := c.Instances[name], Path{"core.instances", name}
 
@@ -52,6 +58,8 @@ func validateDNS(c *Config, fail func(Code, Path, string, ...Source)) {
 			fail(CodeUnknownReference, ip.Child("dns.profile_ref"), "the name of a dns.profiles entry")
 		case in.DNSProfile == "" && mx:
 			fail(CodeRequired, ip.Child("dns.profile_ref"), "a resolver profile; a route resolves mail exchangers")
+		case in.DNSProfile != "" && in.STSStateDirectory == "":
+			fail(CodeRequired, ip.Child("smtp.sts_state_directory"), "a directory for the MTA-STS policies in force")
 		}
 	}
 }

@@ -407,6 +407,11 @@ type Instance struct {
 	RouteSelection []RouteChoice `cfg:"smtp.route_selection,max=32,reload=restart,view=deliver"`
 	// DNSProfile names the resolver profile of mx routes (M3.4 WP-2b).
 	DNSProfile Ref `cfg:"dns.profile_ref,ref=dns_profiles,reload=restart,view=deliver"`
+	// STSStateDirectory keeps the MTA-STS policies in force across
+	// restarts, one subdirectory per resolver profile (RFC 8461 §5.1;
+	// release gate 18). Required with a resolver profile; the deliver
+	// processes of the instance on one host share it.
+	STSStateDirectory string `cfg:"smtp.sts_state_directory,format=abspath,reload=restart,view=deliver"`
 	// TLSRPTOrganization names the reporting organization whose service
 	// receives this instance's TLS findings; empty records none (M3.4
 	// WP-7a).

@@ -1,0 +1,159 @@
+package mtasts
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// TestStoreRestart (release gate 18): a policy in force survives a
+// restart and a move to another process sharing the directory while its
+// host is offline, keeps its original expiry and refresh time, and then
+// lapses; a failed fetch never touches the stored policy.
+func TestStoreRestart(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	src := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test", "*.mx.example.test"}, MaxAge: time.Hour}}
+
+	open := func() *Cache {
+		st, err := OpenDirStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return &Cache{Source: src, Now: func() time.Time { return now }, Store: st, StoreError: func(_ string, err error) { t.Errorf("store: %v", err) }}
+	}
+
+	if r := open().Lookup(t.Context(), "example.test"); !r.Found || src.fetches != 1 {
+		t.Fatalf("first: %+v", r)
+	}
+
+	// Restart with the policy host offline and a new id announced.
+	now = now.Add(20 * time.Minute)
+	src.txt, src.fetchErr = []string{"v=STSv1; id=two"}, errors.New("offline")
+
+	c := open()
+	if r := c.Lookup(t.Context(), "Example.test"); !r.Found || r.Policy.ID != "one" || r.Policy.Mode != ModeEnforce || len(r.Policy.MX) != 2 || !Matches(r.Policy.MX[1], "a.mx.example.test") {
+		t.Fatalf("after a restart: %+v", r)
+	}
+
+	// The same id below half the lifetime is not fetched again.
+	src.txt, src.fetchErr = []string{"v=STSv1; id=one"}, nil
+	fetches := src.fetches
+
+	if r := open().Lookup(t.Context(), "example.test"); !r.Found || src.fetches != fetches {
+		t.Fatalf("restart, same id: %+v fetches %d", r, src.fetches-fetches)
+	}
+
+	// The original expiry holds: offline after the hour, nothing applies.
+	now = now.Add(41 * time.Minute)
+	src.txt, src.fetchErr = []string{"v=STSv1; id=two"}, errors.New("offline")
+
+	if r := open().Lookup(t.Context(), "example.test"); r.Found {
+		t.Fatalf("past max_age: %+v", r)
+	}
+}
+
+// TestStoreCorrupt: a damaged record affects its own domain only; it is
+// reported and replaced by the next fetched policy.
+func TestStoreCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	src := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour}}
+	st, _ := OpenDirStore(dir)
+
+	var reported []string
+
+	c := &Cache{Source: src, Now: func() time.Time { return now }, Store: st, StoreError: func(d string, _ error) { reported = append(reported, d) }}
+	c.Lookup(t.Context(), "a.test")
+	c.Lookup(t.Context(), "b.test")
+
+	if err := os.WriteFile(st.path("a.test"), []byte(`{"v":1,"domain":"a.test","mode":"enforce"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A record whose expiry was moved is refused too.
+	rec, _ := os.ReadFile(st.path("b.test"))
+	if err := os.WriteFile(st.path("c.test"), rec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	src.fetchErr = errors.New("offline")
+	c = &Cache{Source: src, Now: func() time.Time { return now }, Store: st, StoreError: func(d string, _ error) { reported = append(reported, d) }}
+
+	if r := c.Lookup(t.Context(), "a.test"); r.Found {
+		t.Fatalf("corrupt record used: %+v", r)
+	}
+
+	if r := c.Lookup(t.Context(), "b.test"); !r.Found {
+		t.Fatalf("intact record lost: %+v", r)
+	}
+
+	if r := c.Lookup(t.Context(), "c.test"); r.Found {
+		t.Fatalf("record of another domain used: %+v", r)
+	}
+
+	// A record whose expiry no longer follows its max_age is refused.
+	moveExpiry(t, st, "b.test", rec)
+
+	c2 := &Cache{Source: src, Now: func() time.Time { return now }, Store: st, StoreError: func(d string, _ error) { reported = append(reported, d) }}
+	if r := c2.Lookup(t.Context(), "b.test"); r.Found {
+		t.Fatalf("record with a moved expiry used: %+v", r)
+	}
+
+	if len(reported) != 3 || reported[0] != "a.test" || reported[1] != "c.test" || reported[2] != "b.test" {
+		t.Fatalf("reported %v", reported)
+	}
+
+	now = now.Add(6 * time.Minute)
+	src.fetchErr = nil
+
+	if r := c.Lookup(t.Context(), "a.test"); !r.Found {
+		t.Fatalf("not fetched again: %+v", r)
+	}
+
+	if s, ok, err := st.Load("a.test"); !ok || err != nil || !s.Expires.Equal(now.Add(time.Hour)) {
+		t.Fatalf("not replaced: %+v %v %v", s, ok, err)
+	}
+}
+
+// moveExpiry writes rec, the record of domain, with its expiry a year
+// later.
+func moveExpiry(t *testing.T, st *DirStore, domain string, rec []byte) {
+	t.Helper()
+
+	moved := bytes.Replace(rec, []byte(`"expires":"2026-12-21T13:`), []byte(`"expires":"2027-12-21T13:`), 1)
+	if bytes.Equal(moved, rec) {
+		t.Fatalf("record layout changed: %s", rec)
+	}
+
+	if err := os.WriteFile(st.path(domain), moved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestStoreProfiles: separate directories per resolver profile share
+// nothing, and no file name reveals a domain.
+func TestStoreProfiles(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	src := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour}}
+	a, _ := OpenDirStore(filepath.Join(root, "public"))
+	b, _ := OpenDirStore(filepath.Join(root, "split"))
+
+	(&Cache{Source: src, Now: func() time.Time { return now }, Store: a}).Lookup(t.Context(), "example.test")
+
+	if _, ok, _ := b.Load("example.test"); ok {
+		t.Fatal("policy visible in another profile")
+	}
+
+	names, _ := filepath.Glob(filepath.Join(root, "public", "*"))
+	for _, n := range names {
+		if filepath.Base(n) == "example.test" || len(filepath.Base(n)) != 37 {
+			t.Fatalf("file name %s", filepath.Base(n))
+		}
+	}
+}

@@ -221,9 +221,17 @@ func mxConfig(c config.Config, ic config.Instance) (MXConfig, error) {
 
 	m.Resolver = r
 	// MTA-STS is always on for mx routes (smtp.security stays a draft);
-	// policies live in this process's memory (RFC 8461 §5.1 asks for a
-	// durable cache, owed with smtp.sts_cache).
+	// the policies in force persist per resolver profile (RFC 8461 §5.1).
 	m.STS = &mtasts.Cache{Source: STSSource{Resolver: r}}
+
+	if ic.STSStateDirectory != "" {
+		st, err := mtasts.OpenDirStore(filepath.Join(ic.STSStateDirectory, string(ic.DNSProfile)))
+		if err != nil {
+			return m, fmt.Errorf("deliver: %w", err)
+		}
+
+		m.STS.Store = st
+	}
 
 	return m, nil
 }
@@ -306,6 +314,12 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		closeHooks(0, gen{hooks: regs})
 
 		return err
+	}
+
+	if mx.STS != nil {
+		mx.STS.StoreError = func(domain string, err error) {
+			o.Log.Warn("mta-sts policy state not usable", "domain", domain, "error", err)
+		}
 	}
 
 	report, stopReports, err := startTLSRPT(ctx, o.Config, ic, o.Instance, o.Log)

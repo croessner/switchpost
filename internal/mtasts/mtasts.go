@@ -291,6 +291,13 @@ type Cache struct {
 	// FailureBackoff defaults to five minutes; MaxEntries to 100000.
 	FailureBackoff time.Duration
 	MaxEntries     int
+	// Store, when set, keeps valid policies across restarts: a domain
+	// not in memory is read from it, and every fetched policy is written
+	// to it before it is used. StoreError learns of a record that could
+	// not be read or written; the policy is then fetched or used as
+	// without the store.
+	Store      Store
+	StoreError func(domain string, err error)
 
 	mu      sync.Mutex
 	entries map[string]entry
@@ -328,6 +335,11 @@ func (c *Cache) Lookup(ctx context.Context, domain string) Result {
 	domain = strings.ToLower(domain)
 	now := c.now()
 	e := c.get(domain, now)
+
+	if !e.valid && c.Store != nil {
+		e = c.load(domain, e, now)
+	}
+
 	have := e.valid && now.Before(e.expires)
 
 	records, err := c.Source.DiscoveryRecords(ctx, domain)
@@ -356,9 +368,43 @@ func (c *Cache) Lookup(ctx context.Context, domain string) Result {
 	}
 
 	p.ID = id
-	c.put(domain, entry{p: p, valid: true, fetched: now, expires: now.Add(p.MaxAge)})
+	fresh := entry{p: p, valid: true, fetched: now, expires: now.Add(p.MaxAge)}
+
+	if c.Store != nil {
+		if err := c.Store.Save(domain, Stored{Policy: p, Fetched: now, Expires: fresh.expires}); err != nil {
+			c.storeError(domain, err)
+		}
+	}
+
+	c.put(domain, fresh)
 
 	return Result{Policy: p, Found: true}
+}
+
+// load reads the stored policy of a domain that has none in memory and
+// keeps it in memory while it is in force; e keeps its failure state.
+func (c *Cache) load(domain string, e entry, now time.Time) entry {
+	st, ok, err := c.Store.Load(domain)
+	if err != nil {
+		c.storeError(domain, err)
+
+		return e
+	}
+
+	if !ok || !now.Before(st.Expires) {
+		return e
+	}
+
+	e.p, e.valid, e.fetched, e.expires = st.Policy, true, st.Fetched, st.Expires
+	c.put(domain, e)
+
+	return e
+}
+
+func (c *Cache) storeError(domain string, err error) {
+	if c.StoreError != nil {
+		c.StoreError(domain, err)
+	}
 }
 
 func (c *Cache) get(domain string, now time.Time) entry {

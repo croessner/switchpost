@@ -578,6 +578,8 @@ core.instances:
       core.strings:
         own_mx_names: ["mx1.example.org", "mx2.example.org", "mail.example.org"]
     dns.profile_ref: validated
+    # MTA-STS policies in force survive restarts here, one subdirectory per resolver profile.
+    smtp.sts_state_directory: "/var/lib/switchpost/sts"
     smtpd.max_connections: 800
     smtpd.max_tls_handshakes: 40
     # Inbound role mailbox fallback, distinct from the operational notification target.
@@ -1163,6 +1165,8 @@ core.instances:
         sales_senders: ["sales@example.org"]
         sales_domains: ["example.org"]
     dns.profile_ref: validated
+    # MTA-STS policies in force survive restarts here, one subdirectory per resolver profile.
+    smtp.sts_state_directory: "/var/lib/switchpost/sts"
     smtpd.max_connections: 400
     smtpd.max_tls_handshakes: 20
 
@@ -1681,6 +1685,8 @@ core.instances:
       core.networks:
         internal_clients: ["10.20.4.0/24"]
     dns.profile_ref: validated
+    # MTA-STS policies in force survive restarts here, one subdirectory per resolver profile.
+    smtp.sts_state_directory: "/var/lib/switchpost/sts"
     smtpd.max_connections: 200
     smtpd.max_tls_handshakes: 10
     smtpd.listeners:
@@ -1899,6 +1905,8 @@ core.instances:
     core.hostname: "egress-west.internal.example.org"
     core.soft_bounce: false
     dns.profile_ref: validated
+    # MTA-STS policies in force survive restarts here, one subdirectory per resolver profile.
+    smtp.sts_state_directory: "/var/lib/switchpost/sts"
 
     # Transport search uses the effective recipient. Sender lookup tries the exact envelope before @domain.
     # Lowercase only lookup keys. An unknown dynamic route or invalid profile is an error, never a miss.
