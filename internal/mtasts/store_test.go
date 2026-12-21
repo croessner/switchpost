@@ -3,6 +3,7 @@ package mtasts
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,7 +19,7 @@ import (
 // lapses; a failed fetch never touches the stored policy.
 func TestStoreRestart(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	src := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test", "*.mx.example.test"}, MaxAge: time.Hour}}
 
 	open := func() *Cache {
@@ -26,6 +27,9 @@ func TestStoreRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
+		// The store reclaims expired records by its own clock.
+		st.Now = func() time.Time { return now }
 
 		return &Cache{Source: src, Now: func() time.Time { return now }, Store: st, StoreError: func(_ string, err error) { t.Errorf("store: %v", err) }}
 	}
@@ -64,7 +68,7 @@ func TestStoreRestart(t *testing.T) {
 // reported and replaced by the next fetched policy.
 func TestStoreCorrupt(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	src := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour}}
 	st, _ := OpenDirStore(dir)
 
@@ -121,7 +125,15 @@ func TestStoreCorrupt(t *testing.T) {
 func moveExpiry(t *testing.T, st *DirStore, domain string, rec []byte) {
 	t.Helper()
 
-	moved := bytes.Replace(rec, []byte(`"expires":"2026-12-21T13:`), []byte(`"expires":"2027-12-21T13:`), 1)
+	var r storedRecord
+	if err := json.Unmarshal(rec, &r); err != nil {
+		t.Fatal(err)
+	}
+
+	old, _ := json.Marshal(r.Expires)
+	later, _ := json.Marshal(r.Expires.AddDate(1, 0, 0))
+
+	moved := bytes.Replace(rec, append([]byte(`"expires":`), old...), append([]byte(`"expires":`), later...), 1)
 	if bytes.Equal(moved, rec) {
 		t.Fatalf("record layout changed: %s", rec)
 	}
@@ -145,7 +157,7 @@ func unknown(t *testing.T, c *Cache, domain string) {
 // nothing, and no file name reveals a domain.
 func TestStoreProfiles(t *testing.T) {
 	root := t.TempDir()
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	src := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour}}
 	a, _ := OpenDirStore(filepath.Join(root, "public"))
 	b, _ := OpenDirStore(filepath.Join(root, "split"))
@@ -170,7 +182,7 @@ func TestStoreProfiles(t *testing.T) {
 // never replaces it on disk.
 func TestStoreShared(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	clock := func() time.Time { return now }
 	st, _ := OpenDirStore(dir)
 	srcA := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeTesting, MX: []string{"mx.example.test"}, MaxAge: 2 * time.Hour}}
@@ -214,7 +226,7 @@ func TestStoreShared(t *testing.T) {
 // it refuses new ones.
 func TestStoreReclaim(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	st, _ := OpenDirStore(dir)
 	st.Now, st.MaxEntries = func() time.Time { return now }, 2
 
@@ -287,7 +299,7 @@ func writeFiles(t *testing.T, dir string, names []string) {
 // refuses new ones until its records expire.
 func TestStoreFull(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	st, _ := OpenDirStore(dir)
 	st.Now, st.MaxEntries = func() time.Time { return now }, 2
 
@@ -370,7 +382,7 @@ func (h *hookSource) FetchPolicy(ctx context.Context, domain string) (Policy, er
 // memory too.
 func TestStoreRace(t *testing.T) {
 	st, _ := OpenDirStore(t.TempDir())
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	enforce := Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour}
 	b := &Cache{Source: &fakeSource{txt: []string{"v=STSv1; id=two"}, policy: enforce}, Now: func() time.Time { return now }, Store: st}
 	slow := &hookSource{fakeSource: fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeTesting, MX: []string{"mx.example.test"}, MaxAge: time.Hour}}}
@@ -414,7 +426,7 @@ func (f *flipStore) Load(domain string) (Stored, bool, error) {
 func TestStoreUnreadableBackoff(t *testing.T) {
 	dir, _ := OpenDirStore(t.TempDir())
 	st := &flipStore{DirStore: dir}
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	src := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: 10 * time.Minute}}
 	c := &Cache{Source: src, Now: func() time.Time { return now }, Store: st, FailureBackoff: time.Hour}
 
@@ -437,7 +449,7 @@ func TestStoreUnreadableBackoff(t *testing.T) {
 // processes, share its limit.
 func TestStoreSharedLimit(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	one, _ := OpenDirStore(dir)
 	two, _ := OpenDirStore(dir)
 
@@ -461,7 +473,7 @@ func TestStoreSharedLimit(t *testing.T) {
 // replaces one fetched later; a failure recorded meanwhile stays with
 // the later policy.
 func TestPutOrder(t *testing.T) {
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	c := &Cache{Now: func() time.Time { return now }}
 	later := entry{p: Policy{Mode: ModeEnforce, ID: "two"}, valid: true, fetched: now, expires: now.Add(time.Hour)}
 	earlier := entry{p: Policy{Mode: ModeTesting, ID: "one"}, valid: true, fetched: now.Add(-time.Minute), expires: now.Add(time.Hour)}
@@ -485,7 +497,7 @@ func TestPutOrder(t *testing.T) {
 // filed under another domain's name.
 func TestStoreReclaimUnusable(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	st, _ := OpenDirStore(dir)
 	st.Now, st.MaxEntries = func() time.Time { return now }, 3
 
