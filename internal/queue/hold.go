@@ -67,11 +67,13 @@ func DueAtOnce(res Result, rebind bool) bool {
 // NoAttempt reports a deferral reason that made no attempt at the peer:
 // a skipping scanner, or a local condition of the egress (a bound
 // identity the route no longer has, a source address that is missing, a
-// next hop only in a disabled family). Such a deferral does not count
+// next hop only in a disabled family, an srsmail route whose setting
+// changed since admission, a full srsmail working set). Such a deferral does not count
 // against the attempt cap; the retry delay and the lifetime apply.
 func NoAttempt(reason string) bool {
 	switch reason {
-	case ReasonHookSkipped, ReasonRouteSelected, ReasonLimited, "route.binding_changed", "connect.bind", "connect.family_disabled", "budget.wait", "budget.unavailable", ReasonLuaDeferred, ReasonRouteLookup:
+	case ReasonHookSkipped, ReasonRouteSelected, ReasonLimited, "route.binding_changed", "connect.bind", "connect.family_disabled", "budget.wait", "budget.unavailable", ReasonLuaDeferred, ReasonRouteLookup,
+		"srsmail.route_changed", "srsmail.marker_changed", "srsmail.busy":
 		return true
 	}
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -1049,9 +1050,10 @@ func testLeaseBinding(f *fixture) {
 // condition does not count against the attempt cap.
 func testNoAttempt(f *fixture) {
 	t := f.t
-	_, qid := f.publish(envelope(1, "a"), body)
 
-	for _, reason := range []string{"connect.bind", "connect.family_disabled", "route.binding_changed"} {
+	for i, reason := range []string{"connect.bind", "connect.family_disabled", "route.binding_changed", "srsmail.route_changed", "srsmail.marker_changed", "srsmail.busy"} {
+		_, qid := f.publish(envelope(1, "a"+strconv.Itoa(i)), body)
+
 		_, l := f.lease()
 		if err := f.s.Report(f.ctx, queue.Token(l.Token), []queue.Result{{Recipient: 0, Outcome: queue.OutcomeDeferred, Code: 451, Reason: reason}}); err != nil {
 			t.Fatal(err)
@@ -1060,8 +1062,6 @@ func testNoAttempt(f *fixture) {
 		if r := f.job(qid).Rcpts[0]; r.Attempts != 0 || r.State != queue.StateDeferred || r.Reason != reason {
 			t.Fatalf("%s: %+v", reason, r)
 		}
-
-		f.advance(time.Hour)
 	}
 }
 

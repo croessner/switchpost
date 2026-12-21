@@ -1955,3 +1955,13 @@ func TestLuaReservedReturnCopy(t *testing.T) {
 
 	release()
 }
+
+// TestSRSLocalDeferralsNoAttempt: srsmail deferrals that never reach the
+// provider do not count against the attempt cap.
+func TestSRSLocalDeferralsNoAttempt(t *testing.T) {
+	for _, r := range []string{reasonSRSRouteChanged, reasonSRSMarkerChanged, reasonSRSBusy} {
+		if !queue.NoAttempt(r) {
+			t.Errorf("%s counts as an attempt", r)
+		}
+	}
+}
