@@ -274,7 +274,7 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	s.pinTransaction()
 	s.txn++
-	s.prepend = &prependSet{log: s.logger()}
+	s.prepend = &prependSet{log: s.logger(), noBcc: s.removeBcc}
 	// A fresh budget: an observation of the last message still queued
 	// keeps charging its own (PR 3 review).
 	s.lua = &luaUse{}
@@ -311,6 +311,8 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 
 			effective = c
 		}
+
+		s.prepend.commit()
 	}
 
 	s.from, s.sender, s.inMail = sender, "", true
@@ -361,6 +363,12 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	counted := s.adm != nil && s.account() == "" && !s.admExempt
 
 	raw := s.rcpt(ctx, to)
+	if raw.Code == 0 {
+		s.prepend.commit()
+	} else {
+		s.prepend.discard()
+	}
+
 	if counted && (sameReply(raw, replyUnknownRecipient) || sameReply(raw, replyRelayDenied)) {
 		s.adm.rejected(s.client, s.admLimits)
 	}
@@ -694,13 +702,14 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 		return replyUnavailable
 	}
 
-	for _, rb := range batches[:len(batches)-1] {
+	separate, inBegin := splitBegin(len(b.Prepend) > 0, batches)
+	for _, rb := range separate {
 		if err := s.c.WriteMessage(cleanupwire.OpRecipients, cleanupwire.Recipients{Recipients: rb}); err != nil {
 			return s.lost()
 		}
 	}
 
-	b.Recipients = batches[len(batches)-1]
+	b.Recipients = inBegin
 
 	m, err := s.call(cleanupwire.OpBegin, b, b.Deadline)
 	if err != nil {
@@ -717,6 +726,18 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 	default:
 		return s.lost()
 	}
+}
+
+// splitBegin decides which recipient batches go in their own frames and
+// which one Begin carries. PREPEND fields take the room the last batch
+// would have: every batch goes in its own frame then, and Begin holds the
+// session facts and at most maxPrependBytes of fields.
+func splitBegin(prepend bool, batches [][]cleanupwire.Recipient) ([][]cleanupwire.Recipient, []cleanupwire.Recipient) {
+	if prepend {
+		return batches, nil
+	}
+
+	return batches[:len(batches)-1], batches[len(batches)-1]
 }
 
 func refusal(m ipc.Message) smtp.Reply {

@@ -348,7 +348,7 @@ func (r *rules) rcpt(ctx context.Context, f sessionFacts, rcpt, target string, f
 
 	rp := r.rcptList(ctx, f, rcpt, target, final, role, &added)
 	if rp.Code == 0 {
-		f.prepend.add(added)
+		f.prepend.stage(added)
 	}
 
 	return rp

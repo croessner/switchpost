@@ -76,10 +76,13 @@ func TestPrependFields(t *testing.T) {
 		"line break": {"X-A: v\r\nBcc: x@example.test"},
 		"no name":    {": v"},
 		"too many":   slices.Repeat([]string{"X-N: v"}, maxPrepend+1),
+		"too wide":   slices.Repeat([]string{"X-W: " + strings.Repeat(`"`, 990)}, 17),
+		"blind copy": {"resent-bcc: x@example.test"},
 	} {
 		r := f.dial()
 		b := begin("a@example.test")
 		b.Prepend = fields
+		b.NoBcc = name == "blind copy"
 		r.send(cleanupwire.OpBegin, b)
 
 		if code := r.errCode(r.read()); code != cleanupwire.CodeProtocol {

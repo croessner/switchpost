@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -876,7 +877,7 @@ func validBegin(b cleanupwire.Begin) bool {
 		return false
 	}
 
-	if !validSessionFacts(b) || !validPrepend(b.Prepend) {
+	if !validSessionFacts(b) || !validPrepend(b) {
 		return false
 	}
 
@@ -924,19 +925,30 @@ func sessionless(b cleanupwire.Begin) bool {
 		b.Ingress == "" && b.TLS == nil && b.Account == "" && b.Ret == "" && b.EnvID == "" && b.Prepend == nil
 }
 
-// maxPrepend bounds the PREPEND header fields of one message, as receive
-// does.
-const maxPrepend = 64
+// maxPrepend and maxPrependBytes bound the PREPEND header fields of one
+// message and their JSON encoding, as receive does.
+const (
+	maxPrepend      = 64
+	maxPrependBytes = 32 << 10
+)
 
 // validPrepend checks receive's PREPEND header fields as the access map
-// parser does, so none can end the header or carry another field.
-func validPrepend(fields []string) bool {
-	if len(fields) > maxPrepend {
+// parser does, so none can end the header or carry another field, and no
+// blind copy returns on a listener that removes them.
+func validPrepend(b cleanupwire.Begin) bool {
+	if len(b.Prepend) > maxPrepend {
 		return false
 	}
 
-	for _, f := range fields {
-		if got, ok := config.AccessPrepend("PREPEND " + f); !ok || got != f {
+	size := 0
+
+	for _, f := range b.Prepend {
+		got, ok := config.AccessPrepend("PREPEND " + f)
+		name, _, _ := strings.Cut(f, ":")
+		enc, _ := json.Marshal(f)
+		size += len(enc) + 1
+
+		if !ok || got != f || size > maxPrependBytes || (b.NoBcc && (strings.EqualFold(name, "Bcc") || strings.EqualFold(name, "Resent-Bcc"))) {
 			return false
 		}
 	}

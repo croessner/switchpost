@@ -16,13 +16,21 @@ const bccMessage = "From: anna@example.test\r\nBcc: hidden@example.org\r\nTo: be
 // TestRemoveBcc (RFC 8621 §7.5; M4.2 WP-1): a submission listener with
 // smtpd.remove_bcc queues the copy without any Bcc field, continuation
 // lines included, and keeps the body and the envelope as authorized; a
-// listener without it keeps the fields.
+// listener without it keeps the fields. A PREPEND access action cannot
+// add one back (M5).
 func TestRemoveBcc(t *testing.T) {
 	for _, remove := range []bool{true, false} {
 		addrs, ca, _, _, st := authPipelineStore(t, "none", func(ic *config.Instance) {
 			l := ic.Listeners["s587"]
 			l.RemoveBcc = remove
 			ic.Listeners["s587"] = l
+
+			if ic.Maps == nil {
+				ic.Maps = map[string]config.LookupMap{}
+			}
+
+			ic.Maps["pre"] = config.LookupMap{Type: "static", Entries: map[string][]string{"hidden@example.test": {"PREPEND Resent-Bcc: hidden@example.test"}}}
+			ic.RcptRules = append([]config.RcptRule{{ID: "pre", Use: "access_map", MapRef: "pre"}}, ic.RcptRules...)
 		})
 		c := dial(t, addrs["s587"])
 		c.ehlo()
@@ -43,11 +51,15 @@ func TestRemoveBcc(t *testing.T) {
 		lower := strings.ToLower(head)
 
 		if remove {
+			if strings.Contains(lower, "bcc:") {
+				t.Fatalf("blind copy field kept: %q", head)
+			}
+
 			// Everything below cleanup's Received field, byte for byte.
 			if _, fields, _ := strings.Cut(head, "\r\nFrom: "); "From: "+fields != "From: anna@example.test\r\nTo: ben@example.org\r\nSubject: test" {
 				t.Fatalf("header %q", head)
 			}
-		} else if strings.Count(lower, "bcc:") != 4 {
+		} else if strings.Count(lower, "bcc:") != 5 {
 			t.Fatalf("fields removed without smtpd.remove_bcc: %q", head)
 		}
 

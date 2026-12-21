@@ -2,6 +2,7 @@ package receive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/netip"
@@ -115,17 +116,27 @@ type sessionFacts struct {
 const prependAction = "prepend:"
 
 // maxPrepends bounds the header fields PREPEND actions add to one
-// message; further ones are dropped with a warning.
-const maxPrepends = 64
+// message, maxPrependBytes their JSON encoding in the Begin frame;
+// further ones are dropped with a warning.
+const (
+	maxPrepends     = 64
+	maxPrependBytes = 32 << 10
+)
 
 // prependSet is the header fields PREPEND actions added to the current
-// transaction, each once, in the order they came.
+// transaction, each once, in the order they came. A command's fields are
+// staged and kept only once the command is accepted in full.
 type prependSet struct {
-	fields []string
-	log    *slog.Logger
+	fields  []string
+	pending []string
+	size    int
+	// noBcc drops Bcc and Resent-Bcc fields on a listener that removes
+	// them (smtpd.remove_bcc).
+	noBcc bool
+	log   *slog.Logger
 }
 
-// list is the collected fields; nil without any.
+// list is the kept fields; nil without any.
 func (p *prependSet) list() []string {
 	if p == nil {
 		return nil
@@ -134,20 +145,43 @@ func (p *prependSet) list() []string {
 	return p.fields
 }
 
-func (p *prependSet) add(fields []string) {
+// stage notes a rule list's fields for the command under way.
+func (p *prependSet) stage(fields []string) {
+	if p != nil {
+		p.pending = append(p.pending, fields...)
+	}
+}
+
+// discard forgets the staged fields of a refused command.
+func (p *prependSet) discard() {
+	if p != nil {
+		p.pending = nil
+	}
+}
+
+// commit keeps the staged fields of an accepted command.
+func (p *prependSet) commit() {
 	if p == nil {
 		return
 	}
 
-	for _, f := range fields {
+	for _, f := range p.pending {
+		name, _, _ := strings.Cut(f, ":")
+		enc, _ := json.Marshal(f)
+
 		switch {
 		case slices.Contains(p.fields, f):
-		case len(p.fields) >= maxPrepends:
-			p.log.Warn("PREPEND header field dropped, limit reached", "limit", maxPrepends)
+		case p.noBcc && (strings.EqualFold(name, "Bcc") || strings.EqualFold(name, "Resent-Bcc")):
+			p.log.Warn("PREPEND header field dropped, the listener removes blind copies", "field", name)
+		case len(p.fields) >= maxPrepends || p.size+len(enc)+1 > maxPrependBytes:
+			p.log.Warn("PREPEND header field dropped, limit reached", "limit", maxPrepends, "bytes", maxPrependBytes)
 		default:
 			p.fields = append(p.fields, f)
+			p.size += len(enc) + 1
 		}
 	}
+
+	p.pending = nil
 }
 
 // prepended takes a PREPEND result of an enforced rule for the
@@ -364,7 +398,7 @@ func (r *rules) mail(ctx context.Context, f sessionFacts, sender string, options
 
 	rp := r.mailList(ctx, f, sender, options, &added)
 	if rp.Code == 0 {
-		f.prepend.add(added)
+		f.prepend.stage(added)
 	}
 
 	return rp
