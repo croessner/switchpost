@@ -73,6 +73,7 @@ type sessionFacts struct {
 	client                     netip.Addr
 	peer                       netip.Addr // the connecting address; the proxy on a PROXY listener
 	proxied                    bool       // client came from a PROXY header
+	delegated                  bool       // client was named by XCLIENT
 	clientName                 string     // reported by XCLIENT NAME; empty when unknown
 	form                       string     // "canonical" while MAIL rules check the canonical sender
 	// stage returns the session as external entries see it; nil in

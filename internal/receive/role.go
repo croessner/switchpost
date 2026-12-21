@@ -493,7 +493,17 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 		cfg.TLS, cfg.ImplicitTLS, cfg.TLSRequired = lt.cfg, lt.implicit, lt.required
 	}
 
-	release, ok := r.admit(sess, c, client, ic.Admission, &cfg)
+	// A trusted XCLIENT intermediary is not counted as a client: it
+	// carries many clients, each counted once XCLIENT names it, and the
+	// listener's connection limit still bounds it.
+	cfg.XClient = xclientOffer(lc.XClient, peer)
+
+	admitted := ic.Admission
+	if cfg.XClient != nil {
+		admitted.MaxConnectionsPerIP, admitted.MaxConnectionStarts = 0, 0
+	}
+
+	release, ok := r.admit(sess, c, client, admitted, &cfg)
 	if !ok {
 		return
 	}
@@ -501,8 +511,6 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	// XCLIENT may replace the slot with the new client's.
 	sess.admRelease = release
 	defer func() { sess.admRelease() }()
-
-	cfg.XClient = xclientOffer(lc.XClient, peer)
 
 	// The connect list decides before the greeting (RFC 5321 §3.1),
 	// unless admission already refused the connection.
@@ -543,11 +551,7 @@ func (r *role) unwrap(ctx context.Context, l *listener, c net.Conn) (net.Conn, n
 		return c, peer, true
 	}
 
-	// Shutdown ends a header read at once.
-	stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
-	defer stop()
-
-	pc, err := r.proxied(c, peer, pp)
+	pc, err := r.proxied(ctx, c, peer, pp)
 	if err != nil {
 		r.tel.proxyRefused(l.name, proxyReason(err))
 		r.o.Log.Info("proxy header refused", "listener", l.name, "peer", peer.String(), "reason", err)
@@ -577,12 +581,12 @@ func isProxied(c net.Conn) bool {
 
 // proxied checks that the peer is a trusted proxy and reads its header
 // (ARCHITECTURE "Optional PROXY protocol per listener").
-func (r *role) proxied(c net.Conn, peer netip.Addr, pp config.ProxyProtocol) (net.Conn, error) {
+func (r *role) proxied(ctx context.Context, c net.Conn, peer netip.Addr, pp config.ProxyProtocol) (net.Conn, error) {
 	if !peer.IsValid() || !slices.ContainsFunc(prefixes(pp.TrustedPeers), func(p netip.Prefix) bool { return p.Contains(peer) }) {
 		return nil, errUntrustedProxy
 	}
 
-	return readProxy(c, pp.Version, pp.HeaderTimeout.Std())
+	return readProxy(ctx, c, pp.Version, pp.HeaderTimeout.Std())
 }
 
 // connFacts are the addresses Nauthilus receives with a password check.

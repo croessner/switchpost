@@ -43,7 +43,7 @@ var replyXClientDenied = Reply{Code: 550, Enhanced: EnhancedCode{5, 7, 0}, Lines
 func (s *session) offersXClient() bool {
 	_, ok := s.h.(XClientHandler)
 
-	return ok && len(s.cfg.XClient) > 0 && s.extended && !s.authenticated && !s.cfg.LMTP
+	return ok && len(s.cfg.XClient) > 0 && s.extended && !s.authenticated && !s.cfg.LMTP && !s.needsTLS("XCLIENT")
 }
 
 // xclientLine is the EHLO keyword with the offered attributes.

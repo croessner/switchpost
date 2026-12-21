@@ -228,7 +228,11 @@ func luaSessionField(k string, f stageFacts) any {
 		}
 
 		prov := "socket"
-		if f.proxied {
+
+		switch {
+		case f.delegated:
+			prov = "xclient"
+		case f.proxied:
 			prov = "proxy"
 		}
 

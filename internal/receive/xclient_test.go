@@ -13,7 +13,7 @@ import (
 func xclientListener(trusted string) func(*config.Instance) {
 	return func(ic *config.Instance) {
 		l := ic.Listeners["mx"]
-		l.XClient = config.XClient{TrustedPeers: []string{trusted}, Attributes: []string{"NAME", "ADDR", "PORT", "HELO"}}
+		l.XClient = config.XClient{TrustedPeers: []string{trusted}, Attributes: []string{"NAME", "ADDR", "PORT"}}
 		ic.Listeners["mx"] = l
 	}
 }
@@ -35,7 +35,7 @@ func TestXClientView(t *testing.T) {
 
 	c := dial(t, addrs["mx"])
 
-	if ehlo := c.ehlo(); !strings.Contains(ehlo, "XCLIENT NAME ADDR PORT HELO") {
+	if ehlo := c.ehlo(); !strings.Contains(ehlo, "XCLIENT NAME ADDR PORT\r\n") {
 		t.Fatalf("EHLO %q", ehlo)
 	}
 
@@ -143,7 +143,20 @@ func TestXClientAdmission(t *testing.T) {
 		ic.Admission.RcptExemptClientIPs = []string{"203.0.113.0/24"}
 	}, nil)
 
+	// The intermediary itself is not counted: sessions it holds open
+	// before XCLIENT are not limited by its own address.
+	idle := dial(t, addrs["mx"])
+	if r := idle.ehlo(); !strings.HasPrefix(r, "250") {
+		t.Fatalf("idle session: %q", r)
+	}
+
 	first := dial(t, addrs["mx"])
+	first.ehlo()
+	expect(t, first.cmd("XCLIENT ADDR=198.51.100.7"), "220 ")
+
+	// Changing only the name or the port keeps the client's slot.
+	first.ehlo()
+	expect(t, first.cmd("XCLIENT NAME=client.example.net PORT=1"), "220 ")
 	first.ehlo()
 	expect(t, first.cmd("XCLIENT ADDR=198.51.100.7"), "220 ")
 
@@ -177,7 +190,12 @@ func TestXClientAuthFacts(t *testing.T) {
 	})
 
 	c := dial(t, addrs["s587"])
-	c.ehlo()
+
+	// Not offered before the required TLS.
+	if r := c.ehlo(); strings.Contains(r, "XCLIENT") {
+		t.Fatalf("EHLO before TLS: %q", r)
+	}
+
 	c.startTLS(ca, nil)
 
 	if r := c.ehlo(); !strings.Contains(r, "XCLIENT ADDR PORT") {

@@ -41,23 +41,7 @@ func xclientOffer(x config.XClient, peer netip.Addr) []string {
 // Attributes not sent keep their value; [UNAVAILABLE] and [TEMPUNAVAIL]
 // clear it, so no client prefix matches an unknown address.
 func (s *session) XClient(ctx context.Context, x smtp.XClient) smtp.Reply {
-	addr, port, name := s.clientAddr, s.hooks.conn.clientPort, s.clientName
-
-	if v, ok := x.Attrs["ADDR"]; ok {
-		addr, _ = smtp.XClientAddr(v) // a special value is the zero address
-	}
-
-	if v, ok := x.Attrs["PORT"]; ok {
-		n, _ := strconv.ParseUint(v, 10, 16) // [UNAVAILABLE] is 0
-		port = uint16(n)
-	}
-
-	if v, ok := x.Attrs["NAME"]; ok {
-		name = ""
-		if v[0] != '[' {
-			name = v
-		}
-	}
+	addr, port, name := s.xclientView(x)
 
 	client := ""
 	if addr.IsValid() {
@@ -65,8 +49,9 @@ func (s *session) XClient(ctx context.Context, x smtp.XClient) smtp.Reply {
 	}
 
 	// Admission counts the new client once; the intermediary's slot is
-	// given back only when the new one is granted.
-	if s.adm != nil {
+	// given back only when the new one is granted. An unchanged address
+	// keeps its slot.
+	if s.adm != nil && client != s.client {
 		release, limit := s.adm.connect(client, s.admLimits)
 		if limit != "" {
 			s.tel.admission(s.listener, limit)
@@ -85,7 +70,7 @@ func (s *session) XClient(ctx context.Context, x smtp.XClient) smtp.Reply {
 		s.admRelease = release
 	}
 
-	s.client, s.clientAddr, s.clientName, s.hooks.conn.clientPort = client, addr, name, port
+	s.client, s.clientAddr, s.clientName, s.hooks.conn.clientPort, s.delegated = client, addr, name, port, true
 	s.admExempt = rcptExempt(client, s.admLimits.RcptExemptClientIPs)
 	s.helo, s.protocol, s.verb, s.mechs = "", "", "", nil
 
@@ -117,4 +102,28 @@ func (s *session) XClient(ctx context.Context, x smtp.XClient) smtp.Reply {
 	s.noFooterFor(res)
 
 	return s.finish(phaseConnect, res.replyFor(replyConnectDenied, replyConnectDefer))
+}
+
+// xclientView is the client view after x: attributes not sent keep the
+// current value.
+func (s *session) xclientView(x smtp.XClient) (netip.Addr, uint16, string) {
+	addr, port, name := s.clientAddr, s.hooks.conn.clientPort, s.clientName
+
+	if v, ok := x.Attrs["ADDR"]; ok {
+		addr, _ = smtp.XClientAddr(v) // a special value is the zero address
+	}
+
+	if v, ok := x.Attrs["PORT"]; ok {
+		n, _ := strconv.ParseUint(v, 10, 16) // [UNAVAILABLE] is 0
+		port = uint16(n)
+	}
+
+	if v, ok := x.Attrs["NAME"]; ok {
+		name = ""
+		if v[0] != '[' {
+			name = v
+		}
+	}
+
+	return addr, port, name
 }

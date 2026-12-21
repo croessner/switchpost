@@ -56,7 +56,7 @@ func readFrom(t *testing.T, version string, in []byte) (*proxiedConn, error) {
 
 	go func() { _, _ = b.Write(in) }()
 
-	return readProxy(a, version, time.Second)
+	return readProxy(context.Background(), a, version, time.Second)
 }
 
 // TestProxyHeaders (HAProxy PROXY protocol 2.1 and 2.2): valid headers
@@ -145,7 +145,7 @@ func TestProxyTimeout(t *testing.T) {
 	defer func() { _ = a.Close(); _ = b.Close() }()
 
 	start := time.Now()
-	if _, err := readProxy(a, "v2", 100*time.Millisecond); err == nil || time.Since(start) > 2*time.Second {
+	if _, err := readProxy(context.Background(), a, "v2", 100*time.Millisecond); err == nil || time.Since(start) > 2*time.Second {
 		t.Fatalf("err %v after %v", err, time.Since(start))
 	}
 }
@@ -290,6 +290,11 @@ func TestProxyLuaEndpoints(t *testing.T) {
 		t.Fatal("LOCAL session endpoints")
 	}
 
+	delegated := stageFacts{sessionFacts: sessionFacts{client: client, peer: proxy, delegated: true}}
+	if luaSessionField("client", delegated).(map[string]any)["provenance"] != "xclient" || luaSessionField("peer", delegated).(map[string]any)["ip"] != "10.20.0.5" {
+		t.Fatal("XCLIENT session endpoints")
+	}
+
 	direct := stageFacts{sessionFacts: sessionFacts{client: client}}
 	if luaSessionField("peer", direct).(map[string]any)["ip"] != "198.51.100.7" || luaSessionField("client", direct).(map[string]any)["provenance"] != "socket" {
 		t.Fatal("direct session endpoints")
@@ -368,6 +373,15 @@ func TestProxyShutdown(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 	cancel()
+
+	// A context already done when the read starts also ends it.
+	c, d := net.Pipe()
+	defer func() { _ = c.Close(); _ = d.Close() }()
+
+	start := time.Now()
+	if _, err := readProxy(ctx, c, "v2", 30*time.Second); err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("cancelled read: %v after %v", err, time.Since(start))
+	}
 
 	select {
 	case ok := <-done:

@@ -3,6 +3,7 @@ package receive
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -60,10 +61,15 @@ func (c *proxiedConn) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(c.c
 // readProxy reads the PROXY header of version (v1 or v2) from c within
 // timeout and returns the connection to serve. The peer must already be
 // trusted.
-func readProxy(c net.Conn, version string, timeout time.Duration) (*proxiedConn, error) {
+func readProxy(ctx context.Context, c net.Conn, version string, timeout time.Duration) (*proxiedConn, error) {
 	if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, err
 	}
+
+	// Shutdown ends the read at once; installed after the deadline, so
+	// the deadline cannot overwrite it.
+	stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
+	defer stop()
 
 	// What the reader buffers beyond the header is the client's first
 	// data: the connection reads it first.

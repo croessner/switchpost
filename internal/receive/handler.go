@@ -127,6 +127,7 @@ type session struct {
 	// PROXY listener (smtpd.peer_ip_in).
 	peer       netip.Addr
 	proxied    bool // the client came from a PROXY header
+	delegated  bool // the client was named by XCLIENT
 	lmtp       bool
 	helo       string
 	inMail     bool // MAIL accepted in this transaction
@@ -245,7 +246,7 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.

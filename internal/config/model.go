@@ -521,7 +521,7 @@ type Listener struct {
 // client view, and the attributes they may set.
 type XClient struct {
 	TrustedPeers []string `cfg:"smtpd.trusted_peers,format=cidr,max=64,reload=next_session"`
-	Attributes   []string `cfg:"smtpd.attributes,enum=NAME|ADDR|PORT|PROTO|HELO,max=5,reload=next_session"`
+	Attributes   []string `cfg:"smtpd.attributes,enum=NAME|ADDR|PORT,later=PROTO|HELO,max=3,reload=next_session"`
 }
 
 // ProxyProtocol is a listener's PROXY protocol mode: none, or a required
