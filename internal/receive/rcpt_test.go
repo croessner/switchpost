@@ -28,7 +28,7 @@ var (
 	recipientDir    = map[string]string{"anna@example.test": "u-anna", "ben@example.test": "u-ben", "dora@example.test": "u-dora", "empty@example.test": "", "postmaster@example.test": "u-ops"}
 	recipientAccess = map[string]string{
 		"anna@example.test": "DUNNO", "ben@example.test": "REJECT spam trap", "other.example": "DEFER",
-		"bad@example.test": "MAYBE", "ok@relay.example": "OK",
+		"bad@example.test": "MAYBE", "ok@relay.example": "OK", "tls@relay.example": "REJECT_PLAINTEXT_SESSION",
 	}
 )
 
@@ -174,6 +174,8 @@ func TestRecipientChain(t *testing.T) {
 
 		mx := sessionFacts{listener: "mx", ingress: "smtp", client: netip.MustParseAddr("198.51.100.1")}
 		auth := sessionFacts{listener: "s587", ingress: "submission", account: "u-anna", client: netip.MustParseAddr("198.51.100.1")}
+		authTLS := auth
+		authTLS.encrypted = true
 
 		for _, tc := range []struct {
 			f     sessionFacts
@@ -185,12 +187,18 @@ func TestRecipientChain(t *testing.T) {
 			{mx, "ben@example.test", true, "550 5.7.1"},   // directory hit, access REJECT
 			{mx, "carla@example.test", true, "550 5.1.1"}, // directory miss: no rule runs
 			{mx, "Dora@Example.TEST", true, ""},
-			{mx, "dora@example.test", true, ""},             // directory keys fold case
-			{mx, "postmaster@example.test", true, ""},       // RFC 5321 §4.5.1
-			{auth, "x@other.example", false, "450 4.7.1"},   // address miss, domain DEFER
-			{auth, "ok@relay.example", false, ""},           // access OK
-			{auth, "who@relay.example", false, "550 5.7.1"}, // complete miss: next rules, rest rejects
+			{mx, "dora@example.test", true, ""},                // directory keys fold case
+			{mx, "postmaster@example.test", true, ""},          // RFC 5321 §4.5.1
+			{auth, "x@other.example", false, "450 4.7.1"},      // address miss, domain DEFER
+			{auth, "ok@relay.example", false, ""},              // access OK
+			{auth, "who@relay.example", false, "550 5.7.1"},    // complete miss: next rules, rest rejects
+			{auth, "tls@relay.example", false, "450 4.7.1"},    // REJECT_PLAINTEXT_SESSION without TLS defers
+			{authTLS, "tls@relay.example", false, "550 5.7.1"}, // with TLS it continues to the next rules
 		} {
+			if name == "grpc" && tc.rcpt == "tls@relay.example" {
+				continue // AccessService has no such action
+			}
+
 			got := recipientReply(r, tc.f, tc.rcpt, tc.final)
 			if g := got; g != tc.want {
 				t.Errorf("%s: %s: %q, want %q", name, tc.rcpt, g, tc.want)

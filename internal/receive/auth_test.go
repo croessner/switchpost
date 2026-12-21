@@ -458,3 +458,22 @@ func TestBuildAuth(t *testing.T) {
 		t.Fatalf("without AUTH: %v %v", a, err)
 	}
 }
+
+// TestPlaintextSessionAction: REJECT_PLAINTEXT_SESSION from an access
+// map (Postfix reject_plaintext_session) defers a session without TLS
+// and lets the rule list go on in one with TLS.
+func TestPlaintextSessionAction(t *testing.T) {
+	addrs, ca, _, _ := authPipeline(t, "none", func(ic *config.Instance) {
+		ic.Maps = map[string]config.LookupMap{"sacc": {Type: "static", Entries: map[string][]string{"tls@example.test": {"REJECT_PLAINTEXT_SESSION"}}}}
+		ic.MailFromRules = []config.MailFromRule{{ID: "tls", Mode: "enforce", Use: "access_map", MapRef: "sacc"}}
+	})
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<tls@example.test>"), "451 4.7.1")
+
+	d := dialTLS(t, addrs["s465"], ca)
+	d.ehlo()
+	expect(t, d.cmd("AUTH PLAIN "+plain("anna@example.test", marker)), "235 2.7.0")
+	expect(t, d.cmd("MAIL FROM:<tls@example.test>"), "250")
+}

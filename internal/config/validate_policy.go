@@ -919,7 +919,7 @@ func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, P
 	case !ok:
 		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
 	case m.Regexp():
-		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT or DEFER, optionally followed by a space and text", fail)
+		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT, DEFER or REJECT_PLAINTEXT_SESSION, optionally followed by a space and text", fail)
 	case m.ConnectionRef == "":
 		validateAccessMap(m, mp, fail)
 	case m.Service == "sender":
@@ -993,18 +993,22 @@ func validateAccessMap(m LookupMap, p Path, fail func(Code, Path, string, ...Sou
 		if v := m.Entries[k]; len(v) != 1 {
 			fail(CodeInvalidValue, ep, "exactly one access action")
 		} else if _, ok := AccessAction(v[0]); !ok {
-			fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT or DEFER, optionally followed by a space and text")
+			fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER or REJECT_PLAINTEXT_SESSION, optionally followed by a space and text")
 		}
 	}
 }
 
 // AccessAction parses an access map value: OK or PERMIT (permit), DUNNO
-// (continue), REJECT or DEFER, in any case, optionally followed by a
-// space and text that never reaches the SMTP reply.
+// (continue), REJECT, DEFER or REJECT_PLAINTEXT_SESSION (M5, Postfix
+// reject_plaintext_session: defer without TLS, continue with it), in any
+// case, optionally followed by a space and text that never reaches the
+// SMTP reply.
 func AccessAction(v string) (string, bool) {
 	word, _, _ := strings.Cut(v, " ")
 
 	switch strings.ToUpper(word) {
+	case "REJECT_PLAINTEXT_SESSION":
+		return "plaintext", true
 	case "OK", "PERMIT":
 		return "permit", true
 	case "DUNNO":

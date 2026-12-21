@@ -175,9 +175,11 @@ func accessKeys(addr string) []string {
 
 // accessCheck searches an access map (ARCHITECTURE "Regular RCPT rule
 // chain"): a genuine miss tries the next key, a complete miss or DUNNO
-// continues the list, PERMIT, REJECT and DEFER decide, and any error,
-// empty value or other value is "error" without searching further.
-func (r *rules) accessCheck(ctx context.Context, rule, mapName string, m lookup.Map, keys []string) string {
+// continues the list, PERMIT, REJECT and DEFER decide,
+// REJECT_PLAINTEXT_SESSION defers a session without TLS and continues
+// one with it, and any error, empty value or other value is "error"
+// without searching further.
+func (r *rules) accessCheck(ctx context.Context, f sessionFacts, rule, mapName string, m lookup.Map, keys []string) string {
 	for _, k := range keys {
 		res := m.Lookup(ctx, k)
 
@@ -202,10 +204,16 @@ func (r *rules) accessCheck(ctx context.Context, rule, mapName string, m lookup.
 		}
 
 		action, ok := config.AccessAction(v)
-		if !ok {
+
+		switch {
+		case !ok:
 			r.lookupFailed(rule, mapName, lookup.Result{Kind: lookup.Contract, Detail: "not an access action"})
 
 			return "error"
+		case action == "plaintext" && f.encrypted:
+			return "continue"
+		case action == "plaintext":
+			return "defer"
 		}
 
 		return action
@@ -475,7 +483,7 @@ func (r *rules) rcptAction(ctx context.Context, b *budget, c *rcptRule, f sessio
 
 	switch {
 	case c.use == "access_map":
-		return r.accessCheck(ctx, c.id, c.mapName, c.access, accessKeys(rcpt))
+		return r.accessCheck(ctx, f, c.id, c.mapName, c.access, accessKeys(rcpt))
 	case strings.HasPrefix(c.use, "unknown_"):
 		return r.dnsCheck(ctx, c.use, f, rcpt)
 	case c.ext == nil:

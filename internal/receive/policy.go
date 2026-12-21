@@ -103,6 +103,8 @@ type sessionFacts struct {
 	// certFP is the client certificate's SHA-256 fingerprint; empty
 	// without one, when it is revoked, or after XCLIENT.
 	certFP string
+	// encrypted says the connection to this server runs over TLS.
+	encrypted bool
 }
 
 // formName names the sender form a MAIL rule saw, for observe lines.
@@ -396,7 +398,7 @@ func (r *rules) mailAction(ctx context.Context, c *mailRule, f sessionFacts, sen
 	case c.use == "sender_login":
 		return r.senderLogin(ctx, c, f, sender)
 	case c.use == "access_map":
-		return r.accessCheck(ctx, c.id, c.mapName, c.access, accessKeys(sender))
+		return r.accessCheck(ctx, f, c.id, c.mapName, c.access, accessKeys(sender))
 	case c.use == "unknown_sender_domain":
 		ctx, cancel := context.WithTimeout(ctx, stageBudget)
 		defer cancel()
