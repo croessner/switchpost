@@ -278,7 +278,7 @@ func TestAdmissionMerge(t *testing.T) {
 	short, long := limits(0, 1000, 100), limits(0, 1000, 100)
 	long.Window = config.Duration(10 * time.Minute)
 
-	for range admissionSlots {
+	for range admissionBuckets + 1 {
 		b.rcpt("192.0.2.9", short)
 
 		now = now.Add(6 * time.Second)
@@ -288,8 +288,78 @@ func TestAdmissionMerge(t *testing.T) {
 
 	b.rcpt("192.0.2.9", long)
 
-	if got := b.clients[mustKey(t, "192.0.2.9")].rcpts.sum(now.UnixNano(), spanOf(long)); got != admissionSlots+1 {
-		t.Fatalf("%d counted, want %d", got, admissionSlots+1)
+	if got := b.clients[mustKey(t, "192.0.2.9")].rcpts.sum(now.UnixNano(), spanOf(long)); got != admissionBuckets+2 {
+		t.Fatalf("%d counted, want %d", got, admissionBuckets+2)
+	}
+}
+
+// TestAdmissionMixedGenerations: while a ten-minute generation is in
+// use, a one-minute session's writes never drop a slot the longer window
+// still counts; and after a one-hour window, a one-minute session's new
+// events do not join the long slot, so they leave on the short bound.
+func TestAdmissionMixedGenerations(t *testing.T) {
+	now := time.Unix(1_000_000, 0).Truncate(time.Hour)
+	b := newAdmission()
+	b.now = func() time.Time { return now }
+	short, long := limits(0, 1000, 100), limits(0, 1000, 100)
+	long.Window = config.Duration(10 * time.Minute)
+
+	b.rcpt("192.0.2.9", long) // the ten-minute generation is in use
+
+	for range 30 {
+		now = now.Add(6 * time.Second)
+
+		b.rcpt("192.0.2.9", short)
+	}
+
+	w := &b.clients[mustKey(t, "192.0.2.9")].rcpts
+	if got := w.sum(now.UnixNano(), spanOf(long)); got != 31 {
+		t.Fatalf("ten-minute window after short writes: %d, want 31", got)
+	}
+
+	if got := w.sum(now.UnixNano(), spanOf(short)); got > 11 {
+		t.Fatalf("one-minute window: %d", got)
+	}
+
+	hour := limits(0, 1000, 100)
+	hour.Window = config.Duration(time.Hour)
+	c := newAdmission()
+	c.now = func() time.Time { return now }
+	c.rcpt("192.0.2.9", hour)
+	c.rcpt("192.0.2.9", short)
+
+	now = now.Add(66 * time.Second)
+	if got := c.clients[mustKey(t, "192.0.2.9")].rcpts.sum(now.UnixNano(), spanOf(short)); got != 1 {
+		// Only the hour slot's own event may stay late for the short
+		// window; the short event has left.
+		t.Fatalf("one-minute window after 66 s: %d, want 1", got)
+	}
+}
+
+// TestAdmissionSlotBound: under a long window in use, many short slots
+// stay bounded and merge without losing a count.
+func TestAdmissionSlotBound(t *testing.T) {
+	now := time.Unix(1_000_000, 0).Truncate(time.Hour)
+	b := newAdmission()
+	b.now = func() time.Time { return now }
+	tiny, hour := limits(0, 100000, 100), limits(0, 100000, 100)
+	tiny.Window, hour.Window = config.Duration(time.Second), config.Duration(time.Hour)
+
+	b.rcpt("192.0.2.9", hour)
+
+	for range 200 {
+		now = now.Add(200 * time.Millisecond)
+
+		b.rcpt("192.0.2.9", tiny)
+	}
+
+	w := &b.clients[mustKey(t, "192.0.2.9")].rcpts
+	if len(w.slots) > admissionMaxSlots {
+		t.Fatalf("%d slots", len(w.slots))
+	}
+
+	if got := w.sum(now.UnixNano(), spanOf(hour)); got != 201 {
+		t.Fatalf("hour window: %d, want 201", got)
 	}
 }
 

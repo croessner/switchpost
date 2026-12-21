@@ -956,8 +956,24 @@ func addressReply(err error, syntax Reply) Reply {
 }
 
 func (s *session) cmdRcpt(cmd Command) error {
-	// Every RCPT command is charged, before its syntax and sequence.
-	if done, err := s.gated("RCPT"); done {
+	// The recipient limit (RFC 5321 §4.5.3.1.10) and an exhausted error
+	// budget in a transaction that already has recipients answer 452
+	// without charging a budget, so the accepted part can still be sent;
+	// it comes first, so a refusing gate cannot turn it into errors that
+	// close the session.
+	if s.inMail && (s.rcpts >= s.cfg.MaxRecipients || (s.rcpts > 0 && s.errors >= s.cfg.MaxErrors)) {
+		// Bounded too: a client that ignores 452 is cut off.
+		s.overflow++
+		if s.overflow > recipientOvershoot {
+			return s.closeWith(replyLimit, ErrSessionLimit)
+		}
+
+		return s.send(replyTooMany)
+	}
+
+	// Every other RCPT command is charged, before its syntax and
+	// sequence.
+	if done, err := s.gated("RCPT", true); done {
 		return err
 	}
 
@@ -976,19 +992,6 @@ func (s *session) cmdRcpt(cmd Command) error {
 
 	if rp, ok := s.checkRcptParams(to.Params); !ok {
 		return s.refuse(rp, true)
-	}
-
-	// The recipient limit (RFC 5321 §4.5.3.1.10) and an exhausted error
-	// budget in a transaction that already has recipients answer 452
-	// without charging a budget, so the accepted part can still be sent.
-	if s.rcpts >= s.cfg.MaxRecipients || (s.rcpts > 0 && s.errors >= s.cfg.MaxErrors) {
-		// Bounded too: a client that ignores 452 is cut off.
-		s.overflow++
-		if s.overflow > recipientOvershoot {
-			return s.closeWith(replyLimit, ErrSessionLimit)
-		}
-
-		return s.send(replyTooMany)
 	}
 
 	rp, err := s.call(func() Reply { return s.h.Rcpt(s.ctx, to) })
@@ -1358,8 +1361,10 @@ type CommandGate interface {
 }
 
 // gated runs gate for verb; done is true when the command ends here,
-// refused with its reply or with the session closed.
-func (s *session) gated(verb string) (bool, error) {
+// refused with its reply or with the session closed. idle counts the
+// refusal as a non-progress command, for a caller that has not counted
+// the command already.
+func (s *session) gated(verb string, idle bool) (bool, error) {
 	rp, refused, err := s.gate(verb)
 	if err != nil {
 		return true, err
@@ -1369,7 +1374,7 @@ func (s *session) gated(verb string) (bool, error) {
 		return false, nil
 	}
 
-	return true, s.refuse(rp, true)
+	return true, s.refuse(rp, idle)
 }
 
 // gate asks a CommandGate about verb; refused is true with the reply to

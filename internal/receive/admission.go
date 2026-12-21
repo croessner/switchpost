@@ -19,11 +19,15 @@ import (
 
 // admissionBuckets splits a window into slots; a count leaves the window
 // up to one slot late, never early. A window touches one slot more than
-// it has buckets (the partly covered oldest), so a window of one
-// generation never needs to merge.
+// it has buckets (the partly covered oldest). admissionMaxSlots bounds a
+// window's slots while generations with different windows overlap;
+// beyond it the two oldest slots merge, so counts leave late, never
+// early. admissionGenerationTTL is how long a window of a generation
+// keeps the counts it needs after its last check: the longest session.
 const (
-	admissionBuckets = 10
-	admissionSlots   = admissionBuckets + 1
+	admissionBuckets       = 10
+	admissionMaxSlots      = 64
+	admissionGenerationTTL = int64(6 * time.Hour)
 )
 
 // Limits a refusal names, as metric label values.
@@ -52,24 +56,25 @@ var replyRcptBusy = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, 
 // boundary; the session's error budget closes a client that goes on.
 var replyAdmission = smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Too many recipient attempts, try again later"}}
 
-// window is one sliding count in up to admissionSlots slots. A slot
-// holds the events up to its end, a time independent of the window
-// length, so generations with different windows share the counts: each
-// reads them with its own window, a lengthened one keeps the old counts
-// and a shortened one drops them no earlier than it would its own. A
-// count leaves the window up to one slot late, never early.
+// window is one sliding count in slots. A slot holds the events up to
+// its end, a time independent of any window length, so generations with
+// different windows share the counts: each reads them with its own
+// window. A slot is dropped only when no window still in use (keep, the
+// longest) counts it, so a shorter generation writing never drops what
+// a longer one needs.
 type window struct {
-	slots [admissionSlots]slot
-	head  int // the newest slot
+	slots []slot
 }
 
 type slot struct {
-	end int64 // Unix nanoseconds; the slot holds events before it
-	n   int64
+	end   int64 // Unix nanoseconds; the slot holds events before it
+	width int64 // the slot width of the generation that opened it
+	n     int64
 }
 
-// span is the window of limits a in nanoseconds and its slot width.
-type span struct{ win, width int64 }
+// span is the window of limits a in nanoseconds, its slot width, and
+// keep, the longest window in use, which decides what may be dropped.
+type span struct{ win, width, keep int64 }
 
 func spanOf(a config.Admission) span {
 	win := int64(a.Window.Std())
@@ -79,17 +84,17 @@ func spanOf(a config.Admission) span {
 		width = int64(time.Millisecond)
 	}
 
-	return span{win: win, width: width}
+	return span{win: win, width: width, keep: win}
 }
 
-// live reports whether sl still counts at now.
-func (sl slot) live(now int64, sp span) bool { return sl.n > 0 && sl.end > now-sp.win }
+// live reports whether sl still counts at now in a window of win.
+func (sl slot) live(now, win int64) bool { return sl.n > 0 && sl.end > now-win }
 
 func (w *window) sum(now int64, sp span) int64 {
 	var n int64
 
 	for _, sl := range w.slots {
-		if sl.live(now, sp) {
+		if sl.live(now, sp.win) {
 			n += sl.n
 		}
 	}
@@ -97,23 +102,49 @@ func (w *window) sum(now int64, sp span) int64 {
 	return n
 }
 
-// add counts one event at now. A slot that still counts is never
-// dropped: when the slots run out it is merged into the next newer one,
-// which ends later, so its events leave late rather than early.
+// add counts one event at now. The newest slot takes it while it is
+// open and no wider than this generation's slots, so a shorter window
+// never puts new events into a longer window's slot.
 func (w *window) add(now int64, sp span) {
-	if cur := &w.slots[w.head]; cur.n > 0 && now < cur.end {
-		cur.n++
+	if k := len(w.slots); k > 0 {
+		if cur := &w.slots[k-1]; now < cur.end && cur.width <= sp.width {
+			cur.n++
 
-		return
+			return
+		}
 	}
 
-	w.head = (w.head + 1) % admissionSlots
+	kept := w.slots[:0]
 
-	if old := w.slots[w.head]; old.live(now, sp) {
-		w.slots[(w.head+1)%admissionSlots].n += old.n
+	for _, sl := range w.slots {
+		if sl.live(now, sp.keep) {
+			kept = append(kept, sl)
+		}
 	}
 
-	w.slots[w.head] = slot{end: (now/sp.width + 1) * sp.width, n: 1}
+	w.slots = append(kept, slot{end: (now/sp.width + 1) * sp.width, width: sp.width, n: 1})
+
+	if len(w.slots) > admissionMaxSlots {
+		w.merge()
+	}
+}
+
+// merge adds the slot that ends first to the one that ends next, which
+// ends later, so its events leave late rather than early.
+func (w *window) merge() {
+	first, next := -1, -1
+
+	for i, sl := range w.slots {
+		switch {
+		case first < 0 || sl.end < w.slots[first].end:
+			first, next = i, first
+		case next < 0 || sl.end < w.slots[next].end:
+			next = i
+		}
+	}
+
+	w.slots[next].n += w.slots[first].n
+	w.slots = append(w.slots[:first], w.slots[first+1:]...)
 }
 
 // clientCounts are the windows of one client.
@@ -123,15 +154,17 @@ type clientCounts struct {
 }
 
 // idle reports whether c holds nothing at now: no open connection and no
-// count in any window.
+// count that any window in use still needs.
 func (c *clientCounts) idle(now int64, sp span) bool {
 	if c.open > 0 {
 		return false
 	}
 
 	for _, w := range []*window{&c.rcpts, &c.rejections, &c.starts, &c.tls, &c.auth} {
-		if w.sum(now, sp) > 0 {
-			return false
+		for _, sl := range w.slots {
+			if sl.live(now, sp.keep) {
+				return false
+			}
 		}
 	}
 
@@ -147,10 +180,31 @@ type admission struct {
 	mu      sync.Mutex
 	clients map[netip.Prefix]*clientCounts
 	now     func() time.Time
+	// windows are the window lengths in use, with the time each was last
+	// checked; a few entries, one per generation's window.
+	windows map[int64]int64
 }
 
 func newAdmission() *admission {
-	return &admission{clients: map[netip.Prefix]*clientCounts{}, now: time.Now}
+	return &admission{clients: map[netip.Prefix]*clientCounts{}, now: time.Now, windows: map[int64]int64{}}
+}
+
+// span is spanOf(a) at now with keep, the longest window checked within
+// admissionGenerationTTL; b.mu is held.
+func (b *admission) span(now int64, a config.Admission) span {
+	sp := spanOf(a)
+	b.windows[sp.win] = now
+
+	for win, last := range b.windows {
+		switch {
+		case last < now-admissionGenerationTTL:
+			delete(b.windows, win)
+		case win > sp.keep:
+			sp.keep = win
+		}
+	}
+
+	return sp
 }
 
 // clientKey is the address, an IPv6 address by its /64, so rotating
@@ -218,7 +272,8 @@ func (b *admission) rcpt(client string, a config.Admission) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	now, sp := b.now().UnixNano(), spanOf(a)
+	now := b.now().UnixNano()
+	sp := b.span(now, a)
 
 	c := b.entry(key, now, sp, a.MaxClientEntries)
 	if c == nil {
@@ -248,7 +303,8 @@ func (b *admission) rejected(client string, a config.Admission) {
 	defer b.mu.Unlock()
 
 	if c := b.clients[key]; c != nil {
-		c.rejections.add(b.now().UnixNano(), spanOf(a))
+		now := b.now().UnixNano()
+		c.rejections.add(now, b.span(now, a))
 	}
 }
 
@@ -264,7 +320,8 @@ func (b *admission) take(client string, a config.Admission, limit string, max in
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	now, sp := b.now().UnixNano(), spanOf(a)
+	now := b.now().UnixNano()
+	sp := b.span(now, a)
 
 	c := b.entry(key, now, sp, a.MaxClientEntries)
 	if c == nil {
@@ -293,7 +350,8 @@ func (b *admission) connect(client string, a config.Admission) (func(), string) 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	now, sp := b.now().UnixNano(), spanOf(a)
+	now := b.now().UnixNano()
+	sp := b.span(now, a)
 
 	c := b.entry(key, now, sp, a.MaxClientEntries)
 	if c == nil {

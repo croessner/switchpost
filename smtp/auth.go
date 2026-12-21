@@ -170,7 +170,8 @@ func (s *session) cmdAuth(cmd Command) error {
 
 	// Charged before the exchange, once per AUTH command, so a cancelled
 	// or malformed exchange counts too.
-	if done, err := s.gated("AUTH"); done {
+	// cmdAuth counted the command as non-progress above.
+	if done, err := s.gated("AUTH", false); done {
 		return err
 	}
 
