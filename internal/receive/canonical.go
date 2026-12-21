@@ -53,8 +53,11 @@ func compileCanonical(r *rules, ic config.Instance, lk *lookups) {
 
 // canonicalMap keys a static map like the lookups: domains folded.
 func canonicalMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
-	if m.ConnectionRef != "" {
+	switch {
+	case m.ConnectionRef != "":
 		return dynamic
+	case m.Regexp():
+		return patternMap(m)
 	}
 
 	s := lookup.Static{}

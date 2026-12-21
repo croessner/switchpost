@@ -1308,7 +1308,8 @@ type MailCondition struct {
 // LookupMap is a named lookup source: static entries, or with
 // ConnectionRef the data set Name of a connection.
 type LookupMap struct {
-	Type string `cfg:"lookup.type,enum=static,later=lmdb|cdb,default=static,reload=next_transaction"`
+	// Type regexp (M5) tries Patterns in order instead of Entries.
+	Type string `cfg:"lookup.type,enum=static|regexp,later=lmdb|cdb,default=static,reload=next_transaction"`
 	// ConnectionRef names a lookup.connections entry; Name is the
 	// external map name, sent unchanged.
 	ConnectionRef string `cfg:"lookup.connection_ref,maxlen=64,reload=restart"`
@@ -1320,7 +1321,20 @@ type LookupMap struct {
 	// Entries map a key to its values; for sender_login an address to
 	// the accounts that may use it.
 	Entries map[string][]string `cfg:"lookup.entries,scalar,max=100000,maxlen=320,reload=next_transaction"`
+	// Patterns are the entries of a regexp map, tried in order; the
+	// first RE2 expression that matches the key gives its values, which
+	// may name submatches as $1 or ${name}.
+	Patterns []MapPattern `cfg:"lookup.patterns,max=1000,reload=next_transaction"`
 }
+
+// MapPattern is one entry of a regexp map.
+type MapPattern struct {
+	Expr   string   `cfg:"lookup.pattern,required,maxlen=1024,reload=next_transaction"`
+	Values []string `cfg:"lookup.values,required,max=100,maxlen=320,reload=next_transaction"`
+}
+
+// Regexp reports a regexp map.
+func (m LookupMap) Regexp() bool { return m.Type == "regexp" }
 
 // AliasLimits bound one RCPT's alias expansion; exceeding one defers the
 // RCPT, never truncates it.

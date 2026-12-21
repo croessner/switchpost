@@ -43,6 +43,10 @@ func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
 // validateDestinationMap requires a static map whose every hit names a
 // rate profile; dynamic sources are not implemented yet.
 func validateDestinationMap(c *Config, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
+	if refuseRegexp(m, mp, "destination limits", fail) {
+		return
+	}
+
 	if m.ConnectionRef != "" {
 		fail(CodeValueNotImplemented, mp.Child("lookup.connection_ref"), "a static map; destination limits from a lookup service are not implemented")
 

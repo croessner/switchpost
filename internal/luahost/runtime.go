@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luareg"
 )
@@ -52,6 +53,7 @@ type Runtime struct {
 	// enforced ones need.
 	pools      map[string]*luaapi.Pool
 	maps       map[string]config.LookupMap
+	patterns   map[string]*lookup.Regexp // compiled regexp maps
 	instance   string
 	generation uint64
 	calls      atomic.Uint64
@@ -79,7 +81,7 @@ func Open(instance string, ic config.Instance, roles ...string) (*Runtime, error
 	}
 
 	rt := &Runtime{
-		Bindings: map[string]luaapi.Binding{}, maps: ic.Maps, instance: instance, generation: generations.Add(1),
+		Bindings: map[string]luaapi.Binding{}, maps: ic.Maps, patterns: regexpMaps(ic.Maps), instance: instance, generation: generations.Add(1),
 		MaxCalls: ic.LuaPlatform.MaxMessageCalls, MaxTime: time.Duration(ic.LuaPlatform.MaxMessageCPU),
 	}
 
@@ -175,12 +177,49 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 		return "error", "", "unavailable"
 	}
 
+	if m.Regexp() {
+		re := rt.patterns[mapName]
+		if re == nil {
+			return "error", "", "unavailable"
+		}
+
+		res := re.Lookup(context.Background(), key)
+		if res.Kind != lookup.Hit {
+			return "miss", "", ""
+		}
+
+		return "hit", strings.Join(res.List, ","), ""
+	}
+
 	v, ok := m.Entries[key]
 	if !ok {
 		return "miss", "", ""
 	}
 
 	return "hit", strings.Join(v, ","), ""
+}
+
+// regexpMaps compiles the regexp maps; the load checks compiled them
+// already, so a failure leaves only that map unavailable.
+func regexpMaps(maps map[string]config.LookupMap) map[string]*lookup.Regexp {
+	out := map[string]*lookup.Regexp{}
+
+	for name, m := range maps {
+		if !m.Regexp() {
+			continue
+		}
+
+		ps := make([]lookup.Pattern, len(m.Patterns))
+		for i, p := range m.Patterns {
+			ps[i] = lookup.Pattern(p)
+		}
+
+		if re, err := lookup.NewRegexp(ps); err == nil {
+			out[name] = re
+		}
+	}
+
+	return out
 }
 
 // Meta is ctx.meta for a call of b; sessionID may be empty.

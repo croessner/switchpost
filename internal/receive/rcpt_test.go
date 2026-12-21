@@ -3,10 +3,13 @@ package receive
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -133,7 +136,24 @@ func sources(t *testing.T) map[string]func(*config.Instance) {
 		ic.LookupParallel, ic.LookupWaiting, ic.LookupWait = 4, 4, config.Duration(1e8)
 	}
 
-	return map[string]func(*config.Instance){"static": static, "socketmap": socketmap, "grpc": grpc, "helper": helper}
+	// The same data as anchored patterns of regexp maps (M5).
+	patterns := func(ic *config.Instance) {
+		var dir, acc []config.MapPattern
+
+		for _, k := range slices.Sorted(maps.Keys(recipientDir)) {
+			if v := recipientDir[k]; v != "" {
+				dir = append(dir, config.MapPattern{Expr: "^" + regexp.QuoteMeta(k) + "$", Values: []string{v}})
+			}
+		}
+
+		for _, k := range slices.Sorted(maps.Keys(recipientAccess)) {
+			acc = append(acc, config.MapPattern{Expr: "^" + regexp.QuoteMeta(k) + "$", Values: []string{recipientAccess[k]}})
+		}
+
+		ic.Maps = map[string]config.LookupMap{"dir": {Type: "regexp", Patterns: dir}, "acc": {Type: "regexp", Patterns: acc}}
+	}
+
+	return map[string]func(*config.Instance){"static": static, "socketmap": socketmap, "grpc": grpc, "helper": helper, "regexp": patterns}
 }
 
 // TestRecipientChain runs the "two recipients" case and the access map
@@ -179,7 +199,7 @@ func TestRecipientChain(t *testing.T) {
 
 		// An empty directory value and an invalid access value are contract
 		// errors, not misses or permits.
-		if name != "static" {
+		if name != "static" && name != "regexp" {
 			if got := recipientReply(r, mx, "empty@example.test", true); got != "451 4.3.0" {
 				t.Errorf("%s: empty value: %q", name, got)
 			}

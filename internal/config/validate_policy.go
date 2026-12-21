@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -235,6 +236,7 @@ func validateBccMap(in Instance, ip, rp Path, r BccRule, allowed func(Path, stri
 		fail(CodeUnknownReference, rp.Child("bcc.map_ref"), "the name of a lookup.maps entry of this instance")
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a bcc map")
+	case refuseRegexp(m, mp, "bcc maps", fail):
 	case m.ConnectionRef == "":
 		seen := map[string]string{}
 
@@ -304,6 +306,8 @@ func validateCanonicalMap(in Instance, ip Path, key, name string, fail func(Code
 		fail(CodeUnknownReference, ip.Child(key), "the name of a lookup.maps entry of this instance")
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a canonical map")
+	case m.Regexp():
+		validatePatternValues(m, mp, true, CanonicalTarget, "one ASCII mailbox or one @domain", fail)
 	case m.ConnectionRef == "":
 		seen := map[string]string{}
 
@@ -364,30 +368,38 @@ func validateAliasRef(in Instance, ip Path, fail func(Code, Path, string, ...Sou
 		fail(CodeUnknownReference, ip.Child("lookup.alias_map_ref"), "the name of a lookup.maps entry of this instance")
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for an alias map")
+	case m.Regexp():
+		validatePatternValues(m, mp, false, func(a string) bool { return !hasNonASCII(a) && strings.Contains(a, "@") && validAddress(a) }, "an ASCII target address", fail)
 	case m.ConnectionRef == "":
-		seen := map[string]string{}
+		validateAliasEntries(m, mp, fail)
+	}
+}
 
-		for _, k := range sortedKeys(m.Entries) {
-			ep := mp.Child("lookup.entries").Child(k)
+// validateAliasEntries checks static alias entries: ASCII address keys
+// unique after lower-casing, each with ASCII target addresses.
+func validateAliasEntries(m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
+	seen := map[string]string{}
 
-			if prev, dup := seen[strings.ToLower(k)]; dup {
-				fail(CodeConflict, ep, "a key that differs from "+prev+" after lower-casing")
-			}
+	for _, k := range sortedKeys(m.Entries) {
+		ep := mp.Child("lookup.entries").Child(k)
 
-			seen[strings.ToLower(k)] = k
+		if prev, dup := seen[strings.ToLower(k)]; dup {
+			fail(CodeConflict, ep, "a key that differs from "+prev+" after lower-casing")
+		}
 
-			if hasNonASCII(k) || !strings.Contains(k, "@") || !validAddress(k) {
-				fail(CodeInvalidValue, ep, "an ASCII address such as team@example.org")
-			}
+		seen[strings.ToLower(k)] = k
 
-			if len(m.Entries[k]) == 0 {
-				fail(CodeRequired, ep, "at least one target address")
-			}
+		if hasNonASCII(k) || !strings.Contains(k, "@") || !validAddress(k) {
+			fail(CodeInvalidValue, ep, "an ASCII address such as team@example.org")
+		}
 
-			for i, a := range m.Entries[k] {
-				if hasNonASCII(a) || !strings.Contains(a, "@") || !validAddress(a) {
-					fail(CodeInvalidValue, ep.Index(i), "an ASCII target address")
-				}
+		if len(m.Entries[k]) == 0 {
+			fail(CodeRequired, ep, "at least one target address")
+		}
+
+		for i, a := range m.Entries[k] {
+			if hasNonASCII(a) || !strings.Contains(a, "@") || !validAddress(a) {
+				fail(CodeInvalidValue, ep.Index(i), "an ASCII target address")
 			}
 		}
 	}
@@ -412,6 +424,12 @@ func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, 
 		fail(CodeConflict, mp.Child("lookup.service"), "lookup.service only with a gRPC connection")
 	}
 
+	if m.Regexp() || len(m.Patterns) > 0 {
+		validateRegexpMap(m, mp, fail)
+
+		return
+	}
+
 	switch {
 	case m.ConnectionRef == "" && m.Name != "":
 		fail(CodeConflict, mp.Child("lookup.name"), "lookup.name only with lookup.connection_ref")
@@ -425,15 +443,76 @@ func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, 
 	case strings.ContainsFunc(m.Name, func(r rune) bool { return r <= ' ' || r == 0x7f }):
 		fail(CodeInvalidValue, mp.Child("lookup.name"), "a map name without spaces or control characters; the server splits the request at the first space")
 	default:
-		c, ok := in.Connections[m.ConnectionRef]
+		validateMapConnection(in, m, mp, fail)
+	}
+}
 
-		switch {
-		case !ok:
-			fail(CodeUnknownReference, mp.Child("lookup.connection_ref"), "the name of a lookup.connections entry of this instance")
-		case c.Type == "socketmap" && m.Service != "map":
-			fail(CodeConflict, mp.Child("lookup.service"), "map; a Socketmap connection serves only maps")
+// validateMapConnection checks that a map's connection exists and
+// offers its service.
+func validateMapConnection(in Instance, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
+	c, ok := in.Connections[m.ConnectionRef]
+
+	switch {
+	case !ok:
+		fail(CodeUnknownReference, mp.Child("lookup.connection_ref"), "the name of a lookup.connections entry of this instance")
+	case c.Type == "socketmap" && m.Service != "map":
+		fail(CodeConflict, mp.Child("lookup.service"), "map; a Socketmap connection serves only maps")
+	}
+}
+
+// validateRegexpMap checks a regexp map: local, with patterns that
+// compile and values, never entries.
+func validateRegexpMap(m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case !m.Regexp():
+		fail(CodeConflict, mp.Child("lookup.patterns"), "lookup.patterns only with lookup.type regexp")
+	case m.ConnectionRef != "" || m.Name != "" || m.Service != "map":
+		fail(CodeConflict, mp.Child("lookup.type"), "a local map; regexp maps have no connection")
+	case len(m.Entries) > 0:
+		fail(CodeConflict, mp.Child("lookup.entries"), "lookup.patterns instead of entries in a regexp map")
+	case len(m.Patterns) == 0:
+		fail(CodeRequired, mp.Child("lookup.patterns"), "the patterns of this regexp map")
+	}
+
+	for i, p := range m.Patterns {
+		pp := mp.Child("lookup.patterns").Index(i)
+		if _, err := regexp.Compile(p.Expr); err != nil {
+			fail(CodeInvalidValue, pp.Child("lookup.pattern"), "an RE2 regular expression")
+		}
+
+		if slices.Contains(p.Values, "") {
+			fail(CodeInvalidValue, pp.Child("lookup.values"), "non-empty values")
 		}
 	}
+}
+
+// validatePatternValues applies a consumer's value check to the values
+// of a regexp map that name no submatch; a substituted value is checked
+// when it is looked up.
+func validatePatternValues(m LookupMap, mp Path, one bool, valid func(string) bool, want string, fail func(Code, Path, string, ...Source)) {
+	for i, p := range m.Patterns {
+		pp := mp.Child("lookup.patterns").Index(i).Child("lookup.values")
+		if one && len(p.Values) != 1 {
+			fail(CodeInvalidValue, pp, "exactly one value")
+
+			continue
+		}
+
+		for j, v := range p.Values {
+			if !strings.Contains(v, "$") && !valid(v) {
+				fail(CodeInvalidValue, pp.Index(j), want)
+			}
+		}
+	}
+}
+
+// refuseRegexp refuses a regexp map where a consumer needs exact keys.
+func refuseRegexp(m LookupMap, mp Path, use string, fail func(Code, Path, string, ...Source)) bool {
+	if m.Regexp() {
+		fail(CodeValueNotImplemented, mp.Child("lookup.type"), "a static map or a lookup service; regexp maps are not implemented for "+use)
+	}
+
+	return m.Regexp()
 }
 
 // validateConnection checks one lookup connection: Socketmap on a Unix
@@ -565,22 +644,31 @@ func validateMailRule(in Instance, r MailFromRule, p, ip Path, fail func(Code, P
 		return
 	}
 
-	switch {
-	case r.Action != "":
+	if r.Action != "" {
 		fail(CodeConflict, p.Child("smtpd.action"), "no action with smtpd.use; the check decides")
-	default:
-		m, ok := in.Maps[r.MapRef]
 
-		switch {
-		case r.MapRef == "":
-			fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry with the sender logins")
-		case !ok:
-			fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
-		case m.ConnectionRef == "":
-			validateSenderLogins(m, ip.Child("lookup.maps").Child(r.MapRef), fail)
-		case m.Service == "access":
-			fail(CodeConflict, ip.Child("lookup.maps").Child(r.MapRef).Child("lookup.service"), "map or sender for a sender_login map")
-		}
+		return
+	}
+
+	validateSenderLoginRef(in, r.MapRef, p, ip, fail)
+}
+
+// validateSenderLoginRef checks the map of a sender_login check: static
+// logins or a map or sender service.
+func validateSenderLoginRef(in Instance, ref string, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	m, ok := in.Maps[ref]
+	mp := ip.Child("lookup.maps").Child(ref)
+
+	switch {
+	case ref == "":
+		fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry with the sender logins")
+	case !ok:
+		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
+	case refuseRegexp(m, mp, "sender_login maps", fail):
+	case m.ConnectionRef == "":
+		validateSenderLogins(m, mp, fail)
+	case m.Service == "access":
+		fail(CodeConflict, mp.Child("lookup.service"), "map or sender for a sender_login map")
 	}
 }
 
@@ -788,18 +876,7 @@ func validateHeaderRule(in Instance, r HeaderRule, p, ip Path, fail func(Code, P
 		}
 	}
 
-	m, ok := in.Maps[r.MapRef]
-
-	switch {
-	case r.MapRef == "":
-		fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry with the sender logins")
-	case !ok:
-		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
-	case m.ConnectionRef == "":
-		validateSenderLogins(m, ip.Child("lookup.maps").Child(r.MapRef), fail)
-	case m.Service == "access":
-		fail(CodeConflict, ip.Child("lookup.maps").Child(r.MapRef).Child("lookup.service"), "map or sender for a sender_login map")
-	}
+	validateSenderLoginRef(in, r.MapRef, p, ip, fail)
 }
 
 // validateRuleUse checks a rule that has an action or uses an access
@@ -820,6 +897,8 @@ func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail f
 			fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry of the access map")
 		case !ok:
 			fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
+		case m.Regexp():
+			validatePatternValues(m, ip.Child("lookup.maps").Child(mapRef), true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT or DEFER, optionally followed by a space and text", fail)
 		case m.ConnectionRef == "":
 			validateAccessMap(m, ip.Child("lookup.maps").Child(mapRef), fail)
 		case m.Service == "sender":

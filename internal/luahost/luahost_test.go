@@ -110,3 +110,28 @@ func TestOpenRole(t *testing.T) {
 		t.Fatalf("receive skipped its own binding: %v", err)
 	}
 }
+
+// TestLookupPatterns: lookup.get answers from a regexp map with the
+// first matching pattern, a miss without one, and from static maps.
+func TestLookupPatterns(t *testing.T) {
+	maps := map[string]config.LookupMap{
+		"roles": {Type: "regexp", Patterns: []config.MapPattern{
+			{Expr: `^(abuse|postmaster)@`, Values: []string{"system@example.org", "$1-copy@example.org"}},
+			{Expr: `^abuse@`, Values: []string{"never"}},
+		}},
+		"plain": {Type: "static", Entries: map[string][]string{"k": {"v"}}},
+		"bad":   {Type: "regexp", Patterns: []config.MapPattern{{Expr: `(`, Values: []string{"x"}}}},
+	}
+	rt := &Runtime{maps: maps, patterns: regexpMaps(maps)}
+
+	for _, tc := range []struct{ m, key, kind, value string }{
+		{"roles", "abuse@example.test", "hit", "system@example.org,abuse-copy@example.org"},
+		{"roles", "user@example.test", "miss", ""},
+		{"plain", "k", "hit", "v"},
+		{"bad", "x", "error", ""},
+	} {
+		if kind, value, _ := rt.lookup(tc.m, tc.key); kind != tc.kind || value != tc.value {
+			t.Errorf("%s %s: %s %q", tc.m, tc.key, kind, value)
+		}
+	}
+}

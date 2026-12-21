@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -355,5 +356,42 @@ func TestAliasOriginalTo(t *testing.T) {
 		if len(j.Env.Recipients) != want || (split && j.Env.Recipients[0].Original == j.Env.Recipients[1].Original) {
 			t.Fatalf("split %v: recipients %+v", split, j.Env.Recipients)
 		}
+	}
+}
+
+// TestAliasPatterns: a regexp alias map tries its patterns in order and
+// substitutes submatches; the directory still confirms each target.
+func TestAliasPatterns(t *testing.T) {
+	addr, st := aliasPipeline(t, nil, func(ic *config.Instance) {
+		ic.Maps["aliases"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{
+			{Expr: `^(postmaster|abuse)@example\.test$`, Values: []string{"user@example.test"}},
+			{Expr: `^box-([a-z]+)@example\.test$`, Values: []string{"$1@example.test"}},
+			{Expr: `^abuse@`, Values: []string{"ben@other.test"}},
+		}}
+	})
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<Abuse@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<box-anna@example.test>"), "250 ")
+	// A target the directory does not know is a broken mapping.
+	expect(t, c.cmd("RCPT TO:<box-nobody@example.test>"), "451 4.3.0")
+	expect(t, c.cmd("DATA"), "354")
+
+	got := c.cmd(content + ".")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+
+	var eff []string
+	for _, r := range j.Env.Recipients {
+		eff = append(eff, r.Effective)
+	}
+
+	slices.Sort(eff)
+
+	if !slices.Equal(eff, []string{"anna@example.test", "user@example.test"}) {
+		t.Fatalf("recipients: %q", eff)
 	}
 }

@@ -397,8 +397,8 @@ func validateLuaGrants(c *Config, in Instance, row luareg.Row, b LuaBinding, p P
 		switch {
 		case !ok:
 			fail(CodeUnknownReference, p.Child("lua.map_allowlist_ref").Index(i), "the name of a lookup.maps entry of this instance")
-		case mp.ConnectionRef != "" || mp.Type != "static":
-			fail(CodeConflict, p.Child("lua.map_allowlist_ref").Index(i), "an immutable local (static) map: lookup.get makes no network lookup")
+		case mp.ConnectionRef != "":
+			fail(CodeConflict, p.Child("lua.map_allowlist_ref").Index(i), "an immutable local (static or regexp) map: lookup.get makes no network lookup")
 		}
 	}
 

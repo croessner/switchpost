@@ -759,6 +759,16 @@ core.instances:
         lookup.type: static
         lookup.entries:
           "team@example.org": ["anna@example.org", "ben@example.org"]
+      # M5: a regexp map tries RE2 patterns in order, like a Postfix pcre table: the first match gives
+      # its values, and $1 or ${name} insert submatches. It serves as alias, recipients, access or
+      # canonical map and to lookup.get; patterns see the key as the map is queried, so use (?i).
+      role_access:
+        lookup.type: regexp
+        lookup.patterns:
+          - lookup.pattern: '^(?i)no-?reply@'
+            lookup.values: ["REJECT no-reply addresses accept no mail"]
+          - lookup.pattern: '^(?i)(postmaster|abuse)@'
+            lookup.values: ["DUNNO"]
     lookup.alias_map_ref: aliases  # draft
     lookup.alias_limits:  # draft
       lookup.max_depth: 12

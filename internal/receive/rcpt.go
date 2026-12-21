@@ -62,8 +62,11 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 // is, a static map with the domain of each key lower-cased like the
 // queried key (local parts stay exact).
 func addressMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
-	if m.ConnectionRef != "" {
+	switch {
+	case m.ConnectionRef != "":
 		return dynamic
+	case m.Regexp():
+		return patternMap(m)
 	}
 
 	s := lookup.Static{}
@@ -90,8 +93,11 @@ func recipientKey(addr string) string {
 // directoryMap is a recipients map with static keys normalized like
 // recipientKey.
 func directoryMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
-	if m.ConnectionRef != "" {
+	switch {
+	case m.ConnectionRef != "":
 		return dynamic
+	case m.Regexp():
+		return patternMap(m)
 	}
 
 	s := lookup.Static{}
@@ -103,6 +109,29 @@ func directoryMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
 	}
 
 	return s
+}
+
+// patternMap is a regexp map; the load checks compiled its patterns, so
+// a failure here answers every lookup as unavailable.
+func patternMap(m config.LookupMap) lookup.Map {
+	ps := make([]lookup.Pattern, len(m.Patterns))
+	for i, p := range m.Patterns {
+		ps[i] = lookup.Pattern(p)
+	}
+
+	re, err := lookup.NewRegexp(ps)
+	if err != nil {
+		return unavailableMap{}
+	}
+
+	return re
+}
+
+// unavailableMap answers every lookup as a temporary failure.
+type unavailableMap struct{}
+
+func (unavailableMap) Lookup(context.Context, string) lookup.Result {
+	return lookup.Result{Kind: lookup.Unavailable, Detail: "map unavailable"}
 }
 
 // accessMap is an access map; its keys follow addressMap.

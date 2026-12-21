@@ -1037,6 +1037,7 @@ func TestRelayAndSenderRules(t *testing.T) {
 	lookupVariants(t, src)
 	rcptVariants(t, src)
 	aliasCanonicalVariants(t, src)
+	regexpVariants(t, src)
 	bccVariants(t, src)
 	headerVariants(t, src)
 	stageVariants(t, src)
@@ -2699,6 +2700,65 @@ func TestXClientConfig(t *testing.T) {
 	} {
 		_, diags := compileString(with(tc.block))
 		if !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
+// regexpVariants checks regexp maps (M5): ordered RE2 patterns for
+// alias, canonical and access maps, refused where keys must be exact.
+func regexpVariants(t *testing.T, src string) {
+	t.Helper()
+
+	in := "core.instances/mx.Kunde.example/"
+	fx := strings.Replace(src, "    lookup.maps:\n", `    lookup.alias_map_ref: aliases
+    canonical.classes: [envelope_recipient]
+    canonical.recipient_map_ref: names
+    lookup.maps:
+      aliases:
+        lookup.type: regexp
+        lookup.patterns:
+          - lookup.pattern: '^(postmaster|abuse)@example\.test$'
+            lookup.values: ["anna@example.test"]
+          - lookup.pattern: '^box-([a-z]+)@example\.test$'
+            lookup.values: ["$1@example.test"]
+      names:
+        lookup.type: regexp
+        lookup.patterns:
+          - lookup.pattern: '@legacy\.example$'
+            lookup.values: ["@example.test"]
+`, 1)
+
+	g, diags := compileString(fx)
+	if g == nil {
+		t.Fatalf("regexp maps refused: %v", diags)
+	}
+
+	if m := g.model.Instances["mx.Kunde.example"].Maps["aliases"]; !m.Regexp() || len(m.Patterns) != 2 || m.Patterns[1].Values[0] != "$1@example.test" {
+		t.Fatalf("model: %+v", m)
+	}
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+		path     string
+	}{
+		"invalid expression":       {`'^box-([a-z]+)@example\.test$'`, `'^box-([a-z]+@'`, CodeInvalidValue, in + "lookup.maps/aliases/lookup.patterns/1/lookup.pattern"},
+		"literal target":           {`["anna@example.test"]`, `["anna"]`, CodeInvalidValue, in + "lookup.maps/aliases/lookup.patterns/0/lookup.values/0"},
+		"empty value":              {`["anna@example.test"]`, `[""]`, CodeInvalidValue, in + "lookup.maps/aliases/lookup.patterns/0/lookup.values"},
+		"no values":                {`            lookup.values: ["anna@example.test"]`, "", CodeRequired, in + "lookup.maps/aliases/lookup.patterns/0/lookup.values"},
+		"canonical list":           {`["@example.test"]`, `["@example.test", "@other.test"]`, CodeInvalidValue, in + "lookup.maps/names/lookup.patterns/0/lookup.values"},
+		"patterns without type":    {"      names:\n        lookup.type: regexp\n", "      names:\n", CodeConflict, in + "lookup.maps/names/lookup.patterns"},
+		"entries in regexp map":    {"      names:\n        lookup.type: regexp\n", "      names:\n        lookup.type: regexp\n        lookup.entries: {\"@x.example\": [\"@example.test\"]}\n", CodeConflict, in + "lookup.maps/names/lookup.entries"},
+		"regexp over a connection": {"      names:\n        lookup.type: regexp\n", "      names:\n        lookup.type: regexp\n        lookup.connection_ref: dir\n", CodeConflict, in + "lookup.maps/names/lookup.type"},
+		"regexp sender logins": {"      logins:\n        lookup.entries:\n          \"Sales@Example.test\": [\"u-anna\", \"u-ben\"]\n          \"anna@example.test\": [\"u-anna\"]\n",
+			"      logins:\n        lookup.type: regexp\n        lookup.patterns: [{lookup.pattern: '@example\\.test$', lookup.values: [u-anna]}]\n", CodeValueNotImplemented, in + "lookup.maps/logins/lookup.type"},
+	} {
+		if !strings.Contains(fx, tc.old) {
+			t.Fatalf("%s: fixture lacks %q", name, tc.old)
+		}
+
+		if _, diags := compileString(strings.Replace(fx, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, tc.path) {
 			t.Errorf("%s: %v", name, diags)
 		}
 	}

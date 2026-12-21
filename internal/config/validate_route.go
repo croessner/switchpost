@@ -210,6 +210,10 @@ func validateTransportMap(c *Config, in Instance, e RouteChoice, ep, ip Path, fa
 
 	mp := ip.Child("lookup.maps").Child(e.MapRef)
 
+	if refuseRegexp(m, mp, "transport maps", fail) {
+		return
+	}
+
 	if m.ConnectionRef != "" {
 		fail(CodeValueNotImplemented, mp.Child("lookup.connection_ref"), "a static map; transport maps from a lookup service are not implemented")
 
