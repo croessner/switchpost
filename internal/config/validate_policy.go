@@ -609,8 +609,10 @@ func validateSRSMailConnection(c LookupConnection, p Path, tlsSet bool, fail fun
 		fail(CodeConflict, p.Child("lookup.token"), "lookup.token exactly with lookup.type srsmail")
 	}
 
-	if e, ok := strings.CutPrefix(c.Endpoint, "unix:"); !ok || !strings.HasPrefix(e, "/") {
-		fail(CodeInvalidValue, p.Child("lookup.endpoint"), "unix:/absolute/path of the srsmail API socket")
+	// A clean path: the same-provider check compares it with the return
+	// route's next hop as written, which is what both dial.
+	if e, ok := strings.CutPrefix(c.Endpoint, "unix:"); !ok || !strings.HasPrefix(e, "/") || path.Clean(e) != e {
+		fail(CodeInvalidValue, p.Child("lookup.endpoint"), "unix:/absolute/clean/path of the srsmail API socket")
 	}
 
 	if tlsSet || c.Network == NetworkPrivate {

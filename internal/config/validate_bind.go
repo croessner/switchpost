@@ -28,8 +28,8 @@ func validateBind(c *Config, fail func(Code, Path, string, ...Source)) {
 		// The queue budgets each recipient's stored identity in a lease
 		// frame (queuewire.MaxBinding).
 		for _, iname := range sortedKeys(c.Instances) {
-			if len(EgressIdentity(rname, r, c.Instances[iname])) > queuewire.MaxBinding {
-				fail(CodeConflict, rp.Child("smtp.next_hop"), fmt.Sprintf("an egress identity of at most %d bytes for instance %s: a shorter route name, socket path or EHLO name", queuewire.MaxBinding, iname))
+			if !identityFits(r, EgressIdentity(rname, r, c.Instances[iname])) {
+				fail(CodeConflict, rp.Child("smtp.next_hop"), fmt.Sprintf("an egress identity of at most %d printable ASCII bytes for instance %s: a shorter or plainer route name, socket path or EHLO name", queuewire.MaxBinding, iname))
 
 				break
 			}
@@ -59,6 +59,17 @@ func validateBind(c *Config, fail func(Code, Path, string, ...Source)) {
 			}
 		}
 	}
+}
+
+// identityFits reports an egress identity a lease frame holds; an
+// srsmail route's also travels from receive to the queue as a return
+// binding, in printable ASCII only.
+func identityFits(r Route, id string) bool {
+	if len(id) > queuewire.MaxBinding {
+		return false
+	}
+
+	return r.Transport != "srsmail" || strings.IndexFunc(id, func(c rune) bool { return c < ' ' || c > '~' }) < 0
 }
 
 // EgressIdentity is the egress identity of a route for an instance: its

@@ -98,6 +98,7 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"served domain on redirect route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/0/smtpd.route_ref"},
 		{"served domain with unmarked route", strings.Replace(srsmailRoutes(t, full+"      forwarding.unmarked_route_ref: direct\n"), "        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/0/smtpd.route_ref"},
 		{"second served domain on redirect route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: \"relay.example.test\"\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/1/smtpd.route_ref"},
+		{"non-ascii identity", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"unix:/run/máil/api.sock\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"tcp next hop", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"[2001:db8::27]:25\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"delivery header", srsmailRoutes(t, "    smtp.delivery_headers: {smtp.delivered_to: true}\n"+full), CodeConflict, "routing.routes/forward"},
 		{"final delivery", srsmailRoutes(t, "    smtp.final_delivery: true\n"+full), CodeConflict, "forward/smtp.final_delivery"},
@@ -184,6 +185,7 @@ func TestSRSMailConnection(t *testing.T) {
 	}{
 		{"no token", srsmailConnection(t, sock, "srs_return"), CodeConflict, "lookup.connections/srs/lookup.token"},
 		{"tcp endpoint", srsmailConnection(t, "        lookup.endpoint: \"127.0.0.1:9000\"\n"+tok, "srs_return"), CodeInvalidValue, "lookup.connections/srs/lookup.endpoint"},
+		{"unclean endpoint", srsmailConnection(t, "        lookup.endpoint: \"unix:/run/link/../srsmail/api.sock\"\n"+tok, "srs_return"), CodeInvalidValue, "lookup.connections/srs/lookup.endpoint"},
 		{"private network", srsmailConnection(t, sock+tok+"        lookup.network: private\n", "srs_return"), CodeConflict, "lookup.connections/srs"},
 		{"other map", srsmailConnection(t, sock+tok, "transport"), CodeConflict, "lookup.maps/returns/lookup.name"},
 		{"token on socketmap", strings.Replace(srsmailConnection(t, sock+tok, "srs_return"), "lookup.type: srsmail", "lookup.type: socketmap", 1), CodeConflict, "lookup.connections/srs/lookup.token"},
