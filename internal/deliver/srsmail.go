@@ -551,12 +551,12 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 		return
 	}
 
-	if a.srsFailed(err, reply, res) {
+	if a.srsFailed(err, reply, res) || !srsAcknowledged(reply, "registered", res) {
 		return
 	}
 
 	commit := map[string]string{"context_id": c.ID, "generation": c.Generation, "message_sha256": plan.digest, "native_id": srsNativeID(a.l.QueueID, c.ID)}
-	if reply, err = s.call(ctx, "/v1/contexts/commit", commit); a.srsFailed(err, reply, res) {
+	if reply, err = s.call(ctx, "/v1/contexts/commit", commit); a.srsFailed(err, reply, res) || !srsAcknowledged(reply, "committed", res) {
 		return
 	}
 
@@ -617,6 +617,19 @@ func (a *run) srsFailed(err error, r srsReply, res *queuewire.Result) bool {
 	return true
 }
 
+// srsAcknowledged reports the success state a step before the handoff
+// must answer; any other success proves the step did not happen as
+// planned, so the recipient defers before any handoff risk.
+func srsAcknowledged(r srsReply, state string, res *queuewire.Result) bool {
+	if r.Status == state {
+		return true
+	}
+
+	res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSInvalid
+
+	return false
+}
+
 // srsUncertain are srsmail's codes for a copy its egress may have handed
 // on without a confirmed outcome.
 var srsUncertain = map[string]bool{"smtp_acceptance_uncertain": true, "return_delivery_uncertain": true}
@@ -624,6 +637,11 @@ var srsUncertain = map[string]bool{"smtp_acceptance_uncertain": true, "return_de
 // srsRefusal sets the outcome of an answer srsmail refused.
 func srsRefusal(r srsReply, res *queuewire.Result) {
 	switch {
+	case srsUncertain[r.Code]:
+		// srsmail's egress may have handed the copy on, whatever status
+		// carried the code: the queue keeps the doubt, never an ordinary
+		// deferral or failure that could end in a definitive report.
+		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSUnconfirmed
 	case r.Kind == "permanent" && r.Code == "egress_rejected":
 		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 554, "5.0.0", reasonSRSRejected
 	case r.Kind == "permanent":
@@ -632,11 +650,6 @@ func srsRefusal(r srsReply, res *queuewire.Result) {
 		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSRetired
 	case r.Kind == "conflict":
 		res.Reason = reasonSRSConflict
-	case r.Kind == "temporary" && srsUncertain[r.Code]:
-		// srsmail's egress may have handed the copy on: the queue keeps
-		// the doubt, never an ordinary deferral that could end in a
-		// definitive failure report.
-		res.Outcome, res.Reason = queuewire.OutcomeUncertain, reasonSRSUnconfirmed
 	case r.Kind == "policy", r.Kind == "auth":
 		res.Reason = reasonSRSPolicy
 	case r.Kind == "invalid":

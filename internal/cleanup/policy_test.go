@@ -665,6 +665,8 @@ func TestBeforeQueuePrepared(t *testing.T) {
 		"account":  func(b *cleanupwire.Begin) { b.Prepared, b.Account = true, "u-anna" },
 		"redirect": func(b *cleanupwire.Begin) { b.Prepared, b.RedirectInput = true, true },
 		"prepend":  func(b *cleanupwire.Begin) { b.Prepared, b.Prepend = true, []string{"X-Tag: added"} },
+		// A redirect input is a login.
+		"redirect without login": func(b *cleanupwire.Begin) { b.RedirectInput = true },
 	} {
 		b := begin("one@example.test")
 		b.Ingress = "smtp"

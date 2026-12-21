@@ -29,7 +29,7 @@ func TestPreparedListener(t *testing.T) {
 	for name, c := range map[string]struct{ src, path string }{
 		"lmtp":            {strings.Replace(preparedSrc(t, "", ""), "        smtpd.protocol: smtp\n        smtpd.addresses: [\"127.0.0.1\", \"::1\"]", "        smtpd.protocol: lmtp\n        smtpd.addresses: [\"127.0.0.1\", \"::1\"]", 1), "smtpd.listeners/test/smtpd.protocol"},
 		"missing headers": {preparedSrc(t, "        smtpd.add_missing_headers: true\n", ""), "smtpd.listeners/test/smtpd.add_missing_headers"},
-		"redirect input":  {preparedSrc(t, "        smtpd.redirect_input: true\n", ""), "smtpd.listeners/test/smtpd.redirect_input"},
+		"redirect input":  {preparedSrc(t, "        smtpd.redirect_accounts: [\"svc-shardpost\"]\n", ""), "smtpd.listeners/test/smtpd.redirect_accounts"},
 		"lua relay":       {preparedSrc(t, "", lua), "smtpd.relay_rules/0"},
 		"lua on prepared": {preparedSrc(t, "", "    smtpd.relay_rules:\n      - smtpd.lua_ref: relay\n        smtpd.when: {smtpd.listener_in_ref: [test]}\n"), "smtpd.relay_rules/0"},
 		"mail hook":       {preparedSrc(t, "", "    smtpd.mail_from_rules:\n      - smtpd.mta_hook_ref: scan\n"), "smtpd.mail_from_rules/0"},

@@ -30,8 +30,8 @@ func preparedListeners(in Instance, ip Path, fail func(Code, Path, string, ...So
 		switch {
 		case l.Protocol != "smtp":
 			fail(CodeConflict, lp.Child("smtpd.protocol"), "smtp: a prepared copy is relayed, never submitted or delivered")
-		case l.RedirectInput:
-			fail(CodeConflict, lp.Child("smtpd.redirect_input"), "false: a prepared copy left srsmail already")
+		case len(l.RedirectAccounts) > 0:
+			fail(CodeConflict, lp.Child("smtpd.redirect_accounts"), "empty: a prepared copy left srsmail already")
 		case l.AddMissingHeaders:
 			fail(CodeConflict, lp.Child("smtpd.add_missing_headers"), "false: a prepared copy leaves as it came")
 		}

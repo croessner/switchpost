@@ -2,6 +2,7 @@ package receive
 
 import (
 	"context"
+	"slices"
 
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
@@ -21,6 +22,13 @@ func (s *session) prependList() []string {
 	}
 
 	return s.prepend.list()
+}
+
+// redirectInput reports a message from a redirect account (M6.1): its
+// own login, never a service acting for another user, on a listener
+// that names it.
+func (s *session) redirectInput() bool {
+	return s.auth != nil && s.auth.service == "" && s.auth.account != "" && slices.Contains(s.redirectAccounts, s.auth.account)
 }
 
 // canonicalSender is the session's canonical form of sender.

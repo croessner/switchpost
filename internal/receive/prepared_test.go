@@ -86,23 +86,44 @@ func TestPreparedCleanup(t *testing.T) {
 	}
 }
 
-// TestRedirectInput (M6.1): a message from a listener with
-// smtpd.redirect_input is recorded as such with its job; one from any
-// other listener is not.
+// TestRedirectInput (M6.1): only a message a redirect account submits
+// after its own login is recorded as a redirect input; another account,
+// the same service acting for a user, and a client without a login are
+// not.
 func TestRedirectInput(t *testing.T) {
-	addrs, st := pipelineWith(t, func(ic *config.Instance) {
-		ic.Listeners["shardpost"] = config.Listener{Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 26, MaxConnections: 10, RedirectInput: true}
-	}, nil)
+	addrs, ca, _, _, st := authPipelineStore(t, "none", func(ic *config.Instance) {
+		l := ic.Listeners["s587"]
+		// The listed account here is anna's, so that the service acting
+		// for her is the only difference.
+		l.RedirectAccounts = []string{"u-anna"}
+		l.AuthProxyAccounts, l.AuthProxyDomains = []string{"svc-relay"}, []string{"example.test"}
+		ic.Listeners["s587"] = l
+	})
 
-	for name, want := range map[string]bool{"shardpost": true, "mx": false} {
-		qid, got := sendMail(t, addrs[name], "sender@origin.test", "user@example.test")
-		if qid == "" {
-			t.Fatalf("%s refused: %s", name, got)
-		}
+	for name, c := range map[string]struct {
+		auth string
+		want bool
+	}{
+		"listed":     {plain("anna@example.test", marker), true},
+		"unlisted":   {plain("relay@example.test", marker), false},
+		"for listed": {plainAs("anna@example.test", "relay@example.test", marker), false},
+	} {
+		cl := dial(t, addrs["s587"])
+		cl.ehlo()
+		cl.startTLS(ca, nil)
+		cl.ehlo()
+		expect(t, cl.cmd("AUTH PLAIN "+c.auth), "235")
 
-		if j, _ := st.Job(queue.QueueID(qid)); j.Env.RedirectInput != want {
+		qid := send(t, cl)
+		if j, ok := st.Job(queue.QueueID(qid)); !ok || j.Env.RedirectInput != c.want {
 			t.Errorf("%s: redirect input %v", name, j.Env.RedirectInput)
 		}
+	}
+
+	if qid, got := sendMail(t, addrs["mx"], "sender@origin.test", "user@example.test"); qid == "" {
+		t.Fatalf("mx refused: %s", got)
+	} else if j, _ := st.Job(queue.QueueID(qid)); j.Env.RedirectInput {
+		t.Errorf("mx: redirect input")
 	}
 }
 

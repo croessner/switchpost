@@ -914,8 +914,12 @@ func validBegin(b cleanupwire.Begin) bool {
 }
 
 // validPrepared checks the mark of a prepared copy (M6.1): only an SMTP
-// session without a login sends it.
+// session without a login sends it; a redirect input is a login.
 func validPrepared(b cleanupwire.Begin) bool {
+	if b.RedirectInput && b.Account == "" {
+		return false
+	}
+
 	return !b.Prepared || (b.Ingress == "smtp" && b.Account == "" && !b.RedirectInput && len(b.Prepend) == 0)
 }
 

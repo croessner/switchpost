@@ -37,6 +37,7 @@ type fakeSRSMail struct {
 	// register, commit and deliver give the HTTP status and code of the
 	// next calls, one by one; an empty script succeeds.
 	register []fakeReply
+	commit   []fakeReply
 	deliver  []fakeReply
 	// returns keeps return deliveries by ID; target is the issued target
 	// a validation names, returnsScript answers return deliveries.
@@ -79,6 +80,12 @@ func (f *fakeSRSMail) reply(w http.ResponseWriter, status int, s, code string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 
+	if raw, ok := strings.CutPrefix(s, "raw:"); ok {
+		_, _ = w.Write([]byte(raw))
+
+		return
+	}
+
 	if s == "" {
 		// A ReturnResult: the issued target.
 		_ = json.NewEncoder(w).Encode(map[string]string{"recipient": f.target, "issued_at": "2026-12-21T00:00:00Z", "expires_at": "2027-01-11T00:00:00Z"})
@@ -120,7 +127,7 @@ func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if rep, ok := next(&f.register); ok {
-			f.reply(w, rep.status, "error", rep.code)
+			f.reply(w, rep.status, cmp.Or(rep.result, "error"), rep.code)
 
 			return
 		}
@@ -139,6 +146,12 @@ func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveReturn(w, raw)
 	case "/v1/contexts/commit":
 		_ = raw.Decode(&body)
+
+		if rep, ok := next(&f.commit); ok {
+			f.reply(w, rep.status, cmp.Or(rep.result, "error"), rep.code)
+
+			return
+		}
 
 		f.reply(w, http.StatusOK, "committed", "")
 	case "/v1/deliver":
@@ -295,6 +308,13 @@ func TestSRSMailOutcomes(t *testing.T) {
 		{"policy", &fakeSRSMail{register: []fakeReply{{http.StatusForbidden, "operation_not_authorized", ""}}}, queue.StateDeferred, reasonSRSPolicy, 0},
 		{"profile", &fakeSRSMail{register: []fakeReply{{http.StatusUnprocessableEntity, "unsupported_smtp_profile", ""}}}, queue.StateFailed, reasonSRSRefused, 0},
 		{"uncertain", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "smtp_acceptance_uncertain", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		// The code wins over the status that carries it.
+		{"uncertain conflict", &fakeSRSMail{deliver: []fakeReply{{http.StatusConflict, "smtp_acceptance_uncertain", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		{"uncertain permanent", &fakeSRSMail{deliver: []fakeReply{{http.StatusUnprocessableEntity, "smtp_acceptance_uncertain", ""}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		// Registration and commit must answer their own state.
+		{"registration pending", &fakeSRSMail{register: []fakeReply{{http.StatusCreated, "", "pending"}}}, queue.StateDeferred, reasonSRSInvalid, 0},
+		{"commit pending", &fakeSRSMail{commit: []fakeReply{{http.StatusOK, "", "pending"}}}, queue.StateDeferred, reasonSRSInvalid, 0},
+		{"commit as validation", &fakeSRSMail{commit: []fakeReply{{http.StatusOK, "", `raw:{"recipient":"user@origin.test"}`}}}, queue.StateDeferred, reasonSRSInvalid, 0},
 		{"temporary", &fakeSRSMail{deliver: []fakeReply{{http.StatusServiceUnavailable, "store_unavailable", ""}}}, queue.StateDeferred, reasonSRSTemporary, 1},
 		{"token", &fakeSRSMail{register: []fakeReply{{http.StatusUnauthorized, "authentication_required", ""}}}, queue.StateDeferred, reasonSRSPolicy, 0},
 		// A success without acceptance never proves srsmail did not take it.
@@ -951,6 +971,8 @@ func TestSRSMailReturnOutcomes(t *testing.T) {
 		{"lost", "", "user@origin.test", []fakeReply{{-1, "", ""}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
 		{"retired", "", "user@origin.test", []fakeReply{{http.StatusConflict, "return_context_retired", ""}}, queue.StateUncertain, reasonSRSRetired, 0},
 		{"uncertain", "", "user@origin.test", []fakeReply{{http.StatusServiceUnavailable, "return_delivery_uncertain", ""}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
+		{"uncertain conflict", "", "user@origin.test", []fakeReply{{http.StatusConflict, "return_delivery_uncertain", ""}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
+		{"uncertain permanent", "", "user@origin.test", []fakeReply{{http.StatusUnprocessableEntity, "return_delivery_uncertain", ""}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
 		{"temporary", "", "user@origin.test", []fakeReply{{http.StatusServiceUnavailable, "store_unavailable", ""}}, queue.StateDeferred, reasonSRSTemporary, 0},
 		// A refused service credential defers, never as an expired address.
 		{"token", "", "user@origin.test", []fakeReply{{http.StatusUnauthorized, "return_not_authorized", ""}}, queue.StateDeferred, reasonSRSPolicy, 0},

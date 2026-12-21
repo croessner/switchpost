@@ -1854,16 +1854,19 @@ core.instances:
           smtpd.peer_ip_in: ["10.20.4.0/24"]
           smtpd.service: "filter.internal.example.org"
       # Alternative (M6.1): the authenticated input of the mailbox server that relays its Sieve redirects.
-      # Only a message received here may go through an srsmail redirect route by its marker; elsewhere the
-      # marker is a client's text and the message takes the route's unmarked route. The instance's
-      # effective relay host must then be an srsmail route in forwarding.mode: redirect.
+      # Only a message one of the redirect accounts submitted after its own login may go through an srsmail
+      # redirect route by its marker; from any other client the marker is a client's text and the message
+      # takes the route's unmarked route. The listener must be a submission listener (smtpd.authentication
+      # then needs its profile), and the instance's effective relay host an srsmail route in
+      # forwarding.mode: redirect.
       # shardpost-redirects:
-      #   smtpd.protocol: smtp
+      #   smtpd.protocol: submission
       #   smtpd.addresses: ["10.20.4.10"]
       #   smtpd.port: 2526
       #   smtpd.tls_profile_ref: internal-server
       #   smtpd.tls_mode: starttls_required
-      #   smtpd.redirect_input: true
+      #   smtpd.auth_mechanisms: ["PLAIN"]
+      #   smtpd.redirect_accounts: ["svc-shardpost"]
       # Alternative (M6.1): the input for copies srsmail prepared (SRS and DKIM2 applied), like a Postfix
       # listener with receive_override_options=no_address_mappings,no_milters,no_header_body_checks.
       # No DKIM2 verification, canonical rewriting, aliases, automatic copies or cleanup before_queue rules;

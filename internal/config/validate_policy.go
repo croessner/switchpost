@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1476,29 +1477,52 @@ func validateReturnDomain(in Instance, d InboundDomain, c *Config, p Path, fail 
 		fail(CodeConflict, p.Child("smtpd.recipients_map_ref"), "a map on an srsmail lookup connection: the route returns bounces through srsmail")
 	case validated && !returnRoute:
 		fail(CodeConflict, p.Child("smtpd.route_ref"), "a route with routing.transport: srsmail and forwarding.mode: return")
+	case validated && path.Clean(strings.TrimPrefix(in.Connections[m.ConnectionRef].Endpoint, "unix:")) != path.Clean(strings.TrimPrefix(r.NextHop, "unix:")):
+		// RCPT accepts what this srsmail issued: the bounce must go to
+		// the same service, or it fails there as expired.
+		fail(CodeConflict, p.Child("smtpd.route_ref"), "a return route at the srsmail socket of the recipients map's connection")
 	}
 }
 
 // validateRedirectProvider requires srsmail behind a redirect input
 // (M6.1): a marked redirect relayed through an ordinary relay host would
 // leave with its original sender and no SRS, so the instance's effective
-// relay host must be an srsmail route in forwarding.mode: redirect.
+// relay host must be an srsmail route in forwarding.mode: redirect. The
+// redirect accounts log in, so their listener is a submission listener.
 func validateRedirectProvider(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	found := ""
+
 	for _, name := range slices.Sorted(maps.Keys(in.Listeners)) {
-		if !in.Listeners[name].RedirectInput {
+		l := in.Listeners[name]
+		if len(l.RedirectAccounts) == 0 {
 			continue
 		}
 
-		rh, p := in.RoutingDefaults.RelayHost, ip.Child("routing.defaults").Child("routing.relayhost_ref")
-		if rh == "" {
-			rh, p = c.RoutingDefaults.RelayHost, Path{"routing.defaults", "routing.relayhost_ref"}
+		// A submission listener needs its mechanisms (validateAuth).
+		if l.Protocol != "submission" {
+			fail(CodeConflict, ip.Child("smtpd.listeners").Child(name).Child("smtpd.protocol"), "submission: the redirect accounts log in")
 		}
 
-		// A return-mode relay host is refused for every instance above.
-		if r, ok := c.Routes[string(rh)]; !ok || r.Transport != "srsmail" {
-			fail(CodeConflict, p, "an srsmail route in forwarding.mode: redirect: smtpd.listeners/"+name+" is a redirect input")
+		if found == "" {
+			found = name
 		}
+	}
 
-		return
+	if found != "" {
+		validateRedirectRelayHost(in, ip, c, found, fail)
+	}
+}
+
+// validateRedirectRelayHost checks the effective relay host of an
+// instance with the redirect input name.
+func validateRedirectRelayHost(in Instance, ip Path, c *Config, name string, fail func(Code, Path, string, ...Source)) {
+	rh, p := in.RoutingDefaults.RelayHost, ip.Child("routing.defaults").Child("routing.relayhost_ref")
+	if rh == "" {
+		rh, p = c.RoutingDefaults.RelayHost, Path{"routing.defaults", "routing.relayhost_ref"}
+	}
+
+	// A return-mode relay host is refused for every instance above.
+	if r, ok := c.Routes[string(rh)]; !ok || r.Transport != "srsmail" {
+		fail(CodeConflict, p, "an srsmail route in forwarding.mode: redirect: smtpd.listeners/"+name+" is a redirect input")
 	}
 }

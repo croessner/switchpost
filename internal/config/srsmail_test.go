@@ -193,8 +193,6 @@ func TestSRSMailReturnRoute(t *testing.T) {
 		{"classic on redirect", srsmailRoutes(t, redirect+classic), CodeConflict, "forward/forwarding.srsmail/forwarding.classic_local_route"},
 		{"no route", srsmailRoutes(t, strings.Replace(base, "      forwarding.route: return\n", "", 1)), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.route"},
 		{"return route as relay host", strings.Replace(srsmailRoutes(t, base), "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1), CodeConflict, "routing.defaults/routing.relayhost_ref"},
-		{"redirect input without a provider", redirectInput(srsmailRoutes(t, redirect)), CodeConflict, "routing.defaults/routing.relayhost_ref"},
-		{"redirect input on a return route", redirectInput(strings.Replace(srsmailRoutes(t, base), "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1)), CodeConflict, "routing.defaults/routing.relayhost_ref"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, diags := compileString(c.src)
@@ -202,12 +200,6 @@ func TestSRSMailReturnRoute(t *testing.T) {
 				t.Fatalf("want %s at %s, got %v", c.code, c.path, diags)
 			}
 		})
-	}
-
-	// A redirect input behind an srsmail redirect route loads.
-	ok := redirectInput(strings.Replace(srsmailRoutes(t, redirect), "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1))
-	if g, diags := compileString(ok); g == nil {
-		t.Fatalf("redirect input with a provider: %v", diags)
 	}
 }
 
@@ -242,6 +234,13 @@ func TestSRSMailReturnDomain(t *testing.T) {
 		t.Fatalf("refused: %v", diags)
 	}
 
+	// Validation and delivery reach the same srsmail.
+	other := strings.Replace(with("      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: forward\n        smtpd.recipients_map_ref: returns\n"),
+		`lookup.endpoint: "unix:/run/srsmail/api.sock"`, `lookup.endpoint: "unix:/run/srsmail-b/api.sock"`, 1)
+	if g, diags := compileString(other); g != nil || !hasDiag(diags, CodeConflict, "smtpd.inbound_domains/0/smtpd.route_ref") {
+		t.Errorf("another provider: %v", diags)
+	}
+
 	// Postmaster never lives at the return domain.
 	pm := strings.Replace(with("      - smtpd.domain: \"srs.example.test\"\n        smtpd.route_ref: forward\n        smtpd.recipients_map_ref: returns\n"),
 		`core.postmaster: "postmaster@example.test"`, `core.postmaster: "postmaster@srs.example.test"`, 1)
@@ -259,7 +258,33 @@ func TestSRSMailReturnDomain(t *testing.T) {
 	}
 }
 
-// redirectInput marks the test instance's listener as a redirect input.
-func redirectInput(src string) string {
-	return strings.Replace(src, "        smtpd.port: 2525\n", "        smtpd.port: 2525\n        smtpd.redirect_input: true\n", 1)
+// TestSRSMailRedirectAccounts: redirect accounts log in on a submission
+// listener, and their instance relays through an srsmail redirect route.
+func TestSRSMailRedirectAccounts(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	route := "  forward:\n    routing.transport: srsmail\n    smtp.next_hop: \"unix:/run/srsmail/api.sock\"\n    forwarding.srsmail:\n" +
+		"      forwarding.token: \"${file:" + dir + "/token}\"\n      forwarding.instance: mx-1\n      forwarding.route: egress\n      forwarding.signing_domain: forward.example.test\n"
+	src := strings.Replace(submissionConfig(t, dir), "routing.routes:\n", "routing.routes:\n"+route, 1)
+	src = strings.Replace(src, `        smtpd.auth_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]`+"\n",
+		`        smtpd.auth_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]`+"\n        smtpd.redirect_accounts: [svc-shardpost]\n", 1)
+	relayed := strings.Replace(src, "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1)
+
+	if g, diags := compileString(relayed); g == nil {
+		t.Fatalf("refused: %v", diags)
+	}
+
+	in := "core.instances/mx.Kunde.example/"
+	for name, c := range map[string]struct{ src, path string }{
+		"no provider":         {src, "routing.defaults/routing.relayhost_ref"},
+		"ordinary relay host": {strings.Replace(relayed, "routing.relayhost_ref: forward", "routing.relayhost_ref: mailbox", 1), "routing.defaults/routing.relayhost_ref"},
+		"smtp listener":       {strings.Replace(relayed, "        smtpd.tls_mode: starttls\n", "        smtpd.tls_mode: starttls\n        smtpd.redirect_accounts: [svc-shardpost]\n", 1), in + "smtpd.listeners/starttls/smtpd.protocol"},
+	} {
+		if g, diags := compileString(c.src); g != nil || !hasDiag(diags, CodeConflict, c.path) {
+			t.Errorf("%s: want conflict at %s, got %v", name, c.path, diags)
+		}
+	}
 }
