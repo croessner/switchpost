@@ -77,9 +77,20 @@ func TestRemoveBcc(t *testing.T) {
 // header for SwitchPost, but a lenient reader may show a Bcc field below
 // it, so the copy is refused.
 func TestRemoveBccMalformedHeader(t *testing.T) {
+	for _, add := range []bool{false, true} {
+		removeBccMalformed(t, add)
+	}
+}
+
+// removeBccMalformed runs TestRemoveBccMalformedHeader, with
+// smtpd.add_missing_headers when add is set (M5): adding fields must not
+// turn the line that is no field into the start of the body.
+func removeBccMalformed(t *testing.T, add bool) {
+	t.Helper()
+
 	addrs, ca, _, _, st := authPipelineStore(t, "none", func(ic *config.Instance) {
 		l := ic.Listeners["s587"]
-		l.RemoveBcc = true
+		l.RemoveBcc, l.AddMissingHeaders = true, add
 		ic.Listeners["s587"] = l
 	})
 	c := dial(t, addrs["s587"])

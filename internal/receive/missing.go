@@ -26,11 +26,19 @@ func (s *session) addMissing(sp *spool) (bool, smtp.Reply) {
 		return false, replyDataDefer
 	}
 
-	fields, _, err := parseHeader(sp.f, sp.n)
+	fields, bodyAt, err := parseHeader(sp.f, sp.n)
 	if errors.Is(err, errHeaderTooLarge) {
 		return false, replyHeaderTooBig
 	} else if err != nil {
 		return false, replyDataDefer
+	}
+
+	if !headerEnded(sp, bodyAt) {
+		// A line that is no field ends the header without the empty
+		// line; adding fields would insert one and turn that line into
+		// body, hiding what stripBcc must refuse. The message stays as
+		// received.
+		return false, smtp.Reply{}
 	}
 
 	added := missingFields(fields, time.Now(), s.p.Hostname)

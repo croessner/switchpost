@@ -66,7 +66,9 @@ func validateDestinationMap(c *Config, m LookupMap, mp Path, fail func(Code, Pat
 			norm = a
 		}
 
-		norm = strings.ToLower(norm)
+		// Trimmed after mapping too, which turns an IDNA full stop into
+		// a dot, as deliver's budgetDomain does.
+		norm = strings.ToLower(strings.TrimSuffix(norm, "."))
 		if other, dup := seen[norm]; dup {
 			fail(CodeConflict, mp.Child("lookup.entries").Child(k), "one entry per domain; "+other+" names the same domain")
 
