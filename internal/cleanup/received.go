@@ -40,6 +40,18 @@ func (m *msg) traceHeader(t Trace) []byte {
 	return []byte(b.String())
 }
 
+// separated ends hdr with an empty line when the content after it starts
+// with a space or tab: such a line is no header field (RFC 5322 §2.2.3
+// needs a field before a continuation), so it starts the body, and
+// joined to hdr it would continue cleanup's own last field.
+func separated(hdr, next []byte) []byte {
+	if len(next) > 0 && (next[0] == ' ' || next[0] == '\t') {
+		return append(hdr, '\r', '\n')
+	}
+
+	return hdr
+}
+
 // Received renders the trace field that cleanup prepends (RFC 5321 §4.4,
 // with-protocols per RFC 3848). Only validated values appear: the hello
 // name the session checked, the client address as a literal, the instance

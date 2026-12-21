@@ -998,10 +998,15 @@ func validateAccessMap(m LookupMap, p Path, fail func(Code, Path, string, ...Sou
 	}
 }
 
+// visibleSenders are the fields PREPEND may not add (RFC 5322 §3.6.2,
+// §3.6.6).
+var visibleSenders = []string{"From", "Sender", "Resent-From", "Resent-Sender"}
+
 // AccessPrepend returns the header field of a PREPEND access value (M5,
 // Postfix access(5) PREPEND): "PREPEND Name: value" with a field name of
 // printable ASCII without a colon, a value of printable ASCII or tabs,
-// and at most 998 octets in all (RFC 5322 §2.1.1, §2.2).
+// and at most 998 octets in all (RFC 5322 §2.1.1, §2.2); a From, Sender,
+// Resent-From or Resent-Sender field is refused.
 func AccessPrepend(v string) (string, bool) {
 	word, field, _ := strings.Cut(v, " ")
 	if !strings.EqualFold(word, "PREPEND") {
@@ -1014,6 +1019,10 @@ func AccessPrepend(v string) (string, bool) {
 	case !ok, name == "", len(field) > 998:
 		return "", false
 	case strings.ContainsFunc(name, func(c rune) bool { return c <= ' ' || c > '~' }):
+		return "", false
+	case slices.ContainsFunc(visibleSenders, func(n string) bool { return strings.EqualFold(n, name) }):
+		// A visible sender would bypass header_sender_login, which saw
+		// the message without it.
 		return "", false
 	case strings.ContainsFunc(value, func(c rune) bool { return c != '\t' && (c < ' ' || c > '~') }):
 		return "", false

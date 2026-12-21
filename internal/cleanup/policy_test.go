@@ -262,6 +262,16 @@ func prependMark(t *testing.T, r *receiver, st *filestore.Store) {
 	if q, _ := sendStaged(t, r, "Subject: keep\r\n\r\nbody\r\n", pre("TLS-Required: No")); !queuedTLS(st, q, true) {
 		t.Fatal("prepended field not seen")
 	}
+
+	// A message left empty by the binding still gets the fields.
+	if q, why := sendStaged(t, r, "X-Drop: 1\r\n", pre("TLS-Required: No")); !queuedTLS(st, q, true) {
+		t.Fatal("emptied message lost its fields", q, why)
+	}
+
+	// A leading continuation line is body, not part of the field above.
+	if q, _ := sendStaged(t, r, "\tTLS-Required: Yes\r\n", pre("TLS-Required: No")); !queuedTLS(st, q, true) {
+		t.Fatal("leading line joined the prepended field")
+	}
 }
 
 func headerMark(t *testing.T, r *receiver, st *filestore.Store, ascii string) {

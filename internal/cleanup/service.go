@@ -510,15 +510,20 @@ const (
 func (m *msg) stream() (int64, string, streamResult) {
 	hdr := m.traceHeader(m.trace())
 	sealed, raw := sha256.New(), sha256.New()
-	_, _ = sealed.Write(hdr)
 
-	queueOK := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil && m.q.WriteContent(hdr) == nil
+	queueOK := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil
 
 	cr := m.c.Content(cleanupwire.OpEnd)
 	scan, mime := newHeaderScanner(), newMIMEScanner()
-	// The MIME structure and the TLS-Required tag include the PREPEND
-	// fields, which are stored above the received header.
-	mime.scan(hdr)
+	wrote := false
+	// The trace header goes out before the first content: the MIME
+	// structure and the TLS-Required tag include the PREPEND fields.
+	writeHdr := func(next []byte) {
+		hdr, wrote = separated(hdr, next), true
+		_, _ = sealed.Write(hdr)
+		mime.scan(hdr)
+		queueOK = queueOK && m.q.WriteContent(hdr) == nil
+	}
 
 	buf := make([]byte, ipc.MaxContent)
 	headerOK := true
@@ -527,6 +532,10 @@ func (m *msg) stream() (int64, string, streamResult) {
 
 	for {
 		n, err := cr.Read(buf)
+		if n > 0 && !wrote {
+			writeHdr(buf[:n])
+		}
+
 		if n > 0 {
 			rawLen += int64(n)
 			_, _ = raw.Write(buf[:n])
@@ -540,6 +549,10 @@ func (m *msg) stream() (int64, string, streamResult) {
 		}
 
 		if err != nil {
+			if !wrote {
+				writeHdr(nil)
+			}
+
 			// A non-ASCII octet in the header section, the Received field
 			// included, or in the header of a body part needs SMTPUTF8 at
 			// the next hop (RFC 6532 §3.7).

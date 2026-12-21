@@ -116,3 +116,44 @@ func TestPrependFields(t *testing.T) {
 		t.Errorf("stored %q", got)
 	}
 }
+
+// TestPrependSeparation: content that starts with a space or tab is
+// body, so an empty line keeps it from continuing the last generated
+// field; an empty message still gets its trace header.
+func TestPrependSeparation(t *testing.T) {
+	dir := shortDir(t)
+	qs, st := realQueue(t, dir)
+	f := newCleanup(t, dir, qs, nil)
+
+	for _, lead := range []string{" ", "\t", ""} {
+		r := f.dial()
+		b := begin("a@example.test")
+		b.Prepend = []string{"X-Account: u-1"}
+		r.send(cleanupwire.OpBegin, b)
+
+		if m := r.read(); m.Op != cleanupwire.OpReady {
+			t.Fatalf("begin: %q", m.Op)
+		}
+
+		body := lead + "TLS-Required: No\r\n"
+		if lead == "" {
+			body = "" // an empty message still gets its trace header
+		}
+
+		r.content(body, 0)
+
+		var rel cleanupwire.Released
+		if m := r.read(); m.Op != cleanupwire.OpReleased || ipc.DecodeBody(m, &rel) != nil {
+			t.Fatalf("outcome %q", m.Op)
+		}
+
+		want := "\r\nX-Account: u-1\r\n\r\n" + body
+		if lead == "" {
+			want = "\r\nX-Account: u-1\r\n"
+		}
+
+		if got := readAll(t, st, rel.QueueID); !strings.HasPrefix(got, "Received: ") || !strings.HasSuffix(got, want) {
+			t.Errorf("stored %q", got)
+		}
+	}
+}

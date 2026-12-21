@@ -339,49 +339,72 @@ func sealedUTF8(hdr []byte, st *staged) bool {
 	return slices.ContainsFunc(st.fields, func(h luahost.Field) bool { return !queuewire.ASCII(string(h.Raw)) })
 }
 
+// sealOut writes the sealed message to the queue. The MIME structure and
+// the TLS-Required tag are read from what is sealed: a binding may change
+// the Content-Type or the field. The Received and PREPEND fields go out
+// before the first content and count like any other.
+type sealOut struct {
+	q      *ipc.Conn
+	hdr    []byte
+	wrote  bool
+	length int64
+	sealed hash.Hash
+	mime   *mimeScanner
+}
+
+func (o *sealOut) write(p []byte) bool {
+	o.mime.scan(p)
+	o.length += int64(len(p))
+	_, _ = o.sealed.Write(p)
+
+	return o.q.WriteContent(p) == nil && o.q.Flush() == nil
+}
+
+// body writes content, the trace header first.
+func (o *sealOut) body(p []byte) bool {
+	if len(p) > 0 && !o.wrote {
+		o.hdr, o.wrote = separated(o.hdr, p), true
+		if !o.write(o.hdr) {
+			return false
+		}
+	}
+
+	return o.write(p)
+}
+
+// close writes the trace header of a message left without content.
+func (o *sealOut) close() bool {
+	if o.wrote {
+		return true
+	}
+
+	o.wrote = true
+
+	return o.write(o.hdr)
+}
+
 // seal streams the Received field, the header section (changed when
 // st.fields is set) and the rest of the staged message to the queue and
 // checks what it stored.
 func (m *msg) seal(st *staged) (int64, string, streamResult) {
-	trace := m.trace()
-	hdr := m.traceHeader(trace)
-	sealed := sha256.New()
-
-	var length int64
-
-	// The MIME structure and the TLS-Required tag are read from what is
-	// sealed: a binding may change the Content-Type or the field.
-	mime := newMIMEScanner()
-	write := func(p []byte) bool {
-		length += int64(len(p))
-		_, _ = sealed.Write(p)
-
-		return m.q.WriteContent(p) == nil && m.q.Flush() == nil
-	}
-	body := func(p []byte) bool {
-		mime.scan(p)
-
-		return write(p)
-	}
-
-	// The Received and PREPEND fields count: a prepended TLS-Required or
-	// Content-Type field is as stored as any other.
-	ok := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil && body(hdr)
+	out := &sealOut{q: m.q, hdr: m.traceHeader(m.trace()), sealed: sha256.New(), mime: newMIMEScanner()}
+	ok := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil
 
 	from := int64(0)
 
 	if st.fields != nil {
 		for _, h := range st.fields {
-			ok = ok && body(h.Raw)
+			ok = ok && out.body(h.Raw)
 		}
 
 		from = st.end
 	}
 
-	if !ok || !st.copyFrom(from, body) {
+	if !ok || !st.copyFrom(from, out.body) || !out.close() {
 		return 0, "", streamQueueLost
 	}
 
+	hdr, length, sealed, mime := out.hdr, out.length, out.sealed, out.mime
 	mime.finish()
 
 	// The header section as stored: the Received field, then the changed
