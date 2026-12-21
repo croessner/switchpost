@@ -913,6 +913,8 @@ core.instances:
     lua.worker:
       lua.processes: 2
       lua.max_waiting: 16
+      # Go memory limit of each worker; on Linux the data segment is
+      # limited to twice this, macOS has only the Go limit.
       lua.memory_bytes: 134217728
       lua.max_source_bytes: 262144
       lua.compile_timeout: "1s"
