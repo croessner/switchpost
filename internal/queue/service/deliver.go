@@ -316,9 +316,11 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 			continue
 		}
 
-		if !s.admitted(j.Env, c.Route) {
-			// Deliver defers it before any handoff: binding the current
-			// identity would strand it once the setting returns.
+		// Deliver defers such a lease before any handoff, told so
+		// explicitly; binding the current identity would strand it once
+		// the setting returns.
+		unadmitted := !s.admitted(j.Env, c.Route)
+		if unadmitted {
 			c.Binding = ""
 		}
 
@@ -350,6 +352,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		}
 
 		w := wireLease(j, c, l)
+		w.Unadmitted = unadmitted
 		w.Sign, w.Revise = sign, rev
 
 		return w, true, nil

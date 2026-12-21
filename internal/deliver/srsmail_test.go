@@ -1588,7 +1588,9 @@ func TestSRSMailRouteChanged(t *testing.T) {
 	// No route choice moves it off that relay host either.
 	f.delivererSel(map[string]Route{"forward": {NextHop: addr}, "mailbox": {NextHop: addr}, "other": {NextHop: addr}}, []Choice{{Map: map[string]string{"remote.test": "other"}}})
 
-	if j := f.waitFinal(held, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged || j.RouteOf(0) != "forward" {
+	if j := f.waitFinal(held, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged || j.RouteOf(0) != "forward" || j.Rcpts[0].Selected {
+		// Unselected: restoring the route may still move it to the
+		// unmarked route.
 		t.Fatalf("held %+v %s", j.Rcpts[0], j.RouteOf(0))
 	}
 
@@ -1757,4 +1759,54 @@ func TestSRSFitsHeaderOnlyReturn(t *testing.T) {
 	}
 
 	release()
+}
+
+// TestSRSMailUnadmitted: a lease the queue marks as no longer matching
+// its admission defers before any srsmail call, unbound and unselected,
+// even where deliver's own view still matches.
+func TestSRSMailUnadmitted(t *testing.T) {
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.SRSMarkers = map[string]string{"forward": "X-Other"} })
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	qid := f.publishRedirect("", marked, "forward", "x@remote.test")
+	f.deliverer(srsRoutes(sock, ""))
+
+	if j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged ||
+		j.Rcpts[0].Selected || j.Rcpts[0].Binding != "" {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.contexts) != 0 {
+		t.Fatalf("contexts %d", len(srs.contexts))
+	}
+}
+
+// TestHeaderOnly: only a message of header fields gains the empty body
+// line; a body after a line that is no field keeps its bytes.
+func TestHeaderOnly(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"Subject: t\r\n":                 true,
+		"Subject: t\r\n folded\r\n":      true,
+		"Subject: t\r\nbody\r\n":         false,
+		"Subject: t\r\nbody text: x\r\n": false,
+		"Subject: t\r\n\r\nbody\r\n":     false,
+		"\r\nbody\r\n":                   false,
+	} {
+		if headerOnly([]byte(msg)) != want {
+			t.Errorf("%q: want %v", msg, want)
+		}
+
+		grow := int64(0)
+		if want {
+			grow = 2
+		}
+
+		if p := (&run{}).srsPlan([]byte(msg), ""); int64(len(p.message)) != int64(len(msg))+grow || srsSize([]byte(msg)) != int64(len(msg))+grow {
+			t.Errorf("%q: plan %q", msg, p.message)
+		}
+	}
 }

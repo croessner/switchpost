@@ -395,11 +395,39 @@ func (a *run) srsFits(ctx context.Context, s *SRSMail, content, original []byte,
 // header fields only gains its empty body line.
 func srsSize(content []byte) int64 {
 	n := int64(len(content))
-	if !bytes.Contains(content, []byte("\r\n\r\n")) {
+	if headerOnly(content) {
 		n += 2
 	}
 
 	return n
+}
+
+// headerOnly reports a message of header fields only: no empty line and
+// no line that neither starts nor continues a field, where cleanup
+// would see a body (RFC 5322 §3.5).
+func headerOnly(m []byte) bool {
+	if bytes.Contains(m, []byte("\r\n\r\n")) {
+		return false
+	}
+
+	for rest := m; len(rest) > 0; {
+		line := rest
+		if i := bytes.Index(rest, []byte("\r\n")); i >= 0 {
+			line, rest = rest[:i], rest[i+2:]
+		} else {
+			rest = nil
+		}
+
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			continue
+		}
+
+		if name, _, ok := bytes.Cut(line, []byte(":")); !ok || !fieldName(bytes.TrimRight(name, " \t")) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // acquireSRS waits a short time for the route's working set; a busy
@@ -654,7 +682,7 @@ func (a *run) srsAliased(sendIdx []int) (aliased, rest []int) {
 }
 
 func (a *run) srsPlan(content []byte, from string) srsPlan {
-	if !bytes.Contains(content, []byte("\r\n\r\n")) {
+	if headerOnly(content) {
 		// A message of header fields only gets its empty body line, the
 		// form srsmail takes (RFC 5322 §3.5 allows both).
 		content = append(content, "\r\n"...)

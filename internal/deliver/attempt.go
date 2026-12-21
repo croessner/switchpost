@@ -892,8 +892,9 @@ func (a *run) redirectRouteLost(route Route, sendIdx []int, results []queuewire.
 	// Likewise an alias forward published on a redirect route, and a
 	// bounce published on a return route, whose SRS address would leave
 	// as is.
+	// The queue may also say so itself, from its own view.
 	redirect := a.l.Route == a.l.RedirectRoute || a.l.SRSMode == "redirect"
-	if (redirect && !route.SRSMail.redirect()) || (a.l.SRSMode == "return" && (route.SRSMail == nil || !route.SRSMail.Return)) {
+	if a.l.Unadmitted || (redirect && !route.SRSMail.redirect()) || (a.l.SRSMode == "return" && (route.SRSMail == nil || !route.SRSMail.Return)) {
 		a.holdForwarding(sendIdx, results)
 
 		return true

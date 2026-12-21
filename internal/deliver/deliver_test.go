@@ -89,7 +89,9 @@ func newQueueFixture(t *testing.T, wrap func(queue.Store) queue.Store, mutate fu
 
 	f := &fixture{t: t, dir: shortDir(t)}
 
-	cfg := service.Config{Instance: "mx1", Retry: policy, IdleRetry: 50 * time.Millisecond}
+	// The queue's view of the srsmail routes the tests name (M6.1).
+	cfg := service.Config{Instance: "mx1", Retry: policy, IdleRetry: 50 * time.Millisecond,
+		SRSModes: map[string]string{"forward": "redirect", "returns": "return"}, SRSMarkers: map[string]string{"forward": "X-Sieve-Redirected-From"}}
 	if mutate != nil {
 		mutate(&cfg)
 	}

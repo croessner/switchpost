@@ -595,7 +595,9 @@ func (a *run) bindable(k int, res queuewire.Result) bool {
 	r := a.l.Recipients[k]
 
 	switch {
-	case r.Selected, r.Hidden, res.Route != "", res.Reason == reasonRouteUnknown, res.Reason == reasonArchiveReserved:
+	// A recipient held for a changed srsmail setting stays unclassified:
+	// restoring the setting may still move it to the unmarked route.
+	case r.Selected, r.Hidden, res.Route != "", res.Reason == reasonRouteUnknown, res.Reason == reasonArchiveReserved, res.Reason == reasonSRSRouteChanged:
 		return false
 	case a.hk != nil && a.hk[k].skipped, a.sel != nil && a.sel.held[k] != "":
 		return false

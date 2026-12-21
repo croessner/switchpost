@@ -619,6 +619,10 @@ type Lease struct {
 	// recipients at publication ("return" or "redirect" for alias
 	// forwards): the lease defers unless the route still has it (M6.1).
 	SRSMode string `json:"srs_mode,omitempty"`
+	// Unadmitted reports that the queue found the route no longer
+	// matching the job's admission (M6.1): deliver defers without a
+	// handoff, and an older deliver refuses the unknown field.
+	Unadmitted bool `json:"unadmitted,omitempty"`
 	// Prepared: a copy srsmail prepared leaves as queued (M6.1); an
 	// older deliver refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
