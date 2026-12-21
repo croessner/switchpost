@@ -167,13 +167,14 @@ func TestRoleViews(t *testing.T) {
 }
 
 // receiveRoutesOnlyOriginalTo: of the routes, receive sees only
-// smtp.x_original_to (M4.1 WP-3), the transport and the srsmail mode and
-// marker field (M6.1).
+// smtp.x_original_to (M4.1 WP-3), the transport and the srsmail mode,
+// marker field, next hop and instance, its egress identity (M6.1).
 func receiveRoutesOnlyOriginalTo(t *testing.T, routes map[string]Route) {
 	t.Helper()
 
 	for name, r := range routes {
-		if !reflect.DeepEqual(r, Route{Transport: r.Transport, DeliveryHeaders: DeliveryHeaders{XOriginalTo: r.DeliveryHeaders.XOriginalTo}, SRSMail: SRSMailRoute{Mode: r.SRSMail.Mode, MarkerField: r.SRSMail.MarkerField}}) {
+		if !reflect.DeepEqual(r, Route{Transport: r.Transport, DeliveryHeaders: DeliveryHeaders{XOriginalTo: r.DeliveryHeaders.XOriginalTo}, NextHop: r.NextHop,
+			SRSMail: SRSMailRoute{Mode: r.SRSMail.Mode, MarkerField: r.SRSMail.MarkerField, Instance: r.SRSMail.Instance}}) {
 			t.Fatalf("receive view leaks route %s: %+v", name, r)
 		}
 	}
@@ -192,7 +193,7 @@ func TestReceiveHandoffView(t *testing.T) {
 func TestRoleViewOutput(t *testing.T) {
 	g := mustCompile(t, readFixture(t, "valid.yaml"))
 
-	if out := showText(t, g, ShowOptions{Role: "receive"}); strings.Contains(out, "queue.directory") || strings.Contains(out, "smtp.next_hop") {
+	if out := showText(t, g, ShowOptions{Role: "receive"}); strings.Contains(out, "queue.directory") || strings.Contains(out, "smtp.ehlo_name") {
 		t.Fatalf("receive show leaks:\n%s", out)
 	}
 

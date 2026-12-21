@@ -133,7 +133,9 @@ type Route struct {
 	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp|srsmail,later=grpc,reload=next_attempt,view=receive|queue|deliver"`
 	// NextHop is a fixed host:port, a Unix socket, or mx: the recipient
 	// domain's mail exchangers on port 25 (M3.4 WP-2b).
-	NextHop       string `cfg:"smtp.next_hop,required,format=nexthop,reload=next_attempt"`
+	// Receive sees it for an srsmail route's egress identity, the
+	// provider that validates return addresses (M6.1).
+	NextHop       string `cfg:"smtp.next_hop,required,format=nexthop,reload=next_attempt,view=receive|queue|deliver"`
 	FinalDelivery bool   `cfg:"smtp.final_delivery,default=false,reload=next_attempt"`
 	// TemporaryReplies (M5) are regular expressions (RE2) over
 	// "phase code text" of a permanent reply of the next hop, the text
@@ -204,7 +206,7 @@ type SRSMailRoute struct {
 	Token Secret `cfg:"forwarding.token,reload=next_attempt"`
 	// Instance, Route and SigningDomain are the principal's instance,
 	// the srsmail egress route and the signing domain of the copies.
-	Instance      string `cfg:"forwarding.instance,maxlen=64,reload=next_attempt"`
+	Instance      string `cfg:"forwarding.instance,maxlen=64,reload=next_attempt,view=receive|queue|deliver"`
 	Route         string `cfg:"forwarding.route,maxlen=64,reload=next_attempt"`
 	SigningDomain string `cfg:"forwarding.signing_domain,format=hostname,reload=next_attempt"`
 	// RequireTLS asks srsmail's egress route to enforce TLS; a message
@@ -344,7 +346,7 @@ type Instance struct {
 	// admission safeguards", "Work before acceptance").
 	Admission      Admission       `cfg:"smtpd.admission,reload=next_session,view=receive"`
 	Timeouts       SessionTimeouts `cfg:"smtpd.timeouts,draft,reload=next_session,view=receive"`
-	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,required,nonempty,reload=next_transaction,view=receive|cleanup|queue"`
+	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,required,nonempty,reload=next_transaction,view=receive|cleanup|queue|deliver"`
 	RelayDefault   string          `cfg:"smtpd.relay_default,enum=reject,later=permit,default=reject,reload=next_transaction,view=receive"`
 	// RelayRules decide each recipient before it is accepted; the first
 	// matching rule applies, else RelayDefault. Without rules an instance

@@ -38,6 +38,39 @@ func TestSRSMailRouteValid(t *testing.T) {
 	}
 }
 
+// TestSRSMailRoleViews: receive and the queue compute the same egress
+// identity of an srsmail route from their own views, since publication
+// compares the provider receive validated with the queue's (M6.1); the
+// token stays out of receive's view, and deliver sees the served
+// domains that keep an alias target local.
+func TestSRSMailRoleViews(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g, diags := compileString(srsmailRoutes(t, "    forwarding.srsmail:\n      forwarding.token: \"${file:"+token+"}\"\n      forwarding.instance: mx-1\n      forwarding.route: egress\n      forwarding.signing_domain: forward.example.test\n      forwarding.unmarked_route_ref: direct\n"))
+	if g == nil {
+		t.Fatalf("refused: %v", diags)
+	}
+
+	recv, queue, deliver := g.View("receive"), g.View("queue"), g.View("deliver")
+	name := "mx.Kunde.example"
+
+	ri, qi := recv.Instances[name], queue.Instances[name]
+	if a, b := EgressIdentity("forward", recv.Routes["forward"], ri), EgressIdentity("forward", queue.Routes["forward"], qi); a != b || !strings.Contains(a, "instance=mx-1") {
+		t.Fatalf("receive %q, queue %q", a, b)
+	}
+
+	if recv.Routes["forward"].SRSMail.Token.FilePath() != "" {
+		t.Fatal("receive view holds the token")
+	}
+
+	if len(deliver.Instances[name].InboundDomains) != len(g.model.Instances[name].InboundDomains) {
+		t.Fatal("deliver view misses the served domains")
+	}
+}
+
 // TestSRSMailRouteRefused: an incomplete provider, a TCP next hop, a
 // modified copy, an unmarked route through srsmail and a provider block
 // on an SMTP route are load errors.
