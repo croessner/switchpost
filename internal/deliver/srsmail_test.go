@@ -1565,13 +1565,59 @@ func TestSRSMailRouteChanged(t *testing.T) {
 	e := queue.Envelope{From: "sender@origin.test", RedirectInput: true, RedirectMarker: "X-Sieve-Redirected-From", RedirectRoute: "forward"}
 	held := f.publishEnv(e, marked, "forward", "x@remote.test")
 	local := f.publishEnv(e, marked, "mailbox", "owner@hosted.test")
-	f.deliverer(map[string]Route{"forward": {NextHop: addr}, "mailbox": {NextHop: addr}})
+	// No route choice moves it off that relay host either.
+	f.delivererSel(map[string]Route{"forward": {NextHop: addr}, "mailbox": {NextHop: addr}, "other": {NextHop: addr}}, []Choice{{Map: map[string]string{"remote.test": "other"}}})
 
-	if j := f.waitFinal(held, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged {
-		t.Fatalf("held %+v", j.Rcpts[0])
+	if j := f.waitFinal(held, func(j filestore.Job) bool { return j.Rcpts[0].State != queue.StateReady }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSRouteChanged || j.RouteOf(0) != "forward" {
+		t.Fatalf("held %+v %s", j.Rcpts[0], j.RouteOf(0))
 	}
 
 	if j := f.waitFinal(local, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
 		t.Fatalf("local %+v", j.Rcpts[0])
+	}
+}
+
+// TestSRSMailChoiceDeferred: a route choice onto an srsmail route is
+// ignored also when a scanner defers the recipient, so its retry stays
+// on its own route.
+func TestSRSMailChoiceDeferred(t *testing.T) {
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.Retry = fastRetry })
+	f.retry = &fastRetry
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	_, b, sentB := countingPeer(t)
+
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+
+	sc := startScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if calls++; calls > 1 {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"x@remote.test": `status="deferred"`})
+	})
+	reg := sc.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/envelope"}, Grants: outboundGrants, OnFailure: "tempfail"})
+
+	routes := srsRoutes(sock, "")
+	routes["direct"] = Route{NextHop: b}
+
+	qid := f.publishEnv(queue.Envelope{From: "sender@origin.test"}, marked, "direct", "x@remote.test")
+	f.delivererSel(routes, []Choice{{Map: map[string]string{"remote.test": "forward"}}}, reg)
+
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "direct" {
+		t.Fatalf("recipient %+v %s", j.Rcpts[0], j.RouteOf(0))
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(sentB()) != 1 || len(srs.contexts) != 0 {
+		t.Fatalf("sent %d contexts %d", len(sentB()), len(srs.contexts))
 	}
 }

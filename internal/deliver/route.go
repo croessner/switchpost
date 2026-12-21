@@ -90,7 +90,9 @@ func (a *run) eligible(k int) bool {
 	// selection: no choice can bind it to a route without SRS, also
 	// after a hook deferred it (ARCHITECTURE "Forwarding without shared
 	// queue access").
-	return ok && !route.FinalDelivery && route.SRSMail == nil
+	// Nor does a redirect still on the relay host it was admitted for,
+	// whatever that route is now (redirectRouteLost).
+	return ok && !route.FinalDelivery && route.SRSMail == nil && a.l.Route != a.l.RedirectRoute
 }
 
 // chooseStatic walks smtp.route_selection for recipient k from entry
@@ -146,6 +148,14 @@ func (a *run) permitted(to string) string {
 	switch {
 	case to == "" || to == a.l.Route:
 		return to
+	case a.g.routes[to].SRSMail != nil:
+		// srsmail trusts a forwarding route's marker and return domain
+		// because receive admitted the recipient there from its input;
+		// no choice may move a recipient in, also one a scanner defers.
+		a.s.cfg.Log.Warn("route choice ignored: the chosen route forwards through srsmail",
+			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
+
+		return ""
 	case a.g.routes[to].Archive:
 		a.s.cfg.Log.Warn("route choice ignored: the chosen route is reserved for archive copies",
 			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
@@ -495,18 +505,6 @@ func (a *run) reroute(k int) (queuewire.Result, bool) {
 		// its own unmarked route is the one move, after the marker was
 		// read (ARCHITECTURE "Forwarding without shared queue access").
 		a.s.cfg.Log.Warn("route choice ignored: the recipient's route forwards through srsmail",
-			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
-
-		a.sel.chosen[k] = ""
-
-		return queuewire.Result{}, false
-	}
-
-	if a.g.routes[to].SRSMail != nil {
-		// srsmail trusts a forwarding route's marker and return domain
-		// because receive admitted the recipient there from its input;
-		// no later choice may move a recipient in.
-		a.s.cfg.Log.Warn("route choice ignored: the chosen route forwards through srsmail",
 			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
 
 		a.sel.chosen[k] = ""
