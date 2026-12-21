@@ -107,6 +107,8 @@ type sessionFacts struct {
 	certFP string
 	// encrypted says the connection to this server runs over TLS.
 	encrypted bool
+	// nullSender says the transaction's reverse-path is null.
+	nullSender bool
 	// prepend collects the transaction's PREPEND header fields; nil in
 	// tests that build facts by hand.
 	prepend *prependSet

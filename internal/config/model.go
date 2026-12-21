@@ -1362,6 +1362,12 @@ type RcptCondition struct {
 	// Postfix smtpd_milter_maps DISABLE entry.
 	ClientIPsNot     []string `cfg:"smtpd.client_ip_not_in,format=cidr,max=256,reload=next_transaction"`
 	RecipientDomains []string `cfg:"smtpd.recipient_domain_in,format=hostname,max=1024,reload=next_transaction"`
+	// SenderIsNull and SenderIsNotNull (M5) match a transaction by its
+	// reverse-path, like a Postfix restriction class that checks the
+	// sender of a recipient, such as an address that takes only
+	// delivery status notifications.
+	SenderIsNull    bool `cfg:"smtpd.sender_is_null,default=false,reload=next_transaction"`
+	SenderIsNotNull bool `cfg:"smtpd.sender_is_not_null,default=false,reload=next_transaction"`
 	// ClientCerts (M5): SHA-256 fingerprints of client certificates, like
 	// Postfix check_ccert_access.
 	ClientCerts []string `cfg:"smtpd.tls_client_fingerprint_in,format=sha256,max=1000,reload=next_transaction"`

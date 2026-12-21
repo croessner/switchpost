@@ -34,6 +34,7 @@ type rcptRule struct {
 	access                         lookup.Map
 	listeners, ingress, domains    []string
 	authenticated                  bool
+	null, notNull                  bool // smtpd.sender_is_null, smtpd.sender_is_not_null
 	clients, notClients            []netip.Prefix
 	certs                          map[string]bool // smtpd.tls_client_fingerprint_in
 	ext                            *extEntry       // a policy service instead of an action
@@ -53,7 +54,7 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 		rr := rcptRule{
 			id: c.ID, mode: luaMode(c.Mode, c.LuaRef, lk), action: c.Action, use: c.Use, mapName: c.MapRef,
 			listeners: c.When.Listeners, ingress: c.When.Ingress, domains: lower(c.When.RecipientDomains),
-			authenticated: c.When.Authenticated, clients: prefixes(c.When.ClientIPs), notClients: prefixes(c.When.ClientIPsNot), certs: fingerprints(c.When.ClientCerts),
+			authenticated: c.When.Authenticated, null: c.When.SenderIsNull, notNull: c.When.SenderIsNotNull, clients: prefixes(c.When.ClientIPs), notClients: prefixes(c.When.ClientIPsNot), certs: fingerprints(c.When.ClientCerts),
 			ext: ruleExt(config.StageRule{PolicyServiceRef: c.PolicyServiceRef, NauthilusRef: c.NauthilusRef, MilterRef: c.MilterRef, HookRef: c.HookRef, LuaRef: c.LuaRef, OnError: c.OnError, Overrides: c.Overrides}, ic, lk),
 		}
 
@@ -560,5 +561,6 @@ func (r *rules) rcptAction(ctx context.Context, b *budget, c *rcptRule, f sessio
 
 func (c *rcptRule) matches(f sessionFacts, rcpt string) bool {
 	return within(c.listeners, f.listener) && within(c.ingress, f.ingress) && (!c.authenticated || f.account != "") &&
+		(!c.null || f.nullSender) && (!c.notNull || !f.nullSender) &&
 		inPrefixes(c.clients, f.client) && !notIn(c.notClients, f.client) && certIn(c.certs, f.certFP) && within(c.domains, domainOf(rcpt))
 }

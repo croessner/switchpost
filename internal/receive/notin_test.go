@@ -77,3 +77,45 @@ func TestSenderNotIn(t *testing.T) {
 		}
 	}
 }
+
+// TestRcptSenderNull (M5, like the Postfix restriction class of a
+// delivery status notification address): smtpd.sender_is_not_null
+// applies a RCPT rule only to a transaction with a sender, and
+// smtpd.sender_is_null only to one with the null reverse-path.
+func TestRcptSenderNull(t *testing.T) {
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.Maps["dsn"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^dsn-relay(\+[^@]*)?@`, Values: []string{"REJECT 5.7.1 notifications only"}}}}
+		ic.RcptRules = []config.RcptRule{
+			{ID: "dsn", Mode: "enforce", Use: "access_map", MapRef: "dsn", When: config.RcptCondition{SenderIsNotNull: true}},
+			{ID: "bounce", Mode: "enforce", Action: "reject", When: config.RcptCondition{SenderIsNull: true, RecipientDomains: []string{"nobounce.example"}}},
+		}
+		ic.RcptDefault = "permit"
+	})
+
+	for _, c := range []struct {
+		null       bool
+		rcpt, want string
+	}{
+		{false, "dsn-relay+x@srs.example", "550 5.7.1"},
+		{true, "dsn-relay+x@srs.example", ""},
+		{false, "other@srs.example", ""},
+		{true, "a@nobounce.example", "550 5.7.1"},
+		{false, "a@nobounce.example", ""},
+	} {
+		f := sessionFacts{listener: "mx", ingress: "smtp", nullSender: c.null}
+		if got := recipientReply(r, f, c.rcpt, false); got != c.want {
+			t.Errorf("null %v, %s: %q, want %q", c.null, c.rcpt, got, c.want)
+		}
+	}
+
+	// The session reports the null reverse-path only inside a
+	// transaction.
+	for _, s := range []struct {
+		s    session
+		want bool
+	}{{session{inMail: true}, true}, {session{inMail: true, from: "a@example.org"}, false}, {session{}, false}} {
+		if got := s.s.facts().nullSender; got != s.want {
+			t.Errorf("session %+v: null sender %v", s.s.from, got)
+		}
+	}
+}
