@@ -456,6 +456,9 @@ type contentReader struct {
 	length int64
 	sum    string
 	err    error
+	// read counts the octets so far: more than the lease's length is
+	// refused at once, before a buffering caller holds them.
+	read int64
 }
 
 func (r *contentReader) Read(p []byte) (int, error) {
@@ -464,6 +467,13 @@ func (r *contentReader) Read(p []byte) (int, error) {
 	}
 
 	n, err := r.cr.Read(p)
+
+	if r.read += int64(n); r.read > r.length {
+		r.err = errors.New("deliver: content longer than the lease")
+
+		return 0, r.err
+	}
+
 	if err == nil {
 		return n, nil
 	}

@@ -3,6 +3,8 @@ package deliver
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dkim2"
+	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
@@ -47,8 +50,10 @@ type fakeSRSMail struct {
 	target        string
 	returnsScript []fakeReply
 	returnCalls   []srsReturn
-	// validateStatus is the HTTP status of validations; 200 when zero.
+	// validateStatus is the HTTP status of validations, 200 when zero;
+	// with validateCode they answer that refusal.
 	validateStatus int
+	validateCode   string
 }
 
 type fakeReply struct {
@@ -145,6 +150,12 @@ func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
 		f.contexts[c.ID] = c
 		f.reply(w, http.StatusCreated, "registered", "")
 	case "/v1/returns/validate":
+		if f.validateCode != "" {
+			f.reply(w, f.validateStatus, "error", f.validateCode)
+
+			return
+		}
+
 		f.reply(w, cmp.Or(f.validateStatus, http.StatusOK), "", "")
 	case "/v1/returns/deliver":
 		f.serveReturn(w, raw)
@@ -1041,7 +1052,7 @@ func TestSRSMailReturnOutcomes(t *testing.T) {
 		// A refused service credential defers, never as an expired address.
 		{"token", "", "user@origin.test", []fakeReply{{http.StatusUnauthorized, "return_not_authorized", ""}}, queue.StateDeferred, reasonSRSPolicy, 0},
 		{"not accepted", "", "user@origin.test", []fakeReply{{http.StatusOK, "", "attempting"}}, queue.StateUncertain, reasonSRSUnconfirmed, 0},
-		{"no target", "", "", nil, queue.StateDeferred, reasonSRSUnavailable, 0},
+		{"no target", "", "", nil, queue.StateDeferred, reasonSRSTemporary, 0},
 		// A target that is no mailbox defers before any handoff.
 		{"bad local target", "", "bad address@local.test", nil, queue.StateDeferred, reasonSRSTemporary, 0},
 		{"bad remote target", "", "user@@origin.test", nil, queue.StateDeferred, reasonSRSTemporary, 0},
@@ -2007,26 +2018,40 @@ func TestLuaProtocolSRSMail(t *testing.T) {
 	}
 }
 
-// TestSRSReturnValidate201: a validation answered with 201 proves nothing
-// about the target, so the return defers before any handoff instead of
-// taking the classic local route.
-func TestSRSReturnValidate201(t *testing.T) {
-	f := newFixture(t)
-	srs := &fakeSRSMail{target: "user@local.test", validateStatus: http.StatusCreated}
-	sock := srs.listen(t)
+// TestSRSReturnValidateOutcomes: target validation hands nothing over.
+// An answer of 201 or a refusal defers before any handoff, never
+// uncertain or final, instead of taking the classic local route; only an
+// address srsmail no longer honors fails, as at RCPT.
+func TestSRSReturnValidateOutcomes(t *testing.T) {
+	for name, c := range map[string]struct {
+		status       int
+		code, reason string
+		state        queue.State
+	}{
+		"created":     {http.StatusCreated, "", reasonSRSTemporary, queue.StateDeferred},
+		"unsupported": {http.StatusUnprocessableEntity, "unsupported_smtp_profile", reasonSRSTemporary, queue.StateDeferred},
+		"retired":     {http.StatusConflict, "return_context_retired", reasonSRSTemporary, queue.StateDeferred},
+		"expired":     {http.StatusForbidden, "invalid_srs_token", reasonSRSExpired, queue.StateFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			srs := &fakeSRSMail{target: "user@local.test", validateStatus: c.status, validateCode: c.code}
+			sock := srs.listen(t)
 
-	qid := f.publishRedirect("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
-	f.deliverer(returnRoutes(sock))
+			qid := f.publishRedirect("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+			f.deliverer(returnRoutes(sock))
 
-	if j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Reason != "" }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSTemporary {
-		t.Fatalf("state %+v", j.Rcpts[0])
-	}
+			if j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Reason != "" }); j.Rcpts[0].State != c.state || j.Rcpts[0].Reason != c.reason {
+				t.Fatalf("state %+v", j.Rcpts[0])
+			}
 
-	srs.mu.Lock()
-	defer srs.mu.Unlock()
+			srs.mu.Lock()
+			defer srs.mu.Unlock()
 
-	if len(srs.returnCalls) != 0 {
-		t.Fatalf("returned %d", len(srs.returnCalls))
+			if len(srs.returnCalls) != 0 {
+				t.Fatalf("returned %d", len(srs.returnCalls))
+			}
+		})
 	}
 }
 
@@ -2038,5 +2063,32 @@ func TestSRSHandoffLeaseShort(t *testing.T) {
 	var res queuewire.Result
 	if a.srsHandoff(context.Background(), 0, &res) || res.Outcome != queuewire.OutcomeDeferred || res.Reason != reasonSRSSkipped || !queue.NoAttempt(res.Reason) {
 		t.Fatalf("short lease: %+v", res)
+	}
+}
+
+// TestContentLongerThanLease: content beyond the leased length is
+// refused as it arrives, before a buffering reader holds it.
+func TestContentLongerThanLease(t *testing.T) {
+	for name, c := range map[string]struct {
+		body string
+		ok   bool
+	}{"exact": {"0123456789", true}, "longer": {"0123456789x", false}} {
+		srv, cli := net.Pipe()
+		sum := sha256.Sum256([]byte(c.body))
+
+		go func() {
+			w := ipc.NewConn(srv)
+			_ = w.WriteContent([]byte(c.body))
+			_ = w.WriteMessage(queuewire.OpEnd, queuewire.End{Length: 10, SHA256: hex.EncodeToString(sum[:])})
+			_ = w.Flush()
+		}()
+
+		got, err := io.ReadAll(&contentReader{cr: ipc.NewConn(cli).Content(queuewire.OpEnd), length: 10, sum: hex.EncodeToString(sum[:])})
+		if (err == nil) != c.ok || (c.ok && string(got) != c.body) || (!c.ok && len(got) > 10) {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+
+		_ = srv.Close()
+		_ = cli.Close()
 	}
 }

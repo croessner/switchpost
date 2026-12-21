@@ -150,13 +150,16 @@ func (a *run) srsReturnRoute(ctx context.Context, s *SRSMail, classic bool, addr
 	}
 
 	reply, err := s.call(ctx, "/v1/returns/validate", map[string]string{"mail_from": "", "recipient": address})
-	if a.srsReturnFailed(err, reply, res) {
-		return "", false
-	}
 
-	// Validation answers 200 only, as at RCPT; any other success proves
-	// nothing about the target and defers before a handoff.
-	if reply.HTTP != http.StatusOK {
+	// Validation hands nothing over: an address srsmail no longer
+	// honors fails as at RCPT, any other refusal, failed call or answer
+	// other than 200 defers, never uncertain and never a final failure.
+	switch {
+	case err == nil && reply.Kind == "policy" && srsReturnMisses[reply.Code]:
+		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 550, "5.1.1", reasonSRSExpired
+
+		return "", false
+	case err != nil || reply.HTTP != http.StatusOK:
 		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSTemporary
 
 		return "", false
