@@ -556,17 +556,21 @@ type contentFindings struct {
 // it checks whole (ARCHITECTURE "Bounded parsing"), else continue after
 // logging an INFO match. A rule without its scan result defers.
 func (p *Policy) contentAction(i int, r *rule, cf *contentFindings) string {
-	switch {
-	case cf == nil || i >= len(cf.action):
+	if cf == nil || i >= len(cf.action) {
 		return "defer"
+	}
+
+	if cf.info[i] {
+		p.log.Info("content rule matched", "rule", r.id, "action", "info")
+	}
+
+	switch {
 	case cf.action[i] != "":
 		return cf.action[i]
 	case cf.incomplete[r.kind]:
 		p.log.Warn("content rule could not inspect the whole message", "rule", r.id)
 
 		return "reject"
-	case cf.info[i]:
-		p.log.Info("content rule matched", "rule", r.id, "action", "info")
 	}
 
 	return "continue"

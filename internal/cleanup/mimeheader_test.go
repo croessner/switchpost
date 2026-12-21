@@ -51,24 +51,29 @@ func TestMIMEHeaderRule(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ body, reason string }{
-		"plain":           {part("Content-Type: application/pdf; name=\"a.pdf\""), ""},
-		"executable":      {part("Content-Type: application/octet-stream; name=\"a.exe\""), "content/cleanup.policy_denied"},
-		"folded":          {part("Content-Disposition: attachment;\r\n\tfilename=\"run.BAT\""), "content/cleanup.policy_denied"},
-		"long line":       {part("Content-Disposition: attachment; x=\"" + strings.Repeat("x", 3000) + "\"; filename=\"a.js\""), "content/cleanup.policy_denied"},
-		"top level":       {"Content-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nAAAA\r\n", "content/cleanup.policy_denied"},
-		"encapsulated":    {"Content-Type: message/rfc822\r\n\r\nSubject: inner\r\nContent-Type: application/x-msdownload; name=\"x.exe\"\r\n\r\nAAAA\r\n", "content/cleanup.policy_denied"},
-		"first wins":      {"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nA\r\n--b\r\nContent-Type: application/x-later\r\n\r\nB\r\n--b--\r\n", "content/cleanup.policy_denied"},
-		"long boundary":   {"Content-Type: multipart/mixed; x=\"" + strings.Repeat("x", 6000) + "\"; boundary=b\r\n\r\n--b\r\nContent-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nAAAA\r\n--b--\r\n", "content/cleanup.policy_denied"},
-		"deferred":        {part("Content-Type: application/x-later"), "content/cleanup.policy_deferred"},
-		"signed":          {"Content-Type: multipart/signed; boundary=s\r\n\r\n--s\r\nContent-Type: text/plain\r\n\r\nx\r\n--s--\r\n", ""},
-		"oversized field": {part("Content-Disposition: attachment;\r\n\tx=\"" + strings.Repeat("x", 17000) + "\";\r\n\tfilename=\"a.pdf\""), "content/cleanup.policy_denied"},
-		"too deep":        {strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 20) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
-		"too many parts":  {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n", 1001) + "--b--\r\n", "content/cleanup.policy_denied"},
-		"many parts":      {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n", 999) + "--b--\r\n", ""},
-		"long body line":  {part("Content-Type: text/plain") + strings.Repeat("y", 20000) + "\r\n", ""},
-		"too many fields": {"Subject: s\r\n" + strings.Repeat("Content-X: y\r\n", 10001) + "\r\nhi\r\n", "content/cleanup.policy_denied"},
-		"unreadable type": {"Content-Type: multipart/mixed\r\n\r\n--b\r\nContent-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nA\r\n--b--\r\n", "content/cleanup.policy_denied"},
-		"not a content":   {"X-Note: name=\"a.exe\"\r\n\r\nbody\r\n", ""},
+		"plain":            {part("Content-Type: application/pdf; name=\"a.pdf\""), ""},
+		"executable":       {part("Content-Type: application/octet-stream; name=\"a.exe\""), "content/cleanup.policy_denied"},
+		"folded":           {part("Content-Disposition: attachment;\r\n\tfilename=\"run.BAT\""), "content/cleanup.policy_denied"},
+		"long line":        {part("Content-Disposition: attachment; x=\"" + strings.Repeat("x", 3000) + "\"; filename=\"a.js\""), "content/cleanup.policy_denied"},
+		"top level":        {"Content-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nAAAA\r\n", "content/cleanup.policy_denied"},
+		"encapsulated":     {"Content-Type: message/rfc822\r\n\r\nSubject: inner\r\nContent-Type: application/x-msdownload; name=\"x.exe\"\r\n\r\nAAAA\r\n", "content/cleanup.policy_denied"},
+		"first wins":       {"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nA\r\n--b\r\nContent-Type: application/x-later\r\n\r\nB\r\n--b--\r\n", "content/cleanup.policy_denied"},
+		"long boundary":    {"Content-Type: multipart/mixed; x=\"" + strings.Repeat("x", 6000) + "\"; boundary=b\r\n\r\n--b\r\nContent-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nAAAA\r\n--b--\r\n", "content/cleanup.policy_denied"},
+		"deferred":         {part("Content-Type: application/x-later"), "content/cleanup.policy_deferred"},
+		"signed":           {"Content-Type: multipart/signed; boundary=s\r\n\r\n--s\r\nContent-Type: text/plain\r\n\r\nx\r\n--s--\r\n", ""},
+		"oversized field":  {part("Content-Disposition: attachment;\r\n\tx=\"" + strings.Repeat("x", 17000) + "\";\r\n\tfilename=\"a.pdf\""), "content/cleanup.policy_denied"},
+		"too deep":         {strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 20) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
+		"too many parts":   {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n", 1001) + "--b--\r\n", "content/cleanup.policy_denied"},
+		"many parts":       {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n", 999) + "--b--\r\n", ""},
+		"long body line":   {part("Content-Type: text/plain") + strings.Repeat("y", 20000) + "\r\n", ""},
+		"too many fields":  {"Subject: s\r\n" + strings.Repeat("Content-X: y\r\n", 10001) + "\r\nhi\r\n", "content/cleanup.policy_denied"},
+		"unreadable type":  {"Content-Type: multipart/mixed\r\n\r\n--b\r\nContent-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nA\r\n--b--\r\n", "content/cleanup.policy_denied"},
+		"long name":        {"Subject: s\r\n" + strings.Repeat("X", 17000) + ": v\r\nContent-Type: application/x-msdownload; name=\"x.exe\"\r\n\r\nA\r\n", "content/cleanup.policy_denied"},
+		"mixed nesting":    {strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 9) + strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 9) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
+		"nesting reversed": {strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 9) + strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 9) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
+		"mixed at limit":   {strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 8) + strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 8) + "Subject: x\r\n\r\nhi\r\n", ""},
+		"message parts":    {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: message/rfc822\r\n\r\nSubject: x\r\n\r\nhi\r\n", 600) + "--b--\r\n", "content/cleanup.policy_denied"},
+		"not a content":    {"X-Note: name=\"a.exe\"\r\n\r\nbody\r\n", ""},
 	} {
 		if _, reason := sendStaged(t, f.dial(), tc.body); reason != tc.reason {
 			t.Errorf("%s: %q, want %q\n%s", name, reason, tc.reason, logs.String())
@@ -77,6 +82,21 @@ func TestMIMEHeaderRule(t *testing.T) {
 
 	if !strings.Contains(logs.String(), "content rule matched") || strings.Contains(logs.String(), "multipart/signed") {
 		t.Errorf("INFO log: %s", logs.String())
+	}
+
+	// An INFO match stays logged when a later field rejects.
+	logs.Reset()
+
+	if _, reason := sendStaged(t, f.dial(), "Content-Type: multipart/signed; boundary=s\r\n\r\n--s\r\nContent-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nA\r\n--s--\r\n"); reason != "content/cleanup.policy_denied" || !strings.Contains(logs.String(), "content rule matched") {
+		t.Errorf("INFO then REJECT: %q %s", reason, logs.String())
+	}
+
+	// Once the field budget is spent, no more lookups run: the signed
+	// field behind it is never matched.
+	logs.Reset()
+
+	if _, reason := sendStaged(t, f.dial(), strings.Repeat("Content-X: y\r\n", 10001)+"Content-Type: multipart/signed; boundary=s\r\n\r\n--s--\r\n"); reason != "content/cleanup.policy_denied" || strings.Contains(logs.String(), "content rule matched") {
+		t.Errorf("spent budget: %q %s", reason, logs.String())
 	}
 
 	// Another ingress does not meet the rule, nor is its INFO logged.
@@ -133,6 +153,7 @@ func TestHeaderBodyRules(t *testing.T) {
 		"URL in part":     {"From: a@example.org\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhttp://www.spam.example\r\n--b--\r\n", "content/cleanup.policy_denied"},
 		"long body line":  {"From: a@example.org\r\n\r\n" + strings.Repeat("y", 20000) + "\r\n", "content/cleanup.policy_denied"},
 		"long header":     {"From: a@example.org\r\nX-Long: " + strings.Repeat("y", 20000) + "\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
+		"long name":       {"Subject: s\r\n" + strings.Repeat("X", 17000) + ": v\r\nFrom: DHL <a@fake.example>\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
 		"inner From":      {"From: a@example.org\r\nContent-Type: message/rfc822\r\n\r\nFrom: DHL <x@fake.example>\r\n\r\nhi\r\n", ""},
 	} {
 		if _, reason := sendStaged(t, f.dial(), tc.body); reason != tc.reason {

@@ -193,32 +193,47 @@ func (m *mimeScanner) headerLine(line []byte) {
 		// §4.5.3); receivers trim it, so the scanner does too.
 		name := bytes.TrimRight(line[:max(colon, 0)], " \t")
 		if len(name) == 0 || bytes.ContainsAny(name, " \t") {
-			// Not a field: the header section ends without a separator
-			// and this line is body.
-			m.endHeader()
-			m.bodyLine(line)
+			m.notField(line)
 
 			return
 		}
 
-		m.endField()
-		m.started = true
-		m.inCT = strings.EqualFold(string(name), "Content-Type")
-		m.inCTE = strings.EqualFold(string(name), "Content-Transfer-Encoding")
-		m.inTLS = m.top && strings.EqualFold(string(name), "TLS-Required")
-		m.field, m.over = m.field[:0], false
-		m.inMIME = len(name) > 8 && strings.EqualFold(string(name[:8]), "Content-")
-		m.inAll = m.onField != nil && (m.top || m.inMIME)
-
-		if m.inAll {
-			m.all = append(append(m.all[:0], name...), ':')
-		}
-
+		m.startField(name)
 		m.keep(line[colon+1:])
 	}
 
 	if m.line8 && !m.top {
 		m.eight = true
+	}
+}
+
+// notField ends a header section at a line that is no field: the
+// section ends without a separator and this line is body.
+func (m *mimeScanner) notField(line []byte) {
+	if m.cut && m.onField != nil {
+		// A name longer than the line limit hides its colon: what
+		// follows may be fields the rules never see.
+		m.incomplete[textHeader] = m.incomplete[textHeader] || m.top
+		m.structureIncomplete()
+	}
+
+	m.endHeader()
+	m.bodyLine(line)
+}
+
+// startField begins a field of the given name.
+func (m *mimeScanner) startField(name []byte) {
+	m.endField()
+	m.started = true
+	m.inCT = strings.EqualFold(string(name), "Content-Type")
+	m.inCTE = strings.EqualFold(string(name), "Content-Transfer-Encoding")
+	m.inTLS = m.top && strings.EqualFold(string(name), "TLS-Required")
+	m.field, m.over = m.field[:0], false
+	m.inMIME = len(name) > 8 && strings.EqualFold(string(name[:8]), "Content-")
+	m.inAll = m.onField != nil && (m.top || m.inMIME)
+
+	if m.inAll {
+		m.all = append(append(m.all[:0], name...), ':')
 	}
 }
 
@@ -259,11 +274,11 @@ func (m *mimeScanner) endField() {
 		}
 
 		if m.top {
-			m.onField(textHeader, string(m.all))
+			m.dispatch(textHeader, string(m.all))
 		}
 
 		if m.inMIME {
-			m.onField(textMIME, string(m.all))
+			m.dispatch(textMIME, string(m.all))
 		}
 
 		m.inAll = false
@@ -342,7 +357,8 @@ func (m *mimeScanner) endHeader() {
 		// them.
 		m.eight = true
 	case bound != "":
-		if len(m.bounds) >= maxMIMEDepth {
+		// Multipart and encapsulated levels share one nesting limit.
+		if len(m.bounds)+m.depth >= maxMIMEDepth {
 			m.eight = true
 			m.structureIncomplete()
 
@@ -352,11 +368,16 @@ func (m *mimeScanner) endHeader() {
 		m.bounds = append(m.bounds, mimeBound{b: bound, digest: digest, depth: m.depth})
 	case message:
 		// The body is a message: its header section follows directly.
-		if m.depth++; m.depth > maxMIMEDepth {
+		if m.depth++; len(m.bounds)+m.depth > maxMIMEDepth {
 			m.eight = true
 			m.structureIncomplete()
 
 			return
+		}
+
+		// An encapsulated message counts as a part.
+		if m.parts++; m.parts > maxMIMEParts {
+			m.structureIncomplete()
 		}
 
 		m.header = true
@@ -369,7 +390,7 @@ func (m *mimeScanner) bodyLine(line []byte) {
 			m.incomplete[textBody] = true
 		}
 
-		m.onField(textBody, string(line))
+		m.dispatch(textBody, string(line))
 	}
 
 	if len(m.bounds) == 0 || !bytes.HasPrefix(line, []byte("--")) {
@@ -571,5 +592,14 @@ func (m *mimeScanner) fieldIncomplete() {
 func (m *mimeScanner) structureIncomplete() {
 	if m.onField != nil {
 		m.incomplete[textMIME], m.incomplete[textBody] = true, true
+	}
+}
+
+// dispatch passes text to the content rules unless their kind is
+// already incomplete: such a rule refuses the message anyway, so no
+// more lookups are spent on it.
+func (m *mimeScanner) dispatch(kind textKind, text string) {
+	if !m.incomplete[kind] {
+		m.onField(kind, text)
 	}
 }
