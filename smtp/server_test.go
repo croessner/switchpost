@@ -423,13 +423,17 @@ func TestServerErrorDelay(t *testing.T) {
 		// The second failure and the NOOP after it wait.
 		{2, lines("EHLO c.test", "XX", "XX", "NOOP", "QUIT"), 2 * delay, time.Hour},
 		{3, lines("EHLO c.test", "XX", "XX", "NOOP", "QUIT"), 0, delay},
+		// EHLO, an overflow RCPT and 354 wait too.
+		{1, lines("EHLO c.test", "XX", "EHLO c.test", "QUIT"), 2 * delay, time.Hour},
+		{1, lines("EHLO c.test", "MAIL FROM:<a@example.test>", "RCPT TO:<b@example.test>", "XX", "RCPT TO:<c@example.test>", "QUIT"), 2 * delay, time.Hour},
+		{1, lines("EHLO c.test", "MAIL FROM:<a@example.test>", "RCPT TO:<b@example.test>", "XX", "DATA") + lines("x", ".", "QUIT"), 2 * delay, 3 * delay},
 		// Unset, the threshold is ten failures.
 		{0, lines("EHLO c.test", "XX", "NOOP", "QUIT"), 0, delay},
 		// An accepted message resets the count.
 		{2, lines("EHLO c.test", "XX", "MAIL FROM:<a@example.test>", "RCPT TO:<b@example.test>", "DATA") + lines("x", ".") + lines("XX", "NOOP", "QUIT"), 0, delay},
 	} {
 		cfg := testConfig()
-		cfg.ErrorDelay, cfg.ErrorDelayAfter = delay, tc.after
+		cfg.ErrorDelay, cfg.ErrorDelayAfter, cfg.MaxRecipients = delay, tc.after, 1
 		start := time.Now()
 
 		out, _, err := run(t, cfg, &recHandler{}, script(tc.in))

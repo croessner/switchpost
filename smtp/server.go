@@ -731,6 +731,10 @@ func (s *session) cmdHello(cmd Command) error {
 		s.ext.XClient = s.offersXClient()
 	}
 
+	if err := s.errorDelay(); err != nil {
+		return err
+	}
+
 	return s.send(s.helloReply(extended))
 }
 
@@ -989,6 +993,10 @@ func (s *session) cmdRcpt(cmd Command) error {
 			return s.closeWith(replyLimit, ErrSessionLimit)
 		}
 
+		if err := s.errorDelay(); err != nil {
+			return err
+		}
+
 		return s.send(replyTooMany)
 	}
 
@@ -1064,6 +1072,10 @@ func (s *session) cmdData(cmd Command) error {
 		s.endTransaction()
 
 		return s.answer(rp)
+	}
+
+	if err := s.errorDelay(); err != nil {
+		return err
 	}
 
 	if err := s.sendNow(replyDataContinue); err != nil {
@@ -1485,10 +1497,8 @@ func (s *session) answer(rp Reply) error {
 		}
 	}
 
-	if s.cfg.ErrorDelay > 0 && s.errors >= s.cfg.ErrorDelayAfter {
-		if err := s.errorDelay(); err != nil {
-			return err
-		}
+	if err := s.errorDelay(); err != nil {
+		return err
 	}
 
 	if rp.Code == 421 {
@@ -1498,11 +1508,16 @@ func (s *session) answer(rp Reply) error {
 	return s.send(rp)
 }
 
-// errorDelay waits ErrorDelay before a reply, sending what is buffered
-// first so a pipelining client does not wait for earlier replies too.
-// A stop or the session's end cuts it short.
+// errorDelay waits ErrorDelay before a command reply once
+// ErrorDelayAfter commands have failed, sending what is buffered first so
+// a pipelining client does not wait for earlier replies too. A stop or
+// the session's end cuts it short.
 func (s *session) errorDelay() error {
-	if err := s.w.Flush(); err != nil {
+	if s.cfg.ErrorDelay <= 0 || s.errors < s.cfg.ErrorDelayAfter {
+		return nil
+	}
+
+	if err := s.flush(); err != nil {
 		return err
 	}
 
