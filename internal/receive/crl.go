@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,10 @@ import (
 
 // crlRecheck bounds how often the CRL file's modification time is read.
 const crlRecheck = 10 * time.Second
+
+// crlDelimiter finds opening CRL delimiter lines, also damaged ones,
+// but not the phrase in surrounding text.
+var crlDelimiter = regexp.MustCompile(`(?m)^[ \t]*-+[ \t]*BEGIN[ \t]+X509[ \t]+CRL`)
 
 // crlSkew tolerates a CRL issued on a host whose clock runs slightly
 // ahead.
@@ -109,7 +114,7 @@ func parseCRLs(data []byte, cas []*x509.Certificate) ([]*x509.RevocationList, er
 	}
 
 	switch {
-	case bytes.Count(data, []byte("BEGIN X509 CRL")) != len(lists):
+	case len(crlDelimiter.FindAll(data, -1)) != len(lists):
 		// Also a damaged delimiter, which pem.Decode skips.
 		return nil, errors.New("client CRL: a block does not decode")
 	case len(lists) == 0:
@@ -170,10 +175,12 @@ func (c *crlSet) covers(cert *x509.Certificate) bool {
 	return false
 }
 
-// revoked reports whether a verified chain fails the CRL check: a
-// certificate below the root whose issuer name has a CRL here that the
-// chain's issuer did not sign, that is not yet or no longer current, or
-// that lists it.
+// revoked reports whether a verified chain fails the CRL check. A
+// certificate below the root is identified by issuer name and serial
+// (RFC 5280 §4.1.2.2): every CRL here for its issuer name counts, signed
+// by any client CA key of that name (load checked the signatures), so a
+// CA key rollover neither splits nor drops revocations. One such CRL
+// that is not yet or no longer current fails closed.
 func (c *crlSet) revoked(chain []*x509.Certificate) bool {
 	if c == nil {
 		return false
@@ -181,39 +188,25 @@ func (c *crlSet) revoked(chain []*x509.Certificate) bool {
 
 	lists, now := c.current(), c.now()
 
-	for i := 0; i+1 < len(chain); i++ {
-		cert, issuer := chain[i], chain[i+1]
-
-		named, signed := false, false
-
+	for _, cert := range chain[:max(len(chain)-1, 0)] {
 		for _, l := range lists {
 			if !bytes.Equal(l.RawIssuer, cert.RawIssuer) {
 				continue
 			}
 
-			// A CA key rollover keeps the name: only the issuer key's own
-			// CRL applies (RFC 5280 §6.3.3).
-			named = true
-
-			if l.CheckSignatureFrom(issuer) != nil {
-				continue
-			}
-
-			signed = true
-
-			if now.Add(crlSkew).Before(l.ThisUpdate) || now.After(l.NextUpdate) {
+			if now.Add(crlSkew).Before(l.ThisUpdate) || now.After(l.NextUpdate) || listed(l, cert) {
 				return true
 			}
-
-			for _, e := range l.RevokedCertificateEntries {
-				if e.SerialNumber.Cmp(cert.SerialNumber) == 0 {
-					return true
-				}
-			}
 		}
+	}
 
-		if named && !signed {
-			return true // the name has CRLs here, none from this key
+	return false
+}
+
+func listed(l *x509.RevocationList, cert *x509.Certificate) bool {
+	for _, e := range l.RevokedCertificateEntries {
+		if e.SerialNumber.Cmp(cert.SerialNumber) == 0 {
+			return true
 		}
 	}
 
