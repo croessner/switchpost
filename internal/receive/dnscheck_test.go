@@ -143,6 +143,25 @@ func TestDNSChecks(t *testing.T) {
 		}
 	}
 
+	// Without a resolver every check is an error.
+	r.dns = nil
+	if got := r.dnsCheck(ctx, "unknown_sender_domain", f, "a@mx.example"); got != "error" {
+		t.Errorf("no resolver: %s", got)
+	}
+}
+
+// TestDNSMemo: a session keeps conclusive answers per resolver
+// profile and asks again after a failure.
+func TestDNSMemo(t *testing.T) {
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.InboundDomains = []config.InboundDomain{{Domain: "Example.test", Route: "mailbox"}}
+	})
+	dns := testDNS()
+	r.dns, r.dnsProfile = dns, "local"
+
+	ctx := context.Background()
+	f := sessionFacts{listener: "mx", client: netip.MustParseAddr("198.51.100.1"), heloName: "host.mx.example"}
+
 	// A session keeps conclusive answers and asks again after a failure.
 	g := f
 	g.dns = &dnsMemo{}
@@ -185,12 +204,6 @@ func TestDNSChecks(t *testing.T) {
 	r.dns, r.dnsProfile = dns, "local"
 	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != actionUnknownDomain {
 		t.Errorf("back to the first profile: %s", got)
-	}
-
-	// Without a resolver every check is an error.
-	r.dns = nil
-	if got := r.dnsCheck(ctx, "unknown_sender_domain", f, "a@mx.example"); got != "error" {
-		t.Errorf("no resolver: %s", got)
 	}
 }
 
