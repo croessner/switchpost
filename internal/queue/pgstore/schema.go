@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 25
+const schemaVersion = 26
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -260,6 +260,22 @@ var schema = []string{
 	// recipient once. Created without CONCURRENTLY inside the migration,
 	// it blocks writes to sp_recipient while it builds.
 	`CREATE INDEX IF NOT EXISTS sp_recipient_held ON sp_recipient (namespace, qid) WHERE cardinality(locks) > 0`,
+	// Version 26 (M4.5f): the durable failure records of automatic
+	// copies (queue.CopyFailure), written with the failed state and kept
+	// after the job; escalated ones are trimmed to queue.MaxCopyFailures.
+	`CREATE TABLE IF NOT EXISTS sp_copy_failure (
+		seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+		namespace text NOT NULL,
+		qid text NOT NULL,
+		r integer NOT NULL,
+		route text NOT NULL,
+		code integer NOT NULL,
+		enhanced text NOT NULL,
+		reason text NOT NULL,
+		at bigint NOT NULL,
+		escalated boolean NOT NULL DEFAULT false)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS sp_copy_failure_rcpt ON sp_copy_failure (namespace, qid, r)`,
+	`CREATE INDEX IF NOT EXISTS sp_copy_failure_pending ON sp_copy_failure (namespace, seq) WHERE NOT escalated`,
 }
 
 // migrate creates or checks the schema under the migration lock.

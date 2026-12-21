@@ -125,6 +125,14 @@ func (c contract) Jobs(_ context.Context, after queue.QueueID, limit int) ([]que
 	return c.s.Jobs(after, limit), nil
 }
 
+func (c contract) CopyFailures(_ context.Context, after int64, limit int, pending bool) ([]queue.CopyFailure, error) {
+	return c.s.CopyFailures(after, limit, pending)
+}
+
+func (c contract) EscalateCopyFailures(_ context.Context, upTo int64) error {
+	return c.s.EscalateCopyFailures(upTo)
+}
+
 func (c contract) Events(_ context.Context, qid queue.QueueID, from, count int) ([]queue.Event, error) {
 	return c.s.Events(qid, from, count)
 }

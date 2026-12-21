@@ -101,6 +101,13 @@ type Store interface {
 	// at most MaxEvents per recipient; ErrNoJob for an unknown job (M4.5
 	// WP-2c). A caller pages by recipient, so a page stays bounded.
 	Events(ctx context.Context, qid QueueID, from, count int) ([]Event, error)
+	// CopyFailures lists up to limit durable failure records of
+	// automatic copies with a sequence number above after, in order;
+	// pending lists only those not yet escalated. EscalateCopyFailures
+	// marks the records up to upTo escalated and keeps the newest
+	// MaxCopyFailures escalated ones; it is idempotent (M4.5f).
+	CopyFailures(ctx context.Context, after int64, limit int, pending bool) ([]CopyFailure, error)
+	EscalateCopyFailures(ctx context.Context, upTo int64) error
 	Active(ctx context.Context) ([]ActiveLease, error)
 
 	// Expire and Sweep work in bounded batches and report whether more
@@ -195,6 +202,30 @@ type Job struct {
 	// recipient carries its own, paused while held.
 	Held bool `json:"held,omitempty"`
 }
+
+// CopyFailure is the durable record of an automatic copy that ended
+// failed, by a delivery report or by the store at the end of its
+// lifetime (ARCHITECTURE "Archive copies and role-specific controls";
+// M4.5f). The store writes it in the same step as the recipient's
+// failed state, so it outlives the job and a crash before the operator
+// was told; the queue manager escalates pending records at least once
+// and marks them. It names the copy by job and recipient index, never
+// by address or content.
+type CopyFailure struct {
+	Seq       int64     `json:"seq"`
+	QID       string    `json:"qid"`
+	Recipient int       `json:"recipient"`
+	Route     string    `json:"route"`
+	Code      int       `json:"code,omitempty"`
+	Enhanced  string    `json:"enhanced,omitempty"`
+	Reason    string    `json:"reason"`
+	At        time.Time `json:"at,omitzero"`
+	Escalated bool      `json:"escalated,omitempty"`
+}
+
+// MaxCopyFailures bounds the escalated copy failure records a store
+// keeps for inspection; pending records are never dropped.
+const MaxCopyFailures = 1000
 
 // EndedCopy is an automatic copy that the store ended without a
 // delivery report: its lifetime ran out, also after an expired lease. A

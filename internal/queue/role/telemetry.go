@@ -247,25 +247,34 @@ func (t *telemetry) onReport(r service.Reported) {
 			attrs = append(attrs, "next_attempt", after.Due.UTC().Format(time.RFC3339))
 		}
 
-		t.log.Info("recipient outcome", attrs...)
-
-		// A failed automatic copy is reported to the operator, never to
-		// the sender (ARCHITECTURE "Canonical rewriting and automatic
-		// blind copies").
-		if after.State == queue.StateFailed && i < len(r.Copies) && r.Copies[i] {
-			t.copies.Inc(r.Route)
-			t.log.Error("automatic copy failed", attrs...)
+		if i < len(r.Copies) && r.Copies[i] {
+			attrs = append(attrs, "automatic_copy", true)
 		}
+
+		t.log.Info("recipient outcome", attrs...)
 	}
 }
 
-// copyEnded reports an automatic copy the store ended, by lifetime or
-// after an expired lease, as a failed one reported by delivery is; the
-// sender never learns of it (ARCHITECTURE "Archive copies and
-// role-specific controls").
+// copyEnded notes an automatic copy the store ended, by lifetime or
+// after an expired lease; the operator learns of it from its durable
+// record (copyFailed).
 func (t *telemetry) copyEnded(c queue.EndedCopy) {
+	t.log.Info("recipient outcome", "queue_id", c.QID, "recipient", c.Recipient, "route", c.Route, "state", queue.StateFailed, "reason", c.Reason, "automatic_copy", true)
+}
+
+// copyFailed escalates the durable record of a failed automatic copy to
+// the operator, never to the sender (ARCHITECTURE "Archive copies and
+// role-specific controls"). It runs at least once per record, so after
+// a crash a record may be escalated again.
+func (t *telemetry) copyFailed(c queue.CopyFailure) {
 	t.copies.Inc(c.Route)
-	t.log.Error("automatic copy failed", "queue_id", c.QID, "recipient", c.Recipient, "route", c.Route, "state", queue.StateFailed, "reason", c.Reason)
+
+	attrs := []any{"queue_id", c.QID, "recipient", c.Recipient, "route", c.Route, "reason", c.Reason, "record", c.Seq, "failed_at", c.At.UTC().Format(time.RFC3339)}
+	if c.Code != 0 {
+		attrs = append(attrs, "code", c.Code, "enhanced", c.Enhanced)
+	}
+
+	t.log.Error("automatic copy failed", attrs...)
 }
 
 // writeLoop samples the store's inventory and writes the metrics file,

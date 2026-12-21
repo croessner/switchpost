@@ -672,6 +672,50 @@ func (s *Store) Events(qid queue.QueueID, from, count int) ([]queue.Event, error
 	return out, nil
 }
 
+// CopyFailures lists up to limit copy failure records after seq after,
+// only pending ones when pending is set (M4.5f).
+func (s *Store) CopyFailures(after int64, limit int, pending bool) ([]queue.CopyFailure, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.failed {
+		return nil, queue.ErrFailed
+	}
+
+	var out []queue.CopyFailure
+
+	for _, c := range s.st.Copies {
+		if len(out) >= limit {
+			break
+		}
+
+		if c.Seq > after && (!pending || !c.Escalated) {
+			out = append(out, c)
+		}
+	}
+
+	return out, nil
+}
+
+// EscalateCopyFailures marks the records up to upTo escalated, in one
+// journal record; nothing is written when none is pending.
+func (s *Store) EscalateCopyFailures(upTo int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.failed {
+		return queue.ErrFailed
+	}
+
+	for _, c := range s.st.Copies {
+		if c.Seq <= upTo && !c.Escalated {
+			return s.commit(&record{T: recEscalated, Seq: upTo, At: s.now()})
+		}
+	}
+
+	return nil
+}
+
 // Failed reports whether the store has failed and needs a restart.
 func (s *Store) Failed() bool {
 	s.mu.Lock()

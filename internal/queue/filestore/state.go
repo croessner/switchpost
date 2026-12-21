@@ -29,6 +29,9 @@ const (
 	recDelay = "delay"
 	// recDrop ends report obligations without a publication (M3.5 WP-4).
 	recDrop = "drop"
+	// recEscalated marks copy failure records up to Seq escalated
+	// (M4.5f).
+	recEscalated = "copies_escalated"
 )
 
 type record struct {
@@ -69,6 +72,8 @@ type record struct {
 	// Report of a prepare record: a generated report's acceptance (M3.5
 	// WP-4b).
 	Report bool `json:"report,omitempty"`
+	// Seq of an escalated record: the last copy failure it marks.
+	Seq int64 `json:"seq,omitempty"`
 }
 
 // delayMark names the recipients of one job a delay record marks.
@@ -166,6 +171,12 @@ type state struct {
 	// queue.MaxEvents per recipient (M4.5 WP-2c).
 	// Keyed by queue ID, then recipient.
 	Events map[string]map[int][]queue.Event `json:"events,omitempty"`
+	// Copies are the durable failure records of automatic copies, in
+	// sequence order, and CopySeq the last number given (M4.5f). An
+	// update that fails a copy adds its record, so a replayed journal
+	// rebuilds them; they outlive the job.
+	Copies  []queue.CopyFailure `json:"copies,omitempty"`
+	CopySeq int64               `json:"copy_seq,omitempty"`
 }
 
 // Deletion is released content marked for deletion.
@@ -218,6 +229,8 @@ func (s *state) apply(r *record) error {
 		return s.applyHold(r)
 	case recDelay:
 		return s.applyDelay(r)
+	case recEscalated:
+		s.escalate(r.Seq)
 	case recSnapshot:
 	default:
 		return fmt.Errorf("%w: unknown record type", ErrCorrupt)
@@ -506,6 +519,8 @@ func (s *state) applyUpdate(r *record) error {
 		}
 
 		old := j.Rcpts[u.R]
+		s.recordCopy(j, r, u, old.State)
+
 		j.Rcpts[u.R] = RecipientInfo{
 			State: u.State, Attempts: u.Attempts, Failures: u.Failures, Due: u.Due, Base: u.Base,
 			Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason, ReportPending: u.ReportPending,
@@ -541,6 +556,53 @@ func (s *state) applyUpdate(r *record) error {
 	}
 
 	return nil
+}
+
+// recordCopy adds the failure record of an automatic copy that u fails.
+func (s *state) recordCopy(j *Job, r *record, u update, was queue.State) {
+	if u.State != queue.StateFailed || was == queue.StateFailed || !j.Env.Recipients[u.R].Hidden() {
+		return
+	}
+
+	s.CopySeq++
+	s.Copies = append(s.Copies, queue.CopyFailure{Seq: s.CopySeq, QID: r.QID, Recipient: u.R, Route: j.RouteOf(u.R),
+		Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason, At: r.At})
+}
+
+// escalate marks the copy failure records up to seq escalated and keeps
+// the newest queue.MaxCopyFailures escalated ones beside every pending
+// one.
+func (s *state) escalate(seq int64) {
+	escalated := 0
+
+	for i := range s.Copies {
+		if s.Copies[i].Seq <= seq {
+			s.Copies[i].Escalated = true
+		}
+
+		if s.Copies[i].Escalated {
+			escalated++
+		}
+	}
+
+	drop := escalated - queue.MaxCopyFailures
+	if drop <= 0 {
+		return
+	}
+
+	kept := s.Copies[:0]
+
+	for _, c := range s.Copies {
+		if c.Escalated && drop > 0 {
+			drop--
+
+			continue
+		}
+
+		kept = append(kept, c)
+	}
+
+	s.Copies = kept
 }
 
 func remaining(rcpts []int, ups []update) []int {

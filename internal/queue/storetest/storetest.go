@@ -72,6 +72,7 @@ func Run(t *testing.T, b Backend) {
 		{"publish refuses wrong data", testPublishRefusals, Env{}},
 		{"publish keeps the account", testPublishAccount, Env{}},
 		{"an expired automatic copy is reported", testCopyEnded, Env{}},
+		{"a failed automatic copy leaves a durable record", testCopyFailures, Env{}},
 		{"an archive copy fails after mailbox success", testArchiveAfterMailbox, Env{}},
 		{"a report discharges its obligations", testReportDischarge, Env{}},
 		{"NOTIFY decides the report obligation", testReportNotify, Env{}},

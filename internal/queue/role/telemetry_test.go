@@ -260,3 +260,24 @@ func TestInventoryWithoutDeletion(t *testing.T) {
 		t.Fatalf("inventory blanked by the deletion read:\n%s", out)
 	}
 }
+
+// TestTelemetryCopyFailed (M4.5f): a durable copy failure record is
+// logged at error level and counted by route, naming the job and the
+// recipient index only; the delivery outcome line marks the copy.
+func TestTelemetryCopyFailed(t *testing.T) {
+	var logs bytes.Buffer
+
+	tel := newTelemetry(slog.New(slog.NewTextHandler(&logs, nil)), nil)
+	tel.copyFailed(queue.CopyFailure{Seq: 4, QID: "Q1", Recipient: 1, Route: "archive", Code: 550, Enhanced: "5.1.1", Reason: "rcpt.refused", At: time.Unix(1_000_000, 0)})
+	tel.copyEnded(queue.EndedCopy{QID: "Q2", Recipient: 1, Route: "archive", Reason: "expired"})
+
+	if out := gaugeText(t, tel); !strings.Contains(out, `switchpost_queue_automatic_copies_failed_total{route="archive"} 1`+"\n") {
+		t.Fatalf("counter:\n%s", out)
+	}
+
+	l := logs.String()
+	if strings.Count(l, "level=ERROR msg=\"automatic copy failed\"") != 1 || !strings.Contains(l, "queue_id=Q1 recipient=1 route=archive reason=rcpt.refused record=4") ||
+		!strings.Contains(l, "queue_id=Q2") || !strings.Contains(l, "automatic_copy=true") {
+		t.Fatalf("logs:\n%s", l)
+	}
+}

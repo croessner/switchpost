@@ -606,12 +606,90 @@ func (s *Store) apply(ctx context.Context, tx pgx.Tx, qid, token string, results
 		}
 	}
 
+	return s.applied(ctx, tx, qid, results, now)
+}
+
+// applied records the failed copies among results and prunes their
+// events, in apply's transaction.
+func (s *Store) applied(ctx context.Context, tx pgx.Tx, qid string, results []queue.Result, now time.Time) error {
 	touched := make([]int, 0, len(results))
 	for _, res := range results {
 		touched = append(touched, res.Recipient)
 	}
 
+	if err := s.recordCopyFailures(ctx, tx, qid, touched, now); err != nil {
+		return err
+	}
+
 	return s.pruneEvents(ctx, tx, qid, touched)
+}
+
+// recordCopyFailures adds the durable failure record of each automatic
+// copy among rcpts that is failed now, in the transaction that failed it
+// (M4.5f). A copy fails once; the unique index keeps a record single.
+func (s *Store) recordCopyFailures(ctx context.Context, tx pgx.Tx, qid string, rcpts []int, now time.Time) error {
+	idx := make([]int32, len(rcpts))
+	for i, r := range rcpts {
+		idx[i] = int32(r) //nolint:gosec // recipient indexes are bounded by the recipient limit
+	}
+
+	_, err := tx.Exec(ctx, `INSERT INTO sp_copy_failure (namespace, qid, r, route, code, enhanced, reason, at)
+			SELECT namespace, qid, r, route, code, enhanced, reason, $4 FROM sp_recipient
+			WHERE namespace = $1 AND qid = $2 AND r = ANY($3) AND hidden AND state = 'failed'
+		ON CONFLICT (namespace, qid, r) DO NOTHING`,
+		s.cfg.Namespace, qid, idx, micro(now))
+
+	return err
+}
+
+// CopyFailures lists up to limit copy failure records after seq after,
+// only pending ones when pending is set (M4.5f).
+func (s *Store) CopyFailures(ctx context.Context, after int64, limit int, pending bool) ([]queue.CopyFailure, error) {
+	var out []queue.CopyFailure
+
+	err := s.inTx(ctx, "copy failures", func(tx pgx.Tx) error {
+		out = nil
+
+		rows, err := tx.Query(ctx, `SELECT seq, qid, r, route, code, enhanced, reason, at, escalated FROM sp_copy_failure
+			WHERE namespace = $1 AND seq > $2 AND (NOT $3 OR NOT escalated) ORDER BY seq LIMIT $4`,
+			s.cfg.Namespace, after, pending, limit)
+		if err != nil {
+			return err
+		}
+
+		var (
+			c  queue.CopyFailure
+			at int64
+		)
+
+		_, err = pgx.ForEachRow(rows, []any{&c.Seq, &c.QID, &c.Recipient, &c.Route, &c.Code, &c.Enhanced, &c.Reason, &at, &c.Escalated}, func() error {
+			c.At = fromMicro(at)
+			out = append(out, c)
+
+			return nil
+		})
+
+		return err
+	})
+
+	return out, err
+}
+
+// EscalateCopyFailures marks the records up to upTo escalated and trims
+// the escalated ones beyond queue.MaxCopyFailures, oldest first.
+func (s *Store) EscalateCopyFailures(ctx context.Context, upTo int64) error {
+	return s.inTx(ctx, "escalate copy failures", func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "UPDATE sp_copy_failure SET escalated = true WHERE namespace = $1 AND seq <= $2 AND NOT escalated", s.cfg.Namespace, upTo)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+
+		_, err = tx.Exec(ctx, `DELETE FROM sp_copy_failure WHERE seq IN (
+				SELECT seq FROM sp_copy_failure WHERE namespace = $1 AND escalated ORDER BY seq DESC OFFSET $2)`,
+			s.cfg.Namespace, queue.MaxCopyFailures)
+
+		return err
+	})
 }
 
 // event records recipient r's outcome; pruneEvents trims afterwards.
@@ -1465,7 +1543,10 @@ func (s *Store) expireJobs(ctx context.Context, now time.Time) (bool, error) {
 					AND r.token IS NULL AND r.state IN ('ready', 'deferred', 'uncertain') AND cardinality(r.locks) = 0 AND r.expires <= $3
 				RETURNING r.r, r.route, r.reason, r.hidden, r.code, r.enhanced),
 				ev AS (INSERT INTO sp_event (namespace, qid, r, attempt, at, route, state, code, enhanced, reason)
-					SELECT $1, $2, up.r, 0, $3, up.route, 'failed', up.code, up.enhanced, up.reason FROM up)
+					SELECT $1, $2, up.r, 0, $3, up.route, 'failed', up.code, up.enhanced, up.reason FROM up),
+				cf AS (INSERT INTO sp_copy_failure (namespace, qid, r, route, code, enhanced, reason, at)
+					SELECT $1, $2, up.r, up.route, up.code, up.enhanced, up.reason, $3 FROM up WHERE up.hidden
+					ON CONFLICT (namespace, qid, r) DO NOTHING)
 				SELECT r, route, reason, hidden FROM up`,
 				s.cfg.Namespace, qid, micro(now))
 			if err != nil {

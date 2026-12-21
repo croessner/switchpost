@@ -99,6 +99,11 @@ type Config struct {
 	// for logs and metrics and never receive tokens or content.
 	OnPublish func(Published)
 	OnReport  func(Reported)
+	// OnCopyFailure escalates a durable failure record of an automatic
+	// copy to the operator; the maintenance tick calls it for every
+	// pending record, then marks them escalated, so a record reaches it
+	// at least once, also after a crash (M4.5f). nil leaves them pending.
+	OnCopyFailure func(queue.CopyFailure)
 	// Reports enables the generated failure reports; nil leaves the
 	// obligations pending (M3.5 WP-2).
 	Reports *Reports
@@ -410,6 +415,7 @@ func (s *Service) maintain(ctx context.Context) {
 		}
 
 		s.maintainStep(s.cfg.Store.Expire)
+		s.escalateCopies()
 		s.reclaim()
 		s.maintainStep(s.cfg.Store.Sweep)
 	}
@@ -436,6 +442,39 @@ func (s *Service) maintainStep(step func(context.Context) (bool, error)) {
 		if !more {
 			return
 		}
+	}
+}
+
+// escalateBatch bounds the copy failure records one tick escalates.
+const escalateBatch = 256
+
+// escalateCopies hands the pending copy failure records to
+// OnCopyFailure and marks them escalated.
+func (s *Service) escalateCopies() {
+	if s.cfg.OnCopyFailure == nil {
+		return
+	}
+
+	ctx, cancel := s.decide()
+	defer cancel()
+
+	pending, err := s.cfg.Store.CopyFailures(ctx, 0, escalateBatch, true)
+	if err != nil {
+		s.failed(err)
+
+		return
+	}
+
+	if len(pending) == 0 {
+		return
+	}
+
+	for _, c := range pending {
+		s.cfg.OnCopyFailure(c)
+	}
+
+	if err := s.cfg.Store.EscalateCopyFailures(ctx, pending[len(pending)-1].Seq); err != nil {
+		s.failed(err)
 	}
 }
 
