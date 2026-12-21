@@ -109,7 +109,8 @@ func parseCRLs(data []byte, cas []*x509.Certificate) ([]*x509.RevocationList, er
 	}
 
 	switch {
-	case bytes.Count(data, []byte("-----BEGIN X509 CRL-----")) != len(lists):
+	case bytes.Count(data, []byte("BEGIN X509 CRL")) != len(lists):
+		// Also a damaged delimiter, which pem.Decode skips.
 		return nil, errors.New("client CRL: a block does not decode")
 	case len(lists) == 0:
 		return nil, errors.New("client CRL: no CRL")
@@ -183,12 +184,24 @@ func (c *crlSet) revoked(chain []*x509.Certificate) bool {
 	for i := 0; i+1 < len(chain); i++ {
 		cert, issuer := chain[i], chain[i+1]
 
+		named, signed := false, false
+
 		for _, l := range lists {
 			if !bytes.Equal(l.RawIssuer, cert.RawIssuer) {
 				continue
 			}
 
-			if l.CheckSignatureFrom(issuer) != nil || now.Add(crlSkew).Before(l.ThisUpdate) || now.After(l.NextUpdate) {
+			// A CA key rollover keeps the name: only the issuer key's own
+			// CRL applies (RFC 5280 §6.3.3).
+			named = true
+
+			if l.CheckSignatureFrom(issuer) != nil {
+				continue
+			}
+
+			signed = true
+
+			if now.Add(crlSkew).Before(l.ThisUpdate) || now.After(l.NextUpdate) {
 				return true
 			}
 
@@ -197,6 +210,10 @@ func (c *crlSet) revoked(chain []*x509.Certificate) bool {
 					return true
 				}
 			}
+		}
+
+		if named && !signed {
+			return true // the name has CRLs here, none from this key
 		}
 	}
 

@@ -4,6 +4,7 @@ package receive
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -651,5 +652,102 @@ func TestClientCertificateXClientTLS(t *testing.T) {
 
 	if s.certFP != "" {
 		t.Errorf("fingerprint after XCLIENT then STARTTLS: %q", s.certFP)
+	}
+}
+
+// TestClientCertificateCRLRollover: during a CA key rollover two CA
+// certificates share a name and each signs its own CRL; a certificate
+// is checked against its key's CRL only. A renewal whose second CRL lost
+// a delimiter hyphen keeps the last lists.
+func TestClientCertificateCRLRollover(t *testing.T) {
+	old, profiles := tlsProfiles(t, "verify_if_given")
+	next := testpki.NewCA(t, "receive test CA") // same name, new key
+	a, b := old.Client(t, "a.example.test"), next.Client(t, "b.example.test")
+	revoked := next.Client(t, "revoked.example.test")
+
+	dir := t.TempDir()
+	caFile, crlFile := dir+"/ca.pem", dir+"/crl.pem"
+	write := func(path string, data []byte) {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(caFile, append(append([]byte{}, old.PEM...), next.PEM...))
+
+	oldCRL, nextCRL := old.CRL(t, time.Now().Add(time.Hour)), next.CRL(t, time.Now().Add(time.Hour), revoked)
+	write(crlFile, append(append([]byte{}, oldCRL...), nextCRL...))
+
+	p := profiles["mail"]
+	p.ClientCAFile, p.ClientCRLFile = caFile, crlFile
+
+	lt, err := serverTLS(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock := time.Now()
+	lt.crl.now = func() time.Time { return clock }
+
+	for name, tc := range map[string]struct {
+		cert testpki.Leaf
+		ok   bool
+	}{"old key": {a, true}, "new key": {b, true}, "revoked by the new key": {revoked, false}} {
+		if v, _ := lt.clientCert(handshakeState(t, old, lt.cfg, &tc.cert.Cert)); v != tc.ok {
+			t.Errorf("%s: verified %v", name, v)
+		}
+	}
+
+	// A second issuer by another name: its CRL revokes one certificate.
+	// A renewal whose second CRL lost a delimiter hyphen (pem.Decode
+	// skips it) is refused, so that revocation stays.
+	partner := testpki.NewCA(t, "partner CA")
+	gone := partner.Client(t, "gone.example.test")
+	partnerCRL := partner.CRL(t, time.Now().Add(time.Hour), gone)
+
+	write(caFile, append(append([]byte{}, old.PEM...), partner.PEM...))
+	write(crlFile, append(append([]byte{}, oldCRL...), partnerCRL...))
+
+	two, err := serverTLS(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock = time.Now()
+	two.crl.now = func() time.Time { return clock }
+
+	if v, _ := two.clientCert(handshakeState(t, old, two.cfg, &gone.Cert)); v {
+		t.Fatal("revoked partner certificate verified")
+	}
+
+	damaged := bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("-----BEGIN X509 CRL----"), 1)
+	write(crlFile, append(append([]byte{}, old.CRL(t, time.Now().Add(time.Hour))...), damaged...))
+
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(crlFile, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	clock = clock.Add(crlRecheck)
+
+	if v, _ := two.clientCert(handshakeState(t, old, two.cfg, &gone.Cert)); v {
+		t.Error("damaged renewal dropped the partner CRL")
+	}
+
+	write(caFile, append(append([]byte{}, old.PEM...), next.PEM...))
+
+	// Without the new key's CRL its certificates fail closed.
+	write(crlFile, oldCRL)
+
+	only, err := serverTLS(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v, fp := only.clientCert(handshakeState(t, old, only.cfg, &b.Cert)); v || fp != "" {
+		t.Errorf("new key without its CRL: %v %q", v, fp)
+	}
+
+	if v, _ := only.clientCert(handshakeState(t, old, only.cfg, &a.Cert)); !v {
+		t.Error("old key refused")
 	}
 }
