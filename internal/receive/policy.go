@@ -45,6 +45,7 @@ type rules struct {
 	obs                                     *observer // observed external calls
 	log                                     *slog.Logger
 	dns                                     dnsChecker      // smtpd.dns_profile_ref, nil without
+	dnsProfile                              string          // its name, which keys the session's DNS answers
 	served                                  map[string]bool // inbound domains, which DNS checks skip
 }
 
@@ -109,7 +110,7 @@ func (f sessionFacts) formName() string {
 }
 
 func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
-	r := &rules{relayHost: string(ic.RoutingDefaults.RelayHost), mailOK: ic.MailFromDefault != "reject", log: log, obs: newObserver(), dns: lk.dns, served: map[string]bool{}}
+	r := &rules{relayHost: string(ic.RoutingDefaults.RelayHost), mailOK: ic.MailFromDefault != "reject", log: log, obs: newObserver(), dns: lk.dns, dnsProfile: string(ic.DNSCheckProfile), served: map[string]bool{}}
 
 	for _, d := range ic.InboundDomains {
 		r.served[config.DomainKey(d.Domain)] = true

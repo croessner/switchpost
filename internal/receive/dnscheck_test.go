@@ -91,7 +91,7 @@ func TestDNSChecks(t *testing.T) {
 		ic.InboundDomains = []config.InboundDomain{{Domain: "Example.test", Route: "mailbox"}}
 	})
 	dns := testDNS()
-	r.dns = dns
+	r.dns, r.dnsProfile = dns, "local"
 
 	ctx := context.Background()
 	f := sessionFacts{listener: "mx", client: netip.MustParseAddr("198.51.100.1"), heloName: "host.mx.example"}
@@ -157,18 +157,24 @@ func TestDNSChecks(t *testing.T) {
 		t.Errorf("questions: %d", n)
 	}
 
-	// A reload to another resolver forgets the answers of the old one.
+	// A reload that keeps the profile keeps the answers, even with a new
+	// resolver instance; one that selects another profile forgets them.
 	other := testDNS()
 	other.addrs["nowhere.example"] = []netip.Addr{netip.MustParseAddr("192.0.2.7")}
 	r.dns = other
 
-	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != "continue" || other.asked == 0 {
-		t.Errorf("after the resolver changed: %s, %d questions", got, other.asked)
+	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != actionUnknownDomain || other.asked != 0 {
+		t.Errorf("same profile after a reload: %s, %d questions", got, other.asked)
 	}
 
-	r.dns = dns
+	r.dnsProfile = "other"
+	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != "continue" || other.asked == 0 {
+		t.Errorf("after the profile changed: %s, %d questions", got, other.asked)
+	}
+
+	r.dns, r.dnsProfile = dns, "local"
 	if got := r.dnsCheck(ctx, "unknown_recipient_domain", g, "x@nowhere.example"); got != actionUnknownDomain {
-		t.Errorf("back to the first resolver: %s", got)
+		t.Errorf("back to the first profile: %s", got)
 	}
 
 	// Without a resolver every check is an error.
@@ -185,6 +191,7 @@ func TestDNSRules(t *testing.T) {
 	r, _ := testRules(t, func(ic *config.Instance) {
 		ic.InboundDomains = []config.InboundDomain{{Domain: "example.test", Route: "mailbox"}}
 		ic.MailFromRules = []config.MailFromRule{{ID: "dns", Mode: "enforce", Use: "unknown_sender_domain"}}
+		ic.DNSCheckProfile = "local"
 		ic.RcptDefault = "permit"
 		ic.RcptRules = []config.RcptRule{
 			{ID: "helo", Mode: "enforce", Use: "unknown_helo_hostname"},
@@ -193,6 +200,10 @@ func TestDNSRules(t *testing.T) {
 		}
 	})
 	r.dns = testDNS()
+
+	if r.dnsProfile != "local" {
+		t.Errorf("profile name %q keys no answers", r.dnsProfile)
+	}
 
 	ctx := context.Background()
 	good := sessionFacts{listener: "mx", client: netip.MustParseAddr("198.51.100.1"), heloName: "host.mx.example"}
