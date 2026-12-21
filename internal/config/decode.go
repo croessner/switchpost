@@ -256,6 +256,10 @@ func (d *decoder) checkCount(sp *spec, count int, path Path, n *cnode) bool {
 
 var decimal = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})$`)
 
+// submatchRef is a leading braced submatch reference of a regexp map
+// value, the one ${…} form a value may start with.
+var submatchRef = regexp.MustCompile(`^\$\{[A-Za-z0-9_]+\}`)
+
 var fileRef = regexp.MustCompile(`^\$\{file:(/[^}\s]*)\}$`)
 
 func (d *decoder) decodeScalar(sp *spec, n *cnode, v reflect.Value, path Path) {
@@ -378,7 +382,7 @@ func (d *decoder) plainText(sp *spec, n *cnode, path Path) bool {
 	s := n.Value
 
 	// A regexp map value may start with a named submatch, ${name}.
-	if strings.HasPrefix(s, "${") && (sp.format != "template" || strings.HasPrefix(s, "${file:")) {
+	if strings.HasPrefix(s, "${") && (sp.format != "template" || !submatchRef.MatchString(s)) {
 		code := CodeUnsupportedSubst
 		if strings.HasPrefix(s, "${file:") {
 			code = CodeFileRefNotAllowed

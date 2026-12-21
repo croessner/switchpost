@@ -47,6 +47,28 @@ func NewRegexp(ps []Pattern) (*Regexp, error) {
 // as the whole key, so the bound holds before anything is expanded.
 const MaxExpansion = 64 << 10
 
+// references counts the submatch references of a value; $$ is a literal
+// dollar, not a reference.
+func references(v string) int {
+	n := 0
+
+	for i := 0; i < len(v); i++ {
+		if v[i] != '$' {
+			continue
+		}
+
+		if i+1 < len(v) && v[i+1] == '$' {
+			i++
+
+			continue
+		}
+
+		n++
+	}
+
+	return n
+}
+
 // Lookup returns the values of the first matching pattern, with its
 // submatches substituted; no match is a miss. A substitution that
 // yields an empty value or could exceed MaxExpansion is a contract
@@ -60,7 +82,7 @@ func (r *Regexp) Lookup(_ context.Context, key string) Result {
 
 		bound := 0
 		for _, v := range e.values {
-			bound += len(v) + strings.Count(v, "$")*len(key)
+			bound += len(v) + references(v)*len(key)
 		}
 
 		if bound > MaxExpansion {

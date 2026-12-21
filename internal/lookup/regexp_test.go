@@ -43,6 +43,7 @@ func TestRegexp(t *testing.T) {
 	opt, _ := NewRegexp([]Pattern{
 		{Expr: `^x(y)?$`, Values: []string{"$1"}},
 		{Expr: `^long`, Values: []string{strings.Repeat("$0", 200)}},
+		{Expr: `^cash`, Values: []string{strings.Repeat("$$x", 200)}},
 	})
 	if got := opt.Lookup(ctx, "x"); got.Kind != Contract {
 		t.Errorf("empty substitution: %+v", got)
@@ -54,6 +55,11 @@ func TestRegexp(t *testing.T) {
 
 	if got := opt.Lookup(ctx, "long"+strings.Repeat("k", 400)); got.Kind != Contract {
 		t.Errorf("overlong substitution: %+v", got)
+	}
+
+	// Literal dollars are no references and stay within the bound.
+	if got := opt.Lookup(ctx, "cash"+strings.Repeat("k", 400)); got.Kind != Hit || got.List[0] != strings.Repeat("$x", 200) {
+		t.Errorf("literal dollars: %+v", got)
 	}
 
 	if _, err := NewRegexp([]Pattern{{Expr: `(`}}); err == nil {
