@@ -479,3 +479,52 @@ func TestPutOrder(t *testing.T) {
 		t.Fatalf("failure state: %+v", e)
 	}
 }
+
+// TestStoreReclaimUnusable: reclaim keeps a recent unusable record,
+// counts it against the limit, and does not trust the expiry of a record
+// filed under another domain's name.
+func TestStoreReclaimUnusable(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	st, _ := OpenDirStore(dir)
+	st.Now, st.MaxEntries = func() time.Time { return now }, 3
+
+	s := Stored{Policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Minute, ID: "one"}, Fetched: now, Expires: now.Add(time.Minute)}
+	if _, err := st.Save("valid.test", s); err != nil {
+		t.Fatal(err)
+	}
+
+	// An expired record of valid.test filed as foreign.test, and a
+	// corrupt record; both written just now.
+	rec, _ := os.ReadFile(st.path("valid.test"))
+	if err := os.WriteFile(st.path("foreign.test"), rec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(st.path("corrupt.test"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(2 * time.Minute)
+
+	reopened, err := OpenDirStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reopened.Now, reopened.MaxEntries = st.Now, 2
+
+	if err := reopened.locked(reopened.reclaim); err != nil {
+		t.Fatal(err)
+	}
+
+	for d, want := range map[string]bool{"valid.test": false, "foreign.test": true, "corrupt.test": true} {
+		if _, err := os.Stat(st.path(d)); (err == nil) != want {
+			t.Errorf("%s kept %v, want %v", d, err == nil, want)
+		}
+	}
+
+	if _, err := reopened.Save("new.test", s); !errors.Is(err, ErrFull) {
+		t.Fatalf("retained unusable records not counted: %v", err)
+	}
+}

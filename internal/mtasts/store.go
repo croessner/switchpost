@@ -361,7 +361,7 @@ func (d *DirStore) write(path, domain string, s Stored) error {
 // tempPrefix starts the store's temporary files.
 const tempPrefix = ".mtasts-tmp-"
 
-// reclaim removes expired records, corrupt ones that are stale and left-over temporary
+// reclaim removes expired records, unusable ones that are stale and left-over temporary
 // files of the store, never another file, and counts the live records;
 // the lock is held.
 func (d *DirStore) reclaim() error {
@@ -380,18 +380,34 @@ func (d *DirStore) reclaim() error {
 		case strings.HasPrefix(name, tempPrefix):
 			_ = os.Remove(path)
 		case recordName(name):
-			r, ok, err := readRecord(path)
-			if (errors.Is(err, ErrCorrupt) && d.stale(path)) || (ok && !now.Before(r.Expires)) {
-				_ = os.Remove(path)
-			} else if ok {
-				live++
+			if d.reclaimable(path, now) && os.Remove(path) == nil {
+				continue
 			}
+
+			live++
 		}
 	}
 
 	d.reclaimed = now
 
 	return d.writeCount(live)
+}
+
+// reclaimable reports whether the record file at path holds no policy
+// in force: an intact record of its own domain that has expired, or an
+// unusable one (corrupt, or of another domain) that is stale. A file
+// that cannot be read stays.
+func (d *DirStore) reclaimable(path string, now time.Time) bool {
+	r, ok, err := readRecord(path)
+
+	switch {
+	case ok && d.path(r.Domain) == path:
+		return !now.Before(r.Expires)
+	case ok || errors.Is(err, ErrCorrupt):
+		return d.stale(path)
+	}
+
+	return false
 }
 
 // locked runs fn under the process mutex and the directory lock.
