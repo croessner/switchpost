@@ -1516,7 +1516,8 @@ func (s *session) answer(rp Reply) error {
 // errorDelay waits ErrorDelay before a command reply once
 // ErrorDelayAfter commands have failed, sending what is buffered first so
 // a pipelining client does not wait for earlier replies too. A stop or
-// the session's end cuts it short.
+// the session's end cuts it short and closes with its 421 instead of the
+// reply, so no 354 invites content the session can no longer take.
 func (s *session) errorDelay() error {
 	if s.cfg.ErrorDelay <= 0 || s.errors < s.cfg.ErrorDelayAfter {
 		return nil
@@ -1526,17 +1527,18 @@ func (s *session) errorDelay() error {
 		return err
 	}
 
-	d := min(s.cfg.ErrorDelay, s.end.Sub(s.cfg.Now()))
-	if d <= 0 {
-		return nil
+	if d := min(s.cfg.ErrorDelay, s.end.Sub(s.cfg.Now())); d > 0 {
+		t := time.NewTimer(d)
+		defer t.Stop()
+
+		select {
+		case <-t.C:
+		case <-s.ctx.Done():
+		}
 	}
 
-	t := time.NewTimer(d)
-	defer t.Stop()
-
-	select {
-	case <-t.C:
-	case <-s.ctx.Done():
+	if s.ctx.Err() != nil || !s.cfg.Now().Before(s.end) {
+		return s.timeout()
 	}
 
 	return nil

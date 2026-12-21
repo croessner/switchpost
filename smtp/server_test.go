@@ -456,6 +456,18 @@ func TestServerErrorDelay(t *testing.T) {
 	if with, without := writes(delay), writes(0); with <= without {
 		t.Errorf("writes with a delay %d, without %d", with, without)
 	}
+
+	// A stop during the delay closes with 421 instead of the reply.
+	cfg := testConfig()
+	cfg.ErrorDelay, cfg.ErrorDelayAfter = time.Hour, 1
+	ctx, cancel := context.WithTimeout(context.Background(), delay)
+
+	defer cancel()
+
+	c := &fakeConn{steps: []step{{data: lines("EHLO c.test", "XX", "DATA")}}}
+	if err := cfg.Serve(ctx, c, &recHandler{}); !errors.Is(err, ErrShutdown) || strings.Contains(c.out.String(), "500 ") || !strings.HasSuffix(c.out.String(), "421 4.3.2 Service not available, closing connection\r\n") {
+		t.Errorf("stopped delay: %v %q", err, c.out.String())
+	}
 }
 
 func TestServerNonProgressBudget(t *testing.T) {
