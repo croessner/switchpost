@@ -394,6 +394,18 @@ func TestClientCertificateRevocation(t *testing.T) {
 
 	check("bad after the renewal", bad, true, true)
 
+	// A renewal that does not parse keeps the last good lists.
+	write([]byte("-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n"))
+
+	later := future.Add(time.Hour)
+	if err := os.Chtimes(crlFile, later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	clock = clock.Add(crlRecheck)
+
+	check("bad after a broken renewal", bad, true, true)
+
 	// require_and_verify refuses a revoked certificate in the handshake.
 	write(ca.CRL(t, time.Now().Add(time.Hour), bad))
 
