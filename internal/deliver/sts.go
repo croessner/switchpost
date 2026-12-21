@@ -20,7 +20,8 @@ import (
 // them, and the RFC asks for a fresh policy before a permanent failure.
 const (
 	reasonSTSNoMatch  = "sts.no_match"
-	reasonSTSStartTLS = "mx.sts.starttls" // an enforced policy, and the exchanger offered no STARTTLS
+	reasonSTSState    = "sts.state_unknown" // the stored policy state is unreadable and no policy was found
+	reasonSTSStartTLS = "mx.sts.starttls"   // an enforced policy, and the exchanger offered no STARTTLS
 )
 
 // applySTS applies the domain's MTA-STS policy to the exchangers that
@@ -42,6 +43,17 @@ func (m MXConfig) applySTS(ctx context.Context, domain string, levels []level) (
 	}
 
 	m.markSTS(domain, r, levels)
+
+	if r.StateUnknown {
+		// A policy may be in force that this process cannot read: only
+		// exchangers DANE authenticates keep their protection.
+		levels = slices.DeleteFunc(levels, func(l level) bool { return len(l.dane.records) == 0 })
+		if len(levels) == 0 {
+			return levels, reasonSTSState
+		}
+
+		return levels, ""
+	}
 
 	if !r.Found || r.Policy.Mode != mtasts.ModeEnforce {
 		return levels, ""

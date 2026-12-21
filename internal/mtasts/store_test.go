@@ -150,10 +150,141 @@ func TestStoreProfiles(t *testing.T) {
 		t.Fatal("policy visible in another profile")
 	}
 
-	names, _ := filepath.Glob(filepath.Join(root, "public", "*"))
+	names, _ := filepath.Glob(filepath.Join(root, "public", "*.json"))
 	for _, n := range names {
 		if filepath.Base(n) == "example.test" || len(filepath.Base(n)) != 37 {
 			t.Fatalf("file name %s", filepath.Base(n))
 		}
 	}
 }
+
+// TestStoreShared: two caches active at once share the store. A newer
+// policy one of them fetched replaces the other's older one when the
+// other cannot refresh; a policy fetched earlier but published later
+// never replaces it on disk.
+func TestStoreShared(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	st, _ := OpenDirStore(dir)
+	srcA := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: Policy{Mode: ModeTesting, MX: []string{"mx.example.test"}, MaxAge: 2 * time.Hour}}
+	srcB := &fakeSource{txt: []string{"v=STSv1; id=one"}, policy: srcA.policy}
+	a := &Cache{Source: srcA, Now: clock, Store: st}
+	b := &Cache{Source: srcB, Now: clock, Store: st}
+
+	a.Lookup(t.Context(), "example.test")
+	b.Lookup(t.Context(), "example.test")
+
+	// B fetches the successor in enforce mode.
+	now = now.Add(10 * time.Minute)
+	srcB.txt, srcB.policy = []string{"v=STSv1; id=two"}, Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: 2 * time.Hour}
+
+	if r := b.Lookup(t.Context(), "example.test"); r.Policy.Mode != ModeEnforce {
+		t.Fatalf("b: %+v", r)
+	}
+
+	// A sees the new id but cannot fetch: it takes B's newer policy.
+	srcA.txt, srcA.fetchErr = []string{"v=STSv1; id=two"}, errors.New("offline")
+
+	if r := a.Lookup(t.Context(), "example.test"); !r.Found || r.Policy.Mode != ModeEnforce || r.Policy.ID != "two" {
+		t.Fatalf("a after b's refresh: %+v", r)
+	}
+
+	// A fetch that started before B's but completes later is not stored.
+	old := Stored{Policy: Policy{Mode: ModeTesting, MX: []string{"mx.example.test"}, MaxAge: 2 * time.Hour, ID: "one"}, Fetched: now.Add(-5 * time.Minute)}
+	old.Expires = old.Fetched.Add(2 * time.Hour)
+
+	if err := st.Save("example.test", old); err != nil {
+		t.Fatal(err)
+	}
+
+	if s, _, _ := st.Load("example.test"); s.Policy.ID != "two" {
+		t.Fatalf("stale publication replaced the newer policy: %+v", s)
+	}
+}
+
+// TestStoreReclaim: expired, corrupt and oversized records leave the
+// directory, live ones stay, and a full store keeps known domains while
+// it refuses new ones.
+func TestStoreReclaim(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	st, _ := OpenDirStore(dir)
+	st.Now, st.MaxEntries = func() time.Time { return now }, 2
+
+	put := func(domain string, age time.Duration) {
+		t.Helper()
+
+		s := Stored{Policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: age, ID: "one"}, Fetched: now}
+		s.Expires = now.Add(age)
+
+		if err := st.Save(domain, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put("short.test", time.Minute)
+	put("long.test", time.Hour)
+
+	if err := os.WriteFile(st.path("big.test"), make([]byte, maxRecordBytes+10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := st.Load("big.test"); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("oversized record: %v", err)
+	}
+
+	now = now.Add(2 * time.Minute)
+
+	if err := st.locked(st.reclaim); err != nil {
+		t.Fatal(err)
+	}
+
+	for d, want := range map[string]bool{"short.test": false, "long.test": true, "big.test": false} {
+		if _, err := os.Stat(st.path(d)); (err == nil) != want {
+			t.Errorf("%s kept %v, want %v", d, err == nil, want)
+		}
+	}
+
+	put("second.test", time.Hour)
+
+	if err := st.locked(st.reclaim); err != nil || !st.full {
+		t.Fatalf("not full: %v", err)
+	}
+
+	put("third.test", time.Hour)
+	put("long.test", 2*time.Hour)
+
+	if _, ok, _ := st.Load("third.test"); ok {
+		t.Error("a new domain was stored in a full store")
+	}
+
+	if s, ok, _ := st.Load("long.test"); !ok || s.Policy.MaxAge != 2*time.Hour {
+		t.Errorf("a known domain was not updated in a full store: %+v", s)
+	}
+}
+
+// TestStoreUnreadable: a read error other than a corrupt record leaves
+// the policy unknown, not absent, unless a fetch finds one.
+func TestStoreUnreadable(t *testing.T) {
+	src := &fakeSource{txtErr: errors.New("timeout")}
+	c := &Cache{Source: src, Store: failStore{}}
+
+	if r := c.Lookup(t.Context(), "example.test"); r.Found || !r.StateUnknown || r.Err == nil {
+		t.Fatalf("unreadable: %+v", r)
+	}
+
+	src.txtErr, src.txt = nil, []string{"v=STSv1; id=one"}
+	src.policy = Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour}
+
+	if r := c.Lookup(t.Context(), "example.test"); !r.Found || r.StateUnknown {
+		t.Fatalf("fetched: %+v", r)
+	}
+}
+
+type failStore struct{}
+
+func (failStore) Load(string) (Stored, bool, error) {
+	return Stored{}, false, errors.New("permission denied")
+}
+func (failStore) Save(string, Stored) error { return nil }

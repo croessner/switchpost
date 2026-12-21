@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -51,18 +55,36 @@ const maxRecordBytes = 128 << 10
 // DirStore keeps one file per policy domain in Dir, written atomically
 // (temporary file, fsync, rename, directory fsync), so processes of one
 // instance on one host share it and a crash leaves the old or the new
-// record. File names are digests of the domain, never the domain.
+// record. Writers take an exclusive lock on Dir/.lock, so a policy
+// fetched earlier never replaces one fetched later, and expired records
+// are reclaimed every reclaimEvery writes; at MaxEntries live records a
+// new domain is not stored, as the memory cache does. File names are
+// digests of the domain, never the domain.
 type DirStore struct {
 	Dir string
+	// MaxEntries defaults to 100000.
+	MaxEntries int
+	// Now defaults to time.Now; it decides what has expired.
+	Now func() time.Time
+
+	mu     sync.Mutex
+	writes int
+	full   bool
 }
 
-// OpenDirStore creates dir (mode 0700) if needed.
+// reclaimEvery spaces the scans for expired records.
+const reclaimEvery = 256
+
+// OpenDirStore creates dir (mode 0700) if needed and reclaims expired
+// records.
 func OpenDirStore(dir string) (*DirStore, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("mtasts: state directory: %w", err)
 	}
 
-	return &DirStore{Dir: dir}, nil
+	d := &DirStore{Dir: dir}
+
+	return d, d.locked(d.reclaim)
 }
 
 func (d *DirStore) path(domain string) string {
@@ -76,19 +98,12 @@ var ErrCorrupt = errors.New("mtasts: corrupt stored policy")
 
 // Load reads the record of domain.
 func (d *DirStore) Load(domain string) (Stored, bool, error) {
-	b, err := os.ReadFile(d.path(domain))
-
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return Stored{}, false, nil
-	case err != nil:
+	r, ok, err := readRecord(d.path(domain))
+	if err != nil || !ok {
 		return Stored{}, false, err
-	case len(b) > maxRecordBytes:
-		return Stored{}, false, ErrCorrupt
 	}
 
-	var r storedRecord
-	if err := json.Unmarshal(b, &r); err != nil || r.Version != storedVersion || r.Domain != domain || !validStored(r) {
+	if r.Domain != domain {
 		return Stored{}, false, ErrCorrupt
 	}
 
@@ -97,6 +112,32 @@ func (d *DirStore) Load(domain string) (Stored, bool, error) {
 		Fetched: r.Fetched,
 		Expires: r.Expires,
 	}, true, nil
+}
+
+// readRecord reads at most maxRecordBytes of a record and checks it.
+func readRecord(path string) (storedRecord, bool, error) {
+	f, err := os.Open(path) //nolint:gosec // a digest name inside the configured state directory
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return storedRecord{}, false, nil
+	case err != nil:
+		return storedRecord{}, false, err
+	}
+
+	defer func() { _ = f.Close() }()
+
+	b, err := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
+	if err != nil {
+		return storedRecord{}, false, err
+	}
+
+	var r storedRecord
+	if len(b) > maxRecordBytes || json.Unmarshal(b, &r) != nil || r.Version != storedVersion || !validStored(r) {
+		return storedRecord{}, false, ErrCorrupt
+	}
+
+	return r, true, nil
 }
 
 // validStored checks a record as Parse would check its policy, and that
@@ -119,8 +160,38 @@ func validStored(r storedRecord) bool {
 	return r.Expires.Equal(r.Fetched.Add(time.Duration(r.MaxAge) * time.Second))
 }
 
-// Save writes the record of domain atomically.
+// Save writes the record of domain atomically, unless the stored record
+// was fetched later.
 func (d *DirStore) Save(domain string, s Stored) error {
+	return d.locked(func() error {
+		path := d.path(domain)
+
+		old, ok, err := readRecord(path)
+		if err != nil && !errors.Is(err, ErrCorrupt) {
+			return err
+		}
+
+		if ok && old.Domain == domain && old.Fetched.After(s.Fetched) {
+			return nil
+		}
+
+		if !ok && d.full {
+			return nil
+		}
+
+		if err := d.write(path, domain, s); err != nil {
+			return err
+		}
+
+		if d.writes++; d.writes%reclaimEvery == 0 {
+			return d.reclaim()
+		}
+
+		return nil
+	})
+}
+
+func (d *DirStore) write(path, domain string, s Stored) error {
 	b, err := json.Marshal(storedRecord{
 		Version: storedVersion, Domain: domain, Mode: s.Policy.Mode, MX: s.Policy.MX,
 		MaxAge: int64(s.Policy.MaxAge / time.Second), ID: s.Policy.ID, Fetched: s.Fetched.UTC(), Expires: s.Expires.UTC(),
@@ -154,16 +225,87 @@ func (d *DirStore) Save(domain string, s Stored) error {
 		return err
 	}
 
-	if err := os.Rename(tmp, d.path(domain)); err != nil {
+	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
 
-	dir, err := os.Open(d.Dir)
+	return syncDir(d.Dir)
+}
+
+// reclaim removes expired and corrupt records and left-over temporary
+// files, and notes whether the live records fill MaxEntries; the lock is
+// held.
+func (d *DirStore) reclaim() error {
+	names, err := os.ReadDir(d.Dir)
 	if err != nil {
 		return err
 	}
 
-	defer func() { _ = dir.Close() }()
+	now, live := d.now(), 0
 
-	return dir.Sync()
+	for _, n := range names {
+		name := n.Name()
+		path := filepath.Join(d.Dir, name)
+
+		switch {
+		case strings.HasPrefix(name, ".tmp-"):
+			_ = os.Remove(path)
+		case strings.HasSuffix(name, ".json"):
+			r, ok, err := readRecord(path)
+			if errors.Is(err, ErrCorrupt) || (ok && !now.Before(r.Expires)) {
+				_ = os.Remove(path)
+			} else if ok {
+				live++
+			}
+		}
+	}
+
+	limit := d.MaxEntries
+	if limit <= 0 {
+		limit = 100000
+	}
+
+	d.full = live >= limit
+
+	return nil
+}
+
+// locked runs fn under the process mutex and the directory lock.
+func (d *DirStore) locked(fn func() error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	l, err := os.OpenFile(filepath.Join(d.Dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = l.Close() }()
+
+	if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+
+	defer func() { _ = syscall.Flock(int(l.Fd()), syscall.LOCK_UN) }()
+
+	return fn()
+}
+
+func (d *DirStore) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+
+	return time.Now()
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir) //nolint:gosec // the configured state directory
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = f.Close() }()
+
+	return f.Sync()
 }

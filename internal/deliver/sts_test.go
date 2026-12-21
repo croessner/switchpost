@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha512"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -196,5 +197,47 @@ func TestSTSSource(t *testing.T) {
 
 	if _, err := untrusted.FetchPolicy(t.Context(), "policy.test"); err == nil {
 		t.Error("an untrusted policy host was accepted")
+	}
+}
+
+// brokenStore cannot read its records.
+type brokenStore struct{}
+
+func (brokenStore) Load(string) (mtasts.Stored, bool, error) {
+	return mtasts.Stored{}, false, errors.New("input/output error")
+}
+
+func (brokenStore) Save(string, mtasts.Stored) error { return nil }
+
+// TestMXSTSStateUnknown (release gate 18, ARCHITECTURE "DNS and STS"):
+// when the stored policy state cannot be read and the policy host is
+// unreachable, an exchanger without DANE is not tried and the recipient
+// defers as sts.state_unknown, since an enforce policy may be in force.
+func TestMXSTSStateUnknown(t *testing.T) {
+	f := newFixture(t)
+	plain := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: all("250 2.0.0 queued")}
+	d := &mxDial{to: map[string]string{"198.51.100.4:25": plain.listen(t, "tcp", "127.0.0.1:0")}}
+	dns := fakeDNS{
+		mx:    map[string]dnsres.MX{"unknown.test": {Kind: dnsres.MXHosts, Hosts: hosts(10, "plain.mx")}},
+		addrs: map[string][]string{"plain.mx": {"198.51.100.4"}},
+	}
+
+	qid := f.publish("a@example.test", message, "internet", "x@unknown.test")
+
+	f.delivererCfg(map[string]Route{"internet": {MX: true}}, func(c *Config) {
+		c.Dial = d.dial
+		c.MX = MXConfig{Resolver: dns, Budget: time.Second, Allow: allowAll, MaxAddresses: 10, MaxSessions: 5,
+			STS: &mtasts.Cache{Source: failingSTS{"unknown.test"}, Store: brokenStore{}}}
+	})
+
+	if j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 }); j.Rcpts[0].State.Final() || j.Rcpts[0].Reason != reasonSTSState {
+		t.Fatalf("unknown state: %+v", j.Rcpts[0])
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if len(d.dialed) != 0 {
+		t.Errorf("dialed %v", d.dialed)
 	}
 }

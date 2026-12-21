@@ -321,6 +321,11 @@ type Result struct {
 	// Err describes a discovery or fetch failure, also when a cached
 	// policy stayed in force; it is for diagnostics, never a refusal.
 	Err error
+	// StateUnknown reports that the stored policy state could not be
+	// read and no policy was found otherwise: a policy may be in force,
+	// so protection it requires cannot be established (ARCHITECTURE
+	// "DNS and STS").
+	StateUnknown bool
 	// Fetch reports that Err came from fetching the policy a discovery
 	// record announced (or repeats the last such failure during the
 	// backoff), which TLS reporting reports (RFC 8460 §4.3.2).
@@ -336,15 +341,28 @@ func (c *Cache) Lookup(ctx context.Context, domain string) Result {
 	now := c.now()
 	e := c.get(domain, now)
 
+	var stateErr error
 	if !e.valid && c.Store != nil {
-		e = c.load(domain, e, now)
+		e, stateErr = c.load(domain, e, now)
 	}
 
+	r := c.resolve(ctx, domain, e, now)
+	if stateErr != nil && !r.Found {
+		// The stored state could not be read and nothing replaced it:
+		// whether a policy is in force is unknown, not absent.
+		r.StateUnknown, r.Err = true, cmp.Or(r.Err, stateErr)
+	}
+
+	return r
+}
+
+// resolve answers from e, the policy known for domain, or fetches anew.
+func (c *Cache) resolve(ctx context.Context, domain string, e entry, now time.Time) Result {
 	have := e.valid && now.Before(e.expires)
 
 	records, err := c.Source.DiscoveryRecords(ctx, domain)
 	if err != nil {
-		return Result{Policy: e.p, Found: have, Err: err}
+		return c.kept(domain, e, now, Result{Policy: e.p, Found: have, Err: err})
 	}
 
 	id, has := DiscoveryID(records)
@@ -352,11 +370,11 @@ func (c *Cache) Lookup(ctx context.Context, domain string) Result {
 	switch {
 	case !has:
 		// No record: the cached policy stays until it expires (§5.1).
-		return Result{Policy: e.p, Found: have}
+		return c.kept(domain, e, now, Result{Policy: e.p, Found: have})
 	case have && id == e.p.ID && now.Before(e.fetched.Add(e.p.MaxAge/2)):
 		return Result{Policy: e.p, Found: true}
 	case id == e.failedID && now.Before(e.retry):
-		return Result{Policy: e.p, Found: have, Err: cmp.Or(e.failedErr, errRecent), Fetch: true}
+		return c.kept(domain, e, now, Result{Policy: e.p, Found: have, Err: cmp.Or(e.failedErr, errRecent), Fetch: true})
 	}
 
 	p, err := c.Source.FetchPolicy(ctx, domain)
@@ -364,7 +382,7 @@ func (c *Cache) Lookup(ctx context.Context, domain string) Result {
 		e.failedID, e.failedErr, e.retry = id, err, now.Add(c.backoff())
 		c.put(domain, e)
 
-		return Result{Policy: e.p, Found: have, Err: err, Fetch: true}
+		return c.kept(domain, e, now, Result{Policy: e.p, Found: have, Err: err, Fetch: true})
 	}
 
 	p.ID = id
@@ -381,24 +399,60 @@ func (c *Cache) Lookup(ctx context.Context, domain string) Result {
 	return Result{Policy: p, Found: true}
 }
 
-// load reads the stored policy of a domain that has none in memory and
-// keeps it in memory while it is in force; e keeps its failure state.
-func (c *Cache) load(domain string, e entry, now time.Time) entry {
-	st, ok, err := c.Store.Load(domain)
-	if err != nil {
-		c.storeError(domain, err)
-
-		return e
+// kept answers with the policy in force when no new one could be
+// fetched: another process sharing the store may have fetched a newer
+// one meanwhile, which then replaces e in memory and in r.
+func (c *Cache) kept(domain string, e entry, now time.Time, r Result) Result {
+	if c.Store == nil {
+		return r
 	}
 
-	if !ok || !now.Before(st.Expires) {
-		return e
+	st, ok, err := c.Store.Load(domain)
+	if err != nil {
+		if !errors.Is(err, ErrCorrupt) {
+			// A corrupt record was reported when it was read.
+			c.storeError(domain, err)
+		}
+
+		return r
+	}
+
+	if !ok || !now.Before(st.Expires) || (e.valid && !st.Fetched.After(e.fetched)) {
+		return r
 	}
 
 	e.p, e.valid, e.fetched, e.expires = st.Policy, true, st.Fetched, st.Expires
 	c.put(domain, e)
 
-	return e
+	r.Policy, r.Found = st.Policy, true
+
+	return r
+}
+
+// load reads the stored policy of a domain that has none in memory and
+// keeps it in memory while it is in force; e keeps its failure state. A
+// corrupt record is reported and treated as absent; any other read
+// error is returned, since a policy may be in force.
+func (c *Cache) load(domain string, e entry, now time.Time) (entry, error) {
+	st, ok, err := c.Store.Load(domain)
+
+	switch {
+	case errors.Is(err, ErrCorrupt):
+		c.storeError(domain, err)
+
+		return e, nil
+	case err != nil:
+		c.storeError(domain, err)
+
+		return e, err
+	case !ok || !now.Before(st.Expires):
+		return e, nil
+	}
+
+	e.p, e.valid, e.fetched, e.expires = st.Policy, true, st.Fetched, st.Expires
+	c.put(domain, e)
+
+	return e, nil
 }
 
 func (c *Cache) storeError(domain string, err error) {
