@@ -176,6 +176,9 @@ type session struct {
 	// redirectMarker is the marker field of the instance's relay host,
 	// recorded with a redirect input's message.
 	redirectMarker string
+	// srsModes holds the generation's srsmail route modes: Begin names
+	// the srsmail routes the recipients take (M6.1).
+	srsModes map[string]string
 	// redirectRoute is the instance's relay host, recorded likewise.
 	redirectRoute string
 	hooks         *hookSession // the session's MTA hook state
@@ -707,6 +710,7 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 	}
 
 	b := s.beginFrame()
+	b.ReturnRoutes, b.ForwardRoutes = srsRoutes(all, s.srsModes)
 
 	// The batches are written under this message's deadline, not the
 	// previous one's.

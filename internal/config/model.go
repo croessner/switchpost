@@ -130,7 +130,7 @@ type AdminRole struct {
 type Route struct {
 	// Transport srsmail (M6.1) hands each relayed redirect to the srsmail
 	// forwarding service, whose private API is the Unix socket NextHop.
-	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp|srsmail,later=grpc,reload=next_attempt"`
+	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp|srsmail,later=grpc,reload=next_attempt,view=receive|queue|deliver"`
 	// NextHop is a fixed host:port, a Unix socket, or mx: the recipient
 	// domain's mail exchangers on port 25 (M3.4 WP-2b).
 	NextHop       string `cfg:"smtp.next_hop,required,format=nexthop,reload=next_attempt"`
@@ -197,7 +197,7 @@ type Route struct {
 type SRSMailRoute struct {
 	// Mode redirect forwards relayed redirects; return hands bounces to
 	// srsmail's return addresses back through srsmail (MX).
-	Mode string `cfg:"forwarding.mode,enum=redirect|return,default=redirect,reload=next_attempt"`
+	Mode string `cfg:"forwarding.mode,enum=redirect|return,default=redirect,reload=next_attempt,view=receive|queue|deliver"`
 	// Token is the bearer token of the srsmail producer principal (the
 	// return principal in mode return); it is read when deliver
 	// activates the generation.

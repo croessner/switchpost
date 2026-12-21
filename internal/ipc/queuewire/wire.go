@@ -12,6 +12,7 @@ package queuewire
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -384,6 +385,11 @@ type Envelope struct {
 	RedirectMarker string `json:"redirect_marker,omitempty"`
 	// RedirectRoute names the relay host at admission (M6.1).
 	RedirectRoute string `json:"redirect_route,omitempty"`
+	// ReturnRoutes and ForwardRoutes name, as receive's generation saw
+	// them, the srsmail return routes of the recipients and the redirect
+	// routes of alias forwards (M6.1); the queue adds its own view.
+	ReturnRoutes  []string `json:"return_routes,omitempty"`
+	ForwardRoutes []string `json:"forward_routes,omitempty"`
 	// Prepared marks a copy srsmail prepared (M6.1); an older queue
 	// refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
@@ -785,4 +791,42 @@ const (
 // a handshake failure that counts against the endpoint like ReasonHello.
 func TLSHandshakeReason(r string) bool {
 	return strings.HasPrefix(r, "tls.") && r != ReasonTLSUnavailable
+}
+
+// MaxSRSRoutes bounds the srsmail routes of a configuration and so the
+// route lists a message carries (M6.1).
+const MaxSRSRoutes = 16
+
+// ValidRouteList reports a sorted list of distinct route names, each 1
+// to 64 printable ASCII characters without spaces, at most
+// MaxSRSRoutes.
+func ValidRouteList(rs []string) bool {
+	if len(rs) > MaxSRSRoutes || !slices.IsSorted(rs) || len(slices.Compact(slices.Clone(rs))) != len(rs) {
+		return false
+	}
+
+	for _, r := range rs {
+		if r == "" || len(r) > 64 || strings.IndexFunc(r, func(c rune) bool { return c <= ' ' || c > '~' }) >= 0 {
+			return false
+		}
+	}
+
+	return true
+}
+
+// AliasOnly reports paths every one of which is an alias expansion, of
+// a received RCPT or of an address an envelope edit added: nothing
+// named the recipient directly (M6.1).
+func AliasOnly(vias []Via) bool {
+	if len(vias) == 0 {
+		return false
+	}
+
+	for _, v := range vias {
+		if v.Rule != "alias" && !v.Expanded {
+			return false
+		}
+	}
+
+	return true
 }

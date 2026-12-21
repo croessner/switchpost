@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
 
 // The address mappings of a session; a listener with smtpd.prepared
@@ -88,4 +89,23 @@ func (s *session) redirectRouteName() string {
 	}
 
 	return s.redirectRoute
+}
+
+// srsRoutes names, sorted, the srsmail return routes the recipients
+// take and the redirect routes alias forwards take (M6.1): the queue
+// keeps the admitting generation's view across a reload.
+func srsRoutes(rs []cleanupwire.Recipient, modes map[string]string) (ret, fwd []string) {
+	for _, r := range rs {
+		switch m := modes[r.Route]; {
+		case m == "return" && !slices.Contains(ret, r.Route):
+			ret = append(ret, r.Route)
+		case m == "redirect" && queuewire.AliasOnly(r.Via) && !slices.Contains(fwd, r.Route):
+			fwd = append(fwd, r.Route)
+		}
+	}
+
+	slices.Sort(ret)
+	slices.Sort(fwd)
+
+	return ret, fwd
 }

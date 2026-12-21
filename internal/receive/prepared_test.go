@@ -1,11 +1,14 @@
 package receive
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
@@ -129,6 +132,11 @@ func TestRedirectInput(t *testing.T) {
 			t.Errorf("%s: redirect input %v marker %q", name, j.Env.RedirectInput, j.Env.RedirectMarker)
 		}
 
+		// Receive names the srsmail return route its recipient takes.
+		if j, _ := st.Job(queue.QueueID(qid)); !slices.Equal(j.Env.ReturnRoutes, []string{"mailbox"}) || j.Env.ForwardRoutes != nil {
+			t.Errorf("%s: srsmail routes %v %v", name, j.Env.ReturnRoutes, j.Env.ForwardRoutes)
+		}
+
 		if strings.Contains(readStored(t, st, qid), "X-Sieve-Redirected-From") == c.want {
 			t.Errorf("%s: PREPEND field kept from a redirect account, or dropped elsewhere", name)
 		}
@@ -165,5 +173,18 @@ func TestPreparedNoPrepend(t *testing.T) {
 		if j, _ := st.Job(queue.QueueID(qid)); j.Env.Prepared == want {
 			t.Errorf("%s: prepared %v", name, j.Env.Prepared)
 		}
+	}
+}
+
+// TestSRSRoutes: Begin names each srsmail return route once, sorted, and
+// a redirect route only for an alias forward (M6.1).
+func TestSRSRoutes(t *testing.T) {
+	alias := []queuewire.Via{{Rule: "alias"}}
+	rs := []cleanupwire.Recipient{{Route: "ret-b"}, {Route: "ret-a"}, {Route: "ret-b"}, {Route: "fwd", Via: alias}, {Route: "fwd", Via: alias},
+		{Route: "direct", Via: []queuewire.Via{{Origin: 0}}}, {Route: "mailbox"}}
+
+	ret, fwd := srsRoutes(rs, map[string]string{"ret-a": "return", "ret-b": "return", "fwd": "redirect", "direct": "redirect"})
+	if !slices.Equal(ret, []string{"ret-a", "ret-b"}) || !slices.Equal(fwd, []string{"fwd"}) {
+		t.Fatalf("%v %v", ret, fwd)
 	}
 }

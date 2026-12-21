@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -144,5 +145,63 @@ func TestRouteConcurrency(t *testing.T) {
 
 	if op, _ := de.call(queuewire.OpReserve, queuewire.Reserve{}, nil); op != queuewire.OpIdle {
 		t.Fatalf("route limit: %s", op)
+	}
+}
+
+// TestAdmissionBinding (M6.1): a recipient whose route no longer
+// matches its admission (marker field, srsmail mode) gets no first
+// binding, so restoring the setting lets it go; a matching one is bound.
+func TestAdmissionBinding(t *testing.T) {
+	marker := func(m string) string {
+		return "route=fwd srsmail=unix:/s instance=mx-1 mode=redirect marker=" + strings.ToLower(m)
+	}
+
+	f := newFixture(t, Limits{})
+	f.stop()
+	f.bindings, f.srsModes, f.srsMarkers = map[string]string{"fwd": marker("X-B")}, map[string]string{"fwd": "redirect"}, map[string]string{"fwd": "X-B"}
+	f.start()
+
+	de := f.dial(f.deliveP, queuewire.RoleDeliver)
+	qid := f.publishEnvOn(queue.Envelope{From: "a@x.test", RedirectInput: true, RedirectMarker: "X-A", RedirectRoute: "fwd"}, "fwd", "r@example.test")
+	ret := f.publishEnvOn(queue.Envelope{From: "", ReturnRoutes: []string{"fwd"}}, "fwd", "s@example.test")
+
+	for range 2 {
+		l, ok := de.reserve()
+		if !ok || l.Recipients[0].Binding != "" {
+			t.Fatalf("mismatched lease: %v %+v", ok, l)
+		}
+
+		de.reportAll(l, queuewire.OutcomeDeferred, "srsmail.marker_changed")
+	}
+
+	for _, q := range []queue.QueueID{qid, ret} {
+		if r := job(t, f, q).Rcpts[0]; r.Binding != "" {
+			t.Fatalf("%s bound: %+v", q, r)
+		}
+	}
+
+	// The marker field returns: the redirect is leased and bound now.
+	f.stop()
+	f.bindings, f.srsMarkers = map[string]string{"fwd": marker("x-a")}, map[string]string{"fwd": "x-a"}
+	f.start()
+
+	de = f.dial(f.deliveP, queuewire.RoleDeliver)
+	f.clk.Advance(12 * time.Hour)
+
+	for range 2 {
+		l, ok := de.reserve()
+		if !ok {
+			t.Fatal("no lease after the setting returned")
+		}
+
+		de.reportAll(l, queuewire.OutcomeDeferred, "x")
+	}
+
+	if r := job(t, f, qid).Rcpts[0]; r.Binding != marker("x-a") {
+		t.Fatalf("redirect not bound: %+v", r)
+	}
+
+	if r := job(t, f, ret).Rcpts[0]; r.Binding != "" {
+		t.Fatalf("return bound on a redirect route: %+v", r)
 	}
 }

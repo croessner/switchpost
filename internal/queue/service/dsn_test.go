@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
@@ -284,5 +285,32 @@ func TestPublishReturnRoutes(t *testing.T) {
 
 	if j, ok := f.store.Job(queue.QueueID(qid)); !ok || !slices.Equal(j.Env.ReturnRoutes, []string{"relay"}) {
 		t.Fatalf("return routes %v", j.Env.ReturnRoutes)
+	}
+
+	// Receive's view joins the queue's: a route either names stays.
+	e := wireEnv("c@y.test")
+	e.ReturnRoutes, e.ForwardRoutes = []string{"older"}, []string{"fwd"}
+	_, qid = in.acceptEnv("x\r\n", e)
+
+	if j, ok := f.store.Job(queue.QueueID(qid)); !ok || !slices.Equal(j.Env.ReturnRoutes, []string{"older", "relay"}) || !slices.Equal(j.Env.ForwardRoutes, []string{"fwd"}) {
+		t.Fatalf("joined routes %v %v", j.Env.ReturnRoutes, j.Env.ForwardRoutes)
+	}
+
+	// An unsorted list is refused as malformed.
+	e.ReturnRoutes = []string{"b", "a"}
+	acc := queuewire.NewID()
+
+	if op, code := in.call(queuewire.OpPrepare, queuewire.Prepare{Acceptance: acc, Deadline: start.Add(time.Hour)}, nil); op != queuewire.OpPrepared {
+		t.Fatalf("prepare: %s", code)
+	}
+
+	in.stream(acc, "x\r\n", 3, sum("x\r\n"))
+
+	if op, code := in.read(nil); op != queuewire.OpStored {
+		t.Fatalf("content: %s %s", op, code)
+	}
+
+	if op, code := in.call(queuewire.OpPublish, queuewire.Publish{Acceptance: acc, Envelope: e, RecipientCount: 1, Length: 3, SHA256: sum("x\r\n")}, nil); op != queuewire.OpError {
+		t.Fatalf("unsorted routes: %s", code)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -664,6 +665,16 @@ func TestBeforeQueuePrepared(t *testing.T) {
 		t.Fatalf("prepared: %q", reason)
 	}
 
+	// The srsmail routes at admission reach the queue (M6.1).
+	routes := func(b *cleanupwire.Begin) {
+		b.Prepared, b.ReturnRoutes, b.ForwardRoutes = true, []string{"returns"}, []string{"forward"}
+	}
+
+	qid, reason := sendStaged(t, f.dial(), "Subject: t\r\n\r\nbody\r\n", routes)
+	if j, ok := st.Job(queue.QueueID(qid)); !ok || !slices.Equal(j.Env.ReturnRoutes, []string{"returns"}) || !slices.Equal(j.Env.ForwardRoutes, []string{"forward"}) {
+		t.Fatalf("routes not published (%q): %+v", reason, j.Env)
+	}
+
 	for name, o := range map[string]func(*cleanupwire.Begin){
 		"lmtp":     func(b *cleanupwire.Begin) { b.Prepared, b.Ingress, b.Protocol = true, "lmtp", "LMTP" },
 		"account":  func(b *cleanupwire.Begin) { b.Prepared, b.Account = true, "u-anna" },
@@ -680,6 +691,10 @@ func TestBeforeQueuePrepared(t *testing.T) {
 		"redirect without route":  func(b *cleanupwire.Begin) { redirectBegin(b); b.RedirectRoute = "" },
 		"route without redirect":  func(b *cleanupwire.Begin) { b.RedirectRoute = "forward" },
 		"route not a token":       func(b *cleanupwire.Begin) { redirectBegin(b); b.RedirectRoute = "a b" },
+		// The srsmail route lists are sorted, distinct route names.
+		"unsorted return routes": func(b *cleanupwire.Begin) { b.ReturnRoutes = []string{"b", "a"} },
+		"forward route twice":    func(b *cleanupwire.Begin) { b.ForwardRoutes = []string{"a", "a"} },
+		"empty return route":     func(b *cleanupwire.Begin) { b.ReturnRoutes = []string{""} },
 		"redirect with prepend": func(b *cleanupwire.Begin) {
 			redirectBegin(b)
 			b.Prepend = []string{"X-Sieve-Redirected-From: <a@b>"}

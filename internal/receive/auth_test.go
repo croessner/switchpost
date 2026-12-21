@@ -134,7 +134,10 @@ func authPipelineStore(t *testing.T, clientAuth string, mutate func(*config.Inst
 	}, func(o *RoleOptions) {
 		o.TLS, o.Log = profiles, log
 		o.Nauthilus = map[string]config.NauthilusProfile{"auth": {}}
-		o.Routes = map[string]config.Route{"srs-out": {Transport: "srsmail", SRSMail: config.SRSMailRoute{Mode: "redirect", MarkerField: "X-Sieve-Redirected-From"}}}
+		// The served domain's route counts as an srsmail return route
+		// here, so a job shows the routes receive names (M6.1).
+		o.Routes = map[string]config.Route{"srs-out": {Transport: "srsmail", SRSMail: config.SRSMailRoute{Mode: "redirect", MarkerField: "X-Sieve-Redirected-From"}},
+			"mailbox": {Transport: "srsmail", SRSMail: config.SRSMailRoute{Mode: "return"}}}
 		o.authHook = func(a *authService) { a.password, a.token = fakePassword{f}, fakeToken{f} }
 	})
 

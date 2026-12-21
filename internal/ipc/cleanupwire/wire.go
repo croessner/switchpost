@@ -129,6 +129,11 @@ type Begin struct {
 	// RedirectRoute names that relay host, set exactly with
 	// RedirectInput.
 	RedirectRoute string `json:"redirect_route,omitempty"`
+	// ReturnRoutes and ForwardRoutes name the srsmail return routes of
+	// the recipients and the redirect routes of alias forwards at
+	// admission (M6.1), sorted.
+	ReturnRoutes  []string `json:"return_routes,omitempty"`
+	ForwardRoutes []string `json:"forward_routes,omitempty"`
 	// Report, on the queue role only, links the generated report to the
 	// original job's recipients; such a message has origin system and no
 	// session facts (M3.5 WP-2).

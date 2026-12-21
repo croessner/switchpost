@@ -200,7 +200,13 @@ func TestOutageConcurrentThreshold(t *testing.T) {
 func (f *fixture) publishOn(route string, rcpts ...string) queue.QueueID {
 	f.t.Helper()
 
-	e := queue.Envelope{From: "a@x.test"}
+	return f.publishEnvOn(queue.Envelope{From: "a@x.test"}, route, rcpts...)
+}
+
+// publishEnvOn is publishOn with the envelope e.
+func (f *fixture) publishEnvOn(e queue.Envelope, route string, rcpts ...string) queue.QueueID {
+	f.t.Helper()
+
 	for _, rcpt := range rcpts {
 		e.Recipients = append(e.Recipients, queue.Recipient{Original: rcpt, Effective: rcpt, Route: route})
 	}

@@ -316,6 +316,12 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 			continue
 		}
 
+		if !s.admitted(j.Env, c.Route) {
+			// Deliver defers it before any handoff: binding the current
+			// identity would strand it once the setting returns.
+			c.Binding = ""
+		}
+
 		fitFrame(j, &c)
 
 		sign := s.signed(j, c)
@@ -541,6 +547,20 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	}
 
 	return w
+}
+
+// admitted reports a route that still matches what the job recorded at
+// admission: the relay host of a redirect input with its marker field,
+// and the srsmail mode of a recorded return or forward route (M6.1).
+func (s *Service) admitted(e queue.Envelope, route string) bool {
+	mode := s.cfg.SRSModes[route]
+	if e.RedirectRoute == route && (mode != "redirect" || !strings.EqualFold(s.cfg.SRSMarkers[route], e.RedirectMarker)) {
+		return false
+	}
+
+	want := srsMode(e, route)
+
+	return want == "" || want == mode
 }
 
 // srsMode is the srsmail mode route had at publication: "return",

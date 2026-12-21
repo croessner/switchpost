@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"path"
@@ -11,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
 
 // validate applies the checks that span fields: inherited values,
@@ -595,6 +598,19 @@ func resolveInherited(d *decoder, c *Config) {
 
 // validateRouteNames checks every route name against the label charset.
 func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
+	srs := 0
+
+	for _, r := range c.Routes {
+		if r.Transport == "srsmail" {
+			srs++
+		}
+	}
+
+	// A message carries the srsmail routes it takes (M6.1).
+	if srs > queuewire.MaxSRSRoutes {
+		fail(CodeConflict, Path{"routing.routes"}, fmt.Sprintf("at most %d srsmail routes", queuewire.MaxSRSRoutes))
+	}
+
 	for _, name := range sortedKeys(c.Routes) {
 		if !routeName(name) {
 			fail(CodeInvalidValue, Path{"routing.routes", name}, "a route name of 1 to 64 characters a-z, 0-9, '_', '.' or '-'")

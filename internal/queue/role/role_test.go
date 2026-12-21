@@ -285,6 +285,17 @@ func TestSRSModes(t *testing.T) {
 	}
 }
 
+// TestSRSMarkers: the srsmail routes carry their marker field (M6.1).
+func TestSRSMarkers(t *testing.T) {
+	got := srsMarkers(map[string]config.Route{
+		"relay": {Transport: "smtp"}, "forward": {Transport: "srsmail", SRSMail: config.SRSMailRoute{MarkerField: "X-Sieve-Redirected-From"}},
+	})
+
+	if len(got) != 1 || got["forward"] != "X-Sieve-Redirected-From" {
+		t.Fatalf("markers %v", got)
+	}
+}
+
 // TestPerRecipient: Delivered-To and X-Original-To give every recipient
 // a lease of its own; Return-Path alone does not (M4.1 WP-1).
 func TestPerRecipient(t *testing.T) {

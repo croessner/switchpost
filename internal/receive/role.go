@@ -470,6 +470,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 
 	sess.milterService, sess.removeBcc, sess.addMissingHeaders, sess.prepared = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders, lc.Prepared
 	sess.redirectAccounts, sess.redirectMarker, sess.redirectRoute = lc.RedirectAccounts, g.redirectMarker, string(ic.RoutingDefaults.RelayHost)
+	sess.srsModes = g.srsModes
 
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
 		sess.hooks.conn.clientPort = ap.Port()

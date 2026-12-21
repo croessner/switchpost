@@ -1,10 +1,13 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
 
 // srsmailRoutes adds an srsmail route and a mailbox route for unmarked
@@ -199,6 +202,7 @@ func TestSRSMailReturnRoute(t *testing.T) {
 		{"bad classic", srsmailRoutes(t, base+"      forwarding.classic_local_route: \"a.b\"\n      forwarding.local_domains: [\"example.test\"]\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.classic_local_route"},
 		{"classic on redirect", srsmailRoutes(t, redirect+classic), CodeConflict, "forward/forwarding.srsmail/forwarding.classic_local_route"},
 		{"no route", srsmailRoutes(t, strings.Replace(base, "      forwarding.route: return\n", "", 1)), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.route"},
+		{"too many srsmail routes", srsmailRoutes(t, base+manySRSRoutes(t, token)), CodeConflict, "routing.routes"},
 		{"return route as relay host", strings.Replace(srsmailRoutes(t, base), "core.instances:\n", "routing.defaults:\n  routing.relayhost_ref: forward\ncore.instances:\n", 1), CodeConflict, "routing.defaults/routing.relayhost_ref"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -307,4 +311,16 @@ func TestSRSMailRedirectAccounts(t *testing.T) {
 			t.Errorf("%s: want conflict at %s, got %v", name, c.path, diags)
 		}
 	}
+}
+
+// manySRSRoutes appends more srsmail routes than a message may carry.
+func manySRSRoutes(t *testing.T, token string) string {
+	t.Helper()
+
+	var b strings.Builder
+	for i := range queuewire.MaxSRSRoutes {
+		fmt.Fprintf(&b, "  extra-%d:\n    routing.transport: srsmail\n    smtp.next_hop: \"unix:/run/srsmail/api.sock\"\n    forwarding.srsmail:\n      forwarding.token: \"${file:%s}\"\n      forwarding.instance: mx-1\n      forwarding.route: return\n      forwarding.mode: return\n", i, token)
+	}
+
+	return b.String()
 }

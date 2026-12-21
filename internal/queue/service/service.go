@@ -72,6 +72,10 @@ type Config struct {
 	// records the return routes its recipients take and the redirect
 	// routes its alias forwards take (M6.1).
 	SRSModes map[string]string
+	// SRSMarkers are the srsmail routes' marker fields. A recipient
+	// whose admission its route no longer matches gets no first binding,
+	// so restoring the setting lets it go (M6.1).
+	SRSMarkers map[string]string
 	// ForwardBatch revises fan-outs through the daemon's batch route
 	// (dkim2.batch_revise_capability, M3.5 WP-7c4c).
 	ForwardBatch bool
