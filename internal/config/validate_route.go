@@ -235,6 +235,12 @@ func validateTransportMap(c *Config, in Instance, e RouteChoice, ep, ip Path, fa
 	for _, k := range sortedKeys(m.Entries) {
 		kp := mp.Child("lookup.entries").Child(k)
 
+		if doubledDot(k) {
+			fail(CodeInvalidValue, kp, "a key whose domain ends in at most one dot")
+
+			continue
+		}
+
 		if e.LookupKey == "sender" && !senderTransportKey(k) {
 			fail(CodeInvalidValue, kp, "a sender key: an address, @domain, or <> for the null sender")
 
@@ -303,6 +309,21 @@ func senderTransportKey(k string) bool {
 	_, err := smtp.ParseMailbox(k[:i] + "@" + DomainKey(k[i+1:]))
 
 	return err == nil
+}
+
+// doubledDot reports a key whose domain still ends in a dot, or an IDNA
+// full stop, after its one trailing dot is removed: delivery would keep
+// it and never match the key.
+func doubledDot(k string) bool {
+	d := strings.TrimSuffix(k[strings.LastIndexByte(k, '@')+1:], ".")
+
+	for _, stop := range []string{".", "\u3002", "\uff0e", "\uff61"} {
+		if strings.HasSuffix(d, stop) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // transportKey is a static transport map key as delivery searches it:
