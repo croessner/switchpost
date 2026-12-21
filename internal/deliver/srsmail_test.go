@@ -1415,24 +1415,32 @@ func TestSRSMailProducerAlias(t *testing.T) {
 		// it added and canonical rewriting moved does not.
 		{Original: "crew@hosted.test", Effective: "w@remote.test", Route: "forward", Via: []queue.Via{{Origin: queue.NoOrigin, Address: "crew@hosted.test", Rule: "edit", Expanded: true}}},
 		{Original: "moved@hosted.test", Effective: "v@remote.test", Route: "forward", Via: []queue.Via{{Origin: queue.NoOrigin, Address: "moved@hosted.test", Rule: "edit"}}},
+		// An expansion back to the received address is still an alias
+		// forward, never an unmarked recipient.
+		{Original: "u@remote.test", Effective: "u@remote.test", Route: "forward", Via: []queue.Via{{Origin: 2, Address: "u@remote.test", Rule: "alias", Path: []string{"u@remote.test"}}}},
 	}}
 	qid := f.publishEnv(e, plain, "forward")
 	f.deliverer(routes)
 
-	j := f.waitFinal(qid, settled(5))
-	if j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "forward" || j.Rcpts[1].State != queue.StateRelayed || j.RouteOf(1) != "direct" || j.RouteOf(2) != "direct" ||
-		j.RouteOf(3) != "forward" || j.RouteOf(4) != "direct" {
-		t.Fatalf("states %+v routes %s %s %s %s %s", j.Rcpts, j.RouteOf(0), j.RouteOf(1), j.RouteOf(2), j.RouteOf(3), j.RouteOf(4))
+	j := f.waitFinal(qid, settled(6))
+	for i, want := range []string{"forward", "direct", "direct", "forward", "direct", "forward"} {
+		if j.RouteOf(i) != want {
+			t.Fatalf("recipient %d route %s", i, j.RouteOf(i))
+		}
+	}
+
+	if j.Rcpts[0].State != queue.StateRelayed || j.Rcpts[1].State != queue.StateRelayed {
+		t.Fatalf("states %+v", j.Rcpts)
 	}
 
 	srs.mu.Lock()
 	defer srs.mu.Unlock()
 
-	if len(srs.contexts) != 2 {
+	if len(srs.contexts) != 3 {
 		t.Fatalf("contexts %d", len(srs.contexts))
 	}
 
-	alias := map[string]string{"x@remote.test": "team@hosted.test", "w@remote.test": "crew@hosted.test"}
+	alias := map[string]string{"x@remote.test": "team@hosted.test", "w@remote.test": "crew@hosted.test", "u@remote.test": "u@remote.test"}
 
 	for _, c := range srs.contexts {
 		b := c.Branches[0]

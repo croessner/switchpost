@@ -58,6 +58,8 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"bad marker", srsmailRoutes(t, full+"      forwarding.marker_field: \"X-A:B\"\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"received marker", srsmailRoutes(t, full+"      forwarding.marker_field: received\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: BCC\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
+		{"date marker", srsmailRoutes(t, full+"      forwarding.marker_field: date\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
+		{"message-id marker", srsmailRoutes(t, full+"      forwarding.marker_field: Message-ID\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"resent-bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: Resent-Bcc\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"long identity", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"unix:/run/"+strings.Repeat("s", 500)+"/api.sock\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		// Postmaster mail is no redirect: it needs the unmarked route.

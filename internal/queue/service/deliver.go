@@ -529,8 +529,10 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 			Selected: info.Selected,
 		}
 
-		if r.Original != r.Effective {
-			lr.Original, lr.Alias = r.Original, aliasOnly(r)
+		// Alias status is the paths' own, even when the expansion led
+		// back to the received address (M6.1).
+		if lr.Alias = aliasOnly(r); lr.Alias || r.Original != r.Effective {
+			lr.Original = r.Original
 		}
 
 		lr.Notify, lr.ORCPT = forwardDSN(j.Env, splits, i)
