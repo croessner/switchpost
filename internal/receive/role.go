@@ -252,6 +252,12 @@ func prepare(o RoleOptions) (map[string]*listenerTLS, *authService, error) {
 
 	warnCertificates(tlsByListener, time.Now(), o.Log)
 
+	for _, lt := range tlsByListener {
+		if lt.crl != nil {
+			lt.crl.log = o.Log
+		}
+	}
+
 	auth, err := buildAuth(o.Config, o.Nauthilus, o.TLS, o.Log)
 	if err != nil {
 		return nil, nil, err

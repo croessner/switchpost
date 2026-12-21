@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -366,6 +367,10 @@ func TestClientCertificateRevocation(t *testing.T) {
 	clock := time.Now()
 	lt.crl.now = func() time.Time { return clock }
 
+	var logged bytes.Buffer
+
+	lt.crl.log = slog.New(slog.NewTextHandler(&logged, nil))
+
 	check := func(name string, cert testpki.Leaf, verified, withFP bool) {
 		t.Helper()
 
@@ -407,6 +412,14 @@ func TestClientCertificateRevocation(t *testing.T) {
 	clock = clock.Add(crlRecheck)
 
 	check("bad after a broken renewal", bad, true, true)
+
+	clock = clock.Add(crlRecheck) // the same broken file: no second warning
+
+	check("bad after a broken renewal, again", bad, true, true)
+
+	if n := strings.Count(logged.String(), "client CRL renewal refused"); n != 1 {
+		t.Errorf("%d warnings: %s", n, logged.String())
+	}
 
 	// require_and_verify refuses a revoked certificate in the handshake.
 	write(ca.CRL(t, time.Now().Add(time.Hour), bad))
@@ -743,7 +756,7 @@ func TestClientCertificateCRLRollover(t *testing.T) {
 	// revokes a certificate of the old key, and the old key's CRL covers
 	// the new key's certificates. An annotated bundle naming the marker in
 	// its text still loads.
-	write(crlFile, append(append([]byte("Next CRL; its block starts with BEGIN X509 CRL.\n"), oldCRL...), next.CRL(t, time.Now().Add(time.Hour), a)...))
+	write(crlFile, append(append([]byte("Next CRL; its block starts with BEGIN X509 CRL.\n# Format - BEGIN X509 CRL\n"), oldCRL...), next.CRL(t, time.Now().Add(time.Hour), a)...))
 
 	cross, err := serverTLS(p)
 	if err != nil {

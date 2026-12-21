@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -29,8 +30,9 @@ const crlRecheck = 10 * time.Second
 
 // crlDelimiter finds opening CRL delimiters anywhere, also damaged or
 // prefixed ones (a byte order mark of a concatenated file), but not the
-// bare phrase in surrounding text: a delimiter keeps a hyphen.
-var crlDelimiter = regexp.MustCompile(`-+[ \t]*BEGIN[ \t]+X509[ \t]+CRL`)
+// phrase in annotations such as "Format - BEGIN X509 CRL": a delimiter
+// keeps at least three of its hyphens.
+var crlDelimiter = regexp.MustCompile(`-{3,}[ \t]*BEGIN[ \t]+X509[ \t]+CRL`)
 
 // crlSkew tolerates a CRL issued on a host whose clock runs slightly
 // ahead.
@@ -41,10 +43,12 @@ type crlSet struct {
 	path string
 	cas  []*x509.Certificate // tls.client_ca_file: every CRL is signed by one
 	now  func() time.Time
+	log  *slog.Logger // a refused renewal; nil logs nothing
 
 	mu      sync.Mutex
 	checked time.Time
 	mod     time.Time
+	refused time.Time // modification time of the last refused renewal
 	lists   []*x509.RevocationList
 }
 
@@ -154,7 +158,13 @@ func (c *crlSet) current() []*x509.RevocationList {
 	c.checked = now
 
 	if fi, err := os.Stat(c.path); err == nil && !fi.ModTime().Equal(c.mod) {
-		_ = c.load()
+		if err := c.load(); err != nil && !fi.ModTime().Equal(c.refused) {
+			// Once per version of the file, not at every recheck.
+			c.refused = fi.ModTime()
+			if c.log != nil {
+				c.log.Warn("client CRL renewal refused, previous lists stay", "file", c.path, "error", err)
+			}
+		}
 	}
 
 	return c.lists
