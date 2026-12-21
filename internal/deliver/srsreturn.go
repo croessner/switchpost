@@ -3,6 +3,7 @@ package deliver
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"strings"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -86,7 +87,7 @@ func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, queued, content []by
 
 	for _, k := range sendIdx {
 		if ctx.Err() != nil {
-			results[k].Outcome, results[k].Reason = queuewire.OutcomeDeferred, reasonSRSUnavailable
+			results[k].Outcome, results[k].Reason = queuewire.OutcomeDeferred, reasonSRSSkipped
 
 			continue
 		}
@@ -150,6 +151,14 @@ func (a *run) srsReturnRoute(ctx context.Context, s *SRSMail, classic bool, addr
 
 	reply, err := s.call(ctx, "/v1/returns/validate", map[string]string{"mail_from": "", "recipient": address})
 	if a.srsReturnFailed(err, reply, res) {
+		return "", false
+	}
+
+	// Validation answers 200 only, as at RCPT; any other success proves
+	// nothing about the target and defers before a handoff.
+	if reply.HTTP != http.StatusOK {
+		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSTemporary
+
 		return "", false
 	}
 

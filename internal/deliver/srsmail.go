@@ -67,7 +67,10 @@ func (s *SRSMail) redirect() bool { return s != nil && !s.Return }
 
 // srsmail reasons: fixed diagnostic keys, never srsmail's codes.
 const (
-	reasonSRSUnavailable   = "srsmail.unavailable"
+	reasonSRSUnavailable = "srsmail.unavailable"
+	// reasonSRSSkipped marks a recipient the attempt's time ran out
+	// before, without a call to srsmail: no attempt (queue.NoAttempt).
+	reasonSRSSkipped       = "srsmail.skipped"
 	reasonSRSTemporary     = "srsmail.temporary"
 	reasonSRSPolicy        = "srsmail.policy"
 	reasonSRSInvalid       = "srsmail.invalid"
@@ -91,6 +94,8 @@ const maxSRSReply = 64 << 10
 // srsReply is the API's Result: a status and, for a refusal, its code.
 // Kind is the refusal class the HTTP status gives; "" is success.
 type srsReply struct {
+	// HTTP is the reply's HTTP status, not part of the body.
+	HTTP   int    `json:"-"`
 	Status string `json:"status"`
 	Code   string `json:"code,omitempty"`
 	// Recipient is a validated return's issued target.
@@ -191,6 +196,8 @@ func readSRSReply(resp *http.Response) (srsReply, error) {
 		if !srsSuccess(r, data) {
 			return srsReply{}, errors.New("deliver: srsmail success with a refusal")
 		}
+
+		r.HTTP = resp.StatusCode
 
 		return r, nil
 	case resp.StatusCode < 400 || r.Status != "error" || r.Code == "" || r.Recipient != "":
@@ -316,7 +323,7 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 
 	for _, k := range sendIdx {
 		if ctx.Err() != nil {
-			results[k].Outcome, results[k].Reason = queuewire.OutcomeDeferred, reasonSRSUnavailable
+			results[k].Outcome, results[k].Reason = queuewire.OutcomeDeferred, reasonSRSSkipped
 
 			continue
 		}

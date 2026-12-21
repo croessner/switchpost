@@ -1051,7 +1051,7 @@ func testLeaseBinding(f *fixture) {
 func testNoAttempt(f *fixture) {
 	t := f.t
 
-	for i, reason := range []string{"connect.bind", "connect.family_disabled", "route.binding_changed", "srsmail.route_changed", "srsmail.marker_changed", "srsmail.busy"} {
+	for i, reason := range []string{"connect.bind", "connect.family_disabled", "route.binding_changed", "srsmail.route_changed", "srsmail.marker_changed", "srsmail.busy", "srsmail.skipped"} {
 		_, qid := f.publish(envelope(1, "a"+strconv.Itoa(i)), body)
 
 		_, l := f.lease()

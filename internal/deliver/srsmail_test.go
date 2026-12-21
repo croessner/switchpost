@@ -47,6 +47,8 @@ type fakeSRSMail struct {
 	target        string
 	returnsScript []fakeReply
 	returnCalls   []srsReturn
+	// validateStatus is the HTTP status of validations; 200 when zero.
+	validateStatus int
 }
 
 type fakeReply struct {
@@ -143,7 +145,7 @@ func (f *fakeSRSMail) serve(w http.ResponseWriter, r *http.Request) {
 		f.contexts[c.ID] = c
 		f.reply(w, http.StatusCreated, "registered", "")
 	case "/v1/returns/validate":
-		f.reply(w, http.StatusOK, "", "")
+		f.reply(w, cmp.Or(f.validateStatus, http.StatusOK), "", "")
 	case "/v1/returns/deliver":
 		f.serveReturn(w, raw)
 	case "/v1/contexts/commit":
@@ -1980,7 +1982,7 @@ func TestLuaReservedReturnCopy(t *testing.T) {
 // TestSRSLocalDeferralsNoAttempt: srsmail deferrals that never reach the
 // provider do not count against the attempt cap.
 func TestSRSLocalDeferralsNoAttempt(t *testing.T) {
-	for _, r := range []string{reasonSRSRouteChanged, reasonSRSMarkerChanged, reasonSRSBusy} {
+	for _, r := range []string{reasonSRSRouteChanged, reasonSRSMarkerChanged, reasonSRSBusy, reasonSRSSkipped} {
 		if !queue.NoAttempt(r) {
 			t.Errorf("%s counts as an attempt", r)
 		}
@@ -2002,5 +2004,28 @@ func TestLuaProtocolSRSMail(t *testing.T) {
 		if got := luaProtocol(c.r); got != c.want {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+// TestSRSReturnValidate201: a validation answered with 201 proves nothing
+// about the target, so the return defers before any handoff instead of
+// taking the classic local route.
+func TestSRSReturnValidate201(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{target: "user@local.test", validateStatus: http.StatusCreated}
+	sock := srs.listen(t)
+
+	qid := f.publishRedirect("", bounce, "returns", "SRS0=abcd=AA=origin.test=user@srs.example.test")
+	f.deliverer(returnRoutes(sock))
+
+	if j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Reason != "" }); j.Rcpts[0].State != queue.StateDeferred || j.Rcpts[0].Reason != reasonSRSTemporary {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.returnCalls) != 0 {
+		t.Fatalf("returned %d", len(srs.returnCalls))
 	}
 }
