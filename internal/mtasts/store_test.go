@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -386,5 +387,29 @@ func TestStoreUnreadableBackoff(t *testing.T) {
 
 	if r := c.Lookup(t.Context(), "example.test"); r.Found || !r.StateUnknown {
 		t.Fatalf("expired during backoff: %+v", r)
+	}
+}
+
+// TestStoreSharedLimit: two stores opened on one directory, as two
+// processes, share its limit.
+func TestStoreSharedLimit(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	one, _ := OpenDirStore(dir)
+	two, _ := OpenDirStore(dir)
+
+	for _, st := range []*DirStore{one, two} {
+		st.Now, st.MaxEntries = func() time.Time { return now }, 3
+	}
+
+	for i, st := range []*DirStore{one, two, one, two, one, two} {
+		s := Stored{Policy: Policy{Mode: ModeEnforce, MX: []string{"mx.example.test"}, MaxAge: time.Hour, ID: "one"}, Fetched: now, Expires: now.Add(time.Hour)}
+		if _, err := st.Save(fmt.Sprintf("d%d.test", i), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n, _ := one.count(); n != 3 {
+		t.Fatalf("%d records stored under a shared limit of 3", n)
 	}
 }

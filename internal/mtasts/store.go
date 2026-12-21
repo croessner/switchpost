@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -70,8 +71,7 @@ type DirStore struct {
 	Now func() time.Time
 
 	mu        sync.Mutex
-	live      int       // record files when last counted, and new ones since
-	reclaimed time.Time // the last reclaim
+	reclaimed time.Time // this process's last reclaim
 }
 
 // OpenDirStore creates dir (mode 0700) if needed and reclaims expired
@@ -175,12 +175,11 @@ func (d *DirStore) Save(domain string, s Stored) (Stored, error) {
 			return nil
 		}
 
-		if !ok {
+		if !ok && err == nil {
+			// A new domain; a corrupt record is already counted.
 			if room, err := d.room(); err != nil || !room {
 				return err
 			}
-
-			d.live++
 		}
 
 		return d.write(path, domain, s)
@@ -197,31 +196,61 @@ func (r storedRecord) stored() Stored {
 	}
 }
 
-// room reports whether a new domain fits; the lock is held. Near the
-// limit it counts the records again, since other processes write too,
-// and at the limit it reclaims expired ones at most once a minute.
+// room reports whether a new domain fits and, if so, counts it; the
+// lock is held. The count of records is shared by all processes in the
+// file countName, rewritten under the lock; at the limit expired
+// records are reclaimed at most once a minute per process.
 func (d *DirStore) room() (bool, error) {
-	limit := d.limit()
-	if d.live+1 < limit*9/10 {
-		return true, nil
-	}
-
-	n, err := d.count()
+	n, err := d.readCount()
 	if err != nil {
 		return false, err
 	}
 
-	if d.live = n; n < limit {
-		return true, nil
-	}
+	limit := d.limit()
+	if n >= limit {
+		if now := d.now(); now.Sub(d.reclaimed) < time.Minute {
+			return false, nil
+		}
 
-	if now := d.now(); now.Sub(d.reclaimed) >= time.Minute {
 		if err := d.reclaim(); err != nil {
+			return false, err
+		}
+
+		if n, err = d.readCount(); err != nil || n >= limit {
 			return false, err
 		}
 	}
 
-	return d.live < limit, nil
+	return true, d.writeCount(n + 1)
+}
+
+// countName is the file of the shared count of records.
+const countName = ".mtasts-count"
+
+// readCount reads the shared count, or counts the record files when it
+// is missing or damaged.
+func (d *DirStore) readCount() (int, error) {
+	b, err := os.ReadFile(filepath.Join(d.Dir, countName))
+	if err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n >= 0 {
+			return n, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+
+	return d.count()
+}
+
+// writeCount replaces the shared count. A crash may leave it one short
+// of the files; the next reclaim counts them again.
+func (d *DirStore) writeCount(n int) error {
+	tmp := filepath.Join(d.Dir, tempPrefix+"count")
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(n)+"\n"), 0o600); err != nil {
+		return err
+	}
+
+	return os.Rename(tmp, filepath.Join(d.Dir, countName))
 }
 
 // count counts the record files.
@@ -339,9 +368,9 @@ func (d *DirStore) reclaim() error {
 		}
 	}
 
-	d.live, d.reclaimed = live, now
+	d.reclaimed = now
 
-	return nil
+	return d.writeCount(live)
 }
 
 // locked runs fn under the process mutex and the directory lock.
