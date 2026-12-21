@@ -31,6 +31,19 @@ const reasonHeaderTooLong = "delivery.header_too_long"
 
 var errHeaderTooLong = errors.New("deliver: header section too long")
 
+// capRecipients sends at most the route's smtp.max_recipients in one
+// transaction (M5): the queue leases no more, and a lease of a queue
+// that ran with another cap sends the first and makes the others due
+// again at once, as a peer's LIMITS would.
+func (a *run) capRecipients(route Route, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) []int {
+	if n := route.MaxRecipients; n > 0 && len(sendIdx) > n {
+		a.fill(results, sendIdx[n:], queuewire.OutcomeDeferred, reasonLimited)
+		sendIdx, env.To = sendIdx[:n], env.To[:n]
+	}
+
+	return sendIdx
+}
+
 // deliveryHeaders adds the route's delivery header fields to the copy
 // of the one recipient it carries (M4.1 WP-1): Return-Path, X-Original-To
 // and Delivered-To in this order, above every existing field. Delivered-To

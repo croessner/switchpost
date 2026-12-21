@@ -141,8 +141,8 @@ func sharedChanges(old, next map[string]Route) []string {
 		case !ok:
 			out = append(out, "routing.routes."+name+" (removed; shared with the queue)")
 		case o.MX != n.MX, o.FinalDelivery != n.FinalDelivery, o.LMTP != n.LMTP, o.Binding != n.Binding,
-			o.Headers.PerRecipient() != n.Headers.PerRecipient():
-			out = append(out, "routing.routes."+name+" (next hop kind, final delivery, per-recipient headers or egress identity; shared with the queue)")
+			o.Headers.PerRecipient() != n.Headers.PerRecipient(), o.MaxRecipients != n.MaxRecipients:
+			out = append(out, "routing.routes."+name+" (next hop kind, final delivery, per-recipient headers, recipient cap or egress identity; shared with the queue)")
 		}
 	}
 

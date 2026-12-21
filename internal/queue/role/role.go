@@ -193,7 +193,7 @@ func Run(ctx context.Context, o Options) error {
 
 	svc := service.New(service.Config{
 		Reports:   reports,
-		OnPublish: tel.onPublish, OnReport: tel.onReport, OnCopyFailure: tel.copyFailed, OneDomain: mx, SignSubmitted: ic.DKIM2.Enabled && ic.DKIM2.Sign, ForwardReturn: forwardReturn(ic.DKIM2), ForwardBatch: forwardBatch(ic.DKIM2), FinalRoutes: finalRoutes(o.Routes), OneRecipient: perRecipient(o.Routes), Bindings: bindings, OnBindingWait: tel.onBindingWait,
+		OnPublish: tel.onPublish, OnReport: tel.onReport, OnCopyFailure: tel.copyFailed, OneDomain: mx, SignSubmitted: ic.DKIM2.Enabled && ic.DKIM2.Sign, ForwardReturn: forwardReturn(ic.DKIM2), ForwardBatch: forwardBatch(ic.DKIM2), FinalRoutes: finalRoutes(o.Routes), OneRecipient: perRecipient(o.Routes), RecipientCaps: recipientCaps(o.Routes), Bindings: bindings, OnBindingWait: tel.onBindingWait,
 		Store: st, Retry: policy, SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Instance: o.Instance, Generation: o.Generation, Drain: ShutdownBudget,
 		Outage: service.Outage{
 			Threshold: int(ic.TargetOutage.FailureThreshold), Pause: ic.TargetOutage.Pause.Std(), MaxProbes: int(ic.TargetOutage.MaxProbes),
@@ -445,6 +445,19 @@ func finalRoutes(routes map[string]config.Route) map[string]bool {
 	}
 
 	return final
+}
+
+// recipientCaps holds the routes' smtp.max_recipients (M5).
+func recipientCaps(routes map[string]config.Route) map[string]int {
+	out := map[string]int{}
+
+	for name, r := range routes {
+		if r.MaxRecipients > 0 {
+			out[name] = int(r.MaxRecipients)
+		}
+	}
+
+	return out
 }
 
 // perRecipient names the routes whose copies carry per-recipient

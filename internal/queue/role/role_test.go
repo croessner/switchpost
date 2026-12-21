@@ -285,6 +285,16 @@ func TestPerRecipient(t *testing.T) {
 	}
 }
 
+// TestRecipientCaps: smtp.max_recipients caps a route's leases; 0 sets
+// no cap (M5).
+func TestRecipientCaps(t *testing.T) {
+	got := recipientCaps(map[string]config.Route{"free": {}, "single": {MaxRecipients: 1}, "ten": {MaxRecipients: 10}})
+
+	if len(got) != 2 || got["single"] != 1 || got["ten"] != 10 {
+		t.Fatalf("caps %v", got)
+	}
+}
+
 // TestForwardBatch: fan-outs are planned only with forwarding and the
 // batch capability.
 func TestForwardBatch(t *testing.T) {

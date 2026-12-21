@@ -9,20 +9,24 @@ import (
 )
 
 // TestOneRecipient (M4.1 WP-1): a route with per-recipient delivery
-// headers is leased one recipient at a time; other routes keep bundles.
+// headers is leased one recipient at a time, whatever its cap; a route
+// with smtp.max_recipients (M5) at most that many; other routes keep
+// bundles.
 func TestOneRecipient(t *testing.T) {
 	f := newFixture(t, Limits{})
 	f.stop()
 	f.oneRecipient = map[string]bool{"mbox": true}
+	f.recipientCaps = map[string]int{"capped": 2, "mbox": 5}
 	f.start()
 
 	de := f.dial(f.deliveP, queuewire.RoleDeliver)
 	f.publishOn("mbox", "a@example.test", "b@example.test")
 	f.publishOn("hub", "c@example.test", "d@example.test")
+	f.publishOn("capped", "e@example.test", "f@example.test", "g@example.test")
 
 	sizes := map[string][]int{}
 
-	for range 3 {
+	for range 5 {
 		l, ok := de.reserve()
 		if !ok {
 			t.Fatalf("leases %v", sizes)
@@ -31,7 +35,8 @@ func TestOneRecipient(t *testing.T) {
 		sizes[l.Route] = append(sizes[l.Route], len(l.Recipients))
 	}
 
-	if len(sizes["mbox"]) != 2 || sizes["mbox"][0] != 1 || sizes["mbox"][1] != 1 || len(sizes["hub"]) != 1 || sizes["hub"][0] != 2 {
+	if len(sizes["mbox"]) != 2 || sizes["mbox"][0] != 1 || sizes["mbox"][1] != 1 || len(sizes["hub"]) != 1 || sizes["hub"][0] != 2 ||
+		len(sizes["capped"]) != 2 || sizes["capped"][0]+sizes["capped"][1] != 3 || max(sizes["capped"][0], sizes["capped"][1]) != 2 {
 		t.Fatalf("lease sizes %v", sizes)
 	}
 }

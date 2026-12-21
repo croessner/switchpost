@@ -2620,6 +2620,8 @@ func TestRouteSelection(t *testing.T) {
 		"two shapes":      {"        smtp.map_ref: transports\n", "        smtp.map_ref: transports\n        smtp.mta_hook_ref: router\n", CodeConflict, rs + "0"},
 		"unknown map":     {"smtp.map_ref: transports", "smtp.map_ref: nothing", CodeUnknownReference, rs + "0/smtp.map_ref"},
 		"map hit":         {"\"partner.example\": \"relay.example.test\"", "\"partner.example\": nowhere", CodeUnknownReference, in + "lookup.maps/transports/lookup.entries/partner.example"},
+		"map key dot":     {"          \"partner.example\": \"relay.example.test\"\n", "          \"partner.example\": \"relay.example.test\"\n          \"partner.example.\": mailbox\n", CodeConflict, in + "lookup.maps/transports/lookup.entries/partner.example."},
+		"parent key dot":  {"          \"partner.example\": \"relay.example.test\"\n", "          \"partner.example\": \"relay.example.test\"\n          \".Example.\": mailbox\n          \".example\": mailbox\n", CodeConflict, in + "lookup.maps/transports/lookup.entries/.example"},
 		"map key case":    {"          \"partner.example\": \"relay.example.test\"\n", "          \"partner.example\": \"relay.example.test\"\n          \"Partner.Example\": mailbox\n", CodeConflict, in + "lookup.maps/transports/lookup.entries/partner.example"},
 		"unknown route":   {"smtp.route_ref: mailbox", "smtp.route_ref: nowhere", CodeUnknownReference, rs + "1/smtp.route_ref"},
 		"sender form":     {"\"billing@example.test\"", "\"billing\"", CodeInvalidValue, rs + "1/smtp.when/smtp.envelope_sender"},
@@ -2683,6 +2685,7 @@ func lookupRouteVariants(t *testing.T, fx string) {
           "<>": mailbox
           "@example.test": "relay.example.test"
           "billing@example.test": mailbox
+          "\"sales team\"@example.test": mailbox
 `, 1)
 	dyn = strings.Replace(dyn, "    smtp.route_selection:\n", `    smtp.route_selection:
       - smtp.use: transport_map
@@ -2713,6 +2716,8 @@ func lookupRouteVariants(t *testing.T, fx string) {
 		"loop by allowlist": {"[\"relay.example.test\"]", "[self]", CodeConflict, rs + "1/smtp.route_allowlist_ref/0"},
 		"static allowlist":  {"        smtp.lookup_key: sender\n      - smtp.use", "        smtp.lookup_key: sender\n        smtp.route_allowlist_ref: [mailbox]\n      - smtp.use", CodeConflict, rs + "0/smtp.route_allowlist_ref"},
 		"sender key":        {`"<>": mailbox`, `"example.test": mailbox`, CodeInvalidValue, in + "lookup.maps/senders/lookup.entries/example.test"},
+		"sender domain":     {`"<>": mailbox`, `"@bad domain": mailbox`, CodeInvalidValue, in + `lookup.maps/senders/lookup.entries/"@bad domain"`},
+		"sender collision":  {`"<>": mailbox`, `"@Example.test.": mailbox`, CodeConflict, in + "lookup.maps/senders/lookup.entries/@example.test"},
 		"access service":    {"        lookup.name: transport\n", "        lookup.name: transport\n        lookup.service: access\n", CodeConflict, in + "lookup.maps/remote/lookup.service"},
 		"key without map":   {"        smtp.map_ref: senders\n", "", CodeRequired, rs + "0/smtp.map_ref"},
 	} {

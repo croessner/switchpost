@@ -150,3 +150,49 @@ func TestTransportValue(t *testing.T) {
 		}
 	}
 }
+
+// TestRouteRecipientCap (M5, Postfix
+// transport_destination_recipient_limit): a route's smtp.max_recipients
+// caps every transaction; recipients beyond it are due again at once and
+// leave in later transactions without a failure.
+func TestRouteRecipientCap(t *testing.T) {
+	f := newFixture(t)
+
+	var (
+		mu    sync.Mutex
+		sizes []int
+	)
+
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func(rcpts []string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		sizes = append(sizes, len(rcpts))
+		out := make([]string, len(rcpts))
+
+		for i := range out {
+			out[i] = "250 2.0.0 queued"
+		}
+
+		return out
+	}}
+	a := p.listen(t, "tcp", "127.0.0.1:0")
+
+	qid := f.publish("a@example.test", message, "base", "x@one.test", "y@one.test", "z@one.test")
+	f.delivererSel(map[string]Route{"base": {NextHop: a, MaxRecipients: 2}}, nil)
+
+	j := f.waitFinal(qid, settled(3))
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if !slices.Equal(sizes, []int{2, 1}) {
+		t.Fatalf("transaction sizes %v", sizes)
+	}
+
+	for i, r := range j.Rcpts {
+		if r.State != queue.StateRelayed {
+			t.Fatalf("recipient %d: %+v", i, r)
+		}
+	}
+}

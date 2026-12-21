@@ -76,7 +76,7 @@ func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) 
 			return nil, fmt.Errorf("deliver: route %s: %w", name, err)
 		}
 
-		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
+		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
 			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies)}
 	}

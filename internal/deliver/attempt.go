@@ -375,6 +375,8 @@ func (a *run) fetch(ctx context.Context, env *smtp.Envelope, sendIdx []int, resu
 		return nil, nil
 	}
 
+	sendIdx = a.capRecipients(a.g.routes[a.l.Route], env, sendIdx, results)
+
 	if sendIdx = a.luaTransmit(ctx, a.g.routes[a.l.Route], data, env, sendIdx, results); len(sendIdx) == 0 {
 		data.close()
 

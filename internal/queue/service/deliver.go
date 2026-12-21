@@ -320,7 +320,9 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 
 		sign := s.signed(j, c)
 		if sign || s.cfg.OneRecipient[c.Route] {
-			oneRecipient(&c)
+			capRecipients(&c, 1)
+		} else if n := s.cfg.RecipientCaps[c.Route]; n > 0 {
+			capRecipients(&c, n)
 		}
 
 		rev := s.revision(j, &c)
@@ -357,24 +359,25 @@ func (s *Service) signed(j queue.Job, c queue.Candidate) bool {
 	return s.cfg.SignSubmitted && j.Env.Account != "" && j.Env.Report == nil && !c.Hidden
 }
 
-// oneRecipient keeps the candidate's first recipient; the others stay
-// due for later leases. Each signed copy names only its own recipient
+// capRecipients keeps the candidate's first n recipients; the others
+// stay due for later leases. A route's smtp.max_recipients sets n (M5);
+// a signed copy and per-recipient delivery headers set 1. Each signed copy names only its own recipient
 // in rt=, because the envelope cannot prove which recipients are blind
 // (draft-ietf-dkim-dkim2-spec-11 §10.6; dkim2d signs one recipient per
 // copy for the same reason).
-func oneRecipient(c *queue.Candidate) {
-	if len(c.Rcpts) <= 1 {
+func capRecipients(c *queue.Candidate, n int) {
+	if len(c.Rcpts) <= n {
 		return
 	}
 
-	c.Rcpts, c.Addrs = c.Rcpts[:1], c.Addrs[:1]
+	c.Rcpts, c.Addrs = c.Rcpts[:n], c.Addrs[:n]
 
-	if len(c.Selected) > 1 {
-		c.Selected = c.Selected[:1]
+	if len(c.Selected) > n {
+		c.Selected = c.Selected[:n]
 	}
 
-	if len(c.Bound) > 1 {
-		c.Bound = c.Bound[:1]
+	if len(c.Bound) > n {
+		c.Bound = c.Bound[:n]
 	}
 }
 

@@ -360,6 +360,7 @@ func startView(ic config.Instance, routes map[string]config.Route, profiles map[
 		"smtpd.rate_limits_ref": selected, "postgresql.profiles": profiles[string(ic.Store.ProfileRef)],
 		"routing.routes (mx leases)": mx, "routing.routes (egress identities)": bindings,
 		"routing.routes (final delivery)": finalRoutes(routes), "routing.routes (per-recipient headers)": perRecipient(routes),
+		"routing.routes (recipient caps)": recipientCaps(routes),
 	}
 }
 

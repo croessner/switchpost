@@ -53,7 +53,7 @@ func TestSigned(t *testing.T) {
 	}
 
 	c := queue.Candidate{Rcpts: []int{2, 5}, Addrs: []string{"a@x.test", "b@x.test"}, Selected: []bool{true, false}, Bound: []string{"e1", "e1"}}
-	if oneRecipient(&c); !slices.Equal(c.Rcpts, []int{2}) || len(c.Addrs) != 1 || len(c.Selected) != 1 || len(c.Bound) != 1 {
+	if capRecipients(&c, 1); !slices.Equal(c.Rcpts, []int{2}) || len(c.Addrs) != 1 || len(c.Selected) != 1 || len(c.Bound) != 1 {
 		t.Fatalf("one recipient: %+v", c)
 	}
 }

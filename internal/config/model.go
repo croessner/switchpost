@@ -139,6 +139,11 @@ type Route struct {
 	// "final 554 5.5.0 Protocol error"; a match is retried as temporary,
 	// like Postfix smtp_delivery_status_filter.
 	TemporaryReplies []string `cfg:"smtp.temporary_replies,max=32,maxlen=512,reload=next_attempt"`
+	// MaxRecipients caps the recipients of one transaction on the route
+	// (M5, Postfix transport_destination_recipient_limit); 0 sets no
+	// cap. The queue leases at most that many, so a change needs a
+	// restart of the queue.
+	MaxRecipients int64 `cfg:"smtp.max_recipients,min=0,max=100000,default=0,reload=restart"`
 	// DeliveryHeaders are the fields deliver adds to the outbound copy
 	// (M4.1 WP-1, ARCHITECTURE "Final delivery and delivery headers per
 	// route").

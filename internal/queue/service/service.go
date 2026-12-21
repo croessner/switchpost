@@ -43,6 +43,9 @@ type Config struct {
 	// deliver adds Delivered-To or X-Original-To to a copy of its own
 	// (M4.1 WP-1).
 	OneRecipient map[string]bool
+	// RecipientCaps holds the routes' smtp.max_recipients: their leases
+	// carry at most that many recipients (M5).
+	RecipientCaps map[string]int
 	// SignSubmitted marks leases of mail an authenticated account
 	// submitted for DKIM2 signing in deliver and gives each of them one
 	// recipient (dkim2.sign, M3.5 WP-7c2).

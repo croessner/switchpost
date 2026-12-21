@@ -51,6 +51,8 @@ type fixture struct {
 	bindings map[string]string
 	// oneRecipient is Config.OneRecipient.
 	oneRecipient map[string]bool
+	// recipientCaps is Config.RecipientCaps.
+	recipientCaps map[string]int
 	// reports enables the generated reports (Config.Reports).
 	reports *Reports
 	// dsnMaxAge is Config.DSNMaxAge.
@@ -127,7 +129,7 @@ func (f *fixture) start() {
 
 	f.svc = New(Config{
 		Store: store, Clock: f.clk, Retry: policy, DSNMaxAge: f.dsnMaxAge, Limits: f.limits, Outage: f.outage, Instance: "mx1", Tick: cmp.Or(f.tick, time.Hour), Drain: f.drain, RequestTimeout: f.request,
-		OnFailed: func(err error) { f.failed <- err }, Bindings: f.bindings, OneRecipient: f.oneRecipient, Reports: f.reports, SoftBounce: f.softBounce, OnReport: f.onReport,
+		OnFailed: func(err error) { f.failed <- err }, Bindings: f.bindings, OneRecipient: f.oneRecipient, RecipientCaps: f.recipientCaps, Reports: f.reports, SoftBounce: f.softBounce, OnReport: f.onReport,
 		OnBindingWait: func(_, route, bound, current string) {
 			f.waitMu.Lock()
 			defer f.waitMu.Unlock()

@@ -48,6 +48,9 @@ type Route struct {
 	FinalDelivery bool
 	// Headers are the fields added to the outbound copy (M4.1 WP-1).
 	Headers config.DeliveryHeaders
+	// MaxRecipients caps the recipients of one transaction (M5); 0 sets
+	// no cap.
+	MaxRecipients int
 	// Archive marks a route dedicated to archive copies (M4.3 WP-2):
 	// route selection never moves a visible recipient onto it.
 	Archive bool
