@@ -296,7 +296,8 @@ func TestAdmissionMerge(t *testing.T) {
 // TestAdmissionMixedGenerations: while a ten-minute generation is in
 // use, a one-minute session's writes never drop a slot the longer window
 // still counts; and after a one-hour window, a one-minute session's new
-// events do not join the long slot, so they leave on the short bound.
+// events do not join the long slot, so they leave at most one slot of
+// the hour window's minimum width late.
 func TestAdmissionMixedGenerations(t *testing.T) {
 	now := time.Unix(1_000_000, 0).Truncate(time.Hour)
 	b := newAdmission()
@@ -328,11 +329,13 @@ func TestAdmissionMixedGenerations(t *testing.T) {
 	c.rcpt("192.0.2.9", hour)
 	c.rcpt("192.0.2.9", short)
 
-	now = now.Add(66 * time.Second)
+	// While the hour window is in use, slots are at least 3600 s / 62
+	// wide, so the short event may stay that much late, no more.
+	now = now.Add(time.Minute + 59*time.Second)
 	if got := c.clients[mustKey(t, "192.0.2.9")].rcpts.sum(now.UnixNano(), spanOf(short)); got != 1 {
 		// Only the hour slot's own event may stay late for the short
 		// window; the short event has left.
-		t.Fatalf("one-minute window after 66 s: %d, want 1", got)
+		t.Fatalf("one-minute window after 119 s: %d, want 1", got)
 	}
 }
 
@@ -360,6 +363,45 @@ func TestAdmissionSlotBound(t *testing.T) {
 
 	if got := w.sum(now.UnixNano(), spanOf(hour)); got != 201 {
 		t.Fatalf("hour window: %d, want 201", got)
+	}
+}
+
+// TestAdmissionSustained: steady one-minute traffic beside a ten-minute
+// generation in use never piles counts up: over several retention
+// windows the ten-minute sum stays at the traffic within it, up to one
+// slot late.
+func TestAdmissionSustained(t *testing.T) {
+	now := time.Unix(1_000_000, 0).Truncate(time.Hour)
+	b := newAdmission()
+	b.now = func() time.Time { return now }
+	short, long := limits(0, 1000000, 100), limits(0, 1000000, 100)
+	long.Window = config.Duration(10 * time.Minute)
+
+	b.rcpt("192.0.2.9", long)
+
+	for i := range 300 { // 30 minutes, one event every 6 s
+		now = now.Add(6 * time.Second)
+
+		b.rcpt("192.0.2.9", short)
+
+		if i%50 == 0 {
+			b.rcpt("192.0.2.8", long) // keeps the long generation in use
+		}
+
+		if i < 120 {
+			continue
+		}
+
+		w := &b.clients[mustKey(t, "192.0.2.9")].rcpts
+		// 100 events in ten minutes, plus at most one slot of
+		// 600 s / 62 at one event per 6 s.
+		if got := w.sum(now.UnixNano(), spanOf(long)); got < 100 || got > 102 {
+			t.Fatalf("after %d events: ten-minute sum %d", i+1, got)
+		}
+
+		if got := w.sum(now.UnixNano(), spanOf(short)); got < 10 || got > 12 {
+			t.Fatalf("after %d events: one-minute sum %d", i+1, got)
+		}
 	}
 }
 

@@ -190,7 +190,9 @@ func newAdmission() *admission {
 }
 
 // span is spanOf(a) at now with keep, the longest window checked within
-// admissionGenerationTTL; b.mu is held.
+// admissionGenerationTTL, and new slots wide enough for keep; b.mu is
+// held. A shorter window then reads its counts up to one such slot
+// late.
 func (b *admission) span(now int64, a config.Admission) span {
 	sp := spanOf(a)
 	b.windows[sp.win] = now
@@ -203,6 +205,11 @@ func (b *admission) span(now int64, a config.Admission) span {
 			sp.keep = win
 		}
 	}
+
+	// Slots at least this wide keep every count the longest window needs
+	// within admissionMaxSlots, so merging stays a transition and never
+	// keeps moving counts forward under steady traffic.
+	sp.width = max(sp.width, sp.keep/(admissionMaxSlots-2))
 
 	return sp
 }
