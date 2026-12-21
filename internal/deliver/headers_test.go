@@ -92,6 +92,9 @@ func TestDeliveryHeaders(t *testing.T) {
 		{"delivered_to", config.DeliveryHeaders{DeliveredTo: true}, []string{"Delivered-To: box@example.test"}},
 		{"x_original_to", config.DeliveryHeaders{XOriginalTo: true}, []string{"X-Original-To: b1@example.test"}},
 		{"return_path", config.DeliveryHeaders{ReturnPath: true}, []string{"Return-Path: <a@example.test>"}},
+		// A folded field goes whole, by name in any case; the body keeps
+		// its line of that name.
+		{"remove", config.DeliveryHeaders{Remove: []string{"delivered-to", "X-Absent"}}, nil},
 		{"all", config.DeliveryHeaders{DeliveredTo: true, XOriginalTo: true, ReturnPath: true},
 			[]string{"Return-Path: <a@example.test>", "X-Original-To: b1@example.test", "Delivered-To: box@example.test"}},
 	}
@@ -123,10 +126,7 @@ func TestDeliveryHeaders(t *testing.T) {
 				t.Fatalf("%d copies: %q", len(got), got)
 			}
 
-			orig := headerContent
-			if tc.h.ReturnPath {
-				orig = strings.Replace(orig, "Return-Path: <old@example.test>\r\n", "", 1)
-			}
+			orig := expectedOriginal(tc.h)
 
 			want := map[string]int{}
 
@@ -326,4 +326,19 @@ func TestHeaderSectionParsing(t *testing.T) {
 			t.Errorf("%q: dropped %q, want %q", tc.in, got, tc.drop)
 		}
 	}
+}
+
+// expectedOriginal is headerContent as the copy carries it below the
+// added fields.
+func expectedOriginal(h config.DeliveryHeaders) string {
+	orig := headerContent
+	if h.ReturnPath {
+		orig = strings.Replace(orig, "Return-Path: <old@example.test>\r\n", "", 1)
+	}
+
+	if len(h.Remove) > 0 {
+		orig = strings.Replace(orig, "Delivered-To:\r\n other@example.test\r\n", "", 1)
+	}
+
+	return orig
 }

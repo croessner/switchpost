@@ -99,7 +99,7 @@ func openListeners(o RoleOptions) ([]listener, error) {
 		lc := ic.Listeners[name]
 
 		for _, a := range lc.Addresses {
-			l, err := o.Listen("tcp", net.JoinHostPort(a, strconv.FormatInt(lc.Port, 10)))
+			l, err := o.Listen(listenNetwork(a), net.JoinHostPort(a, strconv.FormatInt(lc.Port, 10)))
 			if err != nil {
 				for _, x := range lns {
 					_ = x.l.Close()
@@ -437,7 +437,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	lc := ic.Listeners[l.name]
 	lmtp := l.cfg.Protocol == "lmtp"
 	sess := newSession(g.p, client, lmtp)
-	sess.peer, sess.proxied = peer, isProxied(c)
+	sess.peer, sess.proxied, sess.hideClient = peer, isProxied(c), lc.TraceClient == "hide"
 	sess.gens = r.gens
 	sess.tel = r.tel
 	sess.adm, sess.admLimits, sess.admExempt = r.adm, ic.Admission, rcptExempt(client, ic.Admission.RcptExemptClientIPs)
@@ -635,6 +635,17 @@ func policy(name string, ic config.Instance) *Policy {
 	}
 
 	return p
+}
+
+// listenNetwork is the address family of a listener address: an IPv4
+// address, the unspecified 0.0.0.0 included, never accepts IPv6, and an
+// IPv6 address never accepts IPv4, so 0.0.0.0 and :: are two listeners.
+func listenNetwork(a string) string {
+	if ip, err := netip.ParseAddr(a); err == nil && ip.Unmap().Is4() {
+		return "tcp4"
+	}
+
+	return "tcp6"
 }
 
 // waitForCleanup probes cleanup until it answers the handshake: receive

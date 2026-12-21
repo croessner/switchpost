@@ -551,6 +551,12 @@ func (m *msg) trace() Trace {
 		trace.TLS = m.b.TLS.Version + " " + m.b.TLS.Cipher
 	}
 
+	// A hidden client is named localhost, without its address (RFC 5321
+	// §4.4 allows a from clause without TCP-info; §7.6).
+	if m.b.HideClient {
+		trace.Helo, trace.ClientAddress = "localhost", ""
+	}
+
 	// The for clause names a single visible recipient; automatic copies
 	// neither appear in it nor suppress it.
 	if v := visible(m.b.Recipients); len(v) == 1 {

@@ -192,6 +192,10 @@ type DeliveryHeaders struct {
 	// addresses of one mailbox apart on such a route (M4.1 WP-3).
 	XOriginalTo bool `cfg:"smtp.x_original_to,default=false,reload=next_attempt,view=receive|queue|deliver"`
 	ReturnPath  bool `cfg:"smtp.return_path,default=false,reload=next_attempt"`
+	// Remove names header fields the outbound copy leaves without, such
+	// as fields a filter added for internal use (M5); the queued message
+	// keeps them. Fields a signature or the trace needs are refused.
+	Remove []string `cfg:"smtp.remove,maxlen=76,max=64,reload=next_attempt"`
 }
 
 // PerRecipient reports whether every recipient needs a copy of its own.
@@ -489,6 +493,11 @@ type Listener struct {
 	// used (RFC 3207 STARTTLS, or implicit TLS per RFC 8314 §3.3).
 	TLSProfile Ref    `cfg:"smtpd.tls_profile_ref,ref=tls_profiles,reload=restart"`
 	TLSMode    string `cfg:"smtpd.tls_mode,enum=none|starttls|starttls_required|implicit,default=none,reload=restart"`
+	// TraceClient hide leaves the client's address and hello name out of
+	// the Received field of mail from this listener (M5), such as a
+	// submission listener whose users' addresses stay private (RFC 5321
+	// §7.6).
+	TraceClient string `cfg:"smtpd.trace_client,enum=show|hide,default=show,reload=next_session"`
 	// AuthMechanisms are the SASL mechanisms a submission listener offers
 	// after TLS, in EHLO order, before the capability rules narrow them.
 	AuthMechanisms []string `cfg:"smtpd.auth_mechanisms,enum=OAUTHBEARER|XOAUTH2|PLAIN|LOGIN,later=EXTERNAL,max=4,reload=next_session"`

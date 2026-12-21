@@ -128,6 +128,7 @@ type session struct {
 	peer       netip.Addr
 	proxied    bool // the client came from a PROXY header
 	delegated  bool // the client was named by XCLIENT
+	hideClient bool // smtpd.trace_client: hide
 	lmtp       bool
 	helo       string
 	inMail     bool // MAIL accepted in this transaction
@@ -648,7 +649,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 // beginFrame is the transaction's Begin without its recipients.
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
-		ClientAddress: s.client, Helo: s.helo, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
+		ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
 		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(),
 	}
 }

@@ -571,6 +571,33 @@ func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
 
 		validateRouteTLS(c.Routes[name], Path{"routing.routes", name}, c.TLS, fail)
 		validateRouteAuth(c.Routes[name], Path{"routing.routes", name}, fail)
+		validateRemovedFields(c.Routes[name].DeliveryHeaders.Remove, Path{"routing.routes", name, "smtp.delivery_headers", "smtp.remove"}, fail)
+	}
+}
+
+// keptFields are the header fields smtp.remove may not name: the
+// originator and date fields every message needs (RFC 5322 §3.6), the
+// trace (RFC 5321 §4.4) and the signatures that cover the message.
+var keptFields = []string{"from", "date", "received", "dkim-signature", "dkim2-signature"}
+
+// validateRemovedFields checks smtp.remove: field names (RFC 5322 §3.6.8)
+// outside keptFields, each once.
+func validateRemovedFields(names []string, p Path, fail func(Code, Path, string, ...Source)) {
+	seen := map[string]bool{}
+
+	for i, n := range names {
+		l := strings.ToLower(n)
+
+		switch {
+		case n == "" || strings.IndexFunc(n, func(r rune) bool { return r < 33 || r > 126 || r == ':' }) >= 0:
+			fail(CodeInvalidValue, p.Index(i), "a header field name of printable ASCII without ':'")
+		case slices.Contains(keptFields, l):
+			fail(CodeConflict, p.Index(i), "a field outside From, Date, Received, DKIM-Signature and DKIM2-Signature")
+		case seen[l]:
+			fail(CodeConflict, p.Index(i), "each field once")
+		}
+
+		seen[l] = true
 	}
 }
 

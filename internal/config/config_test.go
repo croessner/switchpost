@@ -172,7 +172,7 @@ func receiveRoutesOnlyOriginalTo(t *testing.T, routes map[string]Route) {
 	t.Helper()
 
 	for name, r := range routes {
-		if r != (Route{DeliveryHeaders: DeliveryHeaders{XOriginalTo: r.DeliveryHeaders.XOriginalTo}}) {
+		if !reflect.DeepEqual(r, Route{DeliveryHeaders: DeliveryHeaders{XOriginalTo: r.DeliveryHeaders.XOriginalTo}}) {
 			t.Fatalf("receive view leaks route %s: %+v", name, r)
 		}
 	}
@@ -279,6 +279,9 @@ func TestInvalidConfigurations(t *testing.T) {
 		{"postmaster domain literal", "\"postmaster@example.test\"", "\"ops@[192.0.2.1]\"", CodeInvalidValue, "core.postmaster", 2},
 		{"bad next hop", "\"[2001:db8::25]:2525\"", "\"mx.example.test\"", CodeInvalidValue, "routing.routes/relay.example.test/smtp.next_hop", 12},
 		{"return path without final delivery", "    smtp.final_delivery: true", "    smtp.delivery_headers: {smtp.return_path: true}", CodeConflict, "routing.routes/mailbox/smtp.delivery_headers/smtp.return_path", 0},
+		{"remove a signature", "    smtp.final_delivery: true", "    smtp.final_delivery: true\n    smtp.delivery_headers: {smtp.remove: [X-Internal, DKIM-Signature]}", CodeConflict, "routing.routes/mailbox/smtp.delivery_headers/smtp.remove/1", 0},
+		{"remove twice", "    smtp.final_delivery: true", "    smtp.final_delivery: true\n    smtp.delivery_headers: {smtp.remove: [X-Internal, x-internal]}", CodeConflict, "routing.routes/mailbox/smtp.delivery_headers/smtp.remove/1", 0},
+		{"remove a bad name", "    smtp.final_delivery: true", "    smtp.final_delivery: true\n    smtp.delivery_headers: {smtp.remove: [\"X Internal\"]}", CodeInvalidValue, "routing.routes/mailbox/smtp.delivery_headers/smtp.remove/0", 0},
 		{"delivery header typo", "    smtp.final_delivery: true", "    smtp.final_delivery: true\n    smtp.delivery_headers: {smtp.delivered_too: true}", CodeUnknownField, "routing.routes/mailbox/smtp.delivery_headers/smtp.delivered_too", 0},
 		{"tls on a unix socket", "smtp.final_delivery: true", "smtp.final_delivery: true\n    smtp.tls_policy: may", CodeConflict, "routing.routes/mailbox/smtp.tls_policy", 0},
 		{"auth without verify", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.auth: {smtp.mechanism: plain, smtp.username: u, smtp.password: \"${file:/run/secrets/p}\"}", CodeConflict, "routing.routes/relay.example.test/smtp.auth", 0},

@@ -74,6 +74,9 @@ type Begin struct {
 	ClientAddress string `json:"client_address"`
 	// Helo is the validated EHLO, HELO or LHLO name.
 	Helo string `json:"helo"`
+	// HideClient leaves ClientAddress and Helo out of the Received field
+	// (smtpd.trace_client: hide); every other use keeps them.
+	HideClient bool `json:"hide_client,omitempty"`
 	// Protocol is the hello's protocol: SMTP, ESMTP or LMTP. Cleanup
 	// derives the Received "with" keyword from it and TLS (RFC 3848).
 	Protocol string `json:"protocol"`

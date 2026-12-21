@@ -49,9 +49,14 @@ func Received(t Trace) string {
 
 	b.WriteString("Received: from ")
 	b.WriteString(t.Helo)
-	b.WriteString(" (")
-	b.WriteString(literal(t.ClientAddress))
-	b.WriteString(")\r\n\tby ")
+
+	if t.ClientAddress != "" {
+		b.WriteString(" (")
+		b.WriteString(literal(t.ClientAddress))
+		b.WriteString(")")
+	}
+
+	b.WriteString("\r\n\tby ")
 	b.WriteString(t.Hostname)
 	b.WriteString(" with ")
 	b.WriteString(t.Protocol)

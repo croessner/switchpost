@@ -39,7 +39,7 @@ var errHeaderTooLong = errors.New("deliver: header section too long")
 // anew. It returns the recipients still to send.
 func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) []int {
 	h := route.Headers
-	if !h.DeliveredTo && !h.XOriginalTo && !h.ReturnPath {
+	if !h.DeliveredTo && !h.XOriginalTo && !h.ReturnPath && len(h.Remove) == 0 {
 		return sendIdx
 	}
 
@@ -81,13 +81,9 @@ func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn,
 		return nil
 	}
 
-	removed := 0
-
-	if h.ReturnPath {
-		kept := dropFields(head, "Return-Path")
-		removed = len(head) - len(kept)
-		head = kept
-	}
+	before := len(head)
+	head = removeFields(head, h)
+	removed := before - len(head)
 
 	prefix := headerPrefix(h, env.From, r)
 	if !queuewire.ASCII(string(prefix)) {
@@ -98,6 +94,20 @@ func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn,
 	a.stream = io.MultiReader(bytes.NewReader(prefix), bytes.NewReader(head), rest)
 
 	return sendIdx
+}
+
+// removeFields drops the fields the copy leaves without: Return-Path,
+// which the route adds anew, and the route's smtp.remove names.
+func removeFields(head []byte, h config.DeliveryHeaders) []byte {
+	if h.ReturnPath {
+		head = dropFields(head, "Return-Path")
+	}
+
+	for _, name := range h.Remove {
+		head = dropFields(head, name)
+	}
+
+	return head
 }
 
 // headerPrefix renders the added fields. Return-Path is this copy's

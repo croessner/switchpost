@@ -2,6 +2,7 @@ package receive
 
 import (
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,32 +19,52 @@ func TestPublicListener(t *testing.T) {
 	var (
 		mu    sync.Mutex
 		asked []string
+		v4    string
 	)
 
-	addrs, _ := pipelineOpts(t, func(ic *config.Instance) {
-		ic.Listeners = map[string]config.Listener{"mx": {Protocol: "smtp", Addresses: []string{"0.0.0.0"}, Port: 25, MaxConnections: 10}}
+	_, _ = pipelineOpts(t, func(ic *config.Instance) {
+		ic.Listeners = map[string]config.Listener{"mx": {Protocol: "smtp", Addresses: []string{"0.0.0.0", "::"}, Port: 25, MaxConnections: 10}}
 		ic.Admission = limits(30, 0, 100)
 		ic.Admission.MaxConnectionsPerIP, ic.Admission.MaxConnectionStarts = 2, 100
 		ic.Timeouts.Command = config.Duration(time.Second)
 	}, func(o *RoleOptions) {
+		bound := o.Bound
+		o.Bound = func(name string, a net.Addr) {
+			// startReceiveAll waits for one address per listener.
+			if strings.HasPrefix(a.String(), "127.") {
+				bound(name, a)
+			}
+		}
 		o.Listen = func(network, addr string) (net.Listener, error) {
 			mu.Lock()
 
-			asked = append(asked, addr)
+			asked = append(asked, network+" "+addr)
 			mu.Unlock()
 
-			return net.Listen(network, "0.0.0.0:0")
+			// The test serves loopback only, so no other host reaches it;
+			// the address asked for is checked above.
+			if network == "tcp6" {
+				return net.Listen("tcp6", "[::1]:0")
+			}
+
+			l, err := net.Listen(network, "127.0.0.1:0")
+			if err == nil {
+				mu.Lock()
+				v4 = l.Addr().String()
+				mu.Unlock()
+			}
+
+			return l, err
 		}
 	})
 
 	mu.Lock()
-	if len(asked) != 1 || !strings.HasPrefix(asked[0], "0.0.0.0:") {
+	if len(asked) != 2 || !slices.Contains(asked, "tcp4 0.0.0.0:25") || !slices.Contains(asked, "tcp6 [::]:25") {
 		t.Fatalf("listened on %v", asked)
 	}
-	mu.Unlock()
 
-	_, port, _ := net.SplitHostPort(addrs["mx"])
-	addr := net.JoinHostPort("127.0.0.1", port)
+	addr := v4
+	mu.Unlock()
 
 	// No relaying for a client the rules do not name.
 	c := dial(t, addr)
@@ -95,4 +116,30 @@ func TestPublicListener(t *testing.T) {
 	buf := make([]byte, 512)
 	n, _ := third.Read(buf)
 	expect(t, string(buf[:n]), "421 ")
+}
+
+// TestTraceClientHidden: smtpd.trace_client hide names the client
+// localhost in the Received field, without its address or hello name.
+func TestTraceClientHidden(t *testing.T) {
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		l := ic.Listeners["mx"]
+		l.TraceClient = "hide"
+		ic.Listeners["mx"] = l
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO laptop.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354 ")
+
+	got := c.cmd("Subject: synthetic\r\n\r\nbody\r\n.")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	qid := strings.TrimPrefix(got, "250 2.0.0 Queued as ")
+	b := readStored(t, st, qid)
+
+	if !strings.HasPrefix(b, "Received: from localhost\r\n\tby mx.example.test with ESMTP id "+qid) || strings.Contains(b, "127.0.0.1") || strings.Contains(b, "laptop") {
+		t.Fatalf("trace field: %q", strings.SplitN(b, "\r\n\r\n", 2)[0])
+	}
 }
