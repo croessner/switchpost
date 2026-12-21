@@ -336,26 +336,35 @@ func TestSRSMailUnmarked(t *testing.T) {
 	})
 }
 
-// TestRedirectedFrom reads only the first field after the trace fields.
+// TestRedirectedFrom reads only the first field after the trace fields
+// and tells an absent marker from one without a usable address.
 func TestRedirectedFrom(t *testing.T) {
+	long := "X-Sieve-Redirected-From: <a@b.test>" + strings.Repeat("\r\n x", 600) + "\r\n\r\n"
+
 	cases := []struct {
 		name, content, want string
-		ok                  bool
+		state               markerState
 	}{
-		{"first", "X-Sieve-Redirected-From: <a@b.test>\r\nSubject: s\r\n\r\nx\r\n", "a@b.test", true},
-		{"after trace", "Received: x\r\n\tfolded\r\nreceived: y\r\nx-sieve-redirected-from:a@b.test\r\n\r\n", "a@b.test", true},
-		{"folded value", "X-Sieve-Redirected-From:\r\n <a@b.test>\r\n\r\n", "a@b.test", true},
-		{"below another", "From: c@d.test\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", false},
-		{"none", "Subject: s\r\n\r\nX-Sieve-Redirected-From: <a@b.test>\r\n", "", false},
-		{"two addresses", "X-Sieve-Redirected-From: <a@b.test>, <c@d.test>\r\n\r\n", "", false},
-		{"no domain", "X-Sieve-Redirected-From: <a>\r\n\r\n", "", false},
-		{"headers only", "X-Sieve-Redirected-From: <a@b.test>\r\n", "a@b.test", true},
+		{"first", "X-Sieve-Redirected-From: <a@b.test>\r\nSubject: s\r\n\r\nx\r\n", "a@b.test", markerValid},
+		{"after trace", "Received: x\r\n\tfolded\r\nreceived: y\r\nx-sieve-redirected-from:a@b.test\r\n\r\n", "a@b.test", markerValid},
+		{"folded value", "X-Sieve-Redirected-From:\r\n <a@b.test>\r\n\r\n", "a@b.test", markerValid},
+		{"headers only", "X-Sieve-Redirected-From: <a@b.test>\r\n", "a@b.test", markerValid},
+		{"no line end", "X-Sieve-Redirected-From: <a@b.test>", "a@b.test", markerValid},
+		{"below another", "From: c@d.test\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", markerAbsent},
+		{"in the body", "Subject: s\r\n\r\nX-Sieve-Redirected-From: <a@b.test>\r\n", "", markerAbsent},
+		{"only trace", "Received: x\r\n\r\nbody\r\n", "", markerAbsent},
+		{"not a field", "From user@hosted.test\r\nX-Sieve-Redirected-From: <a@b.test>\r\n\r\n", "", markerAbsent},
+		{"two addresses", "X-Sieve-Redirected-From: <a@b.test>, <c@d.test>\r\n\r\n", "", markerInvalid},
+		{"quoted local part", "X-Sieve-Redirected-From: <\"a b\"@b.test>\r\n\r\n", "", markerInvalid},
+		{"no domain", "X-Sieve-Redirected-From: <a>\r\n\r\n", "", markerInvalid},
+		{"empty", "X-Sieve-Redirected-From:\r\n\r\n", "", markerInvalid},
+		{"overlong", long, "", markerInvalid},
 	}
 
 	for _, c := range cases {
-		got, ok := redirectedFrom([]byte(c.content), "X-Sieve-Redirected-From")
-		if got != c.want || ok != c.ok {
-			t.Fatalf("%s: %q %v", c.name, got, ok)
+		got, state := redirectedFrom([]byte(c.content), "X-Sieve-Redirected-From")
+		if got != c.want || state != c.state {
+			t.Fatalf("%s: %q %v", c.name, got, state)
 		}
 	}
 }
@@ -377,14 +386,22 @@ func TestSRSAttributes(t *testing.T) {
 	if at := a.srsAttributes(); at.Profile != "smtp_dsn_utf8_v1" || at.SMTPUTF8 {
 		t.Fatalf("%+v", at)
 	}
+}
 
+// TestSRSRecipientDSN passes NOTIFY and ORCPT decoded and refuses an
+// ORCPT type srsmail cannot carry.
+func TestSRSRecipientDSN(t *testing.T) {
 	d := srsRecipientDSN(queuewire.LeaseRecipient{Notify: "success,FAILURE", ORCPT: "rfc822;a+2Bb@c.test"})
 	if d.Notify.Presence != "present" || strings.Join(d.Notify.Values, ",") != "SUCCESS,FAILURE" || d.ORCPT.Value != "rfc822;a+b@c.test" {
 		t.Fatalf("%+v", d)
 	}
 
-	if d = srsRecipientDSN(queuewire.LeaseRecipient{ORCPT: "x400;abc"}); d.ORCPT.Presence != "absent" || d.Notify.Presence != "absent" {
+	if d = srsRecipientDSN(queuewire.LeaseRecipient{}); d.ORCPT.Presence != "absent" || d.Notify.Presence != "absent" {
 		t.Fatalf("%+v", d)
+	}
+
+	if _, ok := srsORCPT("x400;abc"); ok {
+		t.Fatal("x400 ORCPT carried")
 	}
 }
 
@@ -467,5 +484,113 @@ func TestSRSMailPolicyAndHeaderOnly(t *testing.T) {
 
 	if len(srs.contexts) != 1 {
 		t.Fatalf("contexts %d", len(srs.contexts))
+	}
+}
+
+// TestSRSMailMarkerInvalid: a marker without a usable address fails,
+// also with an unmarked route, which would send it without SRS.
+func TestSRSMailMarkerInvalid(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	routes := srsRoutes(sock, "direct")
+	routes["direct"] = Route{NextHop: addr}
+
+	qid := f.publish("sender@origin.test", "X-Sieve-Redirected-From: <\"a b\"@hosted.test>\r\n\r\nbody\r\n", "forward", "x@remote.test")
+	f.deliverer(routes)
+
+	j := f.waitFinal(qid, settled(1))
+	if j.Rcpts[0].State != queue.StateFailed || j.Rcpts[0].Reason != reasonSRSMarker || j.RouteOf(0) != "forward" {
+		t.Fatalf("state %+v %s", j.Rcpts[0], j.RouteOf(0))
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.messages) != 0 {
+		t.Fatal("sent without SRS")
+	}
+}
+
+// TestSRSMailHeld: a hold set after the lease stops the handoff at the
+// risk marker, before srsmail is asked to deliver.
+func TestSRSMailHeld(t *testing.T) {
+	f := newWrappedFixture(t, func(s queue.Store) queue.Store { return heldAtRisk{s} })
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	qid := f.publish("sender@origin.test", marked, "forward", "x@remote.test")
+	f.deliverer(srsRoutes(sock, ""))
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State == queue.StateDeferred })
+	if j.Rcpts[0].Reason != queue.ReasonHeld || j.Rcpts[0].Risk {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if strings.Contains(strings.Join(srs.calls, " "), "/v1/deliver") {
+		t.Fatalf("delivered while held: %v", srs.calls)
+	}
+}
+
+// TestSRSMailORCPTUnsupported: an ORCPT type srsmail cannot carry fails
+// instead of being dropped (RFC 3461 §5.2.1).
+func TestSRSMailORCPTUnsupported(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	e := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{{Original: "x@remote.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "x@remote.test", ORCPT: "x400;abc"}}}}}
+	qid := f.publishEnv(e, marked, "forward")
+	f.deliverer(srsRoutes(sock, ""))
+
+	j := f.waitFinal(qid, settled(1))
+	if j.Rcpts[0].State != queue.StateFailed || j.Rcpts[0].Reason != reasonSRSORCPT {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+}
+
+// TestSRSMailHookDeferUnbound: a route hook that defers every recipient
+// before the marker was read binds none, so the unmarked message still
+// moves on its retry.
+func TestSRSMailHookDeferUnbound(t *testing.T) {
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.Retry = fastRetry })
+	f.retry = &fastRetry
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+
+	sc := startScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if calls++; calls > 1 {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"x@remote.test": `status="deferred"`})
+	})
+	reg := sc.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/envelope"}, Grants: outboundGrants, OnFailure: "tempfail"})
+
+	routes := srsRoutes(sock, "direct")
+	routes["direct"] = Route{NextHop: addr}
+
+	qid := f.publish("", "From: user@hosted.test\r\n\r\nvacation\r\n", "forward", "x@remote.test")
+	f.delivererWith(routes, reg)
+
+	j := f.waitFinal(qid, settled(1))
+	if j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "direct" {
+		t.Fatalf("state %+v %s", j.Rcpts[0], j.RouteOf(0))
 	}
 }

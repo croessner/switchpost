@@ -56,6 +56,8 @@ const (
 	reasonSRSRefused     = "srsmail.refused"
 	reasonSRSRetired     = "srsmail.retired"
 	reasonSRSUnmarked    = "srsmail.unmarked"
+	reasonSRSMarker      = "srsmail.marker"
+	reasonSRSORCPT       = "srsmail.orcpt"
 )
 
 // maxSRSReply bounds a reply body of the API.
@@ -132,8 +134,6 @@ func (s *SRSMail) call(ctx context.Context, path string, body any) (srsReply, er
 // for the unmarked route instead. Until the content was read the
 // recipients stay unbound, so that such a move remains possible.
 func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, results []queuewire.Result) []queuewire.Result {
-	a.srsPending = true
-
 	content, ok := a.readContent(ctx)
 	if !ok {
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, "queue.unavailable")
@@ -141,9 +141,21 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, sendIdx []int, result
 
 	s := route.SRSMail
 
-	from, ok := redirectedFrom(content, s.MarkerField)
-	if !ok {
+	from, marker := redirectedFrom(content, s.MarkerField)
+
+	switch marker {
+	case markerAbsent:
 		return a.unmarked(s, sendIdx, results)
+	case markerInvalid:
+		// A redirect whose marker names no address srsmail can take:
+		// never the unmarked route, which would send it without SRS.
+		a.s.cfg.Log.Warn("redirect marker without a usable address on an srsmail route", "queue_id", a.l.QueueID, "route", a.l.Route)
+
+		for _, k := range sendIdx {
+			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSMarker
+		}
+
+		return results
 	}
 
 	a.srsPending = false
@@ -210,65 +222,94 @@ func (a *run) readContent(ctx context.Context) ([]byte, bool) {
 	return content, true
 }
 
+// Marker states of a message on an srsmail route.
+type markerState int
+
+const (
+	markerAbsent markerState = iota
+	markerValid
+	markerInvalid
+)
+
+// maxMarker bounds the marker field's unfolded value.
+const maxMarker = 1024
+
 // redirectedFrom returns the redirecting address the mailbox server put
 // in field: the first field of the header section after the Received
 // fields this MTA and its inputs added. A field further down came from
 // the message itself, or from a notification a user composed, and
-// names nobody.
-func redirectedFrom(content []byte, field string) (string, bool) {
-	end := bytes.Index(content, []byte("\r\n\r\n"))
-	if end < 0 {
-		end = len(content)
-	}
+// names nobody. The scan stops at the first other field and copies only
+// the marker's value, so a long header costs one pass.
+func redirectedFrom(content []byte, field string) (string, markerState) {
+	var (
+		value []byte
+		in    bool // inside the marker field
+	)
 
-	for _, f := range headerFields(content[:end]) {
-		name, value, ok := strings.Cut(f, ":")
-		if !ok {
-			return "", false
+	for rest := content; len(rest) > 0; {
+		line := rest
+		if i := bytes.Index(rest, []byte("\r\n")); i >= 0 {
+			line, rest = rest[:i], rest[i+2:]
+		} else {
+			rest = nil
 		}
 
-		name = strings.TrimRight(name, " \t")
-		if strings.EqualFold(name, "Received") {
+		folded := len(line) > 0 && (line[0] == ' ' || line[0] == '\t')
+
+		switch {
+		case in && folded:
+			if len(value)+len(line) > maxMarker {
+				return "", markerInvalid
+			}
+
+			value = append(value, line...)
+
 			continue
+		case in, len(line) == 0:
+			// The marker field ended, or the header section without one.
+			return markerAddress(value, in)
+		case folded:
+			continue // a Received field's continuation
 		}
 
-		if !strings.EqualFold(name, field) {
-			return "", false
+		name, v, ok := bytes.Cut(line, []byte(":"))
+		if !ok {
+			return "", markerAbsent
 		}
 
-		addr := strings.TrimSpace(strings.NewReplacer("\r\n", "", "\t", " ").Replace(value))
-		addr = strings.TrimSuffix(strings.TrimPrefix(addr, "<"), ">")
+		name = bytes.TrimRight(name, " \t")
 
-		if _, valid := path(addr, false); !valid || strings.ContainsAny(addr, " <>\",") {
-			return "", false
+		switch {
+		case bytes.EqualFold(name, []byte("Received")):
+		case bytes.EqualFold(name, []byte(field)):
+			if len(v) > maxMarker {
+				return "", markerInvalid
+			}
+
+			value, in = append(value, v...), true
+		default:
+			return "", markerAbsent
 		}
-
-		return addr, true
 	}
 
-	return "", false
+	return markerAddress(value, in)
 }
 
-// headerFields splits a header section into its fields, folded lines
-// joined with CRLF.
-func headerFields(h []byte) []string {
-	var out []string
-
-	for line := range strings.SplitSeq(string(h), "\r\n") {
-		if line == "" {
-			continue
-		}
-
-		if (line[0] == ' ' || line[0] == '\t') && len(out) > 0 {
-			out[len(out)-1] += "\r\n" + line
-
-			continue
-		}
-
-		out = append(out, line)
+// markerAddress is the address of a marker value: one mailbox, in angle
+// brackets or bare, without a quoted local part or a list.
+func markerAddress(value []byte, in bool) (string, markerState) {
+	if !in {
+		return "", markerAbsent
 	}
 
-	return out
+	addr := strings.TrimSpace(strings.ReplaceAll(string(value), "\t", " "))
+	addr = strings.TrimSuffix(strings.TrimPrefix(addr, "<"), ">")
+
+	if _, valid := path(addr, false); !valid || strings.ContainsAny(addr, " <>\",;()") {
+		return "", markerInvalid
+	}
+
+	return addr, markerValid
 }
 
 // srsPlan is what every context of one lease shares.
@@ -293,10 +334,19 @@ func (a *run) srsPlan(content []byte, from string) srsPlan {
 
 // srsDeliver registers, commits and delivers the context of recipient k
 // and completes it once accepted. Context ID and generation derive from
-// the instance, the queue ID and the recipient, so a retry registers the
-// same context and srsmail never sends an accepted branch twice: no
-// handoff risk is recorded, the uncertainty stays with srsmail.
+// this instance, the queue ID and the recipient, never from the
+// provider settings, so a retry registers the same context and srsmail
+// never sends an accepted branch twice; a changed setting makes srsmail
+// refuse the reuse, which defers.
 func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, res *queuewire.Result) {
+	if _, ok := srsORCPT(a.l.Recipients[k].ORCPT); !ok {
+		// srsmail carries rfc822 and utf-8 only; a relay must not drop
+		// the parameter (RFC 3461 §5.2.1).
+		res.Outcome, res.Code, res.Enhanced, res.Reason = queuewire.OutcomeFailed, 554, "5.3.3", reasonSRSORCPT
+
+		return
+	}
+
 	c := a.srsContext(s, plan, k)
 	ref := map[string]string{"context_id": c.ID, "generation": c.Generation, "message_sha256": plan.digest}
 
@@ -315,6 +365,20 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 
 	commit := map[string]string{"context_id": c.ID, "generation": c.Generation, "message_sha256": plan.digest, "native_id": srsNativeID(a.l.QueueID, c.ID)}
 	if reply, err = s.call(ctx, "/v1/contexts/commit", commit); a.srsFailed(err, reply, res) {
+		return
+	}
+
+	// The handoff boundary: a hold set since the lease stops it here, and
+	// a crash after it leaves the recipient uncertain, never resent
+	// blindly (ARCHITECTURE "Handoff risk").
+	if err := a.risk([]int{k}, []int{0}); err != nil {
+		a.mu.Lock()
+		held := a.held
+		a.mu.Unlock()
+
+		res.Outcome, res.Reason = queuewire.OutcomeDeferred, reasonSRSUnavailable
+		stopReason(ctx, held, res)
+
 		return
 	}
 
@@ -394,10 +458,12 @@ func srsNativeID(qid, contextID string) string {
 	return contextID
 }
 
-// srsDerive is a stable identifier of the recipient's context.
-func (a *run) srsDerive(salt string, s *SRSMail, k int) string {
+// srsDerive is a stable identifier of the recipient's context: this
+// instance's name, the queue ID and the recipient, none of which a
+// reload changes.
+func (a *run) srsDerive(salt string, k int) string {
 	r := a.l.Recipients[k]
-	sum := sha256.Sum256([]byte(salt + "\x00" + s.Instance + "\x00" + a.l.QueueID + "\x00" + fmt.Sprint(r.Index) + "\x00" + r.Address))
+	sum := sha256.Sum256([]byte(salt + "\x00" + a.s.cfg.Instance + "\x00" + a.l.QueueID + "\x00" + fmt.Sprint(r.Index) + "\x00" + r.Address))
 
 	return hex.EncodeToString(sum[:])
 }
@@ -488,7 +554,7 @@ func (a *run) srsContext(s *SRSMail, plan srsPlan, k int) srsContext {
 	unknown := srsRecipient{Notify: srsNotify{Presence: "absent", Source: "unknown", Values: []string{}}, ORCPT: srsParameter{Presence: "absent", Source: "unknown"}}
 
 	return srsContext{
-		Version: 3, ID: "sp-" + a.srsDerive("switchpost-srsmail-context", s, k)[:40], Generation: "sp-" + a.srsDerive("switchpost-srsmail-generation", s, k),
+		Version: 3, ID: "sp-" + a.srsDerive("switchpost-srsmail-context", k)[:40], Generation: "sp-" + a.srsDerive("switchpost-srsmail-generation", k),
 		Instance: s.Instance, Operation: "relayed_redirect", Complete: true, Message: plan.message, MessageSHA256: plan.digest,
 		Incoming: srsEnvelope{Attributes: plan.attrs, MailFrom: a.l.From, Recipients: []srsInputs{{ID: srsInput, Address: plan.from, DSN: unknown}}},
 		Branches: []srsBranchSpec{{
@@ -499,20 +565,31 @@ func (a *run) srsContext(s *SRSMail, plan srsPlan, k int) srsContext {
 	}
 }
 
-// srsRecipientDSN passes the recipient's NOTIFY and ORCPT as received;
-// an ORCPT of a type srsmail does not carry is left out.
+// srsRecipientDSN passes the recipient's NOTIFY and ORCPT as received.
 func srsRecipientDSN(r queuewire.LeaseRecipient) srsRecipient {
-	d := srsRecipient{Notify: srsNotify{Presence: "absent", Source: "smtp_client", Values: []string{}}, ORCPT: observed("")}
+	d := srsRecipient{Notify: srsNotify{Presence: "absent", Source: "smtp_client", Values: []string{}}}
+	d.ORCPT, _ = srsORCPT(r.ORCPT)
 
 	if r.Notify != "" {
 		d.Notify = srsNotify{Presence: "present", Source: "smtp_client", Values: strings.Split(strings.ToUpper(r.Notify), ",")}
 	}
 
-	if typ, addr, ok := smtp.DecodeORCPT(r.ORCPT); ok && (typ == "rfc822" || typ == "utf-8") {
-		d.ORCPT = observed(typ + ";" + addr)
+	return d
+}
+
+// srsORCPT is the decoded ORCPT parameter; false for one srsmail cannot
+// carry, a type other than rfc822 and utf-8.
+func srsORCPT(v string) (srsParameter, bool) {
+	if v == "" {
+		return observed(""), true
 	}
 
-	return d
+	typ, addr, ok := smtp.DecodeORCPT(v)
+	if !ok || (typ != "rfc822" && typ != "utf-8") {
+		return observed(""), false
+	}
+
+	return observed(typ + ";" + addr), true
 }
 
 // srsAttributes are the SMTP facts of the transaction: the narrowest

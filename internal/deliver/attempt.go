@@ -301,6 +301,9 @@ func (a *run) deliver(ctx context.Context) []queuewire.Result {
 	}
 
 	results := make([]queuewire.Result, len(a.l.Recipients))
+	// An srsmail route binds no recipient before it read the marker,
+	// also when a hook defers every recipient first (viaSRSMail).
+	a.srsPending = route.SRSMail != nil
 	sendIdx := a.recipients(ctx, route, &env, results) // positions in a.l.Recipients that are sent
 
 	if len(env.To) == 0 {

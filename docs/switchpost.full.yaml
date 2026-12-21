@@ -356,7 +356,8 @@ routing.routes:
   # reaches; its served domains keep their mailbox route, so a redirect to a hosted address never takes it.
   # Each target becomes its own srsmail context, derived from the queue job, so a retry never sends twice.
   # A message without the marker as its first field after the Received fields (a vacation reply or a
-  # notification of the same server) moves to forwarding.unmarked_route_ref while it is unbound, else fails.
+  # notification of the same server) moves to forwarding.unmarked_route_ref while it is unbound, else fails;
+  # a marker there without one usable address fails and never takes that route. A hold stops the handoff.
   # The next hop is srsmail's private API socket; no delivery headers, login or TLS policy of its own.
   # redirects:
   #   routing.transport: srsmail
