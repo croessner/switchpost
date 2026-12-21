@@ -347,7 +347,7 @@ func j0Life(f *fixture, qid queue.QueueID) time.Duration {
 // bareEnvelope reports an envelope without the optional parameters and
 // marks.
 func bareEnvelope(e queue.Envelope) bool {
-	return e.Account == "" && !e.RequireTLS && e.Ret == "" && e.EnvID == "" && !e.SMTPUTF8 && !e.UTF8Header && !e.TLSOptional && !e.RedirectInput && !e.Prepared
+	return e.Account == "" && !e.RequireTLS && e.Ret == "" && e.EnvID == "" && !e.SMTPUTF8 && !e.UTF8Header && !e.TLSOptional && !e.RedirectInput && e.RedirectMarker == "" && !e.Prepared
 }
 
 func testPublishAccount(f *fixture) {
@@ -357,6 +357,7 @@ func testPublishAccount(f *fixture) {
 	env.RequireTLS = true
 	env.Ret, env.EnvID = "HDRS", "QQ+2B1"
 	env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared = true, true, true, true, true
+	env.RedirectMarker = "X-Sieve-Redirected-From"
 	env.From = "j\u00f6rg@example.test"
 	acc, qid := f.publish(env, body)
 	_, plain := f.publish(envelope(1, "a"), body)
@@ -367,7 +368,7 @@ func testPublishAccount(f *fixture) {
 	// So do RET and ENVID (M3.5 WP-1).
 	// So do SMTPUTF8, the header mark and a UTF-8 path (M3.6 WP-3b).
 	if j := f.job(qid); j.Env.Account != "u-anna" || !j.Env.RequireTLS || j.Env.Ret != "HDRS" || j.Env.EnvID != "QQ+2B1" ||
-		!j.Env.SMTPUTF8 || !j.Env.UTF8Header || !j.Env.TLSOptional || !j.Env.RedirectInput || !j.Env.Prepared || j.Env.From != "j\u00f6rg@example.test" {
+		!j.Env.SMTPUTF8 || !j.Env.UTF8Header || !j.Env.TLSOptional || !j.Env.RedirectInput || j.Env.RedirectMarker != "X-Sieve-Redirected-From" || !j.Env.Prepared || j.Env.From != "j\u00f6rg@example.test" {
 		t.Fatalf("account: %q require_tls %v ret %q envid %q", j.Env.Account, j.Env.RequireTLS, j.Env.Ret, j.Env.EnvID)
 	}
 

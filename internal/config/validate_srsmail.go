@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -88,8 +89,8 @@ func validateSRSMailProvider(s SRSMailRoute, sp Path, fail func(Code, Path, stri
 		}
 	}
 
-	if strings.IndexFunc(s.MarkerField, func(r rune) bool { return r < 33 || r > 126 || r == ':' }) >= 0 || strings.EqualFold(s.MarkerField, "Received") {
-		fail(CodeInvalidValue, sp.Child("forwarding.marker_field"), "the header field name the mailbox server prepends to a redirect, not Received, which deliver reads as trace")
+	if strings.IndexFunc(s.MarkerField, func(r rune) bool { return r < 33 || r > 126 || r == ':' }) >= 0 || slices.ContainsFunc([]string{"Received", "Bcc", "Resent-Bcc"}, func(n string) bool { return strings.EqualFold(s.MarkerField, n) }) {
+		fail(CodeInvalidValue, sp.Child("forwarding.marker_field"), "the header field name the mailbox server prepends to a redirect, not Received, which deliver reads as trace, nor Bcc or Resent-Bcc, which smtpd.remove_bcc removes")
 	}
 
 	if s.WorkingSetBytes < SRSMailCharge*s.MaxMessageBytes {

@@ -65,20 +65,21 @@ func (s *SRSMail) redirect() bool { return s != nil && !s.Return }
 
 // srsmail reasons: fixed diagnostic keys, never srsmail's codes.
 const (
-	reasonSRSUnavailable = "srsmail.unavailable"
-	reasonSRSTemporary   = "srsmail.temporary"
-	reasonSRSPolicy      = "srsmail.policy"
-	reasonSRSInvalid     = "srsmail.invalid"
-	reasonSRSConflict    = "srsmail.conflict"
-	reasonSRSRejected    = "srsmail.rejected"
-	reasonSRSRefused     = "srsmail.refused"
-	reasonSRSRetired     = "srsmail.retired"
-	reasonSRSUnmarked    = "srsmail.unmarked"
-	reasonSRSMarker      = "srsmail.marker"
-	reasonSRSORCPT       = "srsmail.orcpt"
-	reasonSRSSize        = "srsmail.size"
-	reasonSRSBusy        = "srsmail.busy"
-	reasonSRSUnconfirmed = "srsmail.unconfirmed"
+	reasonSRSUnavailable   = "srsmail.unavailable"
+	reasonSRSTemporary     = "srsmail.temporary"
+	reasonSRSPolicy        = "srsmail.policy"
+	reasonSRSInvalid       = "srsmail.invalid"
+	reasonSRSConflict      = "srsmail.conflict"
+	reasonSRSRejected      = "srsmail.rejected"
+	reasonSRSRefused       = "srsmail.refused"
+	reasonSRSRetired       = "srsmail.retired"
+	reasonSRSUnmarked      = "srsmail.unmarked"
+	reasonSRSMarker        = "srsmail.marker"
+	reasonSRSMarkerChanged = "srsmail.marker_changed"
+	reasonSRSORCPT         = "srsmail.orcpt"
+	reasonSRSSize          = "srsmail.size"
+	reasonSRSBusy          = "srsmail.busy"
+	reasonSRSUnconfirmed   = "srsmail.unconfirmed"
 )
 
 // maxSRSReply bounds a reply body of the API.
@@ -292,6 +293,18 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 // forwards of an unmarked message.
 func (a *run) srsTargets(s *SRSMail, content []byte, sendIdx []int, results []queuewire.Result) (string, []int, bool) {
 	from, marker := redirectedFrom(content, s.MarkerField)
+	if a.l.RedirectInput && !strings.EqualFold(a.l.RedirectMarker, s.MarkerField) {
+		// The route names another marker field than the one read at
+		// admission: a redirect could pass as unmarked, so it waits.
+		a.s.cfg.Log.Warn("redirect marker field changed since admission", "queue_id", a.l.QueueID, "route", a.l.Route)
+
+		for _, k := range sendIdx {
+			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeDeferred, 451, "4.3.5", reasonSRSMarkerChanged
+		}
+
+		return from, nil, false
+	}
+
 	if !a.l.RedirectInput {
 		marker = markerAbsent
 	}

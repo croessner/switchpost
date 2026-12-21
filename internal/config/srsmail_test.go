@@ -57,6 +57,8 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"no signing domain", srsmailRoutes(t, strings.Replace(full, "      forwarding.signing_domain: forward.example.test\n", "", 1)), CodeRequired, "forward/forwarding.srsmail/forwarding.signing_domain"},
 		{"bad marker", srsmailRoutes(t, full+"      forwarding.marker_field: \"X-A:B\"\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"received marker", srsmailRoutes(t, full+"      forwarding.marker_field: received\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
+		{"bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: BCC\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
+		{"resent-bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: Resent-Bcc\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"tcp next hop", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"[2001:db8::27]:25\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"delivery header", srsmailRoutes(t, "    smtp.delivery_headers: {smtp.delivered_to: true}\n"+full), CodeConflict, "routing.routes/forward"},
 		{"final delivery", srsmailRoutes(t, "    smtp.final_delivery: true\n"+full), CodeConflict, "forward/smtp.final_delivery"},

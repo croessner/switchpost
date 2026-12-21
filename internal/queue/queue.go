@@ -83,6 +83,10 @@ type Envelope struct {
 	// (smtpd.redirect_accounts, M6.1): only then may a mailbox server's
 	// redirect marker send it through srsmail.
 	RedirectInput bool `json:"redirect_input,omitempty"`
+	// RedirectMarker names the marker field the redirect input's relay
+	// host read at admission; delivery fails closed when the route now
+	// names another, which would let a redirect pass as unmarked.
+	RedirectMarker string `json:"redirect_marker,omitempty"`
 	// Prepared marks a copy srsmail prepared (smtpd.prepared, M6.1):
 	// delivery sends it as queued, without delivery headers or
 	// outbound.transmit edits that could break its signatures.

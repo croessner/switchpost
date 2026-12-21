@@ -96,6 +96,7 @@ func TestRedirectInput(t *testing.T) {
 		// The listed account here is anna's, so that the service acting
 		// for her is the only difference.
 		l.RedirectAccounts = []string{"u-anna"}
+		ic.RoutingDefaults.RelayHost = "forward"
 		l.AuthProxyAccounts, l.AuthProxyDomains = []string{"svc-relay"}, []string{"example.test"}
 		ic.Listeners["s587"] = l
 
@@ -124,8 +125,8 @@ func TestRedirectInput(t *testing.T) {
 		expect(t, cl.cmd("AUTH PLAIN "+c.auth), "235")
 
 		qid := send(t, cl)
-		if j, ok := st.Job(queue.QueueID(qid)); !ok || j.Env.RedirectInput != c.want {
-			t.Errorf("%s: redirect input %v", name, j.Env.RedirectInput)
+		if j, ok := st.Job(queue.QueueID(qid)); !ok || j.Env.RedirectInput != c.want || (j.Env.RedirectMarker == "X-Sieve-Redirected-From") != c.want {
+			t.Errorf("%s: redirect input %v marker %q", name, j.Env.RedirectInput, j.Env.RedirectMarker)
 		}
 
 		if strings.Contains(readStored(t, st, qid), "X-Sieve-Redirected-From") == c.want {

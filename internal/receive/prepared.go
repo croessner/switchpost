@@ -69,3 +69,13 @@ func (s *session) copies(ctx context.Context) ([]cleanupwire.Recipient, bool) {
 
 	return s.p.Rules.copies(ctx, s.from, s.sender, s.sources)
 }
+
+// redirectMarkerName is the marker field recorded with a redirect input's
+// message, empty for any other.
+func (s *session) redirectMarkerName() string {
+	if !s.redirectInput() {
+		return ""
+	}
+
+	return s.redirectMarker
+}

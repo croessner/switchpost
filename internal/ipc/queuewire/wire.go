@@ -371,6 +371,8 @@ type Envelope struct {
 	// RedirectInput marks a message a redirect account submitted
 	// (M6.1); an older queue refuses it as an unknown field.
 	RedirectInput bool `json:"redirect_input,omitempty"`
+	// RedirectMarker names the marker field read at admission (M6.1).
+	RedirectMarker string `json:"redirect_marker,omitempty"`
 	// Prepared marks a copy srsmail prepared (M6.1); an older queue
 	// refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
@@ -586,6 +588,9 @@ type Lease struct {
 	// srsmail route may take its marker (M6.1); an older deliver refuses
 	// it as an unknown field.
 	RedirectInput bool `json:"redirect_input,omitempty"`
+	// RedirectMarker names the marker field read at admission; the
+	// srsmail route fails closed when it names another (M6.1).
+	RedirectMarker string `json:"redirect_marker,omitempty"`
 	// Prepared: a copy srsmail prepared leaves as queued (M6.1); an
 	// older deliver refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`

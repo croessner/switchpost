@@ -115,7 +115,7 @@ func (s *Service) content(c *ipc.Conn, m ipc.Message) error {
 }
 
 func envelope(e queuewire.Envelope) queue.Envelope {
-	out := queue.Envelope{From: e.From, Sender: e.Sender, EightBit: e.EightBit, SMTPUTF8: e.SMTPUTF8, UTF8Header: e.UTF8Header, RequireTLS: e.RequireTLS, TLSOptional: e.TLSOptional && !e.RequireTLS, RedirectInput: e.RedirectInput, Prepared: e.Prepared, Ret: e.Ret, EnvID: e.EnvID, Account: e.Account, Client: e.Client, Recipients: make([]queue.Recipient, len(e.Recipients))}
+	out := queue.Envelope{From: e.From, Sender: e.Sender, EightBit: e.EightBit, SMTPUTF8: e.SMTPUTF8, UTF8Header: e.UTF8Header, RequireTLS: e.RequireTLS, TLSOptional: e.TLSOptional && !e.RequireTLS, RedirectInput: e.RedirectInput, RedirectMarker: e.RedirectMarker, Prepared: e.Prepared, Ret: e.Ret, EnvID: e.EnvID, Account: e.Account, Client: e.Client, Recipients: make([]queue.Recipient, len(e.Recipients))}
 	if e.Report != nil {
 		out.Report = &queue.ReportOf{QueueID: queue.QueueID(e.Report.QueueID), Recipients: slices.Clone(e.Report.Recipients), Delayed: e.Report.Delayed, Expanded: e.Report.Expanded, Alert: e.Report.Alert, Return: e.Report.Return}
 	}

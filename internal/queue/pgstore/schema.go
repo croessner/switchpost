@@ -282,6 +282,9 @@ var schema = []string{
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS redirect_input boolean NOT NULL DEFAULT false`,
 	// Version 28 (M6.1): a copy srsmail prepared (queue.Envelope.Prepared).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS prepared boolean NOT NULL DEFAULT false`,
+	// Version 29 (M6.1): the marker field a redirect input's relay host
+	// read at admission (queue.Envelope.RedirectMarker).
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS redirect_marker text NOT NULL DEFAULT ''`,
 }
 
 // migrate creates or checks the schema under the migration lock.
