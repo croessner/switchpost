@@ -48,3 +48,32 @@ func TestClientNotIn(t *testing.T) {
 		}
 	}
 }
+
+// TestSenderNotIn (M5): smtpd.sender_address_not_in keeps a later
+// sender_login rule away from an address an earlier one serves, also
+// behind a permit, where sender_login checks are required.
+func TestSenderNotIn(t *testing.T) {
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.Maps["fixed"] = config.LookupMap{Type: "static", Entries: map[string][]string{"lists@example.org": {"a1", "a2"}}}
+		ic.Maps["dir"] = config.LookupMap{Type: "static", Entries: map[string][]string{"anna@example.org": {"a1"}}}
+		ic.Maps["ok"] = config.LookupMap{Type: "static", Entries: map[string][]string{"lists@example.org": {"OK"}}}
+		list := []string{"lists@Example.ORG"}
+		ic.MailFromRules = []config.MailFromRule{
+			{ID: "fixed", Mode: "enforce", Use: "sender_login", MapRef: "fixed", When: config.MailCondition{SenderAddresses: list}},
+			{ID: "ok", Mode: "enforce", Use: "access_map", MapRef: "ok", When: config.MailCondition{SenderAddresses: list}},
+			{ID: "dir", Mode: "enforce", Use: "sender_login", MapRef: "dir", When: config.MailCondition{SenderAddressesNot: list}},
+		}
+	})
+
+	for _, c := range []struct{ account, sender, want string }{
+		{"a2", "lists@example.org", ""},
+		{"a3", "lists@example.org", "553 5.7.1"},
+		{"a1", "anna@example.org", ""},
+		{"a2", "anna@example.org", "553 5.7.1"},
+	} {
+		f := sessionFacts{listener: "mx", ingress: "smtp", account: c.account}
+		if got := replyText(r.mail(context.Background(), f, c.sender, nil)); got != c.want {
+			t.Errorf("%s as %s: %q, want %q", c.account, c.sender, got, c.want)
+		}
+	}
+}

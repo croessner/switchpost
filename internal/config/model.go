@@ -1353,9 +1353,12 @@ type MailCondition struct {
 	Ingress         []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
 	SenderIsNull    bool     `cfg:"smtpd.sender_is_null,default=false,reload=next_transaction"`
 	SenderAddresses []string `cfg:"smtpd.sender_address_in,format=address,max=1024,reload=next_transaction"`
-	SenderDomains   []string `cfg:"smtpd.sender_domain_in,format=hostname,max=1024,reload=next_transaction"`
-	Authenticated   bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
-	ClientIPs       []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
+	// SenderAddressesNot (M5) excludes these senders, so a later
+	// sender_login map need not know an address an earlier one serves.
+	SenderAddressesNot []string `cfg:"smtpd.sender_address_not_in,format=address,max=1024,reload=next_transaction"`
+	SenderDomains      []string `cfg:"smtpd.sender_domain_in,format=hostname,max=1024,reload=next_transaction"`
+	Authenticated      bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
+	ClientIPs          []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
 	// ClientIPsNot (M5) excludes clients in these CIDR prefixes, like a
 	// Postfix smtpd_milter_maps DISABLE entry.
 	ClientIPsNot []string `cfg:"smtpd.client_ip_not_in,format=cidr,max=256,reload=next_transaction"`

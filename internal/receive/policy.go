@@ -73,6 +73,7 @@ type mailRule struct {
 	listeners, ingress    []string
 	null, authenticated   bool
 	addresses, domains    []string // lower case
+	notAddresses          []string // smtpd.sender_address_not_in, domain lower case
 	clients, notClients   []netip.Prefix
 }
 
@@ -233,7 +234,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 			id: c.ID, mode: c.Mode, action: c.Action, use: c.Use,
 			listeners: c.When.Listeners, ingress: c.When.Ingress, null: c.When.SenderIsNull, authenticated: c.When.Authenticated,
 			addresses: foldDomains(c.When.SenderAddresses), domains: lower(c.When.SenderDomains), clients: prefixes(c.When.ClientIPs),
-			notClients: prefixes(c.When.ClientIPsNot),
+			notClients: prefixes(c.When.ClientIPsNot), notAddresses: foldDomains(c.When.SenderAddressesNot),
 		}
 
 		if c.Use == "access_map" {
@@ -567,12 +568,16 @@ func (c *mailRule) matches(f sessionFacts, sender string) bool {
 		return false
 	}
 
-	if c.null && sender != "" {
-		return false
-	}
+	return c.senderMatches(sender)
+}
 
-	// The null reverse-path matches no address or domain condition.
-	if len(c.addresses) > 0 && (sender == "" || !slices.Contains(c.addresses, foldDomain(sender))) {
+// senderMatches checks the sender conditions; the null reverse-path
+// matches no address or domain condition.
+func (c *mailRule) senderMatches(sender string) bool {
+	switch {
+	case c.null && sender != "",
+		len(c.addresses) > 0 && (sender == "" || !slices.Contains(c.addresses, foldDomain(sender))),
+		sender != "" && slices.Contains(c.notAddresses, foldDomain(sender)):
 		return false
 	}
 
