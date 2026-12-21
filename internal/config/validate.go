@@ -88,6 +88,7 @@ func validate(d *decoder, c *Config) {
 
 		validateDomains(in, ip, c, fail, at)
 		validatePostmaster(in, ip, c, fail)
+		validateRedirectDomains(in, ip, c, fail)
 		validateListeners(in, ip, ports, c.TLS, fail, at)
 		validateAuth(in, ip, c, fail)
 		validatePolicy(in, ip, c, fail)
@@ -130,17 +131,25 @@ func validatePostmaster(in Instance, ip Path, c *Config, fail func(Code, Path, s
 		// addresses (M6.1): Postmaster mail from anyone would fail there.
 		if r := c.Routes[string(d.Route)]; r.Transport == "srsmail" && r.SRSMail.Mode == "return" {
 			fail(CodeConflict, p, "an address at a served domain whose route is no srsmail route in forwarding.mode: return")
-		} else if r.Transport == "srsmail" && r.SRSMail.UnmarkedRoute == "" {
-			// An srsmail redirect route fails a message from anyone that
-			// is no redirect and no alias forward, unless it has a route
-			// for unmarked messages (RFC 5321 §4.5.1).
-			fail(CodeConflict, p, "an address at a served domain whose srsmail route names forwarding.unmarked_route_ref")
 		}
 
 		return
 	}
 
 	fail(CodeConflict, p, "an address at a domain the instance serves (smtpd.inbound_domains)")
+}
+
+// validateRedirectDomains requires an unmarked route on the srsmail
+// redirect route of a served domain: that route fails a message from
+// anyone that is no redirect and no alias forward, its Postmaster
+// included, unless it has a route for unmarked messages (RFC 5321
+// §4.5.1).
+func validateRedirectDomains(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	for i, d := range in.InboundDomains {
+		if r := c.Routes[string(d.Route)]; r.Transport == "srsmail" && r.SRSMail.Mode != "return" && r.SRSMail.UnmarkedRoute == "" {
+			fail(CodeConflict, ip.Child("smtpd.inbound_domains").Index(i).Child("smtpd.route_ref"), "a route that delivers unmarked mail: an srsmail redirect route needs forwarding.unmarked_route_ref here")
+		}
+	}
 }
 
 // validateLoops refuses a route of a served domain whose next hop is a

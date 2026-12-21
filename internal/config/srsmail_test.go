@@ -65,8 +65,10 @@ func TestSRSMailRouteRefused(t *testing.T) {
 		{"message-id marker", srsmailRoutes(t, full+"      forwarding.marker_field: Message-ID\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"resent-bcc marker", srsmailRoutes(t, full+"      forwarding.marker_field: Resent-Bcc\n"), CodeInvalidValue, "forward/forwarding.srsmail/forwarding.marker_field"},
 		{"long identity", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"unix:/run/"+strings.Repeat("s", 500)+"/api.sock\"", 1), CodeConflict, "forward/smtp.next_hop"},
-		// Postmaster mail is no redirect: it needs the unmarked route.
-		{"postmaster without unmarked route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "core.postmaster"},
+		// Mail to a served domain is no redirect: it needs the unmarked
+		// route, Postmaster's or any other domain's.
+		{"served domain without unmarked route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/0/smtpd.route_ref"},
+		{"second served domain without unmarked route", strings.Replace(srsmailRoutes(t, full), "        smtpd.route_ref: \"relay.example.test\"\n", "        smtpd.route_ref: forward\n", 1), CodeConflict, "smtpd.inbound_domains/1/smtpd.route_ref"},
 		{"tcp next hop", strings.Replace(srsmailRoutes(t, full), "\"unix:/run/srsmail/api.sock\"", "\"[2001:db8::27]:25\"", 1), CodeConflict, "forward/smtp.next_hop"},
 		{"delivery header", srsmailRoutes(t, "    smtp.delivery_headers: {smtp.delivered_to: true}\n"+full), CodeConflict, "routing.routes/forward"},
 		{"final delivery", srsmailRoutes(t, "    smtp.final_delivery: true\n"+full), CodeConflict, "forward/smtp.final_delivery"},

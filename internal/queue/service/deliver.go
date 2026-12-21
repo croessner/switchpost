@@ -562,8 +562,24 @@ func (s *Service) admitted(e queue.Envelope, route string) bool {
 	}
 
 	want := srsMode(e, route)
+	if want == "return" && !s.sameProvider(e, route) {
+		return false
+	}
 
 	return want == "" || want == mode
+}
+
+// sameProvider reports a return route whose egress identity is the one
+// recorded at publication, or none was: a return address is valid only
+// at the provider that issued it.
+func (s *Service) sameProvider(e queue.Envelope, route string) bool {
+	for _, b := range e.ReturnBindings {
+		if strings.HasPrefix(b, "route="+route+" ") {
+			return b == s.cfg.Bindings[route]
+		}
+	}
+
+	return true
 }
 
 // srsMode is the srsmail mode route had at publication: "return",

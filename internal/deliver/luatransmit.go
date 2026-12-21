@@ -99,7 +99,10 @@ func (a *run) luaTransmit(ctx context.Context, route Route, data *queueConn, env
 // copy and the recipients still to send. A changed edit after an
 // uncertain handoff reaches srsmail as another request under the same
 // context, which it refuses as a conflict, never as a second copy.
-func (a *run) luaContent(ctx context.Context, route Route, env *smtp.Envelope, content []byte, sendIdx []int, results []queuewire.Result) ([]byte, []int) {
+//
+// reserve, if not nil, takes the edited copy's size as srsmail gets it
+// before the copy is built; false leaves its refusal in results.
+func (a *run) luaContent(ctx context.Context, route Route, env *smtp.Envelope, content []byte, sendIdx []int, results []queuewire.Result, reserve func(int64) bool) ([]byte, []int) {
 	if !a.g.lua.has("outbound.transmit") || a.hiddenLease() || a.l.Prepared {
 		return content, sendIdx
 	}
@@ -128,7 +131,23 @@ func (a *run) luaContent(ctx context.Context, route Route, env *smtp.Envelope, c
 		return content, sendIdx
 	}
 
+	size := int64(len(content) - n)
+
+	for _, f := range current {
+		size += int64(len(f.Raw))
+	}
+
+	if n == len(content) {
+		size += 2 // the empty body line of a message of fields only
+	}
+
+	if reserve != nil && !reserve(size) {
+		return nil, nil
+	}
+
 	var out bytes.Buffer
+	out.Grow(int(size))
+
 	for _, f := range current {
 		out.Write(f.Raw)
 	}

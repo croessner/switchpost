@@ -23,6 +23,7 @@ import (
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/queue/service"
+	"github.com/croessner/switchpost/smtp"
 )
 
 // fakeSRSMail is an independent stand-in for the srsmail API: it keeps
@@ -1829,5 +1830,28 @@ func TestLogAddress(t *testing.T) {
 		if got := (&run{l: c.l, g: gen{routes: routes}}).logAddress(0); got != c.want {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+// TestLuaContentReserve: an edited copy's size reaches the reservation
+// before the copy is built, and a refused reservation builds none.
+func TestLuaContentReserve(t *testing.T) {
+	lua, err := openLua("mx1", luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lua.close()
+
+	routes := returnRoutes("/s")
+	a := &run{s: &Service{cfg: Config{Log: slog.New(slog.DiscardHandler)}}, g: gen{routes: routes, lua: lua},
+		l: queuewire.Lease{QueueID: "Q1", Route: "returns", Recipients: []queuewire.LeaseRecipient{{Address: "SRS0=abcd=AA=origin.test=user@srs.example.test"}}}}
+	env := smtp.Envelope{To: []smtp.Path{{Local: "SRS0=abcd=AA=origin.test=user", Domain: "srs.example.test"}}}
+	edited := strings.Replace(bounce, "Subject: Undelivered\r\n", "Subject: Undelivered\r\nX-Policy: checked\r\n", 1)
+
+	var got int64
+
+	out, idx := a.luaContent(context.Background(), routes["returns"], &env, []byte(bounce), []int{0}, make([]queuewire.Result, 1), func(n int64) bool { got = n; return false })
+	if out != nil || idx != nil || got != int64(len(edited)) {
+		t.Fatalf("out %q idx %v size %d, want %d", out, idx, got, len(edited))
 	}
 }

@@ -249,13 +249,16 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 	}
 
 	if s.Return {
-		// The return carries the bounce as queued and as edited.
+		// The return carries the bounce as queued and as edited; an
+		// edited copy's growth is reserved before it is built.
 		queued := content
-		if content, sendIdx = a.luaContent(ctx, route, env, content, sendIdx, results); len(sendIdx) == 0 {
+
+		content, sendIdx, release := a.luaReserved(ctx, s, route, env, content, srsSize(queued), sendIdx, results)
+		if len(sendIdx) == 0 {
 			return results
 		}
 
-		return a.viaSRSReturn(ctx, s, queued, content, sendIdx, results)
+		return a.viaSRSReturn(ctx, s, queued, content, sendIdx, results, release)
 	}
 
 	// The marker is read from the message as queued, before a script
@@ -277,14 +280,20 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 	// outbound.transmit sees only the recipients of this copy.
 	a.envTo(env, sendIdx)
 
-	if content, sendIdx = a.luaContent(ctx, route, env, content, sendIdx, results); len(sendIdx) == 0 {
+	content, sendIdx, release := a.luaReserved(ctx, s, route, env, content, 0, sendIdx, results)
+	if len(sendIdx) == 0 {
 		return results
 	}
 
-	release, ok := a.srsFits(ctx, s, content, nil, sendIdx, results)
+	ok = release != nil
+	if !ok {
+		release, ok = a.srsFits(ctx, s, content, nil, sendIdx, results)
+	}
+
 	if !ok {
 		return results
 	}
+
 	defer release()
 
 	plan := a.srsPlan(content, from)
@@ -362,11 +371,17 @@ func (a *run) srsTargets(s *SRSMail, content []byte, sendIdx []int, results []qu
 // the working set, released by the returned function. A return passes
 // the queued original too, which srsmail gets beside the copy.
 func (a *run) srsFits(ctx context.Context, s *SRSMail, content, original []byte, sendIdx []int, results []queuewire.Result) (func(), bool) {
-	n, o := srsSize(content), int64(0)
+	o := int64(0)
 	if original != nil {
 		o = srsSize(original)
 	}
 
+	return a.srsFitsSize(ctx, s, srsSize(content), o, sendIdx, results)
+}
+
+// srsFitsSize is srsFits for the sizes n of the copy and o of the
+// original (0 for none), known before the copy is built.
+func (a *run) srsFitsSize(ctx context.Context, s *SRSMail, n, o int64, sendIdx []int, results []queuewire.Result) (func(), bool) {
 	if n > s.MaxBytes || o > s.MaxBytes {
 		for _, k := range sendIdx {
 			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.4", reasonSRSSize
@@ -389,6 +404,29 @@ func (a *run) srsFits(ctx context.Context, s *SRSMail, content, original []byte,
 	}
 
 	return func() { s.Budget.Release(extra) }, true
+}
+
+// luaReserved runs luaContent and reserves an edited copy's growth, with
+// the original's size o (0 for none), before the copy is built. The
+// returned release is nil when no copy was edited or none is sent.
+func (a *run) luaReserved(ctx context.Context, s *SRSMail, route Route, env *smtp.Envelope, content []byte, o int64, sendIdx []int, results []queuewire.Result) ([]byte, []int, func()) {
+	var release func()
+
+	reserve := func(n int64) bool {
+		var ok bool
+
+		release, ok = a.srsFitsSize(ctx, s, n, o, sendIdx, results)
+
+		return ok
+	}
+
+	content, sendIdx = a.luaContent(ctx, route, env, content, sendIdx, results, reserve)
+	if len(sendIdx) == 0 && release != nil {
+		release()
+		release = nil
+	}
+
+	return content, sendIdx, release
 }
 
 // srsSize is the length of content as srsmail gets it: a message of

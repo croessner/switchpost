@@ -98,6 +98,10 @@ type Envelope struct {
 	// published on: one still on such a route defers once it is no
 	// redirect route, never leaving without SRS.
 	ForwardRoutes []string `json:"forward_routes,omitempty"`
+	// ReturnBindings are the egress identities of the return routes at
+	// publication: srsmail's return addresses are its provider's, so a
+	// recipient waits while its route names another provider.
+	ReturnBindings []string `json:"return_bindings,omitempty"`
 	// Prepared marks a copy srsmail prepared (smtpd.prepared, M6.1):
 	// delivery sends it as queued, without delivery headers or
 	// outbound.transmit edits that could break its signatures.

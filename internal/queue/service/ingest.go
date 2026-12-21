@@ -133,6 +133,20 @@ func srsRoutes(e queue.Envelope, modes map[string]string) (ret, fwd []string) {
 	return ret, fwd
 }
 
+// returnBindings are the current egress identities of the return
+// routes, in route order.
+func returnBindings(routes []string, bindings map[string]string) []string {
+	var out []string
+
+	for _, r := range routes {
+		if b := bindings[r]; b != "" {
+			out = append(out, b)
+		}
+	}
+
+	return out
+}
+
 // union is the sorted union of two route lists.
 func union(a, b []string) []string {
 	out := slices.Concat(a, b)
@@ -311,6 +325,7 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	// either takes as srsmail keeps the requirement (M6.1).
 	ret, fwd := srsRoutes(qe, s.cfg.SRSModes)
 	qe.ReturnRoutes, qe.ForwardRoutes = union(ret, env.ReturnRoutes), union(fwd, env.ForwardRoutes)
+	qe.ReturnBindings = returnBindings(qe.ReturnRoutes, s.cfg.Bindings)
 
 	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
 	if err == nil {

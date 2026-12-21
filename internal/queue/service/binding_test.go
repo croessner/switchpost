@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,5 +204,35 @@ func TestAdmissionBinding(t *testing.T) {
 
 	if r := job(t, f, ret).Rcpts[0]; r.Binding != "" {
 		t.Fatalf("return bound on a redirect route: %+v", r)
+	}
+}
+
+// TestReturnProvider (M6.1): publication records a return route's
+// egress identity; once the route names another srsmail provider, which
+// never issued the address, the lease is unadmitted and unbound.
+func TestReturnProvider(t *testing.T) {
+	a, b := "route=relay srsmail=unix:/a instance=mx-1 mode=return marker=x", "route=relay srsmail=unix:/b instance=mx-1 mode=return marker=x"
+
+	f := newFixture(t, Limits{})
+	f.stop()
+	f.bindings, f.srsModes = map[string]string{"relay": a}, map[string]string{"relay": "return"}
+	f.start()
+
+	in := f.dial(f.ingestP, queuewire.RoleCleanup)
+	_, qid := in.accept("x\r\n", "b@y.test")
+
+	if j := job(t, f, queue.QueueID(qid)); !slices.Equal(j.Env.ReturnBindings, []string{a}) {
+		t.Fatalf("return bindings %v", j.Env.ReturnBindings)
+	}
+
+	f.stop()
+	f.bindings = map[string]string{"relay": b}
+	f.start()
+
+	de := f.dial(f.deliveP, queuewire.RoleDeliver)
+
+	l, ok := de.reserve()
+	if !ok || !l.Unadmitted || l.Recipients[0].Binding != "" {
+		t.Fatalf("other provider: %v %+v", ok, l)
 	}
 }

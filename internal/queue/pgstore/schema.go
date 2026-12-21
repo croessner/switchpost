@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 31
+const schemaVersion = 32
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -293,6 +293,9 @@ var schema = []string{
 	// ReturnRoutes, ForwardRoutes).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS return_routes text[] NOT NULL DEFAULT '{}'`,
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS forward_routes text[] NOT NULL DEFAULT '{}'`,
+	// Version 32 (M6.1): the return routes' egress identities at
+	// publication (queue.Envelope.ReturnBindings).
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS return_bindings text[] NOT NULL DEFAULT '{}'`,
 }
 
 // migrate creates or checks the schema under the migration lock.

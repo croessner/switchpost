@@ -41,7 +41,12 @@ type srsReturn struct {
 // returns. The queue keeps the message as received after the Milter
 // stage: it goes as the original, and as the current message unless an
 // outbound.transmit script edited this attempt's copy.
-func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, queued, content []byte, sendIdx []int, results []queuewire.Result) []queuewire.Result {
+func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, queued, content []byte, sendIdx []int, results []queuewire.Result, release func()) []queuewire.Result {
+	// release holds the working set an edited copy reserved.
+	if release != nil {
+		defer release()
+	}
+
 	if a.l.From != "" {
 		// srsmail returns bounces only; anything else to its addresses
 		// is no return (RCPT should already have refused it).
@@ -63,11 +68,13 @@ func (a *run) viaSRSReturn(ctx context.Context, s *SRSMail, queued, content []by
 		return results
 	}
 
-	release, ok := a.srsFits(ctx, s, content, queued, sendIdx, results)
-	if !ok {
-		return results
+	if release == nil {
+		r, ok := a.srsFits(ctx, s, content, queued, sendIdx, results)
+		if !ok {
+			return results
+		}
+		defer r()
 	}
-	defer release()
 
 	plan := a.srsPlan(content, "")
 	plan.original = a.srsPlan(queued, "").message
