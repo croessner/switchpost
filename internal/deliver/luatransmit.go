@@ -36,7 +36,8 @@ var errSignedField = errors.New("lua: change to a signed header field")
 // It returns the recipients still to send.
 func (a *run) luaTransmit(ctx context.Context, route Route, data *queueConn, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) []int {
 	l := a.g.lua
-	if !l.has("outbound.transmit") || a.hiddenLease() {
+	if !l.has("outbound.transmit") || a.hiddenLease() || a.l.Prepared {
+		// Nor does a script edit a copy srsmail prepared (M6.1).
 		return sendIdx
 	}
 

@@ -53,7 +53,9 @@ func (a *run) capRecipients(route Route, env *smtp.Envelope, sendIdx []int, resu
 // anew. It returns the recipients still to send.
 func (a *run) deliveryHeaders(ctx context.Context, route Route, data *queueConn, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) []int {
 	h := route.Headers
-	if !h.DeliveredTo && !h.XOriginalTo && !h.ReturnPath && len(h.Remove) == 0 {
+	if !h.DeliveredTo && !h.XOriginalTo && !h.ReturnPath && len(h.Remove) == 0 || a.l.Prepared {
+		// A copy srsmail prepared leaves as queued: its signatures
+		// cover fields a route would add or remove (M6.1).
 		return sendIdx
 	}
 

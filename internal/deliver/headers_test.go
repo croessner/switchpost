@@ -342,3 +342,31 @@ func expectedOriginal(h config.DeliveryHeaders) string {
 
 	return orig
 }
+
+// TestPreparedUnchanged (M6.1): a copy srsmail prepared leaves as
+// queued, without the route's delivery header fields or removals; an
+// ordinary message on the same route gets them.
+func TestPreparedUnchanged(t *testing.T) {
+	content := "Received: from srsmail by egress\r\nX-Remove: signed\r\nSubject: s\r\n\r\nbody\r\n"
+
+	for _, prepared := range []bool{true, false} {
+		f := newFixture(t)
+		p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+		addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+		qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", Prepared: prepared}, content, "out", "x@remote.test")
+		f.deliverer(map[string]Route{"out": {NextHop: addr, Headers: config.DeliveryHeaders{ReturnPath: true, Remove: []string{"x-remove"}}}})
+
+		if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+			t.Fatalf("prepared=%v: %+v", prepared, j.Rcpts[0])
+		}
+
+		p.mu.Lock()
+		got := p.messages[0]
+		p.mu.Unlock()
+
+		if (got == content) != prepared {
+			t.Errorf("prepared=%v: %q", prepared, got)
+		}
+	}
+}

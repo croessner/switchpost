@@ -108,7 +108,7 @@ func (m srsReturns) Lookup(ctx context.Context, key string) Result {
 	// The whole reply within the limit, and one JSON object: trailing
 	// or cut data is a contract error, never a hit.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(m.s.cfg.MaxReply)+1))
-	if err != nil || len(body) > m.s.cfg.MaxReply || json.Unmarshal(body, &reply) != nil {
+	if err != nil || len(body) > m.s.cfg.MaxReply || json.Unmarshal(body, &reply) != nil || !UniqueObject(body) {
 		return Result{Kind: Contract, Detail: "srsmail reply"}
 	}
 

@@ -323,6 +323,7 @@ func TestSRSMailOutcomes(t *testing.T) {
 		// A success that is cut, followed by more data or names a refusal
 		// is no proof either way.
 		{"accepted with code", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "store_unavailable", "accepted"}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
+		{"status twice", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", `raw:{"status":"error","status":"accepted"}`}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 		{"trailing data", &fakeSRSMail{deliver: []fakeReply{{http.StatusOK, "", `raw:{"status":"accepted"}{"status":"error"}`}}}, queue.StateUncertain, reasonSRSUnconfirmed, 1},
 		// A refusal must be an error Result with its code; a redirection
 		// is never followed.
@@ -1350,4 +1351,75 @@ func (f *fixture) publishRedirect(from, content, route string, rcpts ...string) 
 	f.t.Helper()
 
 	return f.publishEnv(queue.Envelope{From: from, RedirectInput: true}, content, route, rcpts...)
+}
+
+// TestSRSMailProducerAlias (M6.1): an unmarked message whose target only
+// alias expansion reached goes through srsmail as the producer's own
+// alias expansion of the hosted address; another recipient of the same
+// message takes the unmarked route.
+func TestSRSMailProducerAlias(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	routes := srsRoutes(sock, "direct")
+	routes["direct"] = Route{NextHop: addr}
+
+	plain := "Received: from mx by forward\r\nFrom: sender@origin.test\r\nSubject: s\r\n\r\nbody\r\n"
+	e := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{
+		{Original: "team@hosted.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "team@hosted.test", Rule: "alias", Path: []string{"x@remote.test"}}}},
+		// Named directly as well as through the alias: no pure forward.
+		{Original: "y@remote.test", Effective: "y@remote.test", Route: "forward", Via: []queue.Via{{Origin: 1, Address: "y@remote.test"}}},
+		// A job of an older receive names no paths: no proof of alias.
+		{Original: "old@hosted.test", Effective: "z@remote.test", Route: "forward"},
+	}}
+	qid := f.publishEnv(e, plain, "forward")
+	f.deliverer(routes)
+
+	j := f.waitFinal(qid, settled(3))
+	if j.Rcpts[0].State != queue.StateRelayed || j.RouteOf(0) != "forward" || j.Rcpts[1].State != queue.StateRelayed || j.RouteOf(1) != "direct" || j.RouteOf(2) != "direct" {
+		t.Fatalf("states %+v routes %s %s %s", j.Rcpts, j.RouteOf(0), j.RouteOf(1), j.RouteOf(2))
+	}
+
+	srs.mu.Lock()
+	defer srs.mu.Unlock()
+
+	if len(srs.contexts) != 1 {
+		t.Fatalf("contexts %d", len(srs.contexts))
+	}
+
+	for _, c := range srs.contexts {
+		b := c.Branches[0]
+		if c.Operation != "producer_alias_expansion" || c.Incoming.Recipients[0].Address != "team@hosted.test" || b.NativeOriginalAddress != "team@hosted.test" ||
+			b.Recipient != "x@remote.test" || b.MailFrom != "sender@origin.test" || string(c.Message) != plain {
+			t.Fatalf("context %+v", c)
+		}
+	}
+}
+
+// TestSRSMailProducerAliasOnly: a message whose every recipient is a pure
+// alias target goes through srsmail alone, and no unmarked move is
+// logged for it.
+func TestSRSMailProducerAliasOnly(t *testing.T) {
+	f := newFixture(t)
+	srs := &fakeSRSMail{}
+	sock := srs.listen(t)
+
+	var logs syncBuffer
+
+	e := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{
+		{Original: "team@hosted.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "team@hosted.test", Rule: "alias", Path: []string{"x@remote.test"}}}},
+	}}
+	qid := f.publishEnv(e, "Subject: s\r\n\r\nbody\r\n", "forward")
+	f.delivererCfg(srsRoutes(sock, "direct"), func(c *Config) { c.Log = slog.New(slog.NewTextHandler(&logs, nil)) })
+
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
+		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+
+	if strings.Contains(logs.String(), "without the redirect marker") {
+		t.Fatalf("unmarked move logged: %s", logs.String())
+	}
 }

@@ -655,6 +655,10 @@ func TestBeforeQueuePrepared(t *testing.T) {
 		t.Fatalf("ordinary: %q", reason)
 	}
 
+	if qid, reason := sendStaged(t, f.dial(), "Subject: t\r\n\r\nbody\r\n", redirectBegin); qid == "" {
+		t.Fatalf("redirect: %q", reason)
+	}
+
 	prepared := func(b *cleanupwire.Begin) { b.Prepared = true }
 	if qid, reason := sendStaged(t, f.dial(), "Subject: t\r\n\r\nbody\r\n", prepared); qid == "" {
 		t.Fatalf("prepared: %q", reason)
@@ -667,6 +671,10 @@ func TestBeforeQueuePrepared(t *testing.T) {
 		"prepend":  func(b *cleanupwire.Begin) { b.Prepared, b.Prepend = true, []string{"X-Tag: added"} },
 		// A redirect input is a login.
 		"redirect without login": func(b *cleanupwire.Begin) { b.RedirectInput = true },
+		"redirect with prepend": func(b *cleanupwire.Begin) {
+			redirectBegin(b)
+			b.Prepend = []string{"X-Sieve-Redirected-From: <a@b>"}
+		},
 	} {
 		b := begin("one@example.test")
 		b.Ingress = "smtp"
@@ -679,4 +687,9 @@ func TestBeforeQueuePrepared(t *testing.T) {
 			t.Errorf("%s: %q", name, m.Op)
 		}
 	}
+}
+
+// redirectBegin makes b a message a redirect account submitted.
+func redirectBegin(b *cleanupwire.Begin) {
+	b.RedirectInput, b.Ingress, b.Account = true, "submission", "u-anna"
 }

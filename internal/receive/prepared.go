@@ -15,9 +15,10 @@ import (
 
 // prependList is the PREPEND fields for cleanup: none on a prepared
 // input, whose copy gains only its Received field, so no field reaches a
-// copy srsmail already signed.
+// copy srsmail already signed, and none from a redirect account, where
+// an added field could pose as the redirect marker.
 func (s *session) prependList() []string {
-	if s.prepared {
+	if s.prepared || s.redirectInput() {
 		return nil
 	}
 

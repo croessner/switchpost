@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 27
+const schemaVersion = 28
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -280,6 +280,8 @@ var schema = []string{
 	// Version 27 (M6.1): a message from a redirect input
 	// (queue.Envelope.RedirectInput); jobs published before carry none.
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS redirect_input boolean NOT NULL DEFAULT false`,
+	// Version 28 (M6.1): a copy srsmail prepared (queue.Envelope.Prepared).
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS prepared boolean NOT NULL DEFAULT false`,
 }
 
 // migrate creates or checks the schema under the migration lock.

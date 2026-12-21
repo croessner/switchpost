@@ -202,6 +202,27 @@ func TestOutboundLuaTransmitHidden(t *testing.T) {
 	}
 }
 
+// TestOutboundLuaTransmitPrepared (M6.1): outbound.transmit never runs
+// on a copy srsmail prepared, so a script can neither edit nor hold it.
+func TestOutboundLuaTransmitPrepared(t *testing.T) {
+	f := newFixture(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: all("250 2.0.0 queued")}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+	f.luaDeliverer(map[string]Route{"relay": {NextHop: addr}}, luaInstance(t, "transmit.lua", transmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+
+	qid := f.publishEnv(queue.Envelope{From: "a@example.test", Prepared: true}, "Subject: hold\r\n\r\nbody\r\n", "relay", "x@remote.test")
+	if j := f.waitFinal(qid, allFinal); j.Rcpts[0].State != queue.StateRelayed {
+		t.Fatalf("%+v", j.Rcpts[0])
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.messages) != 1 || p.messages[0] != "Subject: hold\r\n\r\nbody\r\n" {
+		t.Fatalf("sent %q", p.messages)
+	}
+}
+
 // TestSplitFieldsUnterminated: the last field of an
 // unterminated section is ended, so an added field starts its own line.
 func TestSplitFieldsUnterminated(t *testing.T) {

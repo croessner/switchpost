@@ -516,9 +516,9 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 		reportOf = &v
 	}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO sp_job (namespace, qid, acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, env_account, env_sender, require_tls, env_ret, env_envid, report_of, smtputf8, utf8_header, tls_optional, redirect_input)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18, $19, $20)`,
-		ns, qid, string(acc), env.From, env.EightBit, length, sum, micro(now), micro(now.Add(policy.MaxAge)), policy.MaxAttempts, env.Account, env.Sender, env.RequireTLS, env.Ret, env.EnvID, reportOf, env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO sp_job (namespace, qid, acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, env_account, env_sender, require_tls, env_ret, env_envid, report_of, smtputf8, utf8_header, tls_optional, redirect_input, prepared)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18, $19, $20, $21)`,
+		ns, qid, string(acc), env.From, env.EightBit, length, sum, micro(now), micro(now.Add(policy.MaxAge)), policy.MaxAttempts, env.Account, env.Sender, env.RequireTLS, env.Ret, env.EnvID, reportOf, env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared); err != nil {
 		return err
 	}
 

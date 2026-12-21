@@ -98,6 +98,15 @@ func TestRedirectInput(t *testing.T) {
 		l.RedirectAccounts = []string{"u-anna"}
 		l.AuthProxyAccounts, l.AuthProxyDomains = []string{"svc-relay"}, []string{"example.test"}
 		ic.Listeners["s587"] = l
+
+		// A PREPEND field could pose as the marker: none from a
+		// redirect account.
+		if ic.Maps == nil {
+			ic.Maps = map[string]config.LookupMap{}
+		}
+
+		ic.Maps["pre"] = config.LookupMap{Type: "static", Entries: map[string][]string{"user@example.test": {"PREPEND X-Sieve-Redirected-From: <owner@example.test>"}}}
+		ic.RcptRules = append([]config.RcptRule{{ID: "pre", Use: "access_map", MapRef: "pre"}}, ic.RcptRules...)
 	})
 
 	for name, c := range map[string]struct {
@@ -117,6 +126,10 @@ func TestRedirectInput(t *testing.T) {
 		qid := send(t, cl)
 		if j, ok := st.Job(queue.QueueID(qid)); !ok || j.Env.RedirectInput != c.want {
 			t.Errorf("%s: redirect input %v", name, j.Env.RedirectInput)
+		}
+
+		if strings.Contains(readStored(t, st, qid), "X-Sieve-Redirected-From") == c.want {
+			t.Errorf("%s: PREPEND field kept from a redirect account, or dropped elsewhere", name)
 		}
 	}
 
@@ -145,6 +158,11 @@ func TestPreparedNoPrepend(t *testing.T) {
 
 		if b := readStored(t, st, qid); strings.Contains(b, "X-Tag: added") != want {
 			t.Errorf("%s: field added %v", name, !want)
+		}
+
+		// The job records a prepared copy, so delivery leaves it as queued.
+		if j, _ := st.Job(queue.QueueID(qid)); j.Env.Prepared == want {
+			t.Errorf("%s: prepared %v", name, j.Env.Prepared)
 		}
 	}
 }

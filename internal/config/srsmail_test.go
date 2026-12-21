@@ -282,6 +282,10 @@ func TestSRSMailRedirectAccounts(t *testing.T) {
 		"no provider":         {src, "routing.defaults/routing.relayhost_ref"},
 		"ordinary relay host": {strings.Replace(relayed, "routing.relayhost_ref: forward", "routing.relayhost_ref: mailbox", 1), "routing.defaults/routing.relayhost_ref"},
 		"smtp listener":       {strings.Replace(relayed, "        smtpd.tls_mode: starttls\n", "        smtpd.tls_mode: starttls\n        smtpd.redirect_accounts: [svc-shardpost]\n", 1), in + "smtpd.listeners/starttls/smtpd.protocol"},
+		// Nothing that can change the marker reaches the redirect input.
+		"milter":       {strings.Replace(relayed, "        smtpd.redirect_accounts: [svc-shardpost]\n", "        smtpd.redirect_accounts: [svc-shardpost]\n        smtpd.milter_service: rspamd\n", 1), in + "smtpd.listeners/submission/smtpd.milter_service"},
+		"rcpt policy":  {strings.Replace(relayed, "    smtpd.authentication:\n", "    smtpd.rcpt_rules:\n      - smtpd.policy_service_ref: policy\n    smtpd.authentication:\n", 1), in + "smtpd.rcpt_rules/0"},
+		"cleanup edit": {strings.Replace(relayed, "    smtpd.authentication:\n", "    lookup.maps:\n      hdr:\n        lookup.type: regexp\n        lookup.entries:\n          \"/^X-A:/\": [\"IGNORE\"]\n    cleanup.before_queue_rules:\n      - cleanup.header_map_ref: hdr\n    smtpd.authentication:\n", 1), in + "cleanup.before_queue_rules/0"},
 	} {
 		if g, diags := compileString(c.src); g != nil || !hasDiag(diags, CodeConflict, c.path) {
 			t.Errorf("%s: want conflict at %s, got %v", name, c.path, diags)

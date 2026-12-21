@@ -79,10 +79,14 @@ type Envelope struct {
 	// Account is the account ID of an authenticated submission (M3.1),
 	// empty otherwise; for ownership and logs, never for delivery.
 	Account string `json:"account,omitempty"`
-	// RedirectInput marks a message received on a listener with
-	// smtpd.redirect_input (M6.1): only there may a mailbox server's
+	// RedirectInput marks a message a redirect account submitted
+	// (smtpd.redirect_accounts, M6.1): only then may a mailbox server's
 	// redirect marker send it through srsmail.
 	RedirectInput bool `json:"redirect_input,omitempty"`
+	// Prepared marks a copy srsmail prepared (smtpd.prepared, M6.1):
+	// delivery sends it as queued, without delivery headers or
+	// outbound.transmit edits that could break its signatures.
+	Prepared bool `json:"prepared,omitempty"`
 	// Sender is the canonical reverse-path for outbound MAIL FROM; empty
 	// means From. From stays the target of reports (ARCHITECTURE
 	// "Canonical rewriting and automatic blind copies"). Reports address

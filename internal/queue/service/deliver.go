@@ -491,7 +491,7 @@ func firstDomain(c *queue.Candidate) {
 func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	w := queuewire.Lease{
 		Token: l.Token, QueueID: string(c.QID), Route: c.Route, Deadline: l.Deadline, FixedEnd: l.FixedEnd,
-		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, RedirectInput: j.Env.RedirectInput, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
+		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, RedirectInput: j.Env.RedirectInput, Prepared: j.Env.Prepared, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
 	}
 
 	// An administrative alert is no DSN: it passes the ordinary
@@ -530,7 +530,7 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 		}
 
 		if r.Original != r.Effective {
-			lr.Original = r.Original
+			lr.Original, lr.Alias = r.Original, aliasOnly(r)
 		}
 
 		lr.Notify, lr.ORCPT = forwardDSN(j.Env, splits, i)
@@ -539,6 +539,22 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	}
 
 	return w
+}
+
+// aliasOnly reports a recipient every path of which is an alias
+// expansion: no received RCPT named it directly.
+func aliasOnly(r queue.Recipient) bool {
+	if len(r.Via) == 0 {
+		return false
+	}
+
+	for _, v := range r.Via {
+		if v.Rule != "alias" {
+			return false
+		}
+	}
+
+	return true
 }
 
 // reported tells the role about a durable report.

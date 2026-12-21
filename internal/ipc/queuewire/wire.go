@@ -368,10 +368,12 @@ type Envelope struct {
 	// DANE and MTA-STS policy (§4.2.2). An older queue refuses it as an
 	// unknown field.
 	TLSOptional bool `json:"tls_optional,omitempty"`
-	// RedirectInput marks a message from a listener with
-	// smtpd.redirect_input (M6.1); an older queue refuses it as an
-	// unknown field.
+	// RedirectInput marks a message a redirect account submitted
+	// (M6.1); an older queue refuses it as an unknown field.
 	RedirectInput bool `json:"redirect_input,omitempty"`
+	// Prepared marks a copy srsmail prepared (M6.1); an older queue
+	// refuses it as an unknown field.
+	Prepared bool `json:"prepared,omitempty"`
 	// Ret and EnvID are the MAIL parameters RET (FULL or HDRS) and ENVID
 	// as received, in xtext (RFC 3461 §4.3, §4.4); empty without them.
 	// An older queue refuses them as unknown fields.
@@ -555,6 +557,10 @@ type LeaseRecipient struct {
 	// an automatic copy, ORCPT naming the received address.
 	Notify string `json:"notify,omitempty"`
 	ORCPT  string `json:"orcpt,omitempty"`
+	// Alias reports a recipient that only alias expansion reached, from
+	// the hosted address Original (M6.1): srsmail forwards it as the
+	// producer's own alias expansion.
+	Alias bool `json:"alias,omitempty"`
 }
 
 // Lease answers Reserve.
@@ -580,6 +586,9 @@ type Lease struct {
 	// srsmail route may take its marker (M6.1); an older deliver refuses
 	// it as an unknown field.
 	RedirectInput bool `json:"redirect_input,omitempty"`
+	// Prepared: a copy srsmail prepared leaves as queued (M6.1); an
+	// older deliver refuses it as an unknown field.
+	Prepared bool `json:"prepared,omitempty"`
 	// Ret and EnvID go to a next hop that offers DSN (RFC 3461 §5).
 	Ret        string           `json:"ret,omitempty"`
 	EnvID      string           `json:"envid,omitempty"`

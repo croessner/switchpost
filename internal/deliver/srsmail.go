@@ -18,6 +18,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dkim2"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -155,6 +156,11 @@ func readSRSReply(resp *http.Response) (srsReply, error) {
 		return srsReply{}, fmt.Errorf("deliver: srsmail reply: %w", err)
 	}
 
+	if !lookup.UniqueObject(data) {
+		// A field named twice could be read either way.
+		return srsReply{}, errors.New("deliver: srsmail reply names a field twice")
+	}
+
 	switch {
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:
 		if (r.Status == "") == (r.Recipient == "") || r.Status == "error" || r.Code != "" {
@@ -238,23 +244,8 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 	// could remove it, and counts only for a message from a redirect
 	// input: anywhere else it is a client's text (srsmail's contract:
 	// the mailbox server's assertion on its authenticated input).
-	from, marker := redirectedFrom(content, s.MarkerField)
-	if !a.l.RedirectInput {
-		marker = markerAbsent
-	}
-
-	switch marker {
-	case markerAbsent:
-		return a.unmarked(s, sendIdx, results)
-	case markerInvalid:
-		// A redirect whose marker names no address srsmail can take:
-		// never the unmarked route, which would send it without SRS.
-		a.s.cfg.Log.Warn("redirect marker without a usable address on an srsmail route", "queue_id", a.l.QueueID, "route", a.l.Route)
-
-		for _, k := range sendIdx {
-			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSMarker
-		}
-
+	from, sendIdx, aliasPlan := a.srsTargets(s, content, sendIdx, results)
+	if len(sendIdx) == 0 {
 		return results
 	}
 
@@ -279,10 +270,51 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 			continue
 		}
 
-		a.srsDeliver(ctx, s, plan, k, &results[k])
+		p := plan
+		if aliasPlan {
+			p.from, p.operation = a.l.Recipients[k].Original, srsProducerAlias
+		}
+
+		a.srsDeliver(ctx, s, p, k, &results[k])
 	}
 
 	return results
+}
+
+// srsTargets classifies the message by its marker and returns the
+// redirecting address and the recipients srsmail takes; the others are
+// settled in results. The bool reports the producer's own alias
+// forwards of an unmarked message.
+func (a *run) srsTargets(s *SRSMail, content []byte, sendIdx []int, results []queuewire.Result) (string, []int, bool) {
+	from, marker := redirectedFrom(content, s.MarkerField)
+	if !a.l.RedirectInput {
+		marker = markerAbsent
+	}
+
+	switch marker {
+	case markerAbsent:
+		// A target only alias expansion reached is the producer's own
+		// forward of the hosted alias address; anything else unmarked
+		// takes the unmarked route.
+		var aliased []int
+		if aliased, sendIdx = a.srsAliased(sendIdx); len(sendIdx) > 0 {
+			a.unmarked(s, sendIdx, results)
+		}
+
+		return from, aliased, true
+	case markerInvalid:
+		// A redirect whose marker names no address srsmail can take:
+		// never the unmarked route, which would send it without SRS.
+		a.s.cfg.Log.Warn("redirect marker without a usable address on an srsmail route", "queue_id", a.l.QueueID, "route", a.l.Route)
+
+		for _, k := range sendIdx {
+			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSMarker
+		}
+
+		return from, nil, false
+	}
+
+	return from, sendIdx, false
 }
 
 // srsFits checks the copy srsmail gets as srsPlan builds it, after a
@@ -510,6 +542,29 @@ type srsPlan struct {
 	digest   string
 	from     string
 	attrs    srsAttributes
+	// operation is the srsmail context operation: a relayed redirect
+	// unless the producer expanded an alias.
+	operation string
+}
+
+// The srsmail context operations SwitchPost registers.
+const (
+	srsRelayedRedirect = "relayed_redirect"
+	srsProducerAlias   = "producer_alias_expansion"
+)
+
+// srsAliased splits sendIdx into the recipients only alias expansion
+// reached, with their hosted address, and the rest.
+func (a *run) srsAliased(sendIdx []int) (aliased, rest []int) {
+	for _, k := range sendIdx {
+		if a.l.Recipients[k].Alias {
+			aliased = append(aliased, k)
+		} else {
+			rest = append(rest, k)
+		}
+	}
+
+	return aliased, rest
 }
 
 func (a *run) srsPlan(content []byte, from string) srsPlan {
@@ -521,7 +576,7 @@ func (a *run) srsPlan(content []byte, from string) srsPlan {
 
 	sum := sha256.Sum256(content)
 
-	return srsPlan{message: content, digest: hex.EncodeToString(sum[:]), from: from, attrs: a.srsAttributes()}
+	return srsPlan{message: content, digest: hex.EncodeToString(sum[:]), from: from, attrs: a.srsAttributes(), operation: srsRelayedRedirect}
 }
 
 // srsDeliver registers, commits and delivers the context of recipient k
@@ -774,7 +829,7 @@ func (a *run) srsContext(s *SRSMail, plan srsPlan, k int) srsContext {
 
 	return srsContext{
 		Version: 3, ID: "sp-" + a.srsDerive("switchpost-srsmail-context", k)[:40], Generation: "sp-" + a.srsDerive("switchpost-srsmail-generation", k),
-		Instance: s.Instance, Operation: "relayed_redirect", Complete: true, Message: plan.message, MessageSHA256: plan.digest,
+		Instance: s.Instance, Operation: plan.operation, Complete: true, Message: plan.message, MessageSHA256: plan.digest,
 		Incoming: srsEnvelope{Attributes: plan.attrs, MailFrom: a.l.From, Recipients: []srsInputs{{ID: srsInput, Address: plan.from, DSN: unknown}}},
 		Branches: []srsBranchSpec{{
 			ID: srsBranch, Kind: "external", MailFrom: a.l.From, Recipient: r.Address, NativeOriginalAddress: plan.from,
