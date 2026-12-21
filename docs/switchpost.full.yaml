@@ -1075,6 +1075,9 @@ core.instances:
         smtpd.on_error: defer
       - smtpd.milter_ref: statistics
         smtpd.on_error: continue
+        # Skip the filter for these clients, like a Postfix smtpd_milter_maps DISABLE entry.
+        smtpd.when:
+          smtpd.client_ip_not_in: ["192.0.2.32/27"]
       - smtpd.mta_hook_ref: content_policy
     cleanup.staging:
       cleanup.directory: "/var/spool/switchpost/ingress/tmp"

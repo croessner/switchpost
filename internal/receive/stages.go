@@ -30,6 +30,7 @@ type stageRule struct {
 	listeners        []string
 	peers            []netip.Prefix // peer_ip_in: the connecting address
 	clients          []netip.Prefix // client_ip_in: the client, after a PROXY header
+	notClients       []netip.Prefix // client_ip_not_in
 	heloKind         string
 	helos            []string // lower case
 	authenticated    bool
@@ -82,7 +83,7 @@ func compileStage(name string, def string, in []config.StageRule, ic config.Inst
 		w := c.When
 		st.rules = append(st.rules, stageRule{
 			id: c.ID, mode: luaMode(c.Mode, c.LuaRef, lk), action: c.Action, listeners: w.Listeners,
-			peers: prefixes(w.PeerIPs), clients: prefixes(w.ClientIPs), heloKind: w.HeloNameKind, helos: lower(w.HeloNames),
+			peers: prefixes(w.PeerIPs), clients: prefixes(w.ClientIPs), notClients: prefixes(w.ClientIPsNot), heloKind: w.HeloNameKind, helos: lower(w.HeloNames),
 			authenticated: w.Authenticated, null: w.SenderIsNull, rcptGT: w.AcceptedRcptGT,
 			ext: ruleExt(c, ic, lk),
 		})
@@ -96,6 +97,7 @@ func (c *stageRule) matches(f stageFacts) bool {
 	case len(c.listeners) > 0 && !slices.Contains(c.listeners, f.listener),
 		len(c.peers) > 0 && !slices.ContainsFunc(c.peers, func(p netip.Prefix) bool { return p.Contains(f.peerAddr()) }),
 		len(c.clients) > 0 && !slices.ContainsFunc(c.clients, func(p netip.Prefix) bool { return p.Contains(f.client) }),
+		notIn(c.notClients, f.client),
 		c.heloKind != "" && heloKind(f.helo) != c.heloKind,
 		len(c.helos) > 0 && !slices.Contains(c.helos, strings.ToLower(f.helo)),
 		c.authenticated && f.account == "",

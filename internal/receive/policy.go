@@ -73,7 +73,7 @@ type mailRule struct {
 	listeners, ingress    []string
 	null, authenticated   bool
 	addresses, domains    []string // lower case
-	clients               []netip.Prefix
+	clients, notClients   []netip.Prefix
 }
 
 // sessionFacts are what a rule can see of the session.
@@ -233,6 +233,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 			id: c.ID, mode: c.Mode, action: c.Action, use: c.Use,
 			listeners: c.When.Listeners, ingress: c.When.Ingress, null: c.When.SenderIsNull, authenticated: c.When.Authenticated,
 			addresses: foldDomains(c.When.SenderAddresses), domains: lower(c.When.SenderDomains), clients: prefixes(c.When.ClientIPs),
+			notClients: prefixes(c.When.ClientIPsNot),
 		}
 
 		if c.Use == "access_map" {
@@ -333,6 +334,11 @@ func foldDomains(v []string) []string {
 
 // within reports whether a constrains nothing or contains v.
 func within(set []string, v string) bool { return len(set) == 0 || slices.Contains(set, v) }
+
+// notIn reports a client inside one of the excluding prefixes.
+func notIn(set []netip.Prefix, ip netip.Addr) bool {
+	return len(set) > 0 && inPrefixes(set, ip)
+}
 
 func inPrefixes(set []netip.Prefix, ip netip.Addr) bool {
 	if len(set) == 0 {
@@ -548,7 +554,7 @@ func (r *rules) requiredAfter(ctx context.Context, from int, f sessionFacts, sen
 }
 
 func (c *mailRule) matches(f sessionFacts, sender string) bool {
-	if !within(c.listeners, f.listener) || !within(c.ingress, f.ingress) || (c.authenticated && f.account == "") || !inPrefixes(c.clients, f.client) {
+	if !within(c.listeners, f.listener) || !within(c.ingress, f.ingress) || (c.authenticated && f.account == "") || !inPrefixes(c.clients, f.client) || notIn(c.notClients, f.client) {
 		return false
 	}
 

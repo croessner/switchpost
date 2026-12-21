@@ -1284,8 +1284,11 @@ type StageCondition struct {
 	Listeners []string `cfg:"smtpd.listener_in_ref,max=64,reload=parent"`
 	// PeerIPs is the connecting address (smtpd.peer_ip_in); ClientIPs
 	// the same address for the later stages (smtpd.client_ip_in).
-	PeerIPs       []string `cfg:"smtpd.peer_ip_in,format=cidr,max=256,reload=parent"`
-	ClientIPs     []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=parent"`
+	PeerIPs   []string `cfg:"smtpd.peer_ip_in,format=cidr,max=256,reload=parent"`
+	ClientIPs []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=parent"`
+	// ClientIPsNot (M5) excludes clients in these CIDR prefixes, like a
+	// Postfix smtpd_milter_maps DISABLE entry.
+	ClientIPsNot  []string `cfg:"smtpd.client_ip_not_in,format=cidr,max=256,reload=parent"`
 	HeloNameKind  string   `cfg:"smtpd.helo_name_kind,enum=single_label|address_literal,reload=parent"`
 	HeloNames     []string `cfg:"smtpd.helo_name_in,maxlen=255,max=256,reload=parent"`
 	Authenticated bool     `cfg:"smtpd.authenticated,default=false,reload=parent"`
@@ -1330,10 +1333,13 @@ type RcptRule struct {
 
 // RcptCondition is a conjunction; an absent field does not constrain.
 type RcptCondition struct {
-	Listeners        []string `cfg:"smtpd.listener_in_ref,max=64,reload=next_transaction"`
-	Ingress          []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
-	Authenticated    bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
-	ClientIPs        []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
+	Listeners     []string `cfg:"smtpd.listener_in_ref,max=64,reload=next_transaction"`
+	Ingress       []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
+	Authenticated bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
+	ClientIPs     []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
+	// ClientIPsNot (M5) excludes clients in these CIDR prefixes, like a
+	// Postfix smtpd_milter_maps DISABLE entry.
+	ClientIPsNot     []string `cfg:"smtpd.client_ip_not_in,format=cidr,max=256,reload=next_transaction"`
 	RecipientDomains []string `cfg:"smtpd.recipient_domain_in,format=hostname,max=1024,reload=next_transaction"`
 	// ClientCerts (M5): SHA-256 fingerprints of client certificates, like
 	// Postfix check_ccert_access.
@@ -1350,6 +1356,9 @@ type MailCondition struct {
 	SenderDomains   []string `cfg:"smtpd.sender_domain_in,format=hostname,max=1024,reload=next_transaction"`
 	Authenticated   bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
 	ClientIPs       []string `cfg:"smtpd.client_ip_in,format=cidr,max=256,reload=next_transaction"`
+	// ClientIPsNot (M5) excludes clients in these CIDR prefixes, like a
+	// Postfix smtpd_milter_maps DISABLE entry.
+	ClientIPsNot []string `cfg:"smtpd.client_ip_not_in,format=cidr,max=256,reload=next_transaction"`
 }
 
 // LookupMap is a named lookup source: static entries, or with
