@@ -729,7 +729,7 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 		return replyUnavailable
 	}
 
-	separate, inBegin := splitBegin(len(b.Prepend) > 0, batches)
+	separate, inBegin := splitBegin(b, batches)
 	for _, rb := range separate {
 		if err := s.c.WriteMessage(cleanupwire.OpRecipients, cleanupwire.Recipients{Recipients: rb}); err != nil {
 			return s.lost()
@@ -755,12 +755,19 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 	}
 }
 
+// crowded reports a Begin whose own fields take the room a recipient
+// batch would have: PREPEND fields (at most maxPrependBytes) or the
+// srsmail routes and return bindings (up to 16 of 512 bytes, M6.1).
+func crowded(b cleanupwire.Begin) bool {
+	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0
+}
+
 // splitBegin decides which recipient batches go in their own frames and
-// which one Begin carries. PREPEND fields take the room the last batch
+// which one Begin carries. A crowded Begin takes the room the last batch
 // would have: every batch goes in its own frame then, and Begin holds the
-// session facts and at most maxPrependBytes of fields.
-func splitBegin(prepend bool, batches [][]cleanupwire.Recipient) ([][]cleanupwire.Recipient, []cleanupwire.Recipient) {
-	if prepend {
+// session facts and its own fields.
+func splitBegin(b cleanupwire.Begin, batches [][]cleanupwire.Recipient) ([][]cleanupwire.Recipient, []cleanupwire.Recipient) {
+	if crowded(b) {
 		return batches, nil
 	}
 

@@ -1,14 +1,18 @@
 package receive
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
 
 // TestAccessPrepend (Postfix access(5) PREPEND): a PREPEND value of an
@@ -155,11 +159,11 @@ func TestPrependRefusedAlias(t *testing.T) {
 func TestPrependFrame(t *testing.T) {
 	batches := [][]cleanupwire.Recipient{{{Original: "a@example.test"}}, {{Original: "b@example.test"}}}
 
-	if sep, in := splitBegin(true, batches); len(sep) != 2 || in != nil {
+	if sep, in := splitBegin(cleanupwire.Begin{Prepend: []string{"X-A: b"}}, batches); len(sep) != 2 || in != nil {
 		t.Errorf("with fields: %d separate, %d in Begin", len(sep), len(in))
 	}
 
-	if sep, in := splitBegin(false, batches); len(sep) != 1 || len(in) != 1 || in[0].Original != "b@example.test" {
+	if sep, in := splitBegin(cleanupwire.Begin{}, batches); len(sep) != 1 || len(in) != 1 || in[0].Original != "b@example.test" {
 		t.Errorf("without fields: %d separate, %d in Begin", len(sep), len(in))
 	}
 
@@ -195,5 +199,44 @@ func TestPrependFrame(t *testing.T) {
 	b := readStored(t, st, strings.TrimPrefix(got, "250 2.0.0 Queued as "))
 	if n := strings.Count(b, "\r\nX-W"); n < 15 || n > 16 {
 		t.Errorf("%d fields", n)
+	}
+}
+
+// TestCrowdedBegin (M6.1): srsmail routes and return bindings, like
+// PREPEND fields, send every recipient batch in its own frame, and the
+// largest such Begin fits a control frame on its own.
+func TestCrowdedBegin(t *testing.T) {
+	if crowded(cleanupwire.Begin{}) {
+		t.Fatal("plain Begin crowded")
+	}
+
+	b := cleanupwire.Begin{Deadline: time.Now()}
+
+	for i := range queuewire.MaxSRSRoutes {
+		r := fmt.Sprintf("%s%02d", strings.Repeat("r", 62), i)
+		b.ReturnRoutes = append(b.ReturnRoutes, r)
+		b.ForwardRoutes = append(b.ForwardRoutes, r)
+		b.ReturnBindings = append(b.ReturnBindings, "route="+r+" "+strings.Repeat("x", queuewire.MaxBinding-len(r)-7))
+	}
+
+	for name, edit := range map[string]func(*cleanupwire.Begin){
+		"return routes":   func(c *cleanupwire.Begin) { c.ReturnRoutes = b.ReturnRoutes },
+		"forward routes":  func(c *cleanupwire.Begin) { c.ForwardRoutes = b.ForwardRoutes },
+		"return bindings": func(c *cleanupwire.Begin) { c.ReturnBindings = b.ReturnBindings },
+		"prepend":         func(c *cleanupwire.Begin) { c.Prepend = []string{"X-A: b"} },
+	} {
+		var c cleanupwire.Begin
+		if edit(&c); !crowded(c) {
+			t.Errorf("%s: not crowded", name)
+		}
+
+		if sep, in := splitBegin(c, [][]cleanupwire.Recipient{{{Original: "a@example.test"}}}); len(sep) != 1 || in != nil {
+			t.Errorf("%s: a batch in Begin", name)
+		}
+	}
+
+	raw, err := json.Marshal(b)
+	if err != nil || len(raw) > ipc.MaxControl {
+		t.Fatalf("largest srsmail Begin %d bytes: %v", len(raw), err)
 	}
 }
