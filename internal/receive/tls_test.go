@@ -738,7 +738,8 @@ func TestClientCertificateCRLRollover(t *testing.T) {
 		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("--BEGIN X509 CRL-----"), 1),
 		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----"), []byte("BEGIN X509 CRL"), 1),
 		bytes.Replace(partnerCRL, []byte("-----BEGIN X509 CRL-----\n"), []byte("-----BEGIN X509 CRL\n"), 1),
-		[]byte("-----BEGIN X509 CRL"),                                // truncated
+		[]byte("-----BEGIN X509 CRL"), // truncated
+		bytes.ReplaceAll(partnerCRL, []byte("X509 CRL"), []byte("X509  CRL")),
 		append([]byte("# Format - BEGIN X509 CRL\n"), partnerCRL...), // an annotation naming the label
 	} {
 		write(crlFile, append(append([]byte{}, old.CRL(t, time.Now().Add(time.Hour))...), damaged...))

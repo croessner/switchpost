@@ -112,7 +112,11 @@ func parseCRLs(data []byte, cas []*x509.Certificate) ([]*x509.RevocationList, er
 
 		rest = next
 
-		if b.Type != "X509 CRL" {
+		switch {
+		case b.Type != "X509 CRL" && crlLabel.MatchString(b.Type):
+			// A spelling such as "X509  CRL" decodes but is no CRL block.
+			return nil, errors.New("client CRL: a block does not decode")
+		case b.Type != "X509 CRL":
 			continue
 		}
 
