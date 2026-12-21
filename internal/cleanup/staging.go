@@ -364,7 +364,9 @@ func (m *msg) seal(st *staged) (int64, string, streamResult) {
 		return write(p)
 	}
 
-	ok := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil && write(hdr)
+	// The Received and PREPEND fields count: a prepended TLS-Required or
+	// Content-Type field is as stored as any other.
+	ok := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil && body(hdr)
 
 	from := int64(0)
 

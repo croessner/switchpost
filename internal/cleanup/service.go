@@ -516,6 +516,10 @@ func (m *msg) stream() (int64, string, streamResult) {
 
 	cr := m.c.Content(cleanupwire.OpEnd)
 	scan, mime := newHeaderScanner(), newMIMEScanner()
+	// The MIME structure and the TLS-Required tag include the PREPEND
+	// fields, which are stored above the received header.
+	mime.scan(hdr)
+
 	buf := make([]byte, ipc.MaxContent)
 	headerOK := true
 

@@ -242,6 +242,13 @@ func sendStaged(t *testing.T, r *receiver, body string, opts ...func(*cleanupwir
 // committed notice runs after the release (M3.3 WP-6c).
 // headerMark: the header mark follows the sealed header section (M3.6
 // WP-3b).
+// queuedTLS reports a stored job with the TLS-Required tag as want.
+func queuedTLS(st *filestore.Store, q string, want bool) bool {
+	j, ok := st.Job(queue.QueueID(q))
+
+	return ok && j.Env.TLSOptional == want
+}
+
 func headerMark(t *testing.T, r *receiver, st *filestore.Store, ascii string) {
 	t.Helper()
 
@@ -261,6 +268,17 @@ func headerMark(t *testing.T, r *receiver, st *filestore.Store, ascii string) {
 		if j, ok := st.Job(queue.QueueID(q)); !ok || !j.Env.TLSOptional {
 			t.Fatalf("%s: tag lost: %+v", subject, j.Env)
 		}
+	}
+
+	// PREPEND fields count in the sealed header too (M5).
+	pre := func(f string) func(*cleanupwire.Begin) { return func(b *cleanupwire.Begin) { b.Prepend = []string{f} } }
+
+	if q, _ = sendStaged(t, r, "Subject: keep\r\nTLS-Required: No\r\n\r\nbody\r\n", pre("TLS-Required: Yes")); !queuedTLS(st, q, false) {
+		t.Fatal("prepended second field kept the tag")
+	}
+
+	if q, _ = sendStaged(t, r, "Subject: keep\r\n\r\nbody\r\n", pre("TLS-Required: No")); !queuedTLS(st, q, true) {
+		t.Fatal("prepended field not seen")
 	}
 
 	// A binding that adds the field tags the message; one that makes it

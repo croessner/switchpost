@@ -348,15 +348,20 @@ func TestTLSRequiredJob(t *testing.T) {
 		requireTLS bool
 		body       string
 		want       bool
+		prepend    []string
 	}{
-		{false, "TLS-Required: No\r\nSubject: x\r\n\r\nbody\r\n", true},
-		{false, "Subject: x\r\n\r\nbody\r\n", false},
-		{true, "TLS-Required: No\r\nSubject: x\r\n\r\nbody\r\n", false},
+		{false, "TLS-Required: No\r\nSubject: x\r\n\r\nbody\r\n", true, nil},
+		{false, "Subject: x\r\n\r\nbody\r\n", false, nil},
+		{true, "TLS-Required: No\r\nSubject: x\r\n\r\nbody\r\n", false, nil},
 		// Header fields only, without a separator.
-		{false, "Subject: x\r\nTLS-Required: No\r\n", true},
-		{false, "TLS-Required: No\r\nTLS-Required: No\r\n", false},
+		{false, "Subject: x\r\nTLS-Required: No\r\n", true, nil},
+		{false, "TLS-Required: No\r\nTLS-Required: No\r\n", false, nil},
+		// PREPEND fields count as stored (M5).
+		{false, "TLS-Required: No\r\nSubject: x\r\n\r\nbody\r\n", false, []string{"TLS-Required: Yes"}},
+		{false, "Subject: x\r\n\r\nbody\r\n", true, []string{"TLS-Required: No"}},
 	} {
 		b := begin("one@example.test")
+		b.Prepend = c.prepend
 		if c.requireTLS {
 			b.RequireTLS, b.TLS = true, &ok
 		}
