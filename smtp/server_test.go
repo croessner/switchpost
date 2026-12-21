@@ -408,6 +408,52 @@ func TestServerErrorBudget(t *testing.T) {
 	}
 }
 
+// TestServerErrorDelay: from ErrorDelayAfter failures on, every reply
+// waits ErrorDelay (Postfix smtpd_error_sleep_time); fewer failures,
+// or none since an accepted message, never wait.
+func TestServerErrorDelay(t *testing.T) {
+	const delay = 60 * time.Millisecond
+
+	for _, tc := range []struct {
+		after int
+		in    string
+		min   time.Duration
+		max   time.Duration
+	}{
+		// The second failure and the NOOP after it wait.
+		{2, lines("EHLO c.test", "XX", "XX", "NOOP", "QUIT"), 2 * delay, time.Hour},
+		{3, lines("EHLO c.test", "XX", "XX", "NOOP", "QUIT"), 0, delay},
+		// Unset, the threshold is ten failures.
+		{0, lines("EHLO c.test", "XX", "NOOP", "QUIT"), 0, delay},
+		// An accepted message resets the count.
+		{2, lines("EHLO c.test", "XX", "MAIL FROM:<a@example.test>", "RCPT TO:<b@example.test>", "DATA") + lines("x", ".") + lines("XX", "NOOP", "QUIT"), 0, delay},
+	} {
+		cfg := testConfig()
+		cfg.ErrorDelay, cfg.ErrorDelayAfter = delay, tc.after
+		start := time.Now()
+
+		out, _, err := run(t, cfg, &recHandler{}, script(tc.in))
+		if took := time.Since(start); err != nil || took < tc.min || took >= tc.max {
+			t.Errorf("after %d: %s, %v %q", tc.after, took, err, out)
+		}
+	}
+
+	// A pipelined batch: the replies buffered before a delay go out
+	// before it, in a write of their own.
+	writes := func(d time.Duration) int {
+		cfg := testConfig()
+		cfg.ErrorDelay, cfg.ErrorDelayAfter = d, 2
+
+		_, c, _ := run(t, cfg, &recHandler{}, []step{{data: lines("EHLO c.test", "XX", "XX", "QUIT")}})
+
+		return c.writes
+	}
+
+	if with, without := writes(delay), writes(0); with <= without {
+		t.Errorf("writes with a delay %d, without %d", with, without)
+	}
+}
+
 func TestServerNonProgressBudget(t *testing.T) {
 	{
 		cfg := testConfig()

@@ -49,3 +49,33 @@ func TestGreetingDelay(t *testing.T) {
 		t.Errorf("early talker: %q", got)
 	}
 }
+
+// TestErrorDelay: smtpd.error_delay holds every reply once
+// smtpd.error_delay_after commands have failed.
+func TestErrorDelay(t *testing.T) {
+	const delay = 200 * time.Millisecond
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.Admission.ErrorDelay, ic.Admission.ErrorDelayAfter = config.Duration(delay), 2
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example"), "250 ")
+
+	start := time.Now()
+
+	expect(t, c.cmd("XX"), "500 ")
+
+	if took := time.Since(start); took >= delay {
+		t.Errorf("first failure waited %s", took)
+	}
+
+	start = time.Now()
+
+	expect(t, c.cmd("XX"), "500 ")
+	expect(t, c.cmd("NOOP"), "250 ")
+
+	if took := time.Since(start); took < 2*delay {
+		t.Errorf("replies after the second failure took %s", took)
+	}
+}

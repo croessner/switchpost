@@ -636,6 +636,10 @@ core.instances:
       smtpd.rcpt_exempt_client_ip_in: ["192.0.2.0/28"]
       smtpd.max_client_entries: 50000
       smtpd.max_session_errors: 20
+      # M5: from the 5th failed command since the last accepted message every reply waits 2 s
+      # (Postfix smtpd_error_sleep_time, smtpd_soft_error_limit); omit smtpd.error_delay to never wait.
+      smtpd.error_delay: "2s"
+      smtpd.error_delay_after: 5
       smtpd.max_nonprogress_commands: 30
       smtpd.progress_grace: "30s"
       smtpd.min_data_bytes_per_second: 500

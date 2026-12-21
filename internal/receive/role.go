@@ -489,6 +489,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 		MaxMessages: int(ic.Limits.MaxSessionMessages), MaxDataLine: int(ic.Limits.MaxDataLineBytes),
 		MaxPipelined: int(ic.Limits.MaxPipelinedCommands), CommandDiscard: int(ic.Limits.MaxCommandBufferBytes),
 		MaxErrors: int(ic.Admission.MaxSessionErrors), MaxNonProgress: int(ic.Admission.MaxNonprogressCommands),
+		ErrorDelay: ic.Admission.ErrorDelay.Std(), ErrorDelayAfter: int(ic.Admission.ErrorDelayAfter),
 		MinDataRate: ic.Admission.MinDataBytesPerSecond, ProgressGrace: ic.Admission.ProgressGrace.Std(),
 		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
 		OnPanic: func(v any) { r.o.Log.Error("session handler panic", "listener", l.name, "type", fmt.Sprintf("%T", v)) },

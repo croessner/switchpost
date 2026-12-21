@@ -126,6 +126,12 @@ type ServerConfig struct {
 	MaxMessages     int   // DATA attempts per session (refused ones count), default 50
 	MaxDataLine     int   // content line cap including CRLF, 0 = none
 	MaxErrors       int   // failed commands per session, default 10
+	// ErrorDelay slows a client that fails commands: once ErrorDelayAfter
+	// failures (default 10) have counted since the last accepted message,
+	// every reply to a command waits ErrorDelay first, like Postfix
+	// smtpd_error_sleep_time with smtpd_soft_error_limit. Zero never waits.
+	ErrorDelay      time.Duration
+	ErrorDelayAfter int
 	MaxNonProgress  int   // commands without a completed message, default 20
 	MaxPipelined    int   // replies buffered before a flush, default 32
 	CommandDiscard  int   // octets of an over-long command line, default 16384
@@ -227,6 +233,7 @@ func (c ServerConfig) withDefaults() ServerConfig {
 	setInt(&c.MaxRecipients, defaultMaxRecipients)
 	setInt(&c.MaxMessages, defaultMaxMessages)
 	setInt(&c.MaxErrors, defaultMaxErrors)
+	setInt(&c.ErrorDelayAfter, defaultMaxErrors)
 	setInt(&c.MaxNonProgress, defaultMaxNonProgress)
 	setInt(&c.MaxPipelined, defaultMaxPipelined)
 	setInt(&c.CommandDiscard, defaultCommandDiscard)
@@ -1478,11 +1485,41 @@ func (s *session) answer(rp Reply) error {
 		}
 	}
 
+	if s.cfg.ErrorDelay > 0 && s.errors >= s.cfg.ErrorDelayAfter {
+		if err := s.errorDelay(); err != nil {
+			return err
+		}
+	}
+
 	if rp.Code == 421 {
 		return s.closeWith(rp, ErrHandlerClosed)
 	}
 
 	return s.send(rp)
+}
+
+// errorDelay waits ErrorDelay before a reply, sending what is buffered
+// first so a pipelining client does not wait for earlier replies too.
+// A stop or the session's end cuts it short.
+func (s *session) errorDelay() error {
+	if err := s.w.Flush(); err != nil {
+		return err
+	}
+
+	d := min(s.cfg.ErrorDelay, s.end.Sub(s.cfg.Now()))
+	if d <= 0 {
+		return nil
+	}
+
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-t.C:
+	case <-s.ctx.Done():
+	}
+
+	return nil
 }
 
 func (s *session) send(rp Reply) error {

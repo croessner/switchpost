@@ -753,6 +753,11 @@ type Admission struct {
 	// failed commands, and commands without a completed message, before
 	// it is closed with 421; an accepted message resets both.
 	MaxSessionErrors int64 `cfg:"smtpd.max_session_errors,min=1,max=1000,default=10,reload=next_session"`
+	// ErrorDelay (M5) makes every reply wait once ErrorDelayAfter failed
+	// commands have counted since the last accepted message, like Postfix
+	// smtpd_error_sleep_time and smtpd_soft_error_limit; unset never waits.
+	ErrorDelay      Duration `cfg:"smtpd.error_delay,max=1m,reload=next_session"`
+	ErrorDelayAfter int64    `cfg:"smtpd.error_delay_after,min=1,max=1000,default=10,reload=next_session"`
 	// MinDataBytesPerSecond requires message content to arrive at this
 	// average rate over the time receive waits for it, after
 	// ProgressGrace of such time (below smtpd.timeouts.data).
