@@ -68,7 +68,7 @@ func main() {
 				return receive.Candidate{}, fmt.Errorf("instance changed from %q to %q", l.Name, n.Name)
 			}
 
-			return receive.Candidate{Config: n.Instance, TLS: n.Config.TLS, Nauthilus: n.Config.Nauthilus, Routes: n.Config.Routes, Gen: n.Gen, LogLevel: n.Config.LogLevel}, nil
+			return receive.Candidate{Config: n.Instance, TLS: n.Config.TLS, Nauthilus: n.Config.Nauthilus, Routes: n.Config.Routes, DNS: n.Config.DNS, Gen: n.Gen, LogLevel: n.Config.LogLevel}, nil
 		}
 
 		// Scrapes read the registry beside the role (M4.5 WP-4).
@@ -79,7 +79,7 @@ func main() {
 		defer func() { stop(); <-scraped; <-exported }()
 
 		return receive.RunRole(ctx, receive.RoleOptions{
-			Instance: l.Name, Config: l.Instance, TLS: l.Config.TLS, Nauthilus: l.Config.Nauthilus, Routes: l.Config.Routes, Log: log,
+			Instance: l.Name, Config: l.Instance, TLS: l.Config.TLS, Nauthilus: l.Config.Nauthilus, Routes: l.Config.Routes, DNS: l.Config.DNS, Log: log,
 			Reload: reload, Candidates: candidates, Gen: l.Gen, Metrics: reg,
 			Activated: func(c receive.Candidate) { level.Set(cli.Level(c.LogLevel)) },
 		})

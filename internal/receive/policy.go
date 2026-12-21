@@ -21,6 +21,9 @@ var (
 	replyNoRelayHost   = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 4, Detail: 0}, Lines: []string{"No route for this recipient"}}
 	replySenderDenied  = smtp.Reply{Code: 553, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Sender address not permitted"}}
 	replySenderDefer   = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Sender check unavailable, try again later"}}
+	// replyUnknownSenderDomain is the permanent reply of
+	// unknown_sender_domain (M5); the temporary one is 451 4.0.0.
+	replyUnknownSenderDomain = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 8}, Lines: []string{"Sender domain not found"}}
 )
 
 // rules are an instance's relay and MAIL FROM rules, compiled once.
@@ -41,6 +44,8 @@ type rules struct {
 	connect, helo, beforeData, endOfMessage stage
 	obs                                     *observer // observed external calls
 	log                                     *slog.Logger
+	dns                                     dnsChecker      // smtpd.dns_profile_ref, nil without
+	served                                  map[string]bool // inbound domains, which DNS checks skip
 }
 
 type relayRule struct {
@@ -88,6 +93,10 @@ type sessionFacts struct {
 	// lua is the Lua budget of the current message; nil in tests that
 	// build facts by hand.
 	lua *luaUse
+	// heloName is the HELO or EHLO argument, empty before one.
+	heloName string
+	// dns keeps the session's DNS check results; nil asks every time.
+	dns *dnsMemo
 }
 
 // formName names the sender form a MAIL rule saw, for observe lines.
@@ -100,7 +109,11 @@ func (f sessionFacts) formName() string {
 }
 
 func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
-	r := &rules{relayHost: string(ic.RoutingDefaults.RelayHost), mailOK: ic.MailFromDefault != "reject", log: log, obs: newObserver()}
+	r := &rules{relayHost: string(ic.RoutingDefaults.RelayHost), mailOK: ic.MailFromDefault != "reject", log: log, obs: newObserver(), dns: lk.dns, served: map[string]bool{}}
+
+	for _, d := range ic.InboundDomains {
+		r.served[config.DomainKey(d.Domain)] = true
+	}
 
 	for i, c := range ic.RelayRules {
 		rr := relayRule{
@@ -304,12 +317,8 @@ func (r *rules) mail(ctx context.Context, f sessionFacts, sender string, options
 			luaPermitted = true
 		case action == "permit":
 			return r.requiredAfter(ctx, i+1, f, sender)
-		case action == "defer", action == "error":
-			return replySenderDefer
-		case action == "disconnect":
-			return replyDisconnect
 		default:
-			return replySenderDenied
+			return mailReply(action)
 		}
 	}
 
@@ -336,16 +345,11 @@ func (r *rules) mailStatic(ctx context.Context, f sessionFacts, sender string) s
 			continue
 		}
 
-		switch action {
-		case "permit":
+		if action == "permit" {
 			return r.requiredAfter(ctx, i+1, f, sender)
-		case "defer", "error":
-			return replySenderDefer
-		case "disconnect":
-			return replyDisconnect
-		default:
-			return replySenderDenied
 		}
+
+		return mailReply(action)
 	}
 
 	if r.mailOK {
@@ -353,6 +357,20 @@ func (r *rules) mailStatic(ctx context.Context, f sessionFacts, sender string) s
 	}
 
 	return replySenderDenied
+}
+
+// mailReply is the reply to a terminal MAIL result other than permit.
+func mailReply(action string) smtp.Reply {
+	switch action {
+	case "defer", "error":
+		return replySenderDefer
+	case "disconnect":
+		return replyDisconnect
+	case actionUnknownDomain:
+		return replyUnknownSenderDomain
+	default:
+		return replySenderDenied
+	}
 }
 
 // applies reports whether a MAIL rule runs: its condition matches, a
@@ -372,6 +390,8 @@ func (r *rules) mailAction(ctx context.Context, c *mailRule, f sessionFacts, sen
 		return r.senderLogin(ctx, c, f, sender)
 	case c.use == "access_map":
 		return r.accessCheck(ctx, c.id, c.mapName, c.access, accessKeys(sender))
+	case c.use == "unknown_sender_domain":
+		return r.dnsCheck(ctx, c.use, f, sender)
 	default:
 		return c.action
 	}

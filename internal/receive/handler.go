@@ -129,6 +129,7 @@ type session struct {
 	proxied    bool // the client came from a PROXY header
 	delegated  bool // the client was named by XCLIENT
 	hideClient bool // smtpd.trace_client: hide
+	dnsMemo    *dnsMemo
 	lmtp       bool
 	helo       string
 	inMail     bool // MAIL accepted in this transaction
@@ -171,7 +172,7 @@ func newSession(p *Policy, client string, lmtp bool) *session {
 
 	addr, _ := netip.ParseAddr(client)
 
-	s := &session{p: p, client: client, clientAddr: addr, lmtp: lmtp, end: time.Now().Add(d), sid: newSessionID(), lua: &luaUse{}}
+	s := &session{p: p, client: client, clientAddr: addr, lmtp: lmtp, end: time.Now().Add(d), sid: newSessionID(), lua: &luaUse{}, dnsMemo: &dnsMemo{}}
 	s.milters = newDialogues(s)
 	s.hooks = &hookSession{conn: hookConn{started: time.Now()}}
 
@@ -247,12 +248,15 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.
 func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	rp := s.mail(ctx, from)
+	if out, ok := s.dnsReason(phaseMail, rp); ok {
+		return out
+	}
 
 	return s.finish(phaseMail, rp)
 }

@@ -36,8 +36,12 @@ The ESC column gives the Enhanced Status Code when applicable to the session. A 
 | rcpt.relay_deferred at RCPT | 451 | 4.7.1 | Relaying temporarily refused | A relay rule with `smtpd.action: defer` |
 | rcpt.no_route at RCPT | 451 | 4.4.0 | No route for this recipient | A permitted external recipient without an effective relay host; the load rule prevents it, so this is a guard |
 | mail.sender_denied at MAIL | 553 | 5.7.1 | Sender address not permitted | An enforced MAIL FROM rule rejects, `smtpd.mail_from_default: reject` applies, or `sender_login` finds no mapping of the sender to the session's account |
-| mail.sender_deferred at MAIL | 451 | 4.7.1 | Sender check unavailable, try again later | An enforced rule or access map defers, a lookup fails, or `sender_login` has no account to compare |
-| rcpt.lookup_unavailable | 451 | 4.3.0 | Recipient lookup unavailable | Resubmit later: the recipient directory or an access map in `smtpd.rcpt_rules` failed, timed out or answered an empty or invalid value |
+| mail.sender_deferred at MAIL | 451 | 4.7.1 | Sender check unavailable, try again later | An enforced rule or access map defers, a lookup or `unknown_sender_domain` question fails, or `sender_login` has no account to compare |
+| mail.unknown_domain at MAIL | 451 or 550 | 4.0.0 or 5.1.8 | Sender domain not found | `unknown_sender_domain` (M5): the sender domain does not exist, has a Null MX, or neither MX nor an address; temporary unless `smtpd.reject_policy` says permanent |
+| rcpt.lookup_unavailable | 451 | 4.3.0 | Recipient lookup unavailable | Resubmit later: the recipient directory or an access map in `smtpd.rcpt_rules` failed, timed out or answered an empty or invalid value, or a DNS check had no conclusive answer |
+| rcpt.unknown_domain at RCPT | 450 or 550 | 4.0.0 or 5.1.2 | Recipient domain not found | `unknown_recipient_domain` (M5): the domain does not exist, has a Null MX, or neither MX nor an address; temporary unless `smtpd.reject_policy` says permanent |
+| helo.unknown_domain at RCPT | 450 or 550 | 4.0.0 or 5.7.1 | Helo name not found in DNS | `unknown_helo_hostname` (M5): the HELO name has neither an address nor MX records |
+| connect.unknown_client at RCPT | 450 or 550 | 4.0.0 or 5.7.1 | Client host name not found in DNS | `unknown_reverse_client_hostname` (M5): the client address has no PTR record |
 | rcpt.denied at RCPT | 550 | 5.7.1 | Recipient address rejected | An enforced RCPT rule or access map rejects, or `smtpd.rcpt_default: reject` applies; the access map text never reaches the reply |
 | rcpt.deferred at RCPT | 450 | 4.7.1 | Recipient temporarily refused, try again later | An enforced RCPT rule or access map defers |
 | connect.denied at connect | 554 | 5.7.1 | Service refused | An enforced `smtpd.connect_rules` entry or `smtpd.connect_default: reject`; the session ends after the greeting reply ([RFC 5321 §3.1](https://www.rfc-editor.org/rfc/rfc5321.html#section-3.1)) |

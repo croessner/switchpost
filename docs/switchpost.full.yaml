@@ -1027,6 +1027,13 @@ core.instances:
       - smtpd.lua_ref: review_recipient
       - smtpd.use: access_map
         smtpd.map_ref: recipient_access
+      # M5 DNS checks, like Postfix reject_unknown_*: they need smtpd.dns_profile_ref and refuse only on a
+      # conclusive negative answer; a DNS failure defers with 451 4.3.0. Each reason is temporary (450 4.0.0)
+      # unless smtpd.reject_policy makes it permanent. unknown_sender_domain is the MAIL rule of the same kind.
+      # - smtpd.use: unknown_helo_hostname            # helo.unknown_domain, 550 5.7.1
+      # - smtpd.use: unknown_reverse_client_hostname  # connect.unknown_client, 550 5.7.1
+      # - smtpd.use: unknown_recipient_domain         # rcpt.unknown_domain, 550 5.1.2
+    # smtpd.dns_profile_ref: validated
     smtpd.before_data_default: permit
     smtpd.before_data_rules:
       - smtpd.id: multi-recipient-bounce

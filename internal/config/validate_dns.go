@@ -65,6 +65,10 @@ func validateDNSInstances(c *Config, mx bool, fail func(Code, Path, string, ...S
 			// The profile names the subdirectory of its MTA-STS state.
 			fail(CodeInvalidValue, ip.Child("dns.profile_ref"), "a profile name usable as a directory name: no path separator, not . or ..")
 		}
+
+		if _, ok := c.DNS[string(in.DNSCheckProfile)]; in.DNSCheckProfile != "" && !ok {
+			fail(CodeUnknownReference, ip.Child("smtpd.dns_profile_ref"), "the name of a dns.profiles entry")
+		}
 	}
 }
 

@@ -16,6 +16,7 @@ type Candidate struct {
 	TLS       map[string]config.TLSProfile
 	Nauthilus map[string]config.NauthilusProfile
 	Routes    map[string]config.Route
+	DNS       map[string]config.DNSProfile
 	// Gen, with RoleOptions.Gen, lets the role refuse any changed
 	// reload=restart value; without it only restartBound applies.
 	Gen *config.Generation

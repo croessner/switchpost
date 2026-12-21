@@ -892,21 +892,32 @@ func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail f
 		fail(CodeConflict, p.Child("smtpd.action"), "no action with smtpd.use; the check decides")
 	case use == "" && mapRef != "":
 		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map without smtpd.use")
+	case strings.HasPrefix(use, "unknown_") && mapRef != "":
+		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map with a DNS check")
+	case strings.HasPrefix(use, "unknown_") && in.DNSCheckProfile == "":
+		fail(CodeRequired, ip.Child("smtpd.dns_profile_ref"), "the resolver profile of the DNS checks")
 	case use == "access_map":
-		m, ok := in.Maps[mapRef]
+		validateAccessRef(in, mapRef, p, ip, fail)
+	}
+}
 
-		switch {
-		case mapRef == "":
-			fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry of the access map")
-		case !ok:
-			fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
-		case m.Regexp():
-			validatePatternValues(m, ip.Child("lookup.maps").Child(mapRef), true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT or DEFER, optionally followed by a space and text", fail)
-		case m.ConnectionRef == "":
-			validateAccessMap(m, ip.Child("lookup.maps").Child(mapRef), fail)
-		case m.Service == "sender":
-			fail(CodeConflict, ip.Child("lookup.maps").Child(mapRef).Child("lookup.service"), "map or access for an access map")
-		}
+// validateAccessRef checks the map of an access_map check: static,
+// regexp, or a map or access service.
+func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	m, ok := in.Maps[mapRef]
+	mp := ip.Child("lookup.maps").Child(mapRef)
+
+	switch {
+	case mapRef == "":
+		fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry of the access map")
+	case !ok:
+		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
+	case m.Regexp():
+		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT or DEFER, optionally followed by a space and text", fail)
+	case m.ConnectionRef == "":
+		validateAccessMap(m, mp, fail)
+	case m.Service == "sender":
+		fail(CodeConflict, mp.Child("lookup.service"), "map or access for an access map")
 	}
 }
 

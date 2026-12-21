@@ -35,7 +35,9 @@ type lookups struct {
 	// generation and delete the registrations.
 	hooks map[string]*hookReg
 	// lua is the instance's Lua worker pool and bindings, or nil.
-	lua      *luahost.Runtime
+	lua *luahost.Runtime
+	// dns answers the DNS checks; nil without smtpd.dns_profile_ref.
+	dns      dnsChecker
 	instance string
 	closers  []func()
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/dkim2"
+	"github.com/croessner/switchpost/internal/dnsprofile"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/nauthilus"
@@ -48,7 +49,9 @@ type RoleOptions struct {
 	// Routes are routing.routes; receive reads which of them write
 	// X-Original-To (M4.1 WP-3).
 	Routes map[string]config.Route
-	Log    *slog.Logger
+	// DNS holds the resolver profiles of smtpd.dns_profile_ref (M5).
+	DNS map[string]config.DNSProfile
+	Log *slog.Logger
 	// Ready is called once every listener accepts connections.
 	Ready func()
 	// Listen opens a listener; default net.Listen. Tests use port 0.
@@ -129,6 +132,17 @@ func rolePolicy(o RoleOptions) (*Policy, *lookups, error) {
 	lk, err := openLookups(o.Instance, o.Config, o.TLS)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	if ref := o.Config.DNSCheckProfile; ref != "" {
+		res, err := dnsprofile.New(config.Config{DNS: o.DNS, TLS: o.TLS}, ref)
+		if err != nil {
+			lk.close()
+
+			return nil, nil, fmt.Errorf("smtpd.dns_profile_ref: %w", err)
+		}
+
+		lk.dns = resolverChecker{res}
 	}
 
 	p := policy(o.Instance, o.Config)
@@ -315,7 +329,7 @@ func (r *role) reload(id uint64) error {
 	}
 
 	o := r.o
-	o.Config, o.TLS, o.Nauthilus, o.Routes = c.Config, c.TLS, c.Nauthilus, c.Routes
+	o.Config, o.TLS, o.Nauthilus, o.Routes, o.DNS = c.Config, c.TLS, c.Nauthilus, c.Routes, c.DNS
 
 	g, err := buildGeneration(o, id)
 	if err != nil {

@@ -1038,6 +1038,7 @@ func TestRelayAndSenderRules(t *testing.T) {
 	rcptVariants(t, src)
 	aliasCanonicalVariants(t, src)
 	regexpVariants(t, src)
+	dnsCheckVariants(t, src)
 	bccVariants(t, src)
 	headerVariants(t, src)
 	stageVariants(t, src)
@@ -2758,6 +2759,59 @@ func regexpVariants(t *testing.T, src string) {
 		"regexp over a connection": {"      names:\n        lookup.type: regexp\n", "      names:\n        lookup.type: regexp\n        lookup.connection_ref: dir\n", CodeConflict, in + "lookup.maps/names/lookup.type"},
 		"regexp sender logins": {"      logins:\n        lookup.entries:\n          \"Sales@Example.test\": [\"u-anna\", \"u-ben\"]\n          \"anna@example.test\": [\"u-anna\"]\n",
 			"      logins:\n        lookup.type: regexp\n        lookup.patterns: [{lookup.pattern: '@example\\.test$', lookup.values: [u-anna]}]\n", CodeValueNotImplemented, in + "lookup.maps/logins/lookup.type"},
+	} {
+		if !strings.Contains(fx, tc.old) {
+			t.Fatalf("%s: fixture lacks %q", name, tc.old)
+		}
+
+		if _, diags := compileString(strings.Replace(fx, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
+// dnsCheckVariants checks the DNS checks of MAIL and RCPT rules (M5):
+// they need smtpd.dns_profile_ref and no map, and their reasons take a
+// reject_policy.
+func dnsCheckVariants(t *testing.T, src string) {
+	t.Helper()
+
+	in := "core.instances/mx.Kunde.example/"
+	rule := "      - smtpd.use: sender_login\n        smtpd.map_ref: logins\n"
+	fx := strings.Replace(src, rule, rule+"      - smtpd.use: unknown_sender_domain\n", 1)
+	fx = strings.Replace(fx, "    lookup.maps:\n", `    smtpd.dns_profile_ref: local
+    smtpd.reject_policy:
+      - smtpd.reply_key: mail.unknown_domain
+        smtpd.disposition: permanent
+      - smtpd.reply_key: connect.unknown_client
+        smtpd.disposition: temporary
+    smtpd.rcpt_rules:
+      - smtpd.use: unknown_helo_hostname
+      - smtpd.use: unknown_reverse_client_hostname
+      - smtpd.use: unknown_recipient_domain
+    lookup.maps:
+`, 1)
+	fx = strings.Replace(fx, "logging.format: json", "logging.format: json\ndns.profiles: {local: {dns.servers: [127.0.0.11], dns.transport: udp}}", 1)
+
+	g, diags := compileString(fx)
+	if g == nil {
+		t.Fatalf("dns checks refused: %v", diags)
+	}
+
+	if m := g.model.Instances["mx.Kunde.example"]; m.DNSCheckProfile != "local" || m.MailFromRules[2].Use != "unknown_sender_domain" || len(m.RcptRules) != 3 {
+		t.Fatalf("model: %+v", m)
+	}
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+		path     string
+	}{
+		"without resolver":   {"    smtpd.dns_profile_ref: local\n", "", CodeRequired, in + "smtpd.dns_profile_ref"},
+		"unknown resolver":   {"smtpd.dns_profile_ref: local", "smtpd.dns_profile_ref: other", CodeUnknownReference, in + "smtpd.dns_profile_ref"},
+		"with a map":         {"      - smtpd.use: unknown_sender_domain\n", "      - smtpd.use: unknown_sender_domain\n        smtpd.map_ref: logins\n", CodeConflict, in + "smtpd.mail_from_rules/2/smtpd.map_ref"},
+		"with an action":     {"      - smtpd.use: unknown_helo_hostname\n", "      - smtpd.use: unknown_helo_hostname\n        smtpd.action: reject\n", CodeConflict, in + "smtpd.rcpt_rules/0/smtpd.action"},
+		"helo check at mail": {"      - smtpd.use: unknown_sender_domain\n", "      - smtpd.use: unknown_helo_hostname\n", CodeInvalidValue, in + "smtpd.mail_from_rules/2/smtpd.use"},
 	} {
 		if !strings.Contains(fx, tc.old) {
 			t.Fatalf("%s: fixture lacks %q", name, tc.old)

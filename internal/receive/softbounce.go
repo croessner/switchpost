@@ -35,6 +35,7 @@ var policyRefusals = []smtp.Reply{
 	replyConnectDenied, replyHeloDenied, replySenderDenied, replyRelayDenied,
 	replyUnknownRecipient, replyRcptDenied, replyDataDenied, replyMessageDenied,
 	replyHeaderDenied, replyOverLimit, replyVerifyTooBig,
+	replyUnknownRcptDomain, replyUnknownHelo, replyUnknownClient, replyUnknownSenderDomain,
 }
 
 // fixedRefusals keep their permanent reply under soft bounce: content the

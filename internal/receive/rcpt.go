@@ -15,6 +15,11 @@ var (
 	replyUnknownRecipient = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Lines: []string{"No such mailbox"}}
 	replyRcptDenied       = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Recipient address rejected"}}
 	replyRcptDeferred     = smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Recipient temporarily refused, try again later"}}
+	// The permanent replies of the DNS checks (M5); smtpd.reject_policy
+	// chooses them or the temporary 450 4.0.0 of the same text.
+	replyUnknownRcptDomain = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 2}, Lines: []string{"Recipient domain not found"}}
+	replyUnknownHelo       = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Helo name not found in DNS"}}
+	replyUnknownClient     = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Client host name not found in DNS"}}
 )
 
 // rcptDir is the recipient directory of a served domain.
@@ -410,6 +415,12 @@ func rcptReply(action string) smtp.Reply {
 		return replyRcptDeferred
 	case "disconnect":
 		return replyDisconnect
+	case actionUnknownDomain:
+		return replyUnknownRcptDomain
+	case actionUnknownHelo:
+		return replyUnknownHelo
+	case actionUnknownClient:
+		return replyUnknownClient
 	default:
 		return replyRcptDenied
 	}
@@ -428,6 +439,8 @@ func (r *rules) rcptAction(ctx context.Context, b *budget, c *rcptRule, f sessio
 	switch {
 	case c.use == "access_map":
 		return r.accessCheck(ctx, c.id, c.mapName, c.access, accessKeys(rcpt))
+	case strings.HasPrefix(c.use, "unknown_"):
+		return r.dnsCheck(ctx, c.use, f, rcpt)
 	case c.ext == nil:
 		return c.action
 	}

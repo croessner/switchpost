@@ -16,7 +16,47 @@ import (
 const (
 	keyUnknown     = "rcpt.unknown"
 	keyRelayDenied = "rcpt.relay_denied"
+	// The reasons of the DNS checks (M5), temporary by default.
+	keyUnknownDomain = "rcpt.unknown_domain"
+	keyUnknownHelo   = "helo.unknown_domain"
+	keyUnknownClient = "connect.unknown_client"
+	keySenderUnknown = "mail.unknown_domain"
 )
+
+// dnsReasons pair the permanent reply of each DNS check with its key and
+// temporary reply (ARCHITECTURE "Phase and lifetime boundaries").
+var dnsReasons = []struct {
+	perm, temp smtp.Reply
+	key        string
+}{
+	{replyUnknownRcptDomain, smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: replyUnknownRcptDomain.Lines}, keyUnknownDomain},
+	{replyUnknownHelo, smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: replyUnknownHelo.Lines}, keyUnknownHelo},
+	{replyUnknownClient, smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: replyUnknownClient.Lines}, keyUnknownClient},
+	{replyUnknownSenderDomain, smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: replyUnknownSenderDomain.Lines}, keySenderUnknown},
+}
+
+// dnsReason decides the reply of a DNS check's refusal in phase, or
+// reports that rp is none.
+func (s *session) dnsReason(phase string, rp smtp.Reply) (smtp.Reply, bool) {
+	for _, r := range dnsReasons {
+		if !sameReply(rp, r.perm) {
+			continue
+		}
+
+		d := s.disposition(r.key)
+
+		out := r.temp
+		if d.permanent {
+			out = r.perm
+		}
+
+		s.logDecision(r.key, rp, out, d)
+
+		return s.footer(phase, r.key, out), true
+	}
+
+	return smtp.Reply{}, false
+}
 
 // The temporary half of the relay-denied pair; the permanent half is
 // replyRelayDenied.
@@ -35,6 +75,10 @@ func (s *session) rcptReply(rp smtp.Reply, to smtp.RcptTo) smtp.Reply {
 		key string
 		out smtp.Reply
 	)
+
+	if out, ok := s.dnsReason(phaseRcpt, rp); ok {
+		return out
+	}
 
 	switch {
 	case sameReply(rp, replyUnknownRecipient):
@@ -72,11 +116,16 @@ type decision struct {
 	soft, permanent     bool
 }
 
-// disposition applies the catalog default (permanent for both keys), an
+// disposition applies the catalog default (permanent for an unknown
+// mailbox and a relay denial, temporary for the DNS reasons), an
 // override, and soft bounce, which always wins over a permanent
 // disposition.
 func (s *session) disposition(key string) decision {
 	d := decision{disposition: "permanent", source: "catalog"}
+	if key != keyUnknown && key != keyRelayDenied {
+		d.disposition = "temporary"
+	}
+
 	if v, ok := s.p.Dispositions[key]; ok {
 		d.disposition, d.source = v, "override"
 	}

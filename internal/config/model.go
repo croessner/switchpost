@@ -48,7 +48,7 @@ type Config struct {
 
 	// DNS holds the resolver profiles (M3.4 WP-2b); mx routes resolve
 	// through the instance's dns.profile_ref.
-	DNS map[string]DNSProfile `cfg:"dns.profiles,reload=restart,view=deliver|tlsrpt"`
+	DNS map[string]DNSProfile `cfg:"dns.profiles,reload=restart,view=deliver|tlsrpt|receive"`
 
 	// TLSRPT holds the reporting organizations (M3.4 WP-7a): deliver
 	// hands its TLS findings as partial aggregates to the organization's
@@ -411,6 +411,9 @@ type Instance struct {
 	RouteSelection []RouteChoice `cfg:"smtp.route_selection,max=32,reload=restart,view=deliver"`
 	// DNSProfile names the resolver profile of mx routes (M3.4 WP-2b).
 	DNSProfile Ref `cfg:"dns.profile_ref,ref=dns_profiles,reload=restart,view=deliver"`
+	// DNSCheckProfile is the resolver of receive's DNS checks (M5): the
+	// unknown_* uses of MAIL and RCPT rules.
+	DNSCheckProfile Ref `cfg:"smtpd.dns_profile_ref,ref=dns_profiles,reload=next_session,view=receive"`
 	// STSStateDirectory keeps the MTA-STS policies in force across
 	// restarts, one subdirectory per resolver profile (RFC 8461 §5.1;
 	// release gate 18). Required with a resolver profile; the deliver
@@ -976,14 +979,14 @@ type DKIM2Daemon struct {
 // RejectPolicy sets the disposition of one configurable reason. Reasons
 // whose check this build does not have are documented but refused.
 type RejectPolicy struct {
-	ReplyKey    string `cfg:"smtpd.reply_key,required,enum=rcpt.unknown|rcpt.relay_denied,later=connect.unknown_client|helo.unknown_domain|mail.unknown_domain|rcpt.unknown_domain|rcpt.unknown_relay_recipient|rcpt.unknown_virtual_alias|rcpt.unknown_virtual_mailbox|connect.dnsbl_listed,reload=next_transaction"`
+	ReplyKey    string `cfg:"smtpd.reply_key,required,enum=rcpt.unknown|rcpt.relay_denied|connect.unknown_client|helo.unknown_domain|mail.unknown_domain|rcpt.unknown_domain,later=rcpt.unknown_relay_recipient|rcpt.unknown_virtual_alias|rcpt.unknown_virtual_mailbox|connect.dnsbl_listed,reload=next_transaction"`
 	Disposition string `cfg:"smtpd.disposition,required,enum=temporary|permanent,reload=next_transaction"`
 }
 
 // RejectFooter is the footer of one eligible catalog key, or of every
 // eligible key without an exact entry ("*").
 type RejectFooter struct {
-	ReplyKey string `cfg:"smtpd.reply_key,required,enum=*|connect.denied|connect.deferred|hello.denied|hello.deferred|mail.sender_denied|mail.sender_deferred|rcpt.unknown|rcpt.relay_denied|rcpt.relay_deferred|rcpt.denied|rcpt.deferred|rcpt.lookup_unavailable|rcpt.no_route|data.denied|data.deferred|message.denied|message.deferred|header.denied|header.deferred,reload=next_transaction"`
+	ReplyKey string `cfg:"smtpd.reply_key,required,enum=*|connect.denied|connect.deferred|hello.denied|hello.deferred|mail.sender_denied|mail.sender_deferred|rcpt.unknown|rcpt.relay_denied|rcpt.relay_deferred|rcpt.denied|rcpt.deferred|rcpt.lookup_unavailable|rcpt.no_route|rcpt.unknown_domain|helo.unknown_domain|connect.unknown_client|mail.unknown_domain|data.denied|data.deferred|message.denied|message.deferred|header.denied|header.deferred,reload=next_transaction"`
 	Text     string `cfg:"smtpd.text,required,maxlen=400,reload=next_transaction"`
 }
 
@@ -1020,7 +1023,9 @@ type MailFromRule struct {
 	// Use sender_login requires a map entry for the envelope sender that
 	// lists the session's account.
 	// Use access_map looks up the sender address, then its domain.
-	Use    string `cfg:"smtpd.use,enum=sender_login|access_map,reload=next_transaction"`
+	// Use unknown_sender_domain (M5) refuses a sender whose domain is
+	// not served here and has no MX and no address in DNS, or a Null MX.
+	Use    string `cfg:"smtpd.use,enum=sender_login|access_map|unknown_sender_domain,reload=next_transaction"`
 	MapRef string `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
 	// LuaRef names an inbound.mail_from binding instead of an action or
 	// a check.
@@ -1273,7 +1278,10 @@ type RcptRule struct {
 	When   RcptCondition `cfg:"smtpd.when,reload=next_transaction"`
 	Action string        `cfg:"smtpd.action,enum=permit|reject|defer,reload=next_transaction"`
 	// Use access_map looks up the recipient address, then its domain.
-	Use              string          `cfg:"smtpd.use,enum=access_map,reload=next_transaction"`
+	// The unknown_* uses (M5) check DNS: the recipient domain like
+	// unknown_sender_domain, the HELO name for an address or MX, the
+	// client address for a PTR record.
+	Use              string          `cfg:"smtpd.use,enum=access_map|unknown_recipient_domain|unknown_helo_hostname|unknown_reverse_client_hostname,reload=next_transaction"`
 	MapRef           string          `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
 	PolicyServiceRef string          `cfg:"smtpd.policy_service_ref,maxlen=255,reload=next_transaction"`
 	NauthilusRef     string          `cfg:"smtpd.nauthilus_ref,maxlen=255,reload=next_transaction"`
