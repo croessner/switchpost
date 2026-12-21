@@ -1,0 +1,152 @@
+package deliver
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/queue/filestore"
+)
+
+// fakeMap answers from fixed results and records the keys it was asked.
+type fakeMap struct {
+	mu   sync.Mutex
+	res  map[string]lookup.Result
+	keys []string
+}
+
+func (m *fakeMap) Lookup(_ context.Context, key string) lookup.Result {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.keys = append(m.keys, key)
+
+	if r, ok := m.res[key]; ok {
+		return r
+	}
+
+	return lookup.Result{Kind: lookup.Miss}
+}
+
+func (m *fakeMap) asked() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return slices.Clone(m.keys)
+}
+
+func hit(v string) lookup.Result { return lookup.Result{Kind: lookup.Hit, Value: []byte(v)} }
+
+// TestRouteSelectionLookup (M5, Postfix transport_maps behind a
+// socketmap): a transport map behind a lookup connection is searched in
+// the transport(5) key order; a hit naming an allowed route, also as a
+// Postfix transport without a next hop, binds the recipient there; a
+// miss of every key goes on to the next entry; a failed lookup, a next
+// hop and a route outside the allowlist hold the recipient unbound
+// without an attempt (route.lookup).
+func TestRouteSelectionLookup(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	m := &fakeMap{res: map[string]lookup.Result{
+		".partner.test": hit("hub:"), "fail.test": {Kind: lookup.Unavailable},
+		"x@hop.test": hit("hub:[192.0.2.1]:25"), "deny.test": hit("box"), "*": {Kind: lookup.Miss},
+	}}
+
+	qid := f.publish("a@example.test", message, "base", "x@sub.partner.test", "y@fail.test", "x@hop.test", "w@deny.test", "v@miss.test", "u@later.test")
+	f.delivererCfg(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}, "box": {NextHop: b}}, func(c *Config) {
+		c.Selection = []Choice{{Lookup: "transport", Dyn: m, Allowed: map[string]bool{"hub": true, "base": true}}, {Domain: "later.test", Route: "hub"}}
+	})
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool {
+		return j.Rcpts[0].State.Final() && j.Rcpts[4].State.Final() && j.Rcpts[5].State.Final() &&
+			j.Rcpts[1].State == queue.StateDeferred && j.Rcpts[2].State == queue.StateDeferred && j.Rcpts[3].State == queue.StateDeferred
+	})
+
+	if got := sentA(); !slices.Equal(got, []string{"v@miss.test"}) {
+		t.Fatalf("base sent %v", got)
+	}
+
+	if got := sentB(); len(got) != 2 || !slices.Contains(got, "x@sub.partner.test") || !slices.Contains(got, "u@later.test") {
+		t.Fatalf("hub sent %v", got)
+	}
+
+	checkMapRouted(t, j, m.asked())
+}
+
+func checkMapRouted(t *testing.T, j filestore.Job, asked []string) {
+	t.Helper()
+
+	for _, i := range []int{1, 2, 3} {
+		if r := j.Rcpts[i]; r.Selected || r.Reason != reasonRouteLookup || r.Attempts != 0 {
+			t.Fatalf("held recipient %d: %+v", i, r)
+		}
+	}
+
+	for i, want := range map[int]string{0: "hub", 4: "base", 5: "hub"} {
+		if r := j.Rcpts[i]; !r.Selected || j.RouteOf(i) != want || r.State != queue.StateRelayed {
+			t.Fatalf("recipient %d: route %q, %+v", i, j.RouteOf(i), r)
+		}
+	}
+
+	for _, k := range []string{"x@sub.partner.test", "sub.partner.test", ".partner.test", "v@miss.test", "miss.test", ".test", "*"} {
+		if !slices.Contains(asked, k) {
+			t.Fatalf("key %q not asked: %v", k, asked)
+		}
+	}
+
+	if slices.Index(asked, "x@sub.partner.test") > slices.Index(asked, ".partner.test") {
+		t.Fatalf("keys out of order: %v", asked)
+	}
+}
+
+// TestRouteSelectionSender (M5, Postfix
+// sender_dependent_default_transport_maps): a map searched by the
+// envelope sender tries the address, then @domain, and <> for the null
+// sender; static and dynamic maps both.
+func TestRouteSelectionSender(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	m := &fakeMap{res: map[string]lookup.Result{"@tls.test": hit("hub")}}
+
+	q1 := f.publish("Ops@TLS.test", message, "base", "x@one.test")
+	q2 := f.publish("", message, "base", "y@two.test")
+	q3 := f.publish("b@plain.test", message, "base", "z@three.test")
+	f.delivererCfg(map[string]Route{"base": {NextHop: a}, "hub": {NextHop: b}}, func(c *Config) {
+		c.Selection = []Choice{
+			{Map: map[string]string{"<>": "hub"}, BySender: true},
+			{Lookup: "tls", Dyn: m, Allowed: map[string]bool{"hub": true}, BySender: true},
+		}
+	})
+
+	for qid, want := range map[queue.QueueID]string{q1: "hub", q2: "hub", q3: "base"} {
+		if j := f.waitFinal(qid, settled(1)); j.RouteOf(0) != want {
+			t.Fatalf("%s: route %q", qid, j.RouteOf(0))
+		}
+	}
+
+	if got := sentA(); !slices.Equal(got, []string{"z@three.test"}) || len(sentB()) != 2 {
+		t.Fatalf("base sent %v, hub sent %v", got, sentB())
+	}
+
+	if asked := m.asked(); !slices.Contains(asked, "ops@tls.test") || !slices.Contains(asked, "@plain.test") || slices.Contains(asked, "<>") {
+		t.Fatalf("sender keys %v", asked)
+	}
+}
+
+// TestTransportValue: a route name, with or without the colon of a
+// Postfix transport, is a route; a next hop or an empty value is not.
+func TestTransportValue(t *testing.T) {
+	for v, want := range map[string]string{"hub": "hub", "smtp-enforced-tls:": "smtp-enforced-tls", " hub ": "hub", "hub:[h]": "", ":": "", "": "", "a b": "", "a\tb": ""} {
+		got, ok := transportValue(v)
+		if got != want || ok != (want != "") {
+			t.Errorf("%q: %q %v", v, got, ok)
+		}
+	}
+}

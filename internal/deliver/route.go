@@ -1,12 +1,16 @@
 package deliver
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/hooks"
+	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/lookupconn"
 
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
@@ -18,7 +22,15 @@ import (
 // binding (Lua, M4.4 WP-3b) whose select names a granted route.
 type Choice struct {
 	// Map holds lower-case lookup keys and the route each names.
-	Map            map[string]string
+	Map map[string]string
+	// Lookup names a transport map behind a lookup connection (M5),
+	// Dyn is its client and Allowed the routes its results may name.
+	Lookup  string
+	Dyn     lookup.Map
+	Allowed map[string]bool
+	// BySender searches the map by the envelope sender instead of the
+	// recipient, as Postfix sender_dependent_default_transport_maps.
+	BySender       bool
 	Sender, Domain string
 	Route          string
 	Hook           string
@@ -40,6 +52,10 @@ const (
 	// reasonLimited (queue.ReasonLimited) marks a recipient the peer's
 	// LIMITS left out; the queue makes it due again at once.
 	reasonLimited = "limits.recipients"
+	// reasonRouteLookup (queue.ReasonRouteLookup) holds a recipient
+	// unbound whose transport map lookup failed or named a route
+	// outside its allowlist (M5).
+	reasonRouteLookup = "route.lookup"
 )
 
 // addrDomain is the domain of an address, lower case.
@@ -83,6 +99,16 @@ func (a *run) chooseStatic(k, from int) (string, int) {
 			return a.permitted(route), len(a.g.selection)
 		}
 
+		if i < len(a.g.selection) && a.g.selection[i].Lookup != "" {
+			if route, stop := a.mapRoute(k, a.g.selection[i]); stop {
+				return a.permitted(route), len(a.g.selection)
+			}
+
+			from = i + 1
+
+			continue
+		}
+
 		if i >= len(a.g.selection) || a.g.selection[i].Lua == "" {
 			return "", i
 		}
@@ -91,7 +117,7 @@ func (a *run) chooseStatic(k, from int) (string, int) {
 			// A scanner decided the recipient's status: no script runs
 			// for it, and it stays unbound, so that the
 			// script runs at its next attempt.
-			a.sel.held[k] = true
+			a.sel.held[k] = reasonLuaDeferred
 
 			return "", len(a.g.selection)
 		}
@@ -136,10 +162,15 @@ func firstStatic(sel []Choice, from, addr string, start int) (int, string) {
 		c := sel[i]
 
 		switch {
-		case c.Hook != "" || c.Lua != "":
+		case c.Hook != "" || c.Lua != "" || c.Lookup != "":
 			return i, ""
 		case c.Map != nil:
-			if r, ok := transportLookup(c.Map, addr); ok {
+			keys := transportKeys(addr)
+			if c.BySender {
+				keys = senderKeys(from)
+			}
+
+			if r, ok := staticLookup(c.Map, keys); ok {
 				if r == "" {
 					// A hit without a route ends the walk without a
 					// choice, as before the shared chooser; validation
@@ -177,22 +208,25 @@ func sameMailbox(a, b string) bool {
 	return al == bl && strings.EqualFold(ad, bd)
 }
 
-// transportLookup searches a transport map in the Postfix transport(5)
+// staticLookup returns the route of the first key m holds.
+func staticLookup(m map[string]string, keys []string) (string, bool) {
+	for _, k := range keys {
+		if r, ok := m[k]; ok {
+			return r, true
+		}
+	}
+
+	return "", false
+}
+
+// transportKeys are the keys of a recipient in the Postfix transport(5)
 // order on the lower-cased address: the full address, the domain, its
-// parent domains as ".suffix" from longest to shortest, then "*". A
-// recipient delimiter is not configurable yet, so the address without
-// its extension is not tried.
-func transportLookup(m map[string]string, addr string) (string, bool) {
+// parent domains as ".suffix" from longest to shortest, then "*". The
+// address without its extension is not tried.
+func transportKeys(addr string) []string {
 	addr = mapKey(addr)
-
-	if r, ok := m[addr]; ok {
-		return r, true
-	}
-
 	d := addrDomain(addr)
-	if r, ok := m[d]; ok {
-		return r, true
-	}
+	keys := []string{addr, d}
 
 	for rest := d; ; {
 		_, parent, found := strings.Cut(rest, ".")
@@ -200,16 +234,90 @@ func transportLookup(m map[string]string, addr string) (string, bool) {
 			break
 		}
 
-		if r, ok := m["."+parent]; ok {
-			return r, true
-		}
-
+		keys = append(keys, "."+parent)
 		rest = parent
 	}
 
-	r, ok := m["*"]
+	return append(keys, "*")
+}
 
-	return r, ok
+// senderKeys are the keys of an envelope sender in the order of Postfix
+// sender_dependent_default_transport_maps: the lower-cased address, then
+// @domain; the null sender is "<>". The address without its extension is
+// not tried.
+func senderKeys(from string) []string {
+	if from == "" {
+		return []string{"<>"}
+	}
+
+	from = mapKey(from)
+
+	return []string{from, "@" + addrDomain(from)}
+}
+
+// mapRoute searches a transport map behind a lookup connection for
+// recipient k (M5). A hit names a route of the entry's allowlist and
+// decides; a miss of every key goes on to the next entry; a failed
+// lookup or a result outside the allowlist holds the recipient unbound
+// (reasonRouteLookup), so that its selection runs again at the next
+// attempt, as Postfix defers on a failed transport lookup. Neither the
+// key nor the value is logged.
+func (a *run) mapRoute(k int, c Choice) (string, bool) {
+	if a.hk != nil && !a.hk[k].sent() {
+		// A scanner decided the recipient's status: it stays unbound,
+		// so that the lookup runs at its next attempt.
+		a.sel.held[k] = reasonLuaDeferred
+
+		return "", true
+	}
+
+	keys := transportKeys(a.l.Recipients[k].Address)
+	if c.BySender {
+		keys = senderKeys(a.l.From)
+	}
+
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	for _, key := range keys {
+		res := c.Dyn.Lookup(ctx, key)
+
+		switch {
+		case res.Kind == lookup.Miss:
+			continue
+		case res.Failed():
+			a.s.cfg.Log.Warn("route lookup failed", "queue_id", a.l.QueueID, "map", c.Lookup, "result", res.Kind.String(), "detail", res.Detail)
+		default:
+			if route, ok := transportValue(string(res.Value)); ok && c.Allowed[route] {
+				return route, true
+			}
+
+			a.s.cfg.Log.Warn("route lookup named no allowed route", "queue_id", a.l.QueueID, "map", c.Lookup)
+		}
+
+		a.sel.held[k] = reasonRouteLookup
+
+		return "", true
+	}
+
+	return "", false
+}
+
+// transportValue is the route a transport map result names: a route
+// name, optionally followed by a colon without a next hop, as Postfix
+// writes a transport without a destination ("smtp-enforced-tls:"). A
+// next hop is not a route and is refused.
+func transportValue(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	v = strings.TrimSuffix(v, ":")
+
+	if v == "" || strings.ContainsAny(v, ": \t") {
+		return "", false
+	}
+
+	return v, true
 }
 
 // mapKey normalises a transport map key or a looked-up address the way
@@ -238,9 +346,10 @@ func mapKey(k string) string {
 type selection struct {
 	chosen []string
 	closed []bool
-	// held marks a recipient an outbound.route binding deferred: it
-	// waits unbound without an attempt (M4.4 WP-3b).
-	held []bool
+	// held is the reason of a recipient an outbound.route binding or a
+	// transport map lookup deferred: it waits unbound without an
+	// attempt (M4.4 WP-3b, M5); "" when none.
+	held []string
 	next []int
 	ran  map[string]bool
 }
@@ -250,7 +359,7 @@ type selection struct {
 // (ARCHITECTURE "Scope of precedence").
 func (a *run) selectBefore() {
 	n := len(a.l.Recipients)
-	a.sel = &selection{chosen: make([]string, n), closed: make([]bool, n), held: make([]bool, n), next: make([]int, n), ran: map[string]bool{}}
+	a.sel = &selection{chosen: make([]string, n), closed: make([]bool, n), held: make([]string, n), next: make([]int, n), ran: map[string]bool{}}
 
 	for k := range n {
 		if !a.eligible(k) {
@@ -348,8 +457,9 @@ func (a *run) reroute(k int) (queuewire.Result, bool) {
 		return queuewire.Result{}, false
 	}
 
-	if a.sel.held[k] && (a.hk == nil || a.hk[k].sent()) {
+	if a.sel.held[k] != "" && (a.hk == nil || a.hk[k].sent()) {
 		res := luaDeferFill([]queuewire.Result{{Recipient: a.l.Recipients[k].Index}}, []int{0})[0]
+		res.Reason = a.sel.held[k]
 
 		return res, true
 	}
@@ -444,7 +554,7 @@ func (a *run) bindable(k int, res queuewire.Result) bool {
 	switch {
 	case r.Selected, r.Hidden, res.Route != "", res.Reason == reasonRouteUnknown, res.Reason == reasonArchiveReserved:
 		return false
-	case a.hk != nil && a.hk[k].skipped, a.sel != nil && a.sel.held[k]:
+	case a.hk != nil && a.hk[k].skipped, a.sel != nil && a.sel.held[k] != "":
 		return false
 	}
 
@@ -547,13 +657,20 @@ func routeSelection(ic config.Instance) []Choice {
 
 	for _, e := range ic.RouteSelection {
 		switch {
+		case e.MapRef != "" && ic.Maps[e.MapRef].ConnectionRef != "":
+			allowed := map[string]bool{}
+			for _, r := range e.Routes {
+				allowed[r] = true
+			}
+
+			out = append(out, Choice{Lookup: e.MapRef, Allowed: allowed, BySender: e.LookupKey == "sender"})
 		case e.MapRef != "":
 			m := map[string]string{}
 			for k, v := range ic.Maps[e.MapRef].Entries {
 				m[mapKey(k)] = v[0]
 			}
 
-			out = append(out, Choice{Map: m})
+			out = append(out, Choice{Map: m, BySender: e.LookupKey == "sender"})
 		case e.HookRef != "":
 			out = append(out, Choice{Hook: e.HookRef})
 		case e.LuaRef != "":
@@ -564,4 +681,52 @@ func routeSelection(ic config.Instance) []Choice {
 	}
 
 	return out
+}
+
+// openSelection is routeSelection with the clients of its transport maps
+// behind a lookup connection (M5); the set closes with the generation.
+func openSelection(instance string, ic config.Instance) ([]Choice, *lookupconn.Set, error) {
+	sel := routeSelection(ic)
+	want := map[string]bool{}
+
+	for _, c := range sel {
+		if c.Lookup != "" {
+			want[c.Lookup] = true
+		}
+	}
+
+	if len(want) == 0 {
+		return sel, nil, nil
+	}
+
+	set, err := lookupconn.Open(instance, ic, func(name string) bool { return want[name] })
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for i := range sel {
+		if sel[i].Lookup != "" {
+			sel[i].Dyn = set.Maps[sel[i].Lookup]
+		}
+	}
+
+	return sel, set, nil
+}
+
+// openPlans opens the outbound Lua call sites and the route selection
+// with its lookup clients; a failure closes what was opened.
+func openPlans(instance string, ic config.Instance, log *slog.Logger) (*luaStages, []Choice, *lookupconn.Set, error) {
+	lua, err := openLua(instance, ic, log)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	sel, maps, err := openSelection(instance, ic)
+	if err != nil {
+		lua.close()
+
+		return nil, nil, nil, err
+	}
+
+	return lua, sel, maps, nil
 }

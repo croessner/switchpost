@@ -2309,6 +2309,14 @@ core.instances:
         smtp.route_ref: partner-billing
       - smtp.mta_hook_ref: customer-routing
       - smtp.lua_ref: partner_route
+      # Alternative (M5): a transport map behind a lookup connection (lookup.service: map) names only the
+      # routes of its allowlist; a failed lookup or another result holds the recipient unbound (route.lookup).
+      # smtp.lookup_key: sender searches by the envelope sender: address, @domain, <> for the null sender,
+      # like Postfix sender_dependent_default_transport_maps. "smtp-enforced-tls:" names route smtp-enforced-tls.
+      # - smtp.use: transport_map
+      #   smtp.map_ref: tls_senders        # lookup.connection_ref: pfx, lookup.name: enforce_tls_encryption_out
+      #   smtp.lookup_key: sender
+      #   smtp.route_allowlist_ref: [established]
 
     # Only for remaining eligible external recipients. Empty envelope is not proof of a locally generated DSN.
     smtp.sender_routes:

@@ -131,6 +131,10 @@ func selectionRoutes(in Instance, e RouteChoice, ip, ep Path, check func(string,
 	switch {
 	case e.RouteRef != "":
 		check(string(e.RouteRef), ep.Child("smtp.route_ref"))
+	case e.MapRef != "" && in.Maps[e.MapRef].ConnectionRef != "":
+		for ri, r := range e.Routes {
+			check(r, ep.Child("smtp.route_allowlist_ref").Index(ri))
+		}
 	case e.MapRef != "":
 		for _, k := range sortedKeys(in.Maps[e.MapRef].Entries) {
 			for _, v := range in.Maps[e.MapRef].Entries[k] {
@@ -178,7 +182,7 @@ func validateRouteGrants(c *Config, in Instance, ip Path, hooked map[string]bool
 func routeShapes(e RouteChoice) int {
 	n := 0
 
-	for _, set := range []bool{e.Use != "" || e.MapRef != "", e.When != (RouteWhen{}) || e.RouteRef != "", e.HookRef != "", e.LuaRef != ""} {
+	for _, set := range []bool{e.Use != "" || e.MapRef != "" || e.LookupKey != "" || len(e.Routes) > 0, e.When != (RouteWhen{}) || e.RouteRef != "", e.HookRef != "", e.LuaRef != ""} {
 		if set {
 			n++
 		}
@@ -215,15 +219,25 @@ func validateTransportMap(c *Config, in Instance, e RouteChoice, ep, ip Path, fa
 	}
 
 	if m.ConnectionRef != "" {
-		fail(CodeValueNotImplemented, mp.Child("lookup.connection_ref"), "a static map; transport maps from a lookup service are not implemented")
+		validateDynamicTransport(c, m, e, ep, mp, fail)
 
 		return
+	}
+
+	if len(e.Routes) > 0 {
+		fail(CodeConflict, ep.Child("smtp.route_allowlist_ref"), "a transport map behind a lookup connection; a static map names its routes itself")
 	}
 
 	seen := map[string]string{}
 
 	for _, k := range sortedKeys(m.Entries) {
 		kp := mp.Child("lookup.entries").Child(k)
+
+		if e.LookupKey == "sender" && !senderTransportKey(k) {
+			fail(CodeInvalidValue, kp, "a sender key: an address, @domain, or <> for the null sender")
+
+			continue
+		}
 
 		if other, dup := seen[strings.ToLower(k)]; dup {
 			fail(CodeConflict, kp, "one entry per lookup key in lower case; "+other+" is the same key")
@@ -239,6 +253,41 @@ func validateTransportMap(c *Config, in Instance, e RouteChoice, ep, ip Path, fa
 			fail(CodeUnknownReference, kp, "the name of a routing.routes entry")
 		}
 	}
+}
+
+// validateDynamicTransport checks a transport map behind a lookup
+// connection (M5): a map service, and the routes its results may name,
+// none of them reserved for archive copies.
+func validateDynamicTransport(c *Config, m LookupMap, e RouteChoice, ep, mp Path, fail func(Code, Path, string, ...Source)) {
+	if m.Service != "map" {
+		fail(CodeConflict, mp.Child("lookup.service"), "map for a transport map")
+	}
+
+	if len(e.Routes) == 0 {
+		fail(CodeRequired, ep.Child("smtp.route_allowlist_ref"), "the routes the lookup service may name")
+	}
+
+	archive := ArchiveRoutes(*c)
+
+	for i, r := range e.Routes {
+		if _, ok := c.Routes[r]; !ok {
+			fail(CodeUnknownReference, ep.Child("smtp.route_allowlist_ref").Index(i), "the name of a routing.routes entry")
+		} else if archive[r] {
+			fail(CodeConflict, ep.Child("smtp.route_allowlist_ref").Index(i), "a route that does not serve archive copies")
+		}
+	}
+}
+
+// senderTransportKey reports a key of a sender transport map: an
+// address, @domain, or <> for the null sender.
+func senderTransportKey(k string) bool {
+	if k == "<>" {
+		return true
+	}
+
+	local, domain, ok := strings.Cut(k, "@")
+
+	return ok && domain != "" && !strings.Contains(domain, "@") && (local == "" || !strings.ContainsAny(local, " <>"))
 }
 
 func validateRouteWhen(c *Config, e RouteChoice, ep Path, fail func(Code, Path, string, ...Source)) {

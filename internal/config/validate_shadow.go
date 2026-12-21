@@ -47,6 +47,9 @@ func covers(in Instance, e, c RouteChoice) (string, bool) {
 	switch {
 	case e.HookRef != "" || e.LuaRef != "":
 		return "", false
+	case e.Use == "transport_map" && e.LookupKey == "sender":
+		// Sender keys prove nothing about a recipient domain.
+		return "", false
 	case e.Use == "transport_map":
 		return mapCovers(in.Maps[e.MapRef], dom)
 	case e.RouteRef != "":

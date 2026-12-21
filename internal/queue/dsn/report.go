@@ -464,6 +464,7 @@ var explanations = map[string]string{
 	"lua.deferred":    "delivery was deferred by local policy",
 	"hook_discarded":  "the message was discarded by local policy",
 	"route.unknown":   "no route to the destination is configured",
+	"route.lookup":    "the route to the destination could not be determined",
 	"client.address":  "the address cannot be used for delivery",
 	"client.local":    "the message could not be sent to the destination",
 	"content.size":    "the message is too large for the destination",

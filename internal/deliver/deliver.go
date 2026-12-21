@@ -24,6 +24,7 @@ import (
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookupconn"
 	"github.com/croessner/switchpost/internal/worker"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -90,6 +91,9 @@ type Config struct {
 	Routes    map[string]Route
 	// Selection is smtp.route_selection in order (M3.4 WP-9a).
 	Selection []Choice
+	// SelectionMaps holds the lookup clients of Selection's transport
+	// maps behind a connection (M5); they close with the generation.
+	SelectionMaps *lookupconn.Set
 	// Dial opens a connection to a next hop; default net.Dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// DialFrom opens a TCP connection from a bound source address, and
@@ -139,6 +143,7 @@ type gen struct {
 	hooks     []*hookhost.Reg
 	local     string
 	lua       *luaStages // outbound Lua call sites (M4.4 WP-3); nil without
+	maps      *lookupconn.Set
 }
 
 // Update is a reload's part for the deliver service.
@@ -146,6 +151,7 @@ type Update struct {
 	ID        uint64
 	Routes    map[string]Route
 	Selection []Choice
+	Maps      *lookupconn.Set
 	Hooks     []*hookhost.Reg
 	LocalName string
 	Lua       *luaStages
@@ -153,7 +159,7 @@ type Update struct {
 
 // Activate makes u the generation of new attempts.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, hooks: u.Hooks, local: u.LocalName, lua: u.Lua})
+	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, maps: u.Maps, hooks: u.Hooks, local: u.LocalName, lua: u.Lua})
 }
 
 // Generation is the id of the active generation.
@@ -173,6 +179,7 @@ func closeHooks(_ uint64, g gen) {
 	}
 
 	g.lua.close()
+	g.maps.Close()
 }
 
 // New returns a service.
@@ -215,7 +222,7 @@ func New(cfg Config) *Service {
 	}
 
 	s := &Service{cfg: cfg}
-	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, hooks: cfg.Hooks, local: cfg.LocalName, lua: cfg.Lua}, func(id uint64, g gen) {
+	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, maps: cfg.SelectionMaps, hooks: cfg.Hooks, local: cfg.LocalName, lua: cfg.Lua}, func(id uint64, g gen) {
 		closeHooks(id, g)
 
 		if s.closed != nil {

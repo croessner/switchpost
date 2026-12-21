@@ -98,7 +98,7 @@ func (r *reloader) reload() error {
 		return err
 	}
 
-	lua, err := openLua(r.o.Instance, ic, r.o.Log)
+	lua, sel, maps, err := openPlans(r.o.Instance, ic, r.o.Log)
 	if err != nil {
 		closeHooks(0, gen{hooks: regs})
 
@@ -106,7 +106,7 @@ func (r *reloader) reload() error {
 	}
 
 	r.svc.cfg.Telemetry.prime(routes)
-	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: routeSelection(ic), Hooks: regs, LocalName: localName(ic), Lua: lua})
+	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: sel, Maps: maps, Hooks: regs, LocalName: localName(ic), Lua: lua})
 	r.active = routes
 
 	if r.o.Activated != nil {

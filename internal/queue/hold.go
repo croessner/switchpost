@@ -36,6 +36,11 @@ const ReasonHookSkipped = "hook.skipped"
 // deferred before its command reached the peer (M4.4 WP-3).
 const ReasonLuaDeferred = "lua.deferred"
 
+// ReasonRouteLookup is the reason of a recipient whose transport map
+// lookup failed or named a route outside its allowlist: it stays
+// unbound, and its selection runs again at the next attempt (M5).
+const ReasonRouteLookup = "route.lookup"
+
 // ReasonRouteSelected is the result reason of a recipient whose route
 // selection chose another route than the lease's: it is bound to that
 // route and due again at once, without an attempt or a failure (M3.4
@@ -66,7 +71,7 @@ func DueAtOnce(res Result, rebind bool) bool {
 // against the attempt cap; the retry delay and the lifetime apply.
 func NoAttempt(reason string) bool {
 	switch reason {
-	case ReasonHookSkipped, ReasonRouteSelected, ReasonLimited, "route.binding_changed", "connect.bind", "connect.family_disabled", "budget.wait", "budget.unavailable", ReasonLuaDeferred:
+	case ReasonHookSkipped, ReasonRouteSelected, ReasonLimited, "route.binding_changed", "connect.bind", "connect.family_disabled", "budget.wait", "budget.unavailable", ReasonLuaDeferred, ReasonRouteLookup:
 		return true
 	}
 

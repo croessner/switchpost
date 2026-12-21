@@ -10,6 +10,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/lookupconn"
 	"github.com/croessner/switchpost/internal/receive/milter"
 	"github.com/croessner/switchpost/internal/receive/policysvc"
 )
@@ -103,7 +104,7 @@ func TestEndpointGuardConfigured(t *testing.T) {
 	ic.MilterFilters = map[string]config.MilterFilter{"f": {Endpoint: "opendkim:8891", Network: config.NetworkPrivate}}
 
 	checks := map[string]func(string, string, syscall.RawConn) error{
-		"socketmap": socketmapConfig(config.LookupConnection{Type: "socketmap", Endpoint: "pfxhttp:23450", Network: config.NetworkPrivate}).Control,
+		"socketmap": lookupconn.SocketmapConfig(config.LookupConnection{Type: "socketmap", Endpoint: "pfxhttp:23450", Network: config.NetworkPrivate}).Control,
 		"milter":    compileMilters(ic)["f"].cfg.Control,
 		"policy":    policyConfig(config.PolicyService{Endpoint: "policy:9000", Network: config.NetworkPrivate}).Control,
 	}

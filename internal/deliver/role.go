@@ -345,7 +345,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	lua, err := openLua(o.Instance, ic, o.Log)
+	lua, sel, maps, err := openPlans(o.Instance, ic, o.Log)
 	if err != nil {
 		closeHooks(0, gen{hooks: regs})
 
@@ -356,7 +356,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: routeSelection(ic), Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel,
+		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: sel, SelectionMaps: maps, Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel,
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},

@@ -1,18 +1,9 @@
 package receive
 
 import (
-	"cmp"
-	"crypto/tls"
-	"crypto/x509"
-	"errors"
-	"fmt"
-	"net/netip"
-	"strings"
-	"syscall"
-	"time"
-
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/lookupconn"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/luareg"
 	"github.com/croessner/switchpost/internal/nauthilus"
@@ -43,55 +34,15 @@ type lookups struct {
 }
 
 func openLookups(instance string, ic config.Instance, tlsProfiles map[string]config.TLSProfile) (*lookups, error) {
-	l := &lookups{maps: map[string]lookup.Map{}, senders: map[string]lookup.SenderChecker{}, milters: compileMilters(ic)}
-	lim := lookup.NewLimiter(int(ic.LookupParallel), int(ic.LookupWaiting), time.Duration(ic.LookupWait))
-	sockets, grpcs := map[string]*lookup.Socketmap{}, map[string]*lookup.GRPC{}
+	l := &lookups{milters: compileMilters(ic)}
 
-	for name, c := range ic.Connections {
-		switch c.Type {
-		case "socketmap":
-			s := lookup.NewSocketmap(socketmapConfig(c))
-			sockets[name] = s
-			l.closers = append(l.closers, s.Close)
-		case "grpc":
-			g, err := grpcClient(instance, c)
-			if err != nil {
-				l.close()
-
-				return nil, fmt.Errorf("lookup connection %s: %w", name, err)
-			}
-
-			grpcs[name] = g
-			l.closers = append(l.closers, g.Close)
-		default:
-			l.close()
-
-			return nil, fmt.Errorf("lookup connection %s: type %q is not implemented", name, c.Type)
-		}
+	set, err := lookupconn.Open(instance, ic, nil)
+	if err != nil {
+		return nil, err
 	}
 
-	for name, m := range ic.Maps {
-		if m.ConnectionRef == "" {
-			continue
-		}
-
-		budget := time.Duration(ic.Connections[m.ConnectionRef].LookupTimeout)
-
-		switch {
-		case sockets[m.ConnectionRef] != nil:
-			l.maps[name] = lookup.WithTimeout(lim.Wrap(sockets[m.ConnectionRef].Map(m.Name)), budget)
-		case grpcs[m.ConnectionRef] != nil && m.Service == "sender":
-			l.senders[name] = lim.LimitSender(grpcs[m.ConnectionRef].Sender(m.Name), budget)
-		case grpcs[m.ConnectionRef] != nil && m.Service == "access":
-			l.maps[name] = lookup.WithTimeout(lim.Wrap(grpcs[m.ConnectionRef].Access(m.Name)), budget)
-		case grpcs[m.ConnectionRef] != nil:
-			l.maps[name] = lookup.WithTimeout(lim.Wrap(grpcs[m.ConnectionRef].Map(m.Name)), budget)
-		default:
-			l.close()
-
-			return nil, fmt.Errorf("lookup map %s: unknown connection %s", name, m.ConnectionRef)
-		}
-	}
+	l.maps, l.senders = set.Maps, set.Senders
+	l.closers = append(l.closers, set.Close)
 
 	var closers []func()
 
@@ -141,86 +92,14 @@ func (l *lookups) openScripts(instance string, ic config.Instance, tlsProfiles m
 	return nil
 }
 
-func socketmapConfig(c config.LookupConnection) lookup.SocketmapConfig {
-	network, address := endpoint(c.Endpoint)
-
-	return lookup.SocketmapConfig{
-		Network: network, Address: address, Control: dialGuard(c.Network),
-		MaxQuery: int(c.MaxQueryBytes), MaxReply: int(c.MaxReplyBytes), MaxDigits: int(c.MaxLengthDigits),
-		ConnectTimeout: time.Duration(c.ConnectTimeout), WriteTimeout: time.Duration(c.WriteTimeout),
-		ReadTimeout: time.Duration(c.ReadTimeout), LookupTimeout: time.Duration(c.LookupTimeout),
-		IdleTimeout: time.Duration(c.IdleTimeout), MaxAge: time.Duration(c.MaxAge),
-	}
-}
-
-// grpcClient reads the connection's mutual TLS material at start.
-func grpcClient(instance string, c config.LookupConnection) (*lookup.GRPC, error) {
-	ca, err := readPEM(c.MTLS.CAFile)
-	if err != nil {
-		return nil, fmt.Errorf("CA file: %w", err)
-	}
-
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(ca) {
-		return nil, errors.New("CA file: no certificate")
-	}
-
-	chain, err := readPEM(c.MTLS.Chain.FilePath())
-	if err != nil {
-		return nil, fmt.Errorf("client certificate chain: %w", err)
-	}
-
-	key, err := readPEM(c.MTLS.PrivateKey.FilePath())
-	if err != nil {
-		return nil, fmt.Errorf("client certificate key: %w", err)
-	}
-
-	pair, err := tls.X509KeyPair(chain, key)
-	if err != nil {
-		return nil, errors.New("client certificate: chain and key do not form a key pair")
-	}
-
-	return lookup.NewGRPC(lookup.GRPCConfig{
-		Endpoint: c.Endpoint, Instance: instance,
-		TLS:      &tls.Config{RootCAs: pool, ServerName: c.MTLS.ServerName, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
-		MaxQuery: int(c.MaxQueryBytes), MaxReply: int(c.MaxReplyBytes),
-		ConnectTimeout: time.Duration(c.ConnectTimeout), LookupTimeout: time.Duration(c.LookupTimeout),
-	})
-}
-
 func (l *lookups) close() {
 	for _, c := range l.closers {
 		c()
 	}
 }
 
-// endpoint splits "unix:/path" and "host:port".
-// dialGuard checks the address of every TCP connection to an endpoint
-// whose protocol does not authenticate the peer: loopback, and with
-// network "private" also a private address, after any name lookup.
-func dialGuard(network string) func(string, string, syscall.RawConn) error {
-	return func(nw, address string, _ syscall.RawConn) error {
-		if !strings.HasPrefix(nw, "tcp") {
-			return nil
-		}
-
-		ap, err := netip.ParseAddrPort(address)
-		if err != nil {
-			return fmt.Errorf("endpoint address %q: %w", address, err)
-		}
-
-		if a := ap.Addr().Unmap(); a.IsLoopback() || network == config.NetworkPrivate && a.IsPrivate() {
-			return nil
-		}
-
-		return fmt.Errorf("endpoint address %s is outside the allowed network (%s)", ap.Addr(), cmp.Or(network, "loopback"))
-	}
-}
-
-func endpoint(e string) (network, address string) {
-	if p, ok := strings.CutPrefix(e, "unix:"); ok {
-		return "unix", p
-	}
-
-	return "tcp", e
-}
+// dialGuard and endpoint are shared with deliver (lookupconn).
+var (
+	dialGuard = lookupconn.DialGuard
+	endpoint  = lookupconn.Endpoint
+)

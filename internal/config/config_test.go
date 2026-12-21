@@ -1235,18 +1235,19 @@ func archiveVariants(t *testing.T, fx, in string) {
 		code     Code
 		path     string
 	}{
-		"archive by canonical recipient": {"        bcc.key: original\n        bcc.map_ref: copies\n        bcc.archive: true", "        bcc.key: canonical\n        bcc.map_ref: copies\n        bcc.archive: true", CodeConflict, in + "bcc.rules/1/bcc.key"},
-		"archive on the relay host":      {"        bcc.archive: true\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: archive", "        bcc.archive: true\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: \"relay.example.test\"", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
-		"archive route shared":           {"        bcc.target: \"records@company.example\"\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: \"relay.example.test\"", "        bcc.target: \"records@company.example\"\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: archive", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
-		"archive route of a domain":      {"smtpd.route_ref: mailbox", "smtpd.route_ref: archive", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
-		"archive sender by original":     {"        bcc.source: recipient\n        bcc.key: original\n        bcc.map_ref: copies\n        bcc.archive: true", "        bcc.source: sender\n        bcc.key: original\n        bcc.map_ref: copies\n        bcc.archive: true", CodeConflict, in + "bcc.rules/1/bcc.key"},
-		"archive as instance relay host": {`routing.relayhost_ref: "relay.example.test"`, `routing.relayhost_ref: archive`, CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
-		"archive route with headers":     {"  archive:\n    routing.transport: smtp\n", "  archive:\n    routing.transport: smtp\n    smtp.delivery_headers:\n      smtp.return_path: true\n", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
-		"archive route removing fields":  {"  archive:\n    routing.transport: smtp\n", "  archive:\n    routing.transport: smtp\n    smtp.delivery_headers:\n      smtp.remove: [X-Internal]\n", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
-		"archive in route selection":     {"    lookup.maps:\n", "    smtp.route_selection:\n      - smtp.when:\n          smtp.envelope_sender: \"a@example.test\"\n        smtp.route_ref: archive\n    lookup.maps:\n", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
-		"archive in a Lua allowlist":     {"    lookup.maps:\n", "    lua.root: \"/etc/switchpost/lua\"\n    lua.bindings:\n      pick:\n        lua.api_version: 1\n        lua.language: lua51\n        lua.file: \"route.lua\"\n        lua.stage: outbound.route\n        lua.mode: enforce\n        lua.on_error: defer\n        lua.actions: [select]\n        lua.route_allowlist_ref: [archive]\n        lua.reason_keys: [ok]\n    smtp.route_selection:\n      - smtp.lua_ref: pick\n    lookup.maps:\n", CodeConflict, in + "lua.bindings/pick/lua.route_allowlist_ref/0"},
-		"archive as global relay host":   {"routing.routes:\n", "routing.defaults:\n  routing.relayhost_ref: archive\nrouting.routes:\n", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
-		"archive domain served":          {"        bcc.archive: true\n        bcc.allowed_domains: [\"company.example\"]", "        bcc.archive: true\n        bcc.allowed_domains: [\"company.example\", \"Relay.Example.Test\"]", CodeConflict, in + "bcc.rules/1/bcc.allowed_domains"},
+		"archive by canonical recipient":   {"        bcc.key: original\n        bcc.map_ref: copies\n        bcc.archive: true", "        bcc.key: canonical\n        bcc.map_ref: copies\n        bcc.archive: true", CodeConflict, in + "bcc.rules/1/bcc.key"},
+		"archive on the relay host":        {"        bcc.archive: true\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: archive", "        bcc.archive: true\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: \"relay.example.test\"", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
+		"archive route shared":             {"        bcc.target: \"records@company.example\"\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: \"relay.example.test\"", "        bcc.target: \"records@company.example\"\n        bcc.allowed_domains: [\"company.example\"]\n        bcc.route_ref: archive", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
+		"archive route of a domain":        {"smtpd.route_ref: mailbox", "smtpd.route_ref: archive", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
+		"archive sender by original":       {"        bcc.source: recipient\n        bcc.key: original\n        bcc.map_ref: copies\n        bcc.archive: true", "        bcc.source: sender\n        bcc.key: original\n        bcc.map_ref: copies\n        bcc.archive: true", CodeConflict, in + "bcc.rules/1/bcc.key"},
+		"archive as instance relay host":   {`routing.relayhost_ref: "relay.example.test"`, `routing.relayhost_ref: archive`, CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
+		"archive route with headers":       {"  archive:\n    routing.transport: smtp\n", "  archive:\n    routing.transport: smtp\n    smtp.delivery_headers:\n      smtp.return_path: true\n", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
+		"archive route removing fields":    {"  archive:\n    routing.transport: smtp\n", "  archive:\n    routing.transport: smtp\n    smtp.delivery_headers:\n      smtp.remove: [X-Internal]\n", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
+		"archive in route selection":       {"    lookup.maps:\n", "    smtp.route_selection:\n      - smtp.when:\n          smtp.envelope_sender: \"a@example.test\"\n        smtp.route_ref: archive\n    lookup.maps:\n", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
+		"archive in a transport allowlist": {"    lookup.maps:\n", "    lookup.connections:\n      pfx:\n        lookup.type: socketmap\n        lookup.endpoint: \"unix:/run/pfxhttp/socketmap.sock\"\n    smtp.route_selection:\n      - smtp.use: transport_map\n        smtp.map_ref: remote\n        smtp.route_allowlist_ref: [archive]\n    lookup.maps:\n      remote:\n        lookup.connection_ref: pfx\n        lookup.name: transport\n", CodeConflict, in + "smtp.route_selection/0/smtp.route_allowlist_ref/0"},
+		"archive in a Lua allowlist":       {"    lookup.maps:\n", "    lua.root: \"/etc/switchpost/lua\"\n    lua.bindings:\n      pick:\n        lua.api_version: 1\n        lua.language: lua51\n        lua.file: \"route.lua\"\n        lua.stage: outbound.route\n        lua.mode: enforce\n        lua.on_error: defer\n        lua.actions: [select]\n        lua.route_allowlist_ref: [archive]\n        lua.reason_keys: [ok]\n    smtp.route_selection:\n      - smtp.lua_ref: pick\n    lookup.maps:\n", CodeConflict, in + "lua.bindings/pick/lua.route_allowlist_ref/0"},
+		"archive as global relay host":     {"routing.routes:\n", "routing.defaults:\n  routing.relayhost_ref: archive\nrouting.routes:\n", CodeConflict, in + "bcc.rules/1/bcc.route_ref"},
+		"archive domain served":            {"        bcc.archive: true\n        bcc.allowed_domains: [\"company.example\"]", "        bcc.archive: true\n        bcc.allowed_domains: [\"company.example\", \"Relay.Example.Test\"]", CodeConflict, in + "bcc.rules/1/bcc.allowed_domains"},
 	} {
 		if !strings.Contains(valid, tc.old) {
 			t.Fatalf("%s: fixture lacks %q", name, tc.old)
@@ -2656,6 +2657,72 @@ func TestRouteSelection(t *testing.T) {
 
 	if _, diags := compileString(strings.Replace(two, "[first, router]", "[router, first]", 1)); diags.HasErrors() {
 		t.Errorf("hook order kept: %v", diags)
+	}
+
+	lookupRouteVariants(t, fx)
+}
+
+// lookupRouteVariants: a transport map behind a lookup connection names
+// the routes it may choose, and a map searched by the sender takes
+// sender keys (M5).
+func lookupRouteVariants(t *testing.T, fx string) {
+	t.Helper()
+
+	in := "core.instances/mx.Kunde.example/"
+	rs := in + "smtp.route_selection/"
+	dyn := strings.Replace(fx, "    lookup.maps:\n", `    lookup.connections:
+      pfx:
+        lookup.type: socketmap
+        lookup.endpoint: "unix:/run/pfxhttp/socketmap.sock"
+    lookup.maps:
+      remote:
+        lookup.connection_ref: pfx
+        lookup.name: transport
+      senders:
+        lookup.entries:
+          "<>": mailbox
+          "@example.test": "relay.example.test"
+          "billing@example.test": mailbox
+`, 1)
+	dyn = strings.Replace(dyn, "    smtp.route_selection:\n", `    smtp.route_selection:
+      - smtp.use: transport_map
+        smtp.map_ref: senders
+        smtp.lookup_key: sender
+      - smtp.use: transport_map
+        smtp.map_ref: remote
+        smtp.lookup_key: sender
+        smtp.route_allowlist_ref: ["relay.example.test"]
+`, 1)
+
+	g, diags := compileString(dyn)
+	if g == nil || diags.HasErrors() {
+		t.Fatalf("lookup route selection refused: %v", diags)
+	}
+
+	if got := g.model.Instances["mx.Kunde.example"].RouteSelection; len(got) != 5 || got[1].LookupKey != "sender" || len(got[1].Routes) != 1 {
+		t.Fatalf("smtp.route_selection: %+v", got)
+	}
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+		path     string
+	}{
+		"no allowlist":      {"        smtp.route_allowlist_ref: [\"relay.example.test\"]\n", "", CodeRequired, rs + "1/smtp.route_allowlist_ref"},
+		"unknown allowed":   {"[\"relay.example.test\"]", "[nowhere]", CodeUnknownReference, rs + "1/smtp.route_allowlist_ref/0"},
+		"loop by allowlist": {"[\"relay.example.test\"]", "[self]", CodeConflict, rs + "1/smtp.route_allowlist_ref/0"},
+		"static allowlist":  {"        smtp.lookup_key: sender\n      - smtp.use", "        smtp.lookup_key: sender\n        smtp.route_allowlist_ref: [mailbox]\n      - smtp.use", CodeConflict, rs + "0/smtp.route_allowlist_ref"},
+		"sender key":        {`"<>": mailbox`, `"example.test": mailbox`, CodeInvalidValue, in + "lookup.maps/senders/lookup.entries/example.test"},
+		"access service":    {"        lookup.name: transport\n", "        lookup.name: transport\n        lookup.service: access\n", CodeConflict, in + "lookup.maps/remote/lookup.service"},
+		"key without map":   {"        smtp.map_ref: senders\n", "", CodeRequired, rs + "0/smtp.map_ref"},
+	} {
+		if !strings.Contains(dyn, tc.old) {
+			t.Fatalf("%s: fixture lacks %q", name, tc.old)
+		}
+
+		if _, diags := compileString(strings.Replace(dyn, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
 	}
 }
 

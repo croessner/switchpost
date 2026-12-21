@@ -317,7 +317,7 @@ type Instance struct {
 	// Maps are the instance's lookup maps: static entries or a named
 	// data set of a connection.
 	Maps        map[string]LookupMap        `cfg:"lookup.maps,reload=next_transaction,view=receive|cleanup|queue|deliver"`
-	Connections map[string]LookupConnection `cfg:"lookup.connections,reload=next_transaction,view=receive"`
+	Connections map[string]LookupConnection `cfg:"lookup.connections,reload=next_transaction,view=receive|deliver"`
 	// PolicyServices are Postfix SMTP access policy delegation servers
 	// that stage lists name with smtpd.policy_service_ref.
 	PolicyServices map[string]PolicyService `cfg:"policy.services,reload=next_transaction,view=receive"`
@@ -345,9 +345,9 @@ type Instance struct {
 	LuaCalls    []LuaCall             `cfg:"lua.calls,max=256,reload=next_transaction,view=receive|cleanup|queue|deliver"`
 	// LookupParallel bounds concurrent external lookups of the instance;
 	// LookupWaiting more wait at most LookupWait for a slot.
-	LookupParallel int64    `cfg:"lookup.max_parallel,min=1,max=10000,default=64,reload=next_transaction,view=receive"`
-	LookupWaiting  int64    `cfg:"lookup.max_waiting,min=0,max=10000,default=32,reload=next_transaction,view=receive"`
-	LookupWait     Duration `cfg:"lookup.wait_timeout,min=1ms,max=10s,default=200ms,reload=next_transaction,view=receive"`
+	LookupParallel int64    `cfg:"lookup.max_parallel,min=1,max=10000,default=64,reload=next_transaction,view=receive|deliver"`
+	LookupWaiting  int64    `cfg:"lookup.max_waiting,min=0,max=10000,default=32,reload=next_transaction,view=receive|deliver"`
+	LookupWait     Duration `cfg:"lookup.wait_timeout,min=1ms,max=10s,default=200ms,reload=next_transaction,view=receive|deliver"`
 	// AliasMap names the lookup.maps entry that expands addresses at
 	// served domains into direct targets (docs/addresses-and-provenance.md).
 	AliasMap    string      `cfg:"lookup.alias_map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
@@ -1183,8 +1183,15 @@ type HookRegistration struct {
 // a condition with a route, or an outbound hook registration whose route
 // grant may name a route. A Lua selector is owed by M4.4.
 type RouteChoice struct {
-	Use      string    `cfg:"smtp.use,enum=transport_map,reload=restart"`
-	MapRef   string    `cfg:"smtp.map_ref,maxlen=64,reload=restart"`
+	Use    string `cfg:"smtp.use,enum=transport_map,reload=restart"`
+	MapRef string `cfg:"smtp.map_ref,maxlen=64,reload=restart"`
+	// LookupKey searches a transport map by the recipient (the default)
+	// or by the envelope sender, as Postfix
+	// sender_dependent_default_transport_maps does (M5).
+	LookupKey string `cfg:"smtp.lookup_key,enum=recipient|sender,reload=restart"`
+	// Routes are the routes a transport map behind a lookup connection
+	// may name (M5); a result outside them defers the recipient.
+	Routes   []string  `cfg:"smtp.route_allowlist_ref,maxlen=64,max=256,reload=restart"`
 	When     RouteWhen `cfg:"smtp.when,reload=restart"`
 	RouteRef Ref       `cfg:"smtp.route_ref,ref=routing.routes,reload=restart"`
 	HookRef  string    `cfg:"smtp.mta_hook_ref,maxlen=255,reload=restart"`

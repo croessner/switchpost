@@ -610,7 +610,7 @@ func (a *run) luaRoute(k int, name string) (string, bool) {
 
 	if !ok {
 		// Unreachable after the load checks; fail closed.
-		a.sel.held[k] = true
+		a.sel.held[k] = reasonLuaDeferred
 
 		return "", true
 	}
@@ -649,7 +649,7 @@ func (a *run) luaRoute(k int, name string) (string, bool) {
 		l.log.Info("outbound plan deferred", "stage", "outbound.route", "rule", bd.ID, "queue_id", a.l.QueueID, "reason", res.Reason)
 	}
 
-	a.sel.held[k] = true
+	a.sel.held[k] = reasonLuaDeferred
 
 	return "", true
 }

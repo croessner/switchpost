@@ -29,9 +29,11 @@ type Preview struct {
 	Entry int    `json:"entry,omitempty"`
 	Why   string `json:"why"`
 	// Unknown names the hook the outcome depends on; UnknownLua the Lua
-	// binding (M4.4 WP-3b).
+	// binding (M4.4 WP-3b); UnknownMap a transport map behind a lookup
+	// connection (M5).
 	Unknown    string `json:"unknown_hook,omitempty"`
 	UnknownLua string `json:"unknown_lua_binding,omitempty"`
+	UnknownMap string `json:"unknown_map,omitempty"`
 	NextHop    string `json:"next_hop,omitempty"`
 	// Deferred is the reason an attempt would defer instead.
 	Deferred string `json:"deferred,omitempty"`
@@ -145,6 +147,8 @@ func previewWalk(sel []Choice, sender, recipient string, p *Preview) {
 	switch {
 	case i == len(sel):
 		p.Route, p.Why = p.Inbound, "no smtp.route_selection entry matches"
+	case r == "" && sel[i].Lookup != "":
+		p.Entry, p.UnknownMap, p.Why = i+1, sel[i].Lookup, "the lookup service decides at the attempt; preview runs no live lookup"
 	case r == "" && sel[i].Lua != "":
 		p.Entry, p.UnknownLua, p.Why = i+1, sel[i].Lua, "the Lua binding decides at the attempt; preview runs no script"
 	case r == "":
@@ -177,6 +181,8 @@ func WritePreview(w io.Writer, p Preview, asJSON bool) error {
 	switch {
 	case p.Unknown != "":
 		_, err = fmt.Fprintf(w, "route:     unknown (smtp.route_selection entry %d, hook %s)\nwhy:       %s\n", p.Entry, p.Unknown, p.Why)
+	case p.UnknownMap != "":
+		_, err = fmt.Fprintf(w, "route:     unknown (smtp.route_selection entry %d, map %s)\nwhy:       %s\n", p.Entry, p.UnknownMap, p.Why)
 	case p.UnknownLua != "":
 		_, err = fmt.Fprintf(w, "route:     unknown (smtp.route_selection entry %d, Lua binding %s)\nwhy:       %s\n", p.Entry, p.UnknownLua, p.Why)
 	case p.Entry > 0:
