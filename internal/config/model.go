@@ -144,6 +144,11 @@ type Route struct {
 	// cap. The queue leases at most that many, so a change needs a
 	// restart of the queue.
 	MaxRecipients int64 `cfg:"smtp.max_recipients,min=0,max=100000,default=0,reload=restart"`
+	// MaxConcurrency caps the route's concurrent deliveries (M5, Postfix
+	// transport_destination_concurrency_limit); 0 takes
+	// queue.max_per_next_hop. The queue enforces it, so a change needs a
+	// restart of the queue.
+	MaxConcurrency int64 `cfg:"smtp.max_concurrency,min=0,max=100000,default=0,reload=restart"`
 	// DeliveryHeaders are the fields deliver adds to the outbound copy
 	// (M4.1 WP-1, ARCHITECTURE "Final delivery and delivery headers per
 	// route").

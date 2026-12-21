@@ -271,7 +271,7 @@ func (s *Service) reserve() (queuewire.Lease, bool, error) {
 		keep := func(c *queue.Candidate) bool {
 			// A paused endpoint is skipped here, before Lease, so it costs
 			// no attempt and no cursor step.
-			if c.Retry != retry || (lim.PerRoute > 0 && perRoute[c.Route] >= lim.PerRoute) || !s.out.allow(c.Route, now) {
+			if c.Retry != retry || (lim.routeLimit(c.Route) > 0 && perRoute[c.Route] >= lim.routeLimit(c.Route)) || !s.out.allow(c.Route, now) {
 				return false
 			}
 

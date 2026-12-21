@@ -26,6 +26,18 @@ type Limits struct {
 	MaxActive int
 	PerDomain int
 	PerRoute  int
+	// Route holds a route's own smtp.max_concurrency, which replaces
+	// PerRoute for it (M5).
+	Route map[string]int
+}
+
+// routeLimit is the concurrent lease limit of route; 0 sets none.
+func (l Limits) routeLimit(route string) int {
+	if n := l.Route[route]; n > 0 {
+		return n
+	}
+
+	return l.PerRoute
 }
 
 // Config configures the service.

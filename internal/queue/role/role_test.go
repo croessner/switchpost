@@ -285,6 +285,16 @@ func TestPerRecipient(t *testing.T) {
 	}
 }
 
+// TestRouteConcurrency: smtp.max_concurrency limits a route's leases; 0
+// keeps queue.max_per_next_hop (M5).
+func TestRouteConcurrency(t *testing.T) {
+	got := routeConcurrency(map[string]config.Route{"free": {}, "single": {MaxConcurrency: 1}})
+
+	if len(got) != 1 || got["single"] != 1 {
+		t.Fatalf("concurrency %v", got)
+	}
+}
+
 // TestRecipientCaps: smtp.max_recipients caps a route's leases; 0 sets
 // no cap (M5).
 func TestRecipientCaps(t *testing.T) {

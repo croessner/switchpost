@@ -201,6 +201,7 @@ func Run(ctx context.Context, o Options) error {
 		},
 		Limits: service.Limits{
 			MaxActive: int(ic.Concurrency.MaxActive), PerDomain: int(ic.Concurrency.PerRecipientDom), PerRoute: int(ic.Concurrency.PerNextHop),
+			Route: routeConcurrency(o.Routes),
 		},
 		OnFailed: func(err error) { cancel(fmt.Errorf("%w: %w", ErrStoreFailed, err)) },
 		OnError: func(component string, err error) {
@@ -445,6 +446,19 @@ func finalRoutes(routes map[string]config.Route) map[string]bool {
 	}
 
 	return final
+}
+
+// routeConcurrency holds the routes' smtp.max_concurrency (M5).
+func routeConcurrency(routes map[string]config.Route) map[string]int {
+	out := map[string]int{}
+
+	for name, r := range routes {
+		if r.MaxConcurrency > 0 {
+			out[name] = int(r.MaxConcurrency)
+		}
+	}
+
+	return out
 }
 
 // recipientCaps holds the routes' smtp.max_recipients (M5).

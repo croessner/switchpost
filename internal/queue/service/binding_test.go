@@ -114,3 +114,35 @@ func job(t *testing.T, f *fixture, qid queue.QueueID) queue.Job {
 
 	return j
 }
+
+// TestRouteConcurrency (M5, Postfix
+// transport_destination_concurrency_limit): a route's smtp.max_concurrency
+// replaces queue.max_per_next_hop for it.
+func TestRouteConcurrency(t *testing.T) {
+	f := newFixture(t, Limits{MaxActive: 10, PerRoute: 5, Route: map[string]int{"single": 1}})
+	de := f.dial(f.deliveP, queuewire.RoleDeliver)
+
+	f.publishOn("single", "a@one.test")
+	f.publishOn("single", "b@two.test")
+	f.publishOn("hub", "c@three.test")
+	f.publishOn("hub", "d@four.test")
+
+	routes := map[string]int{}
+
+	for range 3 {
+		l, ok := de.reserve()
+		if !ok {
+			t.Fatalf("leases %v", routes)
+		}
+
+		routes[l.Route]++
+	}
+
+	if routes["single"] != 1 || routes["hub"] != 2 {
+		t.Fatalf("leases %v", routes)
+	}
+
+	if op, _ := de.call(queuewire.OpReserve, queuewire.Reserve{}, nil); op != queuewire.OpIdle {
+		t.Fatalf("route limit: %s", op)
+	}
+}

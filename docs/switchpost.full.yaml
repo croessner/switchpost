@@ -337,6 +337,9 @@ routing.routes:
     # M5: at most this many recipients per transaction, like Postfix transport_destination_recipient_limit
     # (0, the default, sets no cap; restart only). The others wait for later transactions without an attempt.
     smtp.max_recipients: 50
+    # M5: at most this many concurrent deliveries on the route instead of queue.max_per_next_hop, like Postfix
+    # transport_destination_concurrency_limit (0, the default, keeps the instance's limit; restart only).
+    smtp.max_concurrency: 4
   # Alternative (M4.4 WP-3b): a fixed relay host with a service login. PLAIN only, only after verified
   # STARTTLS and the second EHLO, before MAIL; never on mx, LMTP or a Unix socket. A refused login defers
   # (smtp.auth) without MAIL and logs a warning; the password file is read again at every reload.
