@@ -361,6 +361,7 @@ func TestTLSRequiredJob(t *testing.T) {
 		{false, "Subject: x\r\n\r\nbody\r\n", true, []string{"TLS-Required: No"}},
 	} {
 		b := begin("one@example.test")
+
 		b.Prepend = c.prepend
 		if c.requireTLS {
 			b.RequireTLS, b.TLS = true, &ok
