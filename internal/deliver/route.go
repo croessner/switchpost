@@ -11,6 +11,7 @@ import (
 	"github.com/croessner/switchpost/internal/hooks"
 	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/lookupconn"
+	"github.com/croessner/switchpost/smtp"
 
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
@@ -325,7 +326,9 @@ func transportValue(v string) (string, bool) {
 // mapKey normalises a transport map key or a looked-up address the way
 // conditions compare domains (budgetDomain: no trailing dot, A-labels,
 // lower case), so a U-label or trailing-dot recipient hits the key of
-// its domain. The local part is lower-cased.
+// its domain. The local part is lower-cased, a quoted one in its
+// canonical spelling (smtp.CanonicalLocal), so equivalent spellings hit
+// the same key.
 func mapKey(k string) string {
 	switch {
 	case k == "*":
@@ -335,7 +338,7 @@ func mapKey(k string) string {
 	}
 
 	if i := strings.LastIndexByte(k, '@'); i >= 0 {
-		return strings.ToLower(k[:i]) + "@" + budgetDomain(k[i+1:])
+		return strings.ToLower(smtp.CanonicalLocal(k[:i])) + "@" + budgetDomain(k[i+1:])
 	}
 
 	return budgetDomain(k)

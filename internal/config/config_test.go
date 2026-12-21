@@ -2718,6 +2718,8 @@ func lookupRouteVariants(t *testing.T, fx string) {
 		"sender key":        {`"<>": mailbox`, `"example.test": mailbox`, CodeInvalidValue, in + "lookup.maps/senders/lookup.entries/example.test"},
 		"sender domain":     {`"<>": mailbox`, `"@bad domain": mailbox`, CodeInvalidValue, in + `lookup.maps/senders/lookup.entries/"@bad domain"`},
 		"sender collision":  {`"<>": mailbox`, `"@Example.test.": mailbox`, CodeConflict, in + "lookup.maps/senders/lookup.entries/@example.test"},
+		"quoted collision":  {`"<>": mailbox`, `"\"sales\\ team\"@example.test": mailbox`, CodeConflict, in + `lookup.maps/senders/lookup.entries/"\"sales\\ team\"@example.test"`},
+		"dotted collision":  {`"<>": mailbox`, `"billing@example.test.": mailbox`, CodeConflict, in + "lookup.maps/senders/lookup.entries/billing@example.test."},
 		"access service":    {"        lookup.name: transport\n", "        lookup.name: transport\n        lookup.service: access\n", CodeConflict, in + "lookup.maps/remote/lookup.service"},
 		"key without map":   {"        smtp.map_ref: senders\n", "", CodeRequired, rs + "0/smtp.map_ref"},
 	} {

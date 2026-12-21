@@ -293,14 +293,22 @@ func senderTransportKey(k string) bool {
 		return true
 	}
 
-	_, err := smtp.ParseMailbox(k)
+	// Delivery compares the domain without a trailing dot and as
+	// A-labels, so the key is checked in that form.
+	i := strings.LastIndexByte(k, '@')
+	if i < 0 {
+		return false
+	}
+
+	_, err := smtp.ParseMailbox(k[:i] + "@" + DomainKey(k[i+1:]))
 
 	return err == nil
 }
 
 // transportKey is a static transport map key as delivery searches it:
-// lower case, its domain as A-labels without a trailing dot, so that two
-// spellings of one key are refused before activation.
+// lower case, a quoted local part in its canonical spelling, the domain
+// as A-labels without a trailing dot, so that two spellings of one key
+// are refused before activation.
 func transportKey(k string) string {
 	switch {
 	case k == "*", k == "<>":
@@ -310,7 +318,7 @@ func transportKey(k string) string {
 	}
 
 	if i := strings.LastIndexByte(k, '@'); i >= 0 {
-		return strings.ToLower(k[:i]) + "@" + DomainKey(k[i+1:])
+		return strings.ToLower(smtp.CanonicalLocal(k[:i])) + "@" + DomainKey(k[i+1:])
 	}
 
 	return DomainKey(k)

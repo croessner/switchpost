@@ -351,3 +351,16 @@ func encRcpt(w io.Writer, p Path, params []Param, utf8 bool) error {
 }
 
 func encCmd(w io.Writer, verb, arg string) error { return EncodeCommand(w, verb, arg, Extensions{}) }
+
+// TestCanonicalLocal: equivalent quoted spellings of a local part compare
+// equal; a quoted dot-string loses its quotes (RFC 5321 §4.1.2).
+func TestCanonicalLocal(t *testing.T) {
+	for in, want := range map[string]string{
+		"anna": "anna", `"anna"`: "anna", `"an\na"`: "anna", `"sales team"`: `"sales team"`, `"sales\ team"`: `"sales team"`,
+		`"a\"b"`: `"a\"b"`, `"a\\b"`: `"a\\b"`, `"a..b"`: `"a..b"`, `".a"`: `".a"`, `"a.b"`: "a.b", `""`: `""`, `"ü"`: "ü",
+	} {
+		if got := CanonicalLocal(in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}

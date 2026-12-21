@@ -937,3 +937,61 @@ func ParseMailbox(s string) (Path, error) {
 
 	return p, nil
 }
+
+// CanonicalLocal is the canonical spelling of a parsed local part: a
+// quoted string whose content is a dot-string loses its quotes and
+// escapes, and any other keeps only the escapes it needs, so that
+// equivalent spellings compare equal (RFC 5321 §4.1.2: "a" and "\a" in a
+// quoted string are the same). A dot-string is returned unchanged.
+func CanonicalLocal(local string) string {
+	if len(local) < 2 || local[0] != '"' || local[len(local)-1] != '"' {
+		return local
+	}
+
+	var b strings.Builder
+
+	inner := local[1 : len(local)-1]
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' && i+1 < len(inner) {
+			i++
+		}
+
+		b.WriteByte(inner[i])
+	}
+
+	plain := b.String()
+	if dotString(plain) {
+		return plain
+	}
+
+	b.Reset()
+	b.WriteByte('"')
+
+	for i := range len(plain) {
+		if plain[i] == '"' || plain[i] == '\\' {
+			b.WriteByte('\\')
+		}
+
+		b.WriteByte(plain[i])
+	}
+
+	b.WriteByte('"')
+
+	return b.String()
+}
+
+// dotString reports a Dot-string: atoms of atext or UTF-8 octets
+// separated by single dots (RFC 5321 §4.1.2, RFC 6531 §3.3).
+func dotString(s string) bool {
+	if s == "" || s[0] == '.' || s[len(s)-1] == '.' || strings.Contains(s, "..") {
+		return false
+	}
+
+	for i := range len(s) {
+		if c := s[i]; c != '.' && !isAtext(c) && c < 0x80 {
+			return false
+		}
+	}
+
+	return true
+}

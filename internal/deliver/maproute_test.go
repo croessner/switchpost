@@ -196,3 +196,17 @@ func TestRouteRecipientCap(t *testing.T) {
 		}
 	}
 }
+
+// TestMapKey: equivalent spellings of an address hit one key: the local
+// part lower-cased in its canonical quoting, the domain as A-labels
+// without a trailing dot.
+func TestMapKey(t *testing.T) {
+	for in, want := range map[string]string{
+		`"Sales\ Team"@Example.TEST.`: `"sales team"@example.test`, `"ops"@tls.test`: "ops@tls.test", "Anna@bücher.test": "anna@xn--bcher-kva.test",
+		".Example.": ".example", "*": "*", "Example.test": "example.test",
+	} {
+		if got := mapKey(in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
