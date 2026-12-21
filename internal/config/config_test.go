@@ -2274,6 +2274,13 @@ func TestCleanupBeforeQueueRules(t *testing.T) {
       reviewed:
         lookup.entries:
           "review@example.test": ["1"]
+      mime:
+        lookup.type: regexp
+        lookup.patterns:
+          - lookup.pattern: "(?i)^Content-Type:\\s*(multipart/signed)"
+            lookup.values: ["INFO signed: $1"]
+          - lookup.pattern: "(?i)name=\"?[^\"]*\\.exe"
+            lookup.values: ["REJECT executable"]
     cleanup.before_queue_default: permit
     cleanup.before_queue_rules:
       - cleanup.when:
@@ -2281,6 +2288,7 @@ func TestCleanupBeforeQueueRules(t *testing.T) {
           cleanup.origin_in: [external]
         cleanup.action: defer
       - cleanup.lua_ref: final
+      - cleanup.mime_header_map_ref: mime
     smtpd.inbound_domains:
 `, 1)
 
@@ -2309,6 +2317,12 @@ func TestCleanupBeforeQueueRules(t *testing.T) {
 		"call at list":      {"      - lua.stage: cleanup.committed\n        lua.binding_ref: committed\n", "      - lua.stage: cleanup.before_queue\n        lua.binding_ref: final\n", CodeConflict, in + "lua.calls/0/lua.stage"},
 		"bad kind":          {"[dsn]", "[report]", CodeInvalidValue, in + "cleanup.before_queue_rules/0/cleanup.when/cleanup.message_kind_in/0"},
 		"sender field":      {`lua.header_names: ["X-Local-Review"]`, `lua.header_names: ["X-Local-Review", "From"]`, CodeConflict, in + "lua.bindings/final/lua.header_names/1"},
+		"mime and action":   {"      - cleanup.mime_header_map_ref: mime\n", "      - cleanup.mime_header_map_ref: mime\n        cleanup.action: permit\n", CodeConflict, in + "cleanup.before_queue_rules/2"},
+		"mime unknown map":  {"      - cleanup.mime_header_map_ref: mime\n", "      - cleanup.mime_header_map_ref: nothing\n", CodeUnknownReference, in + "cleanup.before_queue_rules/2/cleanup.mime_header_map_ref"},
+		"mime static map":   {"      - cleanup.mime_header_map_ref: mime\n", "      - cleanup.mime_header_map_ref: reviewed\n", CodeConflict, in + "cleanup.before_queue_rules/2/cleanup.mime_header_map_ref"},
+		"mime bad action":   {`["REJECT executable"]`, `["IGNORE"]`, CodeInvalidValue, in + "lookup.maps/mime/lookup.patterns/1/lookup.values/0"},
+		"mime two values":   {`["REJECT executable"]`, `["REJECT", "INFO"]`, CodeInvalidValue, in + "lookup.maps/mime/lookup.patterns/1/lookup.values"},
+		"mime substituted":  {`["REJECT executable"]`, `["$1 x"]`, CodeInvalidValue, in + "lookup.maps/mime/lookup.patterns/1/lookup.values/0"},
 		"staging too small": {"      smtpd.max_message_bytes: 1048576\n", "      smtpd.max_message_bytes: 21474836480\n", CodeConflict, in + "cleanup.staging/cleanup.max_bytes"},
 	} {
 		if !strings.Contains(fx, tc.old) {

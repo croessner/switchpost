@@ -1561,6 +1561,11 @@ type CleanupRule struct {
 	When   CleanupCondition `cfg:"cleanup.when,reload=next_transaction"`
 	Action string           `cfg:"cleanup.action,enum=permit|reject|defer,reload=next_transaction"`
 	LuaRef string           `cfg:"cleanup.lua_ref,maxlen=255,reload=next_transaction"`
+	// MIMEHeaderMapRef (M5) names a regexp map searched with every
+	// Content-* field of the message, its body parts and encapsulated
+	// messages, unfolded, like Postfix mime_header_checks: REJECT or
+	// DEFER refuses the message, INFO logs, OK and DUNNO go on.
+	MIMEHeaderMapRef string `cfg:"cleanup.mime_header_map_ref,maxlen=255,reload=next_transaction"`
 	// HookRef names a local hook adapter for this stage (not
 	// implemented: no adapter contract supports before_queue yet).
 	HookRef string `cfg:"cleanup.hook_ref,maxlen=255,reload=next_transaction"`

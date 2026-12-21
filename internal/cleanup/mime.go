@@ -55,15 +55,40 @@ type mimeScanner struct {
 	bounds  []mimeBound
 	depth   int // encapsulated messages open
 	eight   bool
+	// onField, when set, receives every Content-* field of every header
+	// section, unfolded and at most maxMIMECheck octets, for the MIME
+	// header rules; lineMax is then maxMIMECheck too.
+	onField func(field string)
+	lineMax int
+	// fieldMax bounds a Content-Type, Content-Transfer-Encoding or
+	// TLS-Required field the scanner reads: maxMIMEField, or
+	// maxMIMECheck for the MIME header rules, so that a long field does
+	// not hide the parts behind it from them.
+	fieldMax int
+	inAll    bool   // the current field goes to onField
+	all      []byte // the current field for onField: name, colon, value
 }
+
+// maxMIMECheck bounds the line and field octets a MIME header rule
+// sees; beyond it a field is checked by its beginning.
+const maxMIMECheck = 16 << 10
 
 func newMIMEScanner() *mimeScanner {
-	return &mimeScanner{header: true, top: true, line: make([]byte, 0, 128)}
+	return &mimeScanner{header: true, top: true, line: make([]byte, 0, 128), lineMax: maxMIMELine, fieldMax: maxMIMEField}
 }
 
-// scan consumes content; lines end at LF.
+// newMIMEFieldScanner is a scanner that passes the Content-* fields to
+// onField.
+func newMIMEFieldScanner(onField func(string)) *mimeScanner {
+	m := newMIMEScanner()
+	m.onField, m.lineMax, m.fieldMax = onField, maxMIMECheck, maxMIMECheck
+
+	return m
+}
+
+// scan consumes content; lines end at LF. A nil scanner reads nothing.
 func (m *mimeScanner) scan(p []byte) {
-	for len(p) > 0 {
+	for m != nil && len(p) > 0 {
 		i := bytes.IndexByte(p, '\n')
 
 		chunk := p
@@ -87,6 +112,10 @@ func (m *mimeScanner) scan(p []byte) {
 // section without a separator still count (RFC 5322 §3.5 allows a
 // message of header fields only).
 func (m *mimeScanner) finish() {
+	if m == nil {
+		return
+	}
+
 	if len(m.line) > 0 || m.line8 {
 		m.endLine()
 	}
@@ -107,7 +136,7 @@ func (m *mimeScanner) add(b []byte) {
 		}
 	}
 
-	room := max(maxMIMELine-len(m.line), 0)
+	room := max(m.lineMax-len(m.line), 0)
 	m.line = append(m.line, b[:min(room, len(b))]...)
 	m.cut = m.cut || len(b) > room
 }
@@ -152,6 +181,12 @@ func (m *mimeScanner) headerLine(line []byte) {
 		m.inCTE = strings.EqualFold(string(name), "Content-Transfer-Encoding")
 		m.inTLS = m.top && strings.EqualFold(string(name), "TLS-Required")
 		m.field, m.over = m.field[:0], false
+		m.inAll = m.onField != nil && len(name) > 8 && strings.EqualFold(string(name[:8]), "Content-")
+
+		if m.inAll {
+			m.all = append(append(m.all[:0], name...), ':')
+		}
+
 		m.keep(line[colon+1:])
 	}
 
@@ -164,11 +199,15 @@ func (m *mimeScanner) headerLine(line []byte) {
 // reads; a line cut at maxMIMELine or a field beyond maxMIMEField marks
 // the field incomplete.
 func (m *mimeScanner) keep(line []byte) {
+	if m.inAll {
+		m.all = append(m.all, line[:min(len(line), max(maxMIMECheck-len(m.all), 0))]...)
+	}
+
 	if !m.inCT && !m.inCTE && !m.inTLS {
 		return
 	}
 
-	if m.cut || len(m.field)+len(line) > maxMIMEField {
+	if m.cut || len(m.field)+len(line) > m.fieldMax {
 		m.over = true
 
 		return
@@ -183,6 +222,11 @@ func (m *mimeScanner) keep(line []byte) {
 // counts as internationalized, as does a second Content-Type in one
 // header section: receivers differ in which one they honour.
 func (m *mimeScanner) endField() {
+	if m.inAll {
+		m.onField(string(m.all))
+		m.inAll = false
+	}
+
 	switch {
 	case m.inTLS:
 		m.tlsN++

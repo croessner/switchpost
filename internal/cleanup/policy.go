@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/luareg"
@@ -40,6 +41,7 @@ type rule struct {
 	id, mode, action string
 	when             config.CleanupCondition
 	lua              *luaapi.Binding
+	mime             lookup.Map // cleanup.mime_header_map_ref
 }
 
 // noticeQueue bounds the committed notices waiting for a worker; a full
@@ -57,6 +59,10 @@ func NewPolicy(ic config.Instance, rt *luahost.Runtime, log *slog.Logger) *Polic
 
 	for i, r := range ic.BeforeQueueRules {
 		c := rule{id: cmp.Or(r.ID, "before_queue/"+strconv.Itoa(i)), mode: cmp.Or(r.Mode, "enforce"), action: r.Action, when: r.When}
+
+		if r.MIMEHeaderMapRef != "" {
+			c.mime = mimeMap(ic.Maps[r.MIMEHeaderMapRef])
+		}
 
 		if r.LuaRef != "" {
 			if rt == nil {
@@ -131,6 +137,9 @@ type facts struct {
 	// origin is external for receive's messages and system for the queue
 	// manager's reports (ARCHITECTURE "Origin of reports").
 	origin string
+	// mime holds, per rule, the action the MIME header rule found:
+	// reject, defer or empty.
+	mime []string
 }
 
 // outcome is the stage's decision: the action and the header section to
@@ -174,6 +183,14 @@ func (p *Policy) decide(ctx context.Context, f facts) (out outcome) {
 		}
 
 		action := r.action
+
+		if r.mime != nil {
+			// A rule without its scan result defers rather than passing.
+			action = "defer"
+			if i < len(f.mime) {
+				action = cmp.Or(f.mime[i], "continue")
+			}
+		}
 
 		if r.lua != nil {
 			var changed []luahost.Field
@@ -488,4 +505,75 @@ func onError(b luaapi.Binding) string {
 	}
 
 	return "defer"
+}
+
+// mimeMap compiles a MIME header map; validation compiled its patterns,
+// so a failure leaves a map that defers every message.
+func mimeMap(m config.LookupMap) lookup.Map {
+	ps := make([]lookup.Pattern, len(m.Patterns))
+	for i, p := range m.Patterns {
+		ps[i] = lookup.Pattern(p)
+	}
+
+	re, err := lookup.NewRegexp(ps)
+	if err != nil {
+		return failedMap{}
+	}
+
+	return re
+}
+
+type failedMap struct{}
+
+func (failedMap) Lookup(context.Context, string) lookup.Result {
+	return lookup.Result{Kind: lookup.Unavailable, Detail: "map unavailable"}
+}
+
+// mimeChecker returns the field callback of a staging scan for the
+// rules with a MIME header map, and the per-rule results it fills; nil
+// without such rules. The first REJECT or DEFER of a rule stands; an
+// INFO is logged without the field, which is message content.
+func (p *Policy) mimeChecker() (func(string), []string) {
+	if p == nil || !slices.ContainsFunc(p.rules, func(r rule) bool { return r.mime != nil }) {
+		return nil, nil
+	}
+
+	found := make([]string, len(p.rules))
+
+	return func(field string) {
+		for i, r := range p.rules {
+			if r.mime == nil || found[i] != "" {
+				continue
+			}
+
+			res := r.mime.Lookup(context.Background(), field)
+
+			switch res.Kind {
+			case lookup.Hit:
+			case lookup.Miss:
+				continue
+			default:
+				p.log.Warn("mime header rule failed", "rule", r.id, "kind", res.Kind.String())
+
+				found[i] = "defer"
+
+				continue
+			}
+
+			action, _, ok := config.MIMEHeaderAction(res.List[0])
+
+			switch {
+			case !ok:
+				p.log.Warn("mime header rule gave an unknown action", "rule", r.id)
+
+				found[i] = "defer"
+			case action == "REJECT":
+				found[i] = "reject"
+			case action == "DEFER":
+				found[i] = "defer"
+			case action == "INFO":
+				p.log.Info("mime header rule matched", "rule", r.id, "action", "info")
+			}
+		}
+	}, found
 }

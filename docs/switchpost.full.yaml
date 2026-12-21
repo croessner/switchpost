@@ -793,6 +793,15 @@ core.instances:
             lookup.values: ["REJECT no-reply addresses accept no mail"]
           - lookup.pattern: '^(?i)(postmaster|abuse)@'
             lookup.values: ["DUNNO"]
+      # M5: a MIME header map for cleanup.mime_header_map_ref sees each Content-* field, unfolded, as
+      # "Name: value"; one value per pattern: REJECT, DEFER, INFO (logged without the field), OK or DUNNO.
+      attachment_types:
+        lookup.type: regexp
+        lookup.patterns:
+          - lookup.pattern: '(?i)^Content-Type:\s*(multipart/signed|multipart/encrypted|application/pkcs7-mime)'
+            lookup.values: ["INFO signed or encrypted: $1"]
+          - lookup.pattern: '(?i)^Content-(Disposition|Type):.*;\s*(file)?name\s*=\s*"?[^"]*(\.|=2E)(bat|cmd|com|exe|js|scr|vbs)"?\s*$'
+            lookup.values: ["REJECT attachment type not accepted"]
     lookup.alias_map_ref: aliases  # draft
     lookup.alias_limits:  # draft
       lookup.max_depth: 12
@@ -1642,7 +1651,13 @@ core.instances:
     # cleanup.staging.max_bytes >= smtpd.max_message_bytes. The list ends within half of queue.handoff_timeout
     # after the content, else 451 4.7.1. A script reading ctx.headers must handle nil (no section end). On SIGHUP
     # cleanup takes this list, lua.* and the recipient and staging limits for the next message (M3.6 WP-1).
+    # M5: cleanup.mime_header_map_ref checks the Content-* fields of the message, its body parts and encapsulated
+    # messages against a regexp map, like Postfix mime_header_checks; the first REJECT or DEFER refuses the message
+    # (cleanup.policy_denied, cleanup.policy_deferred). Parts in a base64 or quoted-printable composite stay unseen.
     cleanup.before_queue_rules:
+      - cleanup.when:
+          cleanup.ingress_in: [smtp]
+        cleanup.mime_header_map_ref: attachment_types
       - cleanup.when:
           cleanup.origin_in: [system]
           cleanup.message_kind_in: [dsn]

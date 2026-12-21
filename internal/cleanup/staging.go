@@ -37,6 +37,9 @@ type staged struct {
 	end       int64 // offset of the empty line ending the header section
 	sectionOK bool
 	eight     bool // a non-ASCII octet in the received header section
+	// mime is the MIME header rules' result per rule, filled while the
+	// content is staged (Policy.mimeChecker).
+	mime []string
 }
 
 func (st *staged) close() {
@@ -57,7 +60,7 @@ func (st *staged) close() {
 func (m *msg) facts(st *staged) facts {
 	f := facts{
 		sender: m.b.From, headers: st.fields, sectionOK: st.sectionOK, size: st.n,
-		ingress: m.b.Ingress, messageKind: messageKind(st.fields), origin: "external",
+		ingress: m.b.Ingress, messageKind: messageKind(st.fields), origin: "external", mime: st.mime,
 	}
 
 	if m.system {
@@ -185,7 +188,13 @@ func (m *msg) stage() (*staged, streamResult) {
 
 	st := &staged{s: m.s, max: m.g.stagingMax, f: f}
 
-	if r := st.read(m.c.Content(cleanupwire.OpEnd)); r != streamOK {
+	var mime *mimeScanner
+
+	if onField, found := m.g.policy.mimeChecker(); onField != nil {
+		mime, st.mime = newMIMEFieldScanner(onField), found
+	}
+
+	if r := st.read(m.c.Content(cleanupwire.OpEnd), mime); r != streamOK {
 		return st, r
 	}
 
@@ -202,7 +211,7 @@ func (m *msg) stage() (*staged, streamResult) {
 
 // read stages the content and checks the end frame; it reads to the end
 // even after a write failure so the connection stays in step.
-func (st *staged) read(cr *ipc.ContentReader) streamResult {
+func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner) streamResult {
 	scan := newHeaderScanner()
 	raw := sha256.New()
 	buf := make([]byte, ipc.MaxContent)
@@ -215,6 +224,8 @@ func (st *staged) read(cr *ipc.ContentReader) streamResult {
 			_, _ = raw.Write(buf[:n])
 			headerOK = headerOK && scan.scan(buf[:n])
 			full = full || !st.reserve(int64(n))
+
+			mime.scan(buf[:n])
 
 			if headerOK && !full && !failed {
 				_, werr := st.f.Write(buf[:n])
@@ -232,6 +243,8 @@ func (st *staged) read(cr *ipc.ContentReader) streamResult {
 	}
 
 	st.eight = scan.eight
+
+	mime.finish()
 
 	switch {
 	case !endMatches(cr, st.n, raw):
