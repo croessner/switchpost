@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -756,7 +757,7 @@ func TestSinkContent(t *testing.T) {
 
 		s, _ := dialGreeted(t, startSink(t, &peer{j: j, name: "p", content: keep}))
 		for _, step := range [][2]string{{"EHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@y>", "250"}, {"DATA", "354"},
-			{"Message-ID: <h1@x>\r\n..X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n\r\nbody line\r\n.", "250"}} {
+			{"Message-ID: <h1@x>\r\n..X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n\r\nbody line \xe9\r\n.", "250"}} {
 			if err := s.expect(step[0], step[1]); err != nil {
 				t.Fatalf("%s: %v", step[0], err)
 			}
@@ -769,10 +770,10 @@ func TestSinkContent(t *testing.T) {
 
 		want := ""
 		if keep {
-			want = "Message-ID: <h1@x>\r\n.X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n\r\nbody line\r\n"
+			want = "Message-ID: <h1@x>\r\n.X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n\r\nbody line \xe9\r\n"
 		}
 
-		if got := recs[0].Content; got != want {
+		if got := string(recs[0].Content); got != want {
 			t.Fatalf("keep=%v: content %q, want %q", keep, got, want)
 		}
 	}
@@ -782,7 +783,7 @@ func TestSinkContent(t *testing.T) {
 // longer than a line scanner's default limit, and refuses a cut record.
 func TestLoadLargeContent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "received.jsonl")
-	want := record{MessageID: "<t1.1@probe.test>", Content: strings.Repeat("X-Long: \"value\"\r\n", 10000)}
+	want := record{MessageID: "<t1.1@probe.test>", Content: bytes.Repeat([]byte("X-Long: \"value\"\r\n"), 10000)}
 
 	raw, err := json.Marshal(want)
 	if err != nil {
@@ -794,7 +795,7 @@ func TestLoadLargeContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if recs, err := load(path, ""); err != nil || len(recs) != 2 || recs[1].Content != want.Content {
+	if recs, err := load(path, ""); err != nil || len(recs) != 2 || !bytes.Equal(recs[1].Content, want.Content) {
 		t.Fatalf("%d records, %v", len(recs), err)
 	}
 

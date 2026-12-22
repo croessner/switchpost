@@ -89,7 +89,8 @@ type record struct {
 	TLS bool `json:"tls,omitempty"`
 	// Content is the message as received, for a sink started with
 	// -content; the rehearsals carry synthetic messages only.
-	Content string `json:"content,omitempty"`
+	// JSON carries it in Base64, since 8BITMIME octets need not be UTF-8.
+	Content []byte `json:"content,omitempty"`
 }
 
 // journal appends records to a file, one synced line each.
@@ -918,10 +919,10 @@ func address(arg string) string {
 // readContent reads dot-stuffed content up to the terminator and returns
 // the Message-ID field's value, the content size and, with keep, the
 // content itself.
-func readContent(r *bufio.Reader, keep bool) (string, int, string, error) {
+func readContent(r *bufio.Reader, keep bool) (string, int, []byte, error) {
 	var (
 		id   string
-		kept strings.Builder
+		kept bytes.Buffer
 	)
 
 	size, header := 0, true
@@ -929,17 +930,17 @@ func readContent(r *bufio.Reader, keep bool) (string, int, string, error) {
 	for {
 		l, err := r.ReadString('\n')
 		if err != nil {
-			return "", 0, "", err
+			return "", 0, nil, err
 		}
 
 		// Content lines end with CRLF; a bare LF is no line end and no
 		// terminator (RFC 5321 §4.1.1.4, §2.3.8).
 		if !strings.HasSuffix(l, "\r\n") {
-			return "", 0, "", errBareLF
+			return "", 0, nil, errBareLF
 		}
 
 		if l == ".\r\n" {
-			return id, size, kept.String(), nil
+			return id, size, kept.Bytes(), nil
 		}
 
 		l = strings.TrimPrefix(l, ".")
