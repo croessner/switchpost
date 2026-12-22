@@ -85,7 +85,7 @@ func (q qual) keyRotation(t *testing.T, zone *dkim2qual.Zone, bin, root string) 
 
 	after := q.sign(t, qualMessage("rotate@dest.test"), path)
 
-	if !bytes.Contains(before, []byte("o1")) || bytes.Contains(before, []byte("o2")) || !bytes.Contains(after, []byte("o2")) || bytes.Contains(after, []byte("o1")) {
+	if !bytes.Contains(before, []byte("s=o1:")) || bytes.Contains(before, []byte("s=o2:")) || !bytes.Contains(after, []byte("s=o2:")) || bytes.Contains(after, []byte("s=o1:")) {
 		t.Fatalf("selectors before and after:\n%s\n%s", before, after)
 	}
 
