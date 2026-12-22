@@ -17,6 +17,7 @@ import (
 // that ends the matter; a client that leaves between chunks queues nothing.
 func TestReceiveBdat(t *testing.T) {
 	addr, _ := pipeline(t)
+
 	plain := dial(t, addr)
 	if r := plain.ehlo(); strings.Contains(r, "CHUNKING") {
 		t.Errorf("CHUNKING offered by default: %q", r)
@@ -79,7 +80,7 @@ func TestReceiveBdat(t *testing.T) {
 	for name, tc := range map[string]struct {
 		parts, want []string
 	}{
-		"header rule":        {[]string{"Subj", "ect: ref", "use\r\n\r\nb\r\n"}, []string{"250", "250", "550"}},
+		"header rule":        {[]string{"Subj", "etc: ref", "use\r\n\r\nb\r\n"}, []string{"250", "250", "550"}},
 		"too many fields":    {[]string{strings.Repeat("X: y\r\n", 6), strings.Repeat("X: y\r\n", 6), "\r\nb\r\n"}, []string{"250", "250", "552"}},
 		"too many hops":      {[]string{"Received: a\r\nRecei", "ved: b\r\nReceived: c\r\nReceived: d\r\n", "\r\nb\r\n"}, []string{"250", "250", "554"}},
 		"bare LF":            {[]string{"Subject: x\n", "\r\nb\r\n"}, []string{"554", "503"}},
