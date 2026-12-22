@@ -55,7 +55,7 @@ func authfake(args []string) error {
 
 	s := nauthilustest.New(user, pass, ids, c)
 	s.Serve(l)
-	fmt.Printf("authfake listening on %s with %d identities\n", *listen, len(ids))
+	fmt.Printf("authfake listening on %s with %d identities\n", l.Addr(), len(ids))
 
 	select {}
 }

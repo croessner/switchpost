@@ -50,9 +50,10 @@ type Server struct {
 	cert   tls.Certificate
 	g      *grpc.Server
 
-	mu   sync.Mutex
-	reqs []Request
-	down bool
+	mu     sync.Mutex
+	record bool // keep each request for Requests; tests only
+	reqs   []Request
+	down   bool
 }
 
 // Start serves on a loopback port until the test ends. serviceUser and
@@ -69,6 +70,7 @@ func Start(t testing.TB, serviceUser, servicePassword string, users map[string]I
 	}
 
 	s := New(serviceUser, servicePassword, users, leaf.Cert)
+	s.record = true
 	s.Addr, s.CA = l.Addr().String(), ca
 	s.Serve(l)
 	t.Cleanup(s.Stop)
@@ -127,7 +129,8 @@ func (s *Server) SetDown(down bool) {
 	s.down = down
 }
 
-// Requests returns the calls seen so far.
+// Requests returns the calls seen so far by a server from Start; a
+// server from New, which may run for long, keeps none.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -141,7 +144,10 @@ func (s *Server) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*auth
 	got := md.Get("authorization")
 
 	s.mu.Lock()
-	s.reqs = append(s.reqs, Request{Username: r.GetUsername(), Protocol: r.GetProtocol(), Method: r.GetMethod(), ClientIP: r.GetClientIp(), SSL: r.GetSsl()})
+	if s.record {
+		s.reqs = append(s.reqs, Request{Username: r.GetUsername(), Protocol: r.GetProtocol(), Method: r.GetMethod(), ClientIP: r.GetClientIp(), SSL: r.GetSsl()})
+	}
+
 	down := s.down
 	s.mu.Unlock()
 
