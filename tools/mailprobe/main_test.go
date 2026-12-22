@@ -516,11 +516,35 @@ func TestSinkStartTLSOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A plaintext command after the 220 goes into the handshake, which
+	// fails: it is never answered.
 	addr, _, _ := tlsSink(t)
 
-	pp, _ := dialGreeted(t, addr)
-	if err := pp.expect("STARTTLS\r\nNOOP", "554"); err != nil {
+	pp, conn := dialGreeted(t, addr)
+	if err := pp.expect("STARTTLS", "220"); err != nil {
 		t.Fatal(err)
+	}
+
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(conn, "NOOP\r\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if reply, err := pp.read(); err == nil {
+		t.Fatalf("plaintext command after STARTTLS answered: %q", reply)
+	}
+
+	// A command already buffered with STARTTLS ends the session.
+	r := bufio.NewReader(strings.NewReader("STARTTLS\r\nNOOP\r\n"))
+	if _, err := r.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+
+	ss := &sinkSession{p: &peer{tls: &tls.Config{MinVersion: tls.VersionTLS12}}, r: r, w: func(s string) { got = append(got, s) }}
+	if ss.command("STARTTLS") || len(got) != 1 || !strings.HasPrefix(got[0], "554") {
+		t.Fatalf("pipelined STARTTLS: %q", got)
 	}
 }
 
