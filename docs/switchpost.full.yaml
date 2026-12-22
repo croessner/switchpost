@@ -2447,6 +2447,12 @@ core.instances:
       #   smtp.map_ref: tls_senders        # lookup.connection_ref: pfx, lookup.name: enforce_tls_encryption_out
       #   smtp.lookup_key: sender
       #   smtp.route_allowlist_ref: [established]
+      # Alternative (M5.3): smtp.final_recipients: true applies a transport map or condition also to recipients
+      # on a final delivery route (a mailbox domain's spamtrap to a discard route), like Postfix transport_maps;
+      # for them only a final or discard route counts, any other choice is ignored.
+      # - smtp.use: transport_map
+      #   smtp.map_ref: mailbox_transports
+      #   smtp.final_recipients: true
 
     # Only for remaining eligible external recipients. Empty envelope is not proof of a locally generated DSN.
     smtp.sender_routes:

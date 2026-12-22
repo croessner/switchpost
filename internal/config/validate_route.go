@@ -39,6 +39,10 @@ func validateRouteSelection(c *Config, fail func(Code, Path, string, ...Source))
 				continue
 			}
 
+			if e.FinalRecipients && (e.HookRef != "" || e.LuaRef != "") {
+				fail(CodeConflict, ep.Child("smtp.final_recipients"), "a transport map or a condition; a hook or Lua binding never chooses for a recipient on a final delivery route")
+			}
+
 			switch {
 			case e.LuaRef != "":
 				validateRouteLua(in, e.LuaRef, ep.Child("smtp.lua_ref"), fail)

@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"bytes"
+	"maps"
 	"strings"
 	"testing"
 
@@ -57,6 +58,46 @@ func TestPreviewRoute(t *testing.T) {
 		{"a@x.test", "special@example.org", "forward", Preview{Inbound: "forward", Route: "forward", NextHop: "unix:/run/srsmail/api.sock"}},
 	} {
 		p, err := PreviewRoute(c, "mx1", tc.sender, tc.rcpt, tc.route)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.rcpt, err)
+		}
+
+		p.Instance, p.Sender, p.Recipient, p.Why = "", "", "", ""
+		if p != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.rcpt, p, tc.want)
+		}
+	}
+
+	// smtp.final_recipients (M5.3): an entry with the flag chooses for a
+	// recipient on a final route, a final route only; others pass it by.
+	fc := config.Config{Routes: maps.Clone(c.Routes), Instances: map[string]config.Instance{}}
+	fc.Routes["trash"] = config.Route{Transport: "discard"}
+	in := c.Instances["mx1"]
+	in.Maps = maps.Clone(in.Maps)
+	in.Maps["final"] = config.LookupMap{Entries: map[string][]string{"trap@example.test": {"trash"}, "out@example.test": {"hub"}}}
+	in.Maps["finalre"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^dsn-relay@`, Values: []string{"trash"}}}}
+	in.Maps["dyn"] = config.LookupMap{ConnectionRef: "pfx", Name: "transport"}
+	in.RouteSelection = append([]config.RouteChoice{
+		{Use: "transport_map", MapRef: "final", FinalRecipients: true},
+		{Use: "transport_map", MapRef: "finalre", FinalRecipients: true},
+		{When: config.RouteWhen{EnvelopeSender: "spam@x.test"}, RouteRef: "trash", FinalRecipients: true},
+		{Use: "transport_map", MapRef: "dyn", Routes: []string{"trash"}, FinalRecipients: true},
+	}, in.RouteSelection...)
+	fc.Instances["mx1"] = in
+
+	for _, tc := range []struct {
+		sender, rcpt string
+		want         Preview
+	}{
+		{"a@x.test", "trap@example.test", Preview{Inbound: "mailbox", Route: "trash", Entry: 1}},
+		{"a@x.test", "dsn-relay@example.test", Preview{Inbound: "mailbox", Route: "trash", Entry: 2}},
+		{"spam@x.test", "user@example.test", Preview{Inbound: "mailbox", Route: "trash", Entry: 3}},
+		{"a@x.test", "out@example.test", Preview{Inbound: "mailbox", Route: "mailbox", Entry: 1, NextHop: "unix:/run/lmtp.sock"}},
+		// The flagged lookup entry decides at the attempt; the entries
+		// without the flag never apply.
+		{"a@x.test", "user@example.test", Preview{Inbound: "mailbox", Entry: 4, UnknownMap: "dyn"}},
+	} {
+		p, err := PreviewRoute(fc, "mx1", tc.sender, tc.rcpt, "")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.rcpt, err)
 		}

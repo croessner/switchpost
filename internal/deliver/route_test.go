@@ -121,6 +121,38 @@ func TestRouteSelectionFixed(t *testing.T) {
 	}
 }
 
+// TestRouteSelectionFinalRecipients (M5.3, Postfix transport_maps for
+// every recipient): an entry with smtp.final_recipients moves a
+// recipient on a final delivery route to another final route, here a
+// discard route; its choice of a route that is not final is ignored, and
+// an entry without the flag never applies to such a recipient, also when
+// it names a final route.
+func TestRouteSelectionFinalRecipients(t *testing.T) {
+	f := newFixture(t)
+	_, a, sentA := countingPeer(t)
+	_, b, sentB := countingPeer(t)
+
+	qid := f.publish("a@example.test", message, "mailbox", "trap@example.test", "out@example.test", "plain@example.test")
+	f.delivererSel(map[string]Route{"mailbox": {NextHop: a, FinalDelivery: true}, "hub": {NextHop: b}, "trash": {Discard: true}}, []Choice{
+		{Map: map[string]string{"plain@example.test": "trash"}},
+		{Map: map[string]string{"trap@example.test": "trash", "out@example.test": "hub"}, Final: true},
+	})
+
+	j := f.waitFinal(qid, settled(3))
+
+	if got := sentA(); !slices.Equal(got, []string{"out@example.test", "plain@example.test"}) && !slices.Equal(got, []string{"plain@example.test", "out@example.test"}) {
+		t.Fatalf("mailbox sent %v", got)
+	}
+
+	if got := sentB(); len(got) != 0 {
+		t.Fatalf("a recipient on a final route left for a relay: %v", got)
+	}
+
+	if j.RouteOf(0) != "trash" || j.Rcpts[0].State != queue.StateDelivered || j.RouteOf(1) != "mailbox" || j.RouteOf(2) != "mailbox" {
+		t.Fatalf("routes %q %q %q, %+v", j.RouteOf(0), j.RouteOf(1), j.RouteOf(2), j.Rcpts)
+	}
+}
+
 // TestRouteSelectionOriginalTo (M4.1 WP-3): a choice
 // that would move a recipient onto a route with X-Original-To from one
 // without it is ignored, because receive split received addresses by the

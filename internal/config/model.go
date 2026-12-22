@@ -1322,6 +1322,11 @@ type RouteChoice struct {
 	RouteRef Ref       `cfg:"smtp.route_ref,ref=routing.routes,reload=restart"`
 	HookRef  string    `cfg:"smtp.mta_hook_ref,maxlen=255,reload=restart"`
 	LuaRef   string    `cfg:"smtp.lua_ref,maxlen=255,reload=restart"`
+	// FinalRecipients applies a transport map or condition also to
+	// recipients on a final delivery route, which it may move to another
+	// final route only, as Postfix transport_maps apply to every
+	// recipient (M5.3).
+	FinalRecipients bool `cfg:"smtp.final_recipients,reload=restart"`
 }
 
 // RouteWhen holds the predicates of a condition; all set must match the

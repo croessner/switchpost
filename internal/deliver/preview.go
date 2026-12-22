@@ -75,14 +75,14 @@ func PreviewRoute(c config.Config, instance, sender, recipient, route string) (P
 	sel := routeSelection(ic)
 
 	switch {
-	case in.FinalDelivery:
+	case (in.FinalDelivery || in.Transport == "discard") && !hasFinalChoice(sel):
 		p.Route, p.Why = p.Inbound, "final delivery route: never selected again"
 	case in.Transport == "srsmail":
 		p.Route, p.Why = p.Inbound, "srsmail route: its recipients take no part in route selection"
 	case len(sel) == 0:
 		p.Route, p.Why = p.Inbound, "no smtp.route_selection"
 	default:
-		previewWalk(sel, sender, recipient, &p)
+		previewWalk(sel, sender, recipient, in.FinalDelivery || in.Transport == "discard", &p)
 	}
 
 	settle(c.Routes, config.ArchiveRoutes(c), in, &p)
@@ -96,16 +96,10 @@ func PreviewRoute(c config.Config, instance, sender, recipient, route string) (P
 // (gainsOriginalTo), an unknown route defers, a known one names its next
 // hop.
 func settle(routes map[string]config.Route, archive map[string]bool, in config.Route, p *Preview) {
-	if p.Route != "" && p.Route != p.Inbound && routes[p.Route].Transport == "srsmail" {
-		p.Route, p.Why = p.Inbound, "the chosen route "+p.Route+" forwards through srsmail and takes only recipients receive admitted there: the choice is ignored"
-	}
-
-	if p.Route != "" && p.Route != p.Inbound && archive[p.Route] {
-		p.Route, p.Why = p.Inbound, "the chosen route "+p.Route+" is reserved for archive copies: the choice is ignored"
-	}
-
-	if p.Route != "" && p.Route != p.Inbound && routes[p.Route].DeliveryHeaders.XOriginalTo && !in.DeliveryHeaders.XOriginalTo {
-		p.Route, p.Why = p.Inbound, "the chosen route "+p.Route+" writes X-Original-To and the inbound route does not: the choice is ignored"
+	if p.Route != "" && p.Route != p.Inbound {
+		if why := ignoredChoice(routes, archive, in, p.Route); why != "" {
+			p.Route, p.Why = p.Inbound, "the chosen route "+p.Route+" "+why+": the choice is ignored"
+		}
 	}
 
 	if p.Route != "" {
@@ -115,6 +109,25 @@ func settle(routes map[string]config.Route, archive map[string]bool, in config.R
 			p.Deferred = reasonRouteUnknown
 		}
 	}
+}
+
+// ignoredChoice says why delivery ignores the choice of route to for a
+// recipient on the inbound route in, or "" when it takes it.
+func ignoredChoice(routes map[string]config.Route, archive map[string]bool, in config.Route, to string) string {
+	final := func(r config.Route) bool { return r.FinalDelivery || r.Transport == "discard" }
+
+	switch {
+	case final(in) && !final(routes[to]):
+		return "is no final delivery route and the recipient's is"
+	case routes[to].Transport == "srsmail":
+		return "forwards through srsmail and takes only recipients receive admitted there"
+	case archive[to]:
+		return "is reserved for archive copies"
+	case routes[to].DeliveryHeaders.XOriginalTo && !in.DeliveryHeaders.XOriginalTo:
+		return "writes X-Original-To and the inbound route does not"
+	}
+
+	return ""
 }
 
 // checkEnvelope checks the envelope with the protocol parser, so a
@@ -143,12 +156,12 @@ func entryKind(c Choice) string {
 
 // previewWalk finds the deciding entry as delivery's walk would, without
 // running a hook or script.
-func previewWalk(sel []Choice, sender, recipient string, p *Preview) {
-	i, r := firstStatic(sel, sender, recipient, 0)
+func previewWalk(sel []Choice, sender, recipient string, final bool, p *Preview) {
+	i, r := firstStatic(sel, sender, recipient, 0, final)
 	for i < len(sel) && r == "" && sel[i].Lua != "" && sel[i].Observe {
 		// An observed binding never decides: the walk goes on, as
 		// delivery's does.
-		i, r = firstStatic(sel, sender, recipient, i+1)
+		i, r = firstStatic(sel, sender, recipient, i+1, final)
 	}
 
 	switch {

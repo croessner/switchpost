@@ -2571,9 +2571,13 @@ func TestQuotaConflictSources(t *testing.T) {
 // TestRouteSelection checks smtp.route_selection and the route name grant
 // (ARCHITECTURE "Recipient and sender routing sequence"; MTA Hooks -03
 // §6.6; M3.4 WP-9a).
-func TestRouteSelection(t *testing.T) {
+// routeSelectionFixture is the submission configuration with a static
+// transport map, a condition and a hook entry, and a route "self" that
+// loops to the instance's own listener.
+func routeSelectionFixture(t *testing.T) string {
+	t.Helper()
+
 	dir := t.TempDir()
-	in := "core.instances/mx.Kunde.example/"
 	fx := strings.Replace(submissionConfig(t, dir), "    smtpd.inbound_domains:\n", `    lookup.maps:
       transports:
         lookup.type: static
@@ -2604,6 +2608,29 @@ func TestRouteSelection(t *testing.T) {
 
 	// A route that loops to the instance's own submission listener.
 	fx = strings.Replace(fx, "routing.routes:\n", "routing.routes:\n  self:\n    routing.transport: smtp\n    smtp.next_hop: \"127.0.0.1:4650\"\n", 1)
+
+	return fx
+}
+
+// TestRouteSelectionFinalRecipients (M5.3): smtp.final_recipients is
+// accepted on a transport map and refused on a hook entry.
+func TestRouteSelectionFinalRecipients(t *testing.T) {
+	fx := routeSelectionFixture(t)
+
+	final := strings.Replace(fx, "        smtp.map_ref: transports\n", "        smtp.map_ref: transports\n        smtp.final_recipients: true\n", 1)
+	if g, d := compileString(final); g == nil || d.HasErrors() || !g.model.Instances["mx.Kunde.example"].RouteSelection[0].FinalRecipients {
+		t.Fatalf("smtp.final_recipients on a transport map refused: %v", d)
+	}
+
+	hook := strings.Replace(fx, "      - smtp.mta_hook_ref: router\n", "      - smtp.mta_hook_ref: router\n        smtp.final_recipients: true\n", 1)
+	if _, d := compileString(hook); !hasDiag(d, CodeConflict, "core.instances/mx.Kunde.example/smtp.route_selection/2/smtp.final_recipients") {
+		t.Fatalf("smtp.final_recipients on a hook entry: %v", d)
+	}
+}
+
+func TestRouteSelection(t *testing.T) {
+	in := "core.instances/mx.Kunde.example/"
+	fx := routeSelectionFixture(t)
 
 	g, diags := compileString(fx)
 	if g == nil || diags.HasErrors() {

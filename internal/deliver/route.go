@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,6 +43,10 @@ type Choice struct {
 	// Observe marks an observed Lua binding, which never decides; the
 	// preview walks past it.
 	Observe bool
+	// Final applies the entry also to recipients on a final delivery
+	// route (smtp.final_recipients, M5.3); for them it may choose a
+	// final route only.
+	Final bool
 }
 
 // reasonRouteUnknown defers a recipient whose chosen route this
@@ -77,7 +82,8 @@ func addrDomain(addr string) string {
 // eligible reports a recipient whose route selection may still choose:
 // not bound, not an automatic copy, and not on a final delivery route,
 // which is a fixed destination such as a mailbox (ARCHITECTURE
-// "Selection for an unbound recipient"). The queue binds a recipient
+// "Selection for an unbound recipient"), unless an entry applies to
+// such recipients too (smtp.final_recipients). The queue binds a recipient
 // with its first result, also without a selection configured, and
 // with a risk marker before a possible handoff; a lease lost before
 // either leaves it unbound.
@@ -95,7 +101,19 @@ func (a *run) eligible(k int) bool {
 	// queue access").
 	// Nor does a redirect still on the relay host it was admitted for,
 	// whatever that route is now (redirectRouteLost).
-	return ok && !route.FinalDelivery && route.SRSMail == nil && a.l.Route != a.l.RedirectRoute && a.l.SRSMode == ""
+	return ok && (!finalRoute(route) || hasFinalChoice(a.g.selection)) && route.SRSMail == nil && a.l.Route != a.l.RedirectRoute && a.l.SRSMode == ""
+}
+
+// finalRoute reports a route that ends delivery: a final delivery route
+// or a discard route, which counts as one.
+func finalRoute(r Route) bool {
+	return r.FinalDelivery || r.Discard
+}
+
+// hasFinalChoice reports an entry that applies to recipients on a final
+// delivery route.
+func hasFinalChoice(sel []Choice) bool {
+	return slices.ContainsFunc(sel, func(c Choice) bool { return c.Final })
 }
 
 // chooseStatic walks smtp.route_selection for recipient k from entry
@@ -107,7 +125,7 @@ func (a *run) eligible(k int) bool {
 // unbound, anything else moves on.
 func (a *run) chooseStatic(k, from int) (string, int) {
 	for {
-		i, route := firstStatic(a.g.selection, a.l.From, a.l.Recipients[k].Address, from)
+		i, route := firstStatic(a.g.selection, a.l.From, a.l.Recipients[k].Address, from, finalRoute(a.g.routes[a.l.Route]))
 		if route != "" {
 			return a.permitted(route), len(a.g.selection)
 		}
@@ -151,6 +169,13 @@ func (a *run) permitted(to string) string {
 	switch {
 	case to == "" || to == a.l.Route:
 		return to
+	case finalRoute(a.g.routes[a.l.Route]) && !finalRoute(a.g.routes[to]):
+		// A recipient on a final delivery route stays at a final
+		// destination: relay authorization admitted it as served.
+		a.s.cfg.Log.Warn("route choice ignored: a recipient on a final delivery route may move to another final route only",
+			"queue_id", a.l.QueueID, "route", a.l.Route, "chosen", to)
+
+		return ""
 	case a.g.routes[to].SRSMail != nil:
 		// srsmail trusts a forwarding route's marker and return domain
 		// because receive admitted the recipient there from its input;
@@ -176,46 +201,64 @@ func (a *run) permitted(to string) string {
 
 // firstStatic returns the first entry of sel from from on that decides
 // for addr: a static choice that matches, with its route, or a hook or
-// Lua entry (route empty); len(sel) when none does. Delivery and the route preview
+// Lua entry (route empty); len(sel) when none does. With final, for a
+// recipient on a final delivery route, only entries with
+// smtp.final_recipients count. Delivery and the route preview
 // share it, so a preview names the entry an attempt would use.
-func firstStatic(sel []Choice, from, addr string, start int) (int, string) {
+func firstStatic(sel []Choice, from, addr string, start int, final bool) (int, string) {
 	for i := start; i < len(sel); i++ {
 		c := sel[i]
+		if final && !c.Final {
+			// Only entries with smtp.final_recipients choose for a
+			// recipient on a final delivery route.
+			continue
+		}
 
-		switch {
-		case c.Hook != "" || c.Lua != "" || c.Lookup != "":
+		if c.Hook != "" || c.Lua != "" || c.Lookup != "" {
 			return i, ""
-		case c.Re != nil:
-			key := mapKey(addr)
-			if c.BySender {
-				key = senderKeys(from)[0]
-			}
+		}
 
-			if res := c.Re.Lookup(context.Background(), key); res.Kind == lookup.Hit && len(res.List) == 1 {
-				return i, res.List[0]
-			}
-		case c.Map != nil:
-			keys := transportKeys(addr)
-			if c.BySender {
-				keys = senderKeys(from)
-			}
-
-			if r, ok := staticLookup(c.Map, keys); ok {
-				if r == "" {
-					// A hit without a route ends the walk without a
-					// choice, as before the shared chooser; validation
-					// excludes it.
-					return len(sel), ""
-				}
-
-				return i, r
-			}
-		case matches(c, from, addr):
-			return i, c.Route
+		route, hit, end := staticHit(c, from, addr)
+		switch {
+		case end:
+			// A hit without a route ends the walk without a choice, as
+			// before the shared chooser; validation excludes it.
+			return len(sel), ""
+		case hit:
+			return i, route
 		}
 	}
 
 	return len(sel), ""
+}
+
+// staticHit tries one static entry: a regexp map, a static map or a
+// condition. end reports a static map hit without a route.
+func staticHit(c Choice, from, addr string) (route string, hit, end bool) {
+	switch {
+	case c.Re != nil:
+		key := mapKey(addr)
+		if c.BySender {
+			key = senderKeys(from)[0]
+		}
+
+		if res := c.Re.Lookup(context.Background(), key); res.Kind == lookup.Hit && len(res.List) == 1 {
+			return res.List[0], true, false
+		}
+	case c.Map != nil:
+		keys := transportKeys(addr)
+		if c.BySender {
+			keys = senderKeys(from)
+		}
+
+		if r, ok := staticLookup(c.Map, keys); ok {
+			return r, r != "", r == ""
+		}
+	case matches(c, from, addr):
+		return c.Route, true, false
+	}
+
+	return "", false, false
 }
 
 // matches compares a condition with the effective envelope sender and
@@ -724,22 +767,22 @@ func routeSelection(ic config.Instance) []Choice {
 				allowed[r] = true
 			}
 
-			out = append(out, Choice{Lookup: e.MapRef, Allowed: allowed, BySender: e.LookupKey == "sender"})
+			out = append(out, Choice{Lookup: e.MapRef, Allowed: allowed, BySender: e.LookupKey == "sender", Final: e.FinalRecipients})
 		case e.MapRef != "" && ic.Maps[e.MapRef].Regexp():
-			out = append(out, Choice{Re: regexpMap(ic.Maps[e.MapRef]), BySender: e.LookupKey == "sender"})
+			out = append(out, Choice{Re: regexpMap(ic.Maps[e.MapRef]), BySender: e.LookupKey == "sender", Final: e.FinalRecipients})
 		case e.MapRef != "":
 			m := map[string]string{}
 			for k, v := range ic.Maps[e.MapRef].Entries {
 				m[mapKey(k)] = v[0]
 			}
 
-			out = append(out, Choice{Map: m, BySender: e.LookupKey == "sender"})
+			out = append(out, Choice{Map: m, BySender: e.LookupKey == "sender", Final: e.FinalRecipients})
 		case e.HookRef != "":
 			out = append(out, Choice{Hook: e.HookRef})
 		case e.LuaRef != "":
 			out = append(out, Choice{Lua: e.LuaRef, Observe: ic.LuaBindings[e.LuaRef].Mode == "observe"})
 		default:
-			out = append(out, Choice{Sender: e.When.EnvelopeSender, Domain: e.When.RecipientDomain, Route: string(e.RouteRef)})
+			out = append(out, Choice{Sender: e.When.EnvelopeSender, Domain: e.When.RecipientDomain, Route: string(e.RouteRef), Final: e.FinalRecipients})
 		}
 	}
 
