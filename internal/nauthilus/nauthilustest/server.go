@@ -189,7 +189,9 @@ func (s *Server) admits(header string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return time.Now().Before(s.tokens[strings.TrimPrefix(header, "Bearer ")])
+	token, ok := strings.CutPrefix(header, "Bearer ")
+
+	return ok && time.Now().Before(s.tokens[token])
 }
 
 // tokenLife is what an issued token lives.

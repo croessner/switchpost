@@ -7,6 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	"github.com/croessner/switchpost/internal/nauthilus/authv1"
 	"github.com/croessner/switchpost/internal/nauthilus/nauthilustest"
 )
 
@@ -55,4 +60,30 @@ func TestSyntheticServerGrant(t *testing.T) {
 	if v := check(forged, 5*time.Second); v.Cause != CauseServiceAuth {
 		t.Errorf("forged token: %+v", v)
 	}
+
+	// An issued token counts only with its scheme.
+	token := grantToken(t, id, "switchpost", secret)
+	for header, want := range map[string]codes.Code{"Bearer " + token: codes.OK, token: codes.Unauthenticated} {
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", header))
+		if _, err := s.Authenticate(ctx, &authv1.AuthRequest{Username: "anna@example.test", Password: "user-secret"}); status.Code(err) != want {
+			t.Errorf("scheme %v: %v", header != token, err)
+		}
+	}
+}
+
+// grantToken asks the synthetic endpoint for a token.
+func grantToken(t *testing.T, id *httptest.Server, client, secret string) string {
+	t.Helper()
+
+	src, err := newTokenSource(ClientCredentials{TokenURL: id.URL, ClientID: client, ClientSecret: secret, Post: true, TLS: id.Client().Transport.(*http.Transport).TLSClientConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	token, err := src.get(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return token
 }

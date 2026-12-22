@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -202,18 +203,23 @@ func (s *tokenSource) request(ctx context.Context) (string, time.Duration, error
 		return "", 0, status.Error(codes.Unavailable, "token endpoint")
 	}
 
-	return tokenResponse(io.LimitReader(resp.Body, maxTokenResponseBytes))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes+1))
+	if err != nil || len(raw) > maxTokenResponseBytes {
+		return "", 0, status.Error(codes.Unavailable, "token response")
+	}
+
+	return tokenResponse(raw)
 }
 
 // tokenResponse reads a successful token response (RFC 6749 §5.1).
-func tokenResponse(r io.Reader) (string, time.Duration, error) {
+func tokenResponse(raw []byte) (string, time.Duration, error) {
 	var t struct {
 		AccessToken string `json:"access_token"`
 		TokenType   string `json:"token_type"`
 		ExpiresIn   *int64 `json:"expires_in"`
 	}
 
-	if json.NewDecoder(r).Decode(&t) != nil || !validToken(t.AccessToken) || !strings.EqualFold(t.TokenType, "Bearer") {
+	if json.Unmarshal(raw, &t) != nil || !b64token.MatchString(t.AccessToken) || !strings.EqualFold(t.TokenType, "Bearer") {
 		return "", 0, status.Error(codes.Unavailable, "token response")
 	}
 
@@ -230,7 +236,5 @@ func tokenResponse(r io.Reader) (string, time.Duration, error) {
 	return t.AccessToken, life, nil
 }
 
-// validToken accepts what a Bearer header can carry (RFC 6750 §2.1).
-func validToken(t string) bool {
-	return t != "" && !strings.ContainsFunc(t, func(r rune) bool { return r <= ' ' || r > '~' })
-}
+// b64token is the Bearer credential syntax (RFC 6750 §2.1).
+var b64token = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)

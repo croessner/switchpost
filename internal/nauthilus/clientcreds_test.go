@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -202,6 +203,10 @@ func TestClientCredentialsFailures(t *testing.T) {
 		"no token":        {http.StatusOK, `{"token_type":"Bearer","x":%d}`, CauseUnavailable},
 		"another type":    {http.StatusOK, `{"access_token":"t%d","token_type":"DPoP"}`, CauseUnavailable},
 		"header break":    {http.StatusOK, `{"access_token":"t%d\r\nx: y","token_type":"Bearer"}`, CauseUnavailable},
+		"comma":           {http.StatusOK, `{"access_token":"t%d,x","token_type":"Bearer"}`, CauseUnavailable},
+		"padding inside":  {http.StatusOK, `{"access_token":"t=%d","token_type":"Bearer"}`, CauseUnavailable},
+		"second document": {http.StatusOK, tokenBody + `{}`, CauseUnavailable},
+		"oversized":       {http.StatusOK, tokenBody + strings.Repeat(" ", maxTokenResponseBytes), CauseUnavailable},
 		"already expired": {http.StatusOK, `{"access_token":"t%d","token_type":"Bearer","expires_in":0}`, CauseUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
