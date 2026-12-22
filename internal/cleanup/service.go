@@ -38,6 +38,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/metrics"
+	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/internal/worker"
 )
 
@@ -348,7 +349,7 @@ func (s *Service) message(ctx context.Context, c *ipc.Conn, m ipc.Message, batch
 		valid = validSystemBegin
 	}
 
-	if !s.beginBounds(b) || !valid(b) {
+	if !s.beginBounds(b) || !valid(b) || !timing.ValidContext(b.Trace) {
 		return refuse(c, cleanupwire.CodeProtocol, "")
 	}
 
@@ -385,7 +386,10 @@ func (s *Service) message(ctx context.Context, c *ipc.Conn, m ipc.Message, batch
 	m1 := &msg{s: s, g: g, c: c, b: b, acc: queuewire.NewID(), system: system, outcome: outcomeNotReleased}
 	start := s.cfg.Clock.Now()
 
+	ctx, span := timing.Continue(ctx, timing.ParseContext(b.Trace), "cleanup")
 	err = m1.run(ctx)
+	span.Set("switchpost.outcome", m1.outcome)
+	span.End(m1.outcome != outcomeReleased)
 	s.tel.message(m1.outcome, s.cfg.Clock.Now().Sub(start))
 
 	return err
@@ -714,7 +718,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 		err      = werr
 	)
 	if err == nil {
-		env := queuewire.Envelope{From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
+		env := queuewire.Envelope{Trace: m.b.Trace, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
 		op, code, err = call(m.q, queuewire.OpPublish, queuewire.Publish{Acceptance: m.acc, Envelope: env, RecipientCount: len(m.b.Recipients), Length: length, SHA256: sum}, &r)
 	}
 

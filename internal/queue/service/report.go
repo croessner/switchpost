@@ -19,6 +19,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/dsn"
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // Reports configures the failure, success and delay reports the queue
@@ -534,7 +535,12 @@ func (s *Service) reportJob(ctx context.Context, qid queue.QueueID, j queue.Job)
 	}
 
 	// A report on a REQUIRETLS message is protected like it (RFC 8689 §5).
+	ctx, span := s.reportTrace(ctx, qid, j, idx, k.String())
+
 	rel, reason := s.submitReport(ctx, to, route, &queuewire.ReportOf{QueueID: string(qid), Recipients: idx, Delayed: k == kindDelayed, Expanded: k == kindExpanded, Return: returnMode(hdr, orig)}, built, j.Env.RequireTLS)
+
+	span.End(reason != "")
+
 	if reason != "" {
 		return reason
 	}
@@ -544,6 +550,22 @@ func (s *Service) reportJob(ctx context.Context, qid queue.QueueID, j queue.Job)
 	}
 
 	return ""
+}
+
+// reportTrace starts the trace of a report on a sampled job, linked to its
+// acceptance and the attempts that decided it.
+func (s *Service) reportTrace(ctx context.Context, qid queue.QueueID, j queue.Job, idx []int, kind string) (context.Context, *timing.Span) {
+	accepted := timing.ParseContext(j.Env.Trace)
+	if !accepted.Valid() {
+		return ctx, nil
+	}
+
+	links := []timing.SpanContext{accepted}
+	for _, n := range s.lastAttempts(ctx, qid, idx, 0) {
+		links = append(links, timing.AttemptContext(accepted, string(qid), n))
+	}
+
+	return timing.Attempt(ctx, timing.NewContext(), "report", links, timing.Attr{Key: "switchpost.queue_id", Value: string(qid)}, timing.Attr{Key: "switchpost.report_kind", Value: kind})
 }
 
 // reportAddress is the report's recipient: the original sender, with
@@ -803,6 +825,7 @@ func (s *Service) submitReport(ctx context.Context, to, route string, link *queu
 	}
 
 	begin := cleanupwire.Begin{
+		Trace:      timing.FromContext(ctx).String(),
 		Recipients: []cleanupwire.Recipient{{Original: to, Effective: to, Route: route}},
 		// A report to a UTF-8 sender is an SMTPUTF8 message (RFC 6533;
 		// M3.6 WP-3c).

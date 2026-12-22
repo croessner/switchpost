@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // Status is the DNSSEC finding of one answer.
@@ -138,6 +140,14 @@ func New(p Profile) (*Resolver, error) {
 // NXDOMAIN, or no response, is not an error by itself: Status reports
 // Bogus or Indeterminate and err is ErrIndeterminate for the latter.
 func (r *Resolver) Query(ctx context.Context, name string, qtype dnsmessage.Type) (Answer, error) {
+	ctx, op := timing.Start(ctx, timing.DNS, strings.TrimPrefix(qtype.String(), "Type"))
+	a, err := r.ask(ctx, name, qtype)
+	op.End(a.Status.String())
+
+	return a, err
+}
+
+func (r *Resolver) ask(ctx context.Context, name string, qtype dnsmessage.Type) (Answer, error) {
 	n, err := dnsmessage.NewName(fqdn(name))
 	if err != nil {
 		return Answer{}, fmt.Errorf("dnsres: name: %w", err)

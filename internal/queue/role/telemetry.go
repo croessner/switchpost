@@ -2,10 +2,12 @@ package role
 
 import (
 	"context"
+	"encoding/hex"
 	"log/slog"
 	"time"
 
 	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/timing"
 
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/queue/service"
@@ -222,7 +224,13 @@ func ageAt(now, at time.Time) float64 {
 func (t *telemetry) onPublish(p service.Published) {
 	t.published.Inc()
 	t.recipients.Add(float64(p.Recipients))
-	t.log.Info("message queued", "queue_id", p.QID, "recipients", p.Recipients, "bytes", p.Length)
+	attrs := []any{"queue_id", p.QID, "recipients", p.Recipients, "bytes", p.Length}
+
+	if c := timing.ParseContext(p.Trace); c.Valid() {
+		attrs = append(attrs, "trace_id", hex.EncodeToString(c.Trace[:]), "span_id", hex.EncodeToString(c.Span[:]))
+	}
+
+	t.log.Info("message queued", attrs...)
 }
 
 func (t *telemetry) onReplay(qid queue.QueueID) {

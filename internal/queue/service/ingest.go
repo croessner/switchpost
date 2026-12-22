@@ -13,6 +13,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // ingestHandler returns the handler of one cleanup connection. It
@@ -176,7 +177,7 @@ func union(a, b []string) []string {
 }
 
 func envelope(e queuewire.Envelope) queue.Envelope {
-	out := queue.Envelope{From: e.From, Sender: e.Sender, EightBit: e.EightBit, SMTPUTF8: e.SMTPUTF8, UTF8Header: e.UTF8Header, RequireTLS: e.RequireTLS, TLSOptional: e.TLSOptional && !e.RequireTLS, RedirectInput: e.RedirectInput, RedirectMarker: e.RedirectMarker, RedirectRoute: e.RedirectRoute, Prepared: e.Prepared, DKIM2: e.DKIM2, Ret: e.Ret, EnvID: e.EnvID, Account: e.Account, Client: e.Client, Recipients: make([]queue.Recipient, len(e.Recipients))}
+	out := queue.Envelope{Trace: e.Trace, From: e.From, Sender: e.Sender, EightBit: e.EightBit, SMTPUTF8: e.SMTPUTF8, UTF8Header: e.UTF8Header, RequireTLS: e.RequireTLS, TLSOptional: e.TLSOptional && !e.RequireTLS, RedirectInput: e.RedirectInput, RedirectMarker: e.RedirectMarker, RedirectRoute: e.RedirectRoute, Prepared: e.Prepared, DKIM2: e.DKIM2, Ret: e.Ret, EnvID: e.EnvID, Account: e.Account, Client: e.Client, Recipients: make([]queue.Recipient, len(e.Recipients))}
 	if e.Report != nil {
 		out.Report = &queue.ReportOf{QueueID: queue.QueueID(e.Report.QueueID), Recipients: slices.Clone(e.Report.Recipients), Delayed: e.Report.Delayed, Expanded: e.Report.Expanded, Alert: e.Report.Alert, Return: e.Report.Return}
 	}
@@ -259,10 +260,10 @@ func validEnvelope(e queuewire.Envelope) bool {
 	return true
 }
 
-// validForwarding checks the forwarding marks and a prepared copy's
-// grant (M6.1).
+// validForwarding checks the trace context, the forwarding marks and a
+// prepared copy's grant (M6.1, M7.1).
 func validForwarding(e queuewire.Envelope) bool {
-	return queuewire.ValidForwarding(e.RedirectInput, e.RedirectMarker, e.RedirectRoute, e.Account, e.Prepared) &&
+	return timing.ValidContext(e.Trace) && queuewire.ValidForwarding(e.RedirectInput, e.RedirectMarker, e.RedirectRoute, e.Account, e.Prepared) &&
 		queuewire.ValidCopy(e.Copy, e.Prepared, len(e.Recipients))
 }
 
@@ -378,7 +379,7 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
 	if err == nil {
 		failpoint.Hit(failpoint.QueueAfterPublish)
-		s.cfg.OnPublish(Published{QID: qid, Recipients: len(env.Recipients), Length: req.Length})
+		s.cfg.OnPublish(Published{Trace: env.Trace, QID: qid, Recipients: len(env.Recipients), Length: req.Length})
 	}
 
 	if errors.Is(err, queue.ErrReplayed) {

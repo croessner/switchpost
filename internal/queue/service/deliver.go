@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -369,12 +370,54 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 
 		w := wireLease(j, c, l)
 		w.Unadmitted = unadmitted
+
+		s.traceLease(ctx, &w, j, l)
 		w.Sign, w.Revise = sign, rev
 
 		return w, true, nil
 	}
 
 	return queuewire.Lease{}, false, nil
+}
+
+// traceLease names a sampled job's trace and the attempts its recipients
+// had before (M7.1). Without the history the attempt links to the
+// acceptance only.
+func (s *Service) traceLease(ctx context.Context, w *queuewire.Lease, j queue.Job, l queue.Lease) {
+	if j.Env.Trace == "" || len(l.Rcpts) == 0 {
+		return
+	}
+
+	w.Trace, w.Attempt = j.Env.Trace, l.Attempt
+
+	if !slices.ContainsFunc(l.Rcpts, func(i int) bool { return i < len(j.Rcpts) && j.Rcpts[i].Attempts > 1 }) {
+		return
+	}
+
+	w.Prior = s.lastAttempts(ctx, queue.QueueID(j.QID), l.Rcpts, l.Attempt)
+}
+
+// lastAttempts are the numbers of the recipients' last recorded attempts
+// before number before (zero: any), sorted; none when the history cannot be
+// read.
+func (s *Service) lastAttempts(ctx context.Context, qid queue.QueueID, rcpts []int, before int64) []int64 {
+	first, last := slices.Min(rcpts), slices.Max(rcpts)
+
+	events, err := s.cfg.Store.Events(ctx, qid, first, last-first+1)
+	if err != nil {
+		return nil
+	}
+
+	// Events come in recorded order: the last one with an attempt stands.
+	prior := map[int]int64{}
+
+	for _, e := range events {
+		if e.Attempt > 0 && (before == 0 || e.Attempt < before) && slices.Contains(rcpts, e.Recipient) {
+			prior[e.Recipient] = e.Attempt
+		}
+	}
+
+	return slices.Compact(slices.Sorted(maps.Values(prior)))
 }
 
 // signed reports a lease deliver signs: mail an authenticated account

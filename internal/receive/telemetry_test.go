@@ -21,9 +21,9 @@ func TestReceiveTelemetry(t *testing.T) {
 	done1 := tel.connected("MX-In")
 	done2 := tel.connected("MX-In")
 
-	tel.reply("MX-In", "CONNECT", 220)
-	tel.reply("MX-In", "RCPT", 550)
-	tel.reply("MX-In", "XYZZY", 500)
+	tel.reply(t.Context(), "MX-In", "CONNECT", 220, time.Millisecond)
+	tel.reply(t.Context(), "MX-In", "RCPT", 550, time.Millisecond)
+	tel.reply(t.Context(), "MX-In", "XYZZY", 500, time.Millisecond)
 	tel.data("MX-In", 2*time.Second, 250, 5000)
 	tel.data("MX-In", time.Second, 554, 9000)
 	tel.authChecked("submit", "PLAIN", nauthilus.Invalid)
@@ -69,7 +69,7 @@ func TestReceiveTelemetry(t *testing.T) {
 
 	var nilTel *Telemetry
 	nilTel.connected("x")()
-	nilTel.reply("x", "MAIL", 250)
+	nilTel.reply(t.Context(), "x", "MAIL", 250, 0)
 	nilTel.data("x", 0, 250, 1)
 	nilTel.authChecked("x", "PLAIN", nauthilus.OK)
 }
@@ -81,11 +81,11 @@ func TestReplied(t *testing.T) {
 	reg := metrics.New(0)
 	s := &session{tel: NewTelemetry(reg), listener: "in"}
 
-	s.replied("DATA", 503)
+	s.replied("DATA", 503, time.Millisecond)
 	s.dataStart, s.dataBytes = time.Now(), 70000
-	s.replied("DATA", 354)
-	s.replied("DATA", 552) // the SMTP layer's size refusal
-	s.replied("DATA", 250) // a second LMTP reply records nothing more
+	s.replied("DATA", 354, time.Millisecond)
+	s.replied("DATA", 552, time.Millisecond) // the SMTP layer's size refusal
+	s.replied("DATA", 250, time.Millisecond) // a second LMTP reply records nothing more
 
 	var b bytes.Buffer
 	if err := reg.WriteText(&b); err != nil {

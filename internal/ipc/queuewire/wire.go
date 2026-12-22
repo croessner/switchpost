@@ -402,6 +402,9 @@ type Envelope struct {
 	// Prepared marks a copy srsmail prepared (M6.1); an older queue
 	// refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
+	// Trace is the acceptance's sampled span context, stored with the job;
+	// an older queue refuses it as an unknown field.
+	Trace string `json:"trace,omitempty"`
 	// Copy is the grant of a prepared copy (M6.1); an older queue refuses
 	// it as an unknown field, so a grant is never accepted without its
 	// receipt.
@@ -663,6 +666,13 @@ type Lease struct {
 	// Prepared: a copy srsmail prepared leaves as queued (M6.1); an
 	// older deliver refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
+	// Trace is the acceptance's span context of a sampled submission,
+	// Attempt this lease's number and Prior the numbers of its recipients'
+	// last attempts, for the attempt's own trace and its links (M7.1). All
+	// are absent without a trace; an older deliver refuses them.
+	Trace   string  `json:"trace,omitempty"`
+	Attempt int64   `json:"attempt,omitempty"`
+	Prior   []int64 `json:"prior,omitempty"`
 	// DKIM2 reports DKIM2 fields in the message as received, before any
 	// change (M6.1): a return never takes srsmail's classic route then.
 	DKIM2 bool `json:"dkim2,omitempty"`

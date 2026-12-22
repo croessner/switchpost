@@ -23,6 +23,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // Store is what the management API needs of the queue store; only the
@@ -344,21 +345,44 @@ func (s *Server) serve(ctx context.Context, l net.Listener, connCtx func(context
 // is refused.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/status", s.guard(PermInspect, s.status))
-	mux.HandleFunc("GET /v1/jobs", s.guard(PermInspect, s.list))
-	mux.HandleFunc("GET /v1/jobs/{qid}", s.guard(PermInspect, s.job))
-	mux.HandleFunc("GET /v1/jobs/{qid}/events", s.guard(PermInspect, s.events))
-	mux.HandleFunc("GET /v1/jobs/{qid}/explain", s.guard(PermInspect, s.explain))
-	mux.HandleFunc("GET /v1/copy-failures", s.guard(PermInspect, s.copyFailures))
-	mux.HandleFunc("POST /v1/config/check", s.guard(PermSimulate, s.configCheck))
-	mux.HandleFunc("POST /v1/config/activate", s.guard(PermActivate, s.configActivate))
-	mux.HandleFunc("POST /v1/jobs/{qid}/hold", s.guard(PermMutate, s.mutate(false)))
-	mux.HandleFunc("POST /v1/jobs/{qid}/release", s.guard(PermMutate, s.mutate(true)))
+	mux.HandleFunc("GET /v1/status", timed("status", s.guard(PermInspect, s.status)))
+	mux.HandleFunc("GET /v1/jobs", timed("list", s.guard(PermInspect, s.list)))
+	mux.HandleFunc("GET /v1/jobs/{qid}", timed("inspect", s.guard(PermInspect, s.job)))
+	mux.HandleFunc("GET /v1/jobs/{qid}/events", timed("history", s.guard(PermInspect, s.events)))
+	mux.HandleFunc("GET /v1/jobs/{qid}/explain", timed("explain", s.guard(PermInspect, s.explain)))
+	mux.HandleFunc("GET /v1/copy-failures", timed("copy_failures", s.guard(PermInspect, s.copyFailures)))
+	mux.HandleFunc("POST /v1/config/check", timed("config_check", s.guard(PermSimulate, s.configCheck)))
+	mux.HandleFunc("POST /v1/config/activate", timed("config_activate", s.guard(PermActivate, s.configActivate)))
+	mux.HandleFunc("POST /v1/jobs/{qid}/hold", timed("hold", s.guard(PermMutate, s.mutate(false))))
+	mux.HandleFunc("POST /v1/jobs/{qid}/release", timed("release", s.guard(PermMutate, s.mutate(true))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound, CodeNotFound, "no such operation")
 	})
 
 	return mux
+}
+
+// timed records an operation's requests by reply class.
+func timed(operation string, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, op := timing.Start(r.Context(), timing.API, operation)
+		sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+
+		defer func() { op.End(timing.ReplyClass(sw.code)) }()
+
+		h(sw, r.WithContext(ctx))
+	}
+}
+
+// statusWriter remembers the status of an answer.
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.code = code
+	w.ResponseWriter.WriteHeader(code)
 }
 
 // guard checks the peer's permission before h runs.

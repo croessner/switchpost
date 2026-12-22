@@ -312,8 +312,10 @@ var schema = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS sp_copy_receipt_expires ON sp_copy_receipt (namespace, expires)`,
 
-	// Version 35 (M7.1): the delivery class of a job (queue.Envelope.Class).
+	// Version 35 (M7.1): the delivery class of a job (queue.Envelope.Class)
+	// and the span context of its acceptance (queue.Envelope.Trace).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS class text NOT NULL DEFAULT ''`,
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS trace text NOT NULL DEFAULT ''`,
 }
 
 // migrate creates or checks the schema under the migration lock.

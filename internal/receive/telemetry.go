@@ -1,12 +1,14 @@
 package receive
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/nauthilus"
+	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -83,7 +85,7 @@ func (t *Telemetry) adjust(l string, d int) {
 }
 
 // reply counts one reply written to the client.
-func (t *Telemetry) reply(listener, verb string, code int) {
+func (t *Telemetry) reply(ctx context.Context, listener, verb string, code int, took time.Duration) {
 	if t == nil {
 		return
 	}
@@ -93,6 +95,11 @@ func (t *Telemetry) reply(listener, verb string, code int) {
 	}
 
 	t.replies.Inc(listenerValue(listener), strings.ToLower(verb), replyClass(code))
+
+	// The greeting ends the connection setup, which its caller times.
+	if verb != "CONNECT" {
+		timing.Record(ctx, timing.SMTPCommand, took, listener, verb, replyClass(code))
+	}
 }
 
 // data records the time from the start of message data to its final
@@ -173,4 +180,9 @@ func (t *Telemetry) admission(listener, limit string) {
 	if t != nil {
 		t.admissions.Inc(listenerValue(listener), limit)
 	}
+}
+
+// handshakeTimed records an inbound TLS handshake.
+func handshakeTimed(took time.Duration, err error) {
+	timing.Observe(timing.Handshake, took, "inbound", timing.Result(err))
 }

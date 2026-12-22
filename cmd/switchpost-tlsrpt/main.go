@@ -49,9 +49,9 @@ func main() {
 		// Scrapes read the registry beside the role (M4.5 WP-4).
 		reg := scrape.NewRegistry("tlsrpt")
 		scraped := scrape.Serve(ctx, log, c.Prometheus, gen.ScrapeProfiles(), c.TLSRPTService.MetricsListen, reg)
-		exported := scrape.Export(ctx, log, c, gen.OTelProfiles(), "tlsrpt", "", reg)
+		log, finish := scrape.Observe(ctx, log, c, gen.OTelProfiles(), "tlsrpt", "", reg)
 
-		defer func() { stop(); <-scraped; <-exported }()
+		defer func() { stop(); <-scraped; finish() }()
 
 		return service.Run(ctx, service.RoleOptions{
 			Config: c, Log: log, Reload: reload, Gen: gen, Metrics: reg,

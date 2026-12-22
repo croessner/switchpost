@@ -210,6 +210,12 @@ type Hooks struct {
 	// the greeting), the recipient index or -1, and whether it is a
 	// final reply to the content.
 	Reply func(command string, i int, final bool, rp Reply)
+	// Timed observes the same replies with the time since the command was
+	// flushed or, in a pipeline, the previous reply arrived; the greeting
+	// counts from the start of the transaction.
+	Timed func(command string, rp Reply, took time.Duration)
+	// Handshake observes the TLS handshake after STARTTLS.
+	Handshake func(took time.Duration, err error)
 }
 
 // Client errors.
@@ -307,10 +313,12 @@ type client struct {
 	verb string
 	idx  int
 	fin  bool
-	r    *Reader
-	w    *bufio.Writer
-	ext  peerExtensions
-	res  Result
+	// since is the start of the reply read next, for Hooks.Timed.
+	since time.Time
+	r     *Reader
+	w     *bufio.Writer
+	ext   peerExtensions
+	res   Result
 	// synced is false once the reply stream cannot be trusted; no QUIT
 	// is sent then.
 	synced bool
@@ -324,7 +332,7 @@ type client struct {
 // conn.
 func (c ClientConfig) Send(ctx context.Context, conn Conn, env Envelope, content io.Reader, hooks Hooks) Result {
 	cfg := c.withDefaults()
-	cl := &client{cfg: cfg, ctx: ctx, conn: conn, r: NewReader(conn, 0), synced: true, hooks: hooks, idx: -1}
+	cl := &client{cfg: cfg, ctx: ctx, conn: conn, r: NewReader(conn, 0), synced: true, hooks: hooks, idx: -1, since: time.Now()}
 	cl.w = bufio.NewWriter(deadlineWriter{cl})
 	cl.res.Recipients = make([]RecipientResult, len(env.To))
 	cl.res.RcptWritten = make([]bool, len(env.To))
@@ -1176,6 +1184,8 @@ func (c *client) flush(timeout time.Duration) error {
 		return writeFailure(err)
 	}
 
+	c.since = time.Now()
+
 	return nil
 }
 
@@ -1197,6 +1207,12 @@ func (c *client) read(timeout time.Duration, enhanced bool) (Reply, error) {
 
 	if err == nil && c.hooks.Reply != nil {
 		c.hooks.Reply(c.verb, c.idx, c.fin, rp)
+	}
+
+	if err == nil && c.hooks.Timed != nil {
+		now := time.Now()
+		c.hooks.Timed(c.verb, rp, now.Sub(c.since))
+		c.since = now
 	}
 
 	return rp, err

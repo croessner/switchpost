@@ -5,6 +5,7 @@ package lookupconn
 
 import (
 	"cmp"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // Set holds the clients of the maps Open was asked for. Close ends their
@@ -100,9 +102,28 @@ func (s *Set) bind(ic config.Instance, want func(string) bool, sockets map[strin
 		default:
 			return fmt.Errorf("lookup map %s: unknown connection %s", name, m.ConnectionRef)
 		}
+
+		if served := s.Maps[name]; served != nil {
+			s.Maps[name] = timed{name: name, m: served}
+		}
 	}
 
 	return nil
+}
+
+// timed records every lookup of a served map, the wait for a slot
+// included; a local map answers without one.
+type timed struct {
+	name string
+	m    lookup.Map
+}
+
+func (t timed) Lookup(ctx context.Context, key string) lookup.Result {
+	ctx, op := timing.Start(ctx, timing.Lookup, t.name)
+	res := t.m.Lookup(ctx, key)
+	op.End(res.Kind.String())
+
+	return res
 }
 
 // clients are the opened clients by connection name.

@@ -36,8 +36,17 @@ type Config struct {
 	OTelInterval    Duration          `cfg:"otel.interval,min=1s,max=1h,default=30s,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
 	// OTelEndpoint is the collector's full OTLP/HTTP metrics URL, such as
 	// https://collector.example.net:4318/v1/metrics.
-	OTelEndpoint string  `cfg:"otel.endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelTLS      OTelTLS `cfg:"otel.tls,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelEndpoint string `cfg:"otel.endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	// OTelTracesEndpoint and OTelLogsEndpoint are the signals' own URLs
+	// (M7.1), such as https://collector.example.net:4318/v1/traces.
+	OTelTracesEndpoint string `cfg:"otel.traces_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelLogsEndpoint   string `cfg:"otel.logs_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	// OTelSampler decides new local traces by OTelSampleRate, a share from
+	// 0 to 1; a trace once sampled stays so in every process and attempt.
+	OTelSampler    string    `cfg:"otel.sampler,enum=parentbased_traceidratio,default=parentbased_traceidratio,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelSampleRate string    `cfg:"otel.sample_rate,format=ratio,maxlen=16,default=0.01,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelBatch      OTelBatch `cfg:"otel.traces_batch,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelTLS        OTelTLS   `cfg:"otel.tls,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
 	// OTelCredentials is a bearer token sent as Authorization, read again
 	// at every export.
 	OTelCredentials Secret `cfg:"otel.credentials,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
@@ -563,6 +572,14 @@ type Prometheus struct {
 	// TLSProfile, when set, serves HTTPS and requires a verified client
 	// certificate (tls.client_auth: require_and_verify).
 	TLSProfile Ref `cfg:"prometheus.tls_profile_ref,ref=tls_profiles,reload=restart"`
+}
+
+// OTelBatch bounds the asynchronous export of spans and log records.
+type OTelBatch struct {
+	BufferSpans int64    `cfg:"otel.buffer_spans,min=16,max=1000000,default=2048,reload=restart"`
+	BatchSpans  int64    `cfg:"otel.batch_spans,min=1,max=10000,default=256,reload=restart"`
+	Interval    Duration `cfg:"otel.interval,min=100ms,max=1m,default=2s,reload=restart"`
+	Timeout     Duration `cfg:"otel.timeout,min=100ms,max=30s,default=3s,reload=restart"`
 }
 
 // OTelTLS selects the client TLS profile of OTLP export: its CA file

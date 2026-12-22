@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/metrics"
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // NewRegistry returns a role's metrics registry with its build
@@ -31,6 +33,15 @@ func NewRegistry(role string) *metrics.Registry {
 	reg.Gauge("switchpost_process_start_time_seconds", "Unix time the role process started.", "role").Set(float64(time.Now().Unix()), role)
 
 	return reg
+}
+
+// measured are the operations each role measures (docs/telemetry.md).
+var measured = map[string][]timing.Kind{
+	"receive": {timing.SMTPCommand, timing.Setup, timing.Handshake, timing.DNS, timing.Lookup, timing.Policy, timing.Lua, timing.LuaWait, timing.Hook, timing.HookRequest},
+	"cleanup": {timing.Lua, timing.LuaWait},
+	"queue":   {timing.API, timing.Lua, timing.LuaWait},
+	"deliver": {timing.Transport, timing.Connect, timing.Handshake, timing.DNS, timing.Lookup, timing.Lua, timing.LuaWait, timing.Hook, timing.HookRequest},
+	"tlsrpt":  {timing.DNS},
 }
 
 // Serve answers Prometheus scrapes of regs on listen until ctx
@@ -142,12 +153,63 @@ func rotating(ctx context.Context, log *slog.Logger, p config.TLSProfile, interv
 	}, nil
 }
 
+// Observe installs the process's measuring point for role and starts the
+// OTLP signals the configuration enables: metrics (Export), and with
+// otel.traces and otel.logs spans and a copy of the operational log, in
+// batches (M7.1). It returns the logger to use and a call that exports what
+// waits and ends everything; ctx must have ended for the metrics.
+func Observe(ctx context.Context, log *slog.Logger, c config.Config, profiles map[string]config.TLSProfile, role, instance string, reg *metrics.Registry) (*slog.Logger, func()) {
+	exported := Export(ctx, log, c, profiles, role, instance, reg)
+	batch := otlp.BatchConfig{Buffer: int(c.OTelBatch.BufferSpans), Batch: int(c.OTelBatch.BatchSpans), Interval: c.OTelBatch.Interval.Std(), Timeout: c.OTelBatch.Timeout.Std()}
+
+	var (
+		signals *otlp.Signals
+		tracer  *timing.Tracer
+		closers []func()
+	)
+
+	if c.OTelTraces || c.OTelLogs {
+		signals = otlp.NewSignals(reg)
+	}
+
+	// The exporters log to the local log only: a failing log export never
+	// feeds itself.
+	out, shared := log, exportConfig(log, c, profiles, role, instance)
+
+	if c.OTelTraces {
+		cfg := shared
+		cfg.Endpoint = c.OTelTracesEndpoint
+		spans := otlp.NewSpans(cfg, batch, signals)
+		rate, _ := strconv.ParseFloat(c.OTelSampleRate, 64) // checked at load
+		tracer = timing.NewTracer(spans, rate)
+
+		closers = append(closers, spans.Close)
+	}
+
+	if c.OTelLogs {
+		cfg := shared
+		cfg.Endpoint = c.OTelLogsEndpoint
+		records := otlp.NewRecords(cfg, batch, signals)
+		out = slog.New(records.Tee(log.Handler()))
+
+		closers = append(closers, records.Close)
+	}
+
+	timing.Install(timing.New(reg, tracer, measured[role]...))
+
+	return out, func() {
+		<-exported
+
+		for _, f := range closers {
+			f()
+		}
+	}
+}
+
 // Export pushes regs to the OTLP collector of c every otel.interval
 // until ctx ends, when otel.metrics is true (M4.5 WP-4d); otherwise it
-// does nothing. The resource names the service, its version, the role
-// and the instance, plus otel.resource. Like Serve it runs beside the
-// role and never stops it. The returned channel closes when export has
-// ended.
+// does nothing. Like Serve it runs beside the role and never stops it. The
+// returned channel closes when export has ended.
 func Export(ctx context.Context, log *slog.Logger, c config.Config, profiles map[string]config.TLSProfile, role, instance string, regs ...*metrics.Registry) <-chan struct{} {
 	done := make(chan struct{})
 	if !c.OTelMetrics {
@@ -156,6 +218,21 @@ func Export(ctx context.Context, log *slog.Logger, c config.Config, profiles map
 		return done
 	}
 
+	cfg := exportConfig(log, c, profiles, role, instance)
+	cfg.Endpoint = c.OTelEndpoint
+
+	go func() {
+		defer close(done)
+
+		otlp.Run(ctx, cfg, regs...)
+	}()
+
+	return done
+}
+
+// exportConfig is what every signal shares: the resource names the
+// service, its version, the role and the instance, plus otel.resource.
+func exportConfig(log *slog.Logger, c config.Config, profiles map[string]config.TLSProfile, role, instance string) otlp.Config {
 	res := []otlp.Attribute{
 		{Key: "service.name", Value: c.OTelServiceName},
 		{Key: "service.version", Value: buildinfo.Effective()},
@@ -173,7 +250,7 @@ func Export(ctx context.Context, log *slog.Logger, c config.Config, profiles map
 	}
 
 	cfg := otlp.Config{
-		Endpoint: c.OTelEndpoint, Interval: time.Duration(c.OTelInterval), Resource: res,
+		Interval: time.Duration(c.OTelInterval), Resource: res,
 		Scope: "switchpost", Version: buildinfo.Effective(), Start: time.Now(), Log: log,
 	}
 
@@ -186,13 +263,7 @@ func Export(ctx context.Context, log *slog.Logger, c config.Config, profiles map
 		cfg.Token = func() (string, error) { return credfile.ReadSecret(c.OTelCredentials, "otel.credentials") }
 	}
 
-	go func() {
-		defer close(done)
-
-		otlp.Run(ctx, cfg, regs...)
-	}()
-
-	return done
+	return cfg
 }
 
 // instanceID is the OTLP service.instance.id of one role process: the

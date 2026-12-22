@@ -137,6 +137,16 @@ type statusError struct {
 
 func (e *statusError) Error() string { return fmt.Sprintf("collector answered %d", e.code) }
 
+// retryable reports a status the OTLP/HTTP protocol lets a client retry.
+func (e *statusError) retryable() bool {
+	switch e.code {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+
+	return false
+}
+
 // maxRetryAfter caps a collector's Retry-After.
 const maxRetryAfter = 5 * time.Minute
 
@@ -234,6 +244,12 @@ func export(ctx context.Context, cfg Config, regs []*metrics.Registry) error {
 
 	body := Encode(fams, cfg.Resource, cfg.Scope, cfg.Version, uint64(cfg.Start.UnixNano()), uint64(time.Now().UnixNano()))
 
+	return post(ctx, cfg, body, "data points")
+}
+
+// post sends one OTLP request; what names its records in a partial
+// rejection.
+func post(ctx context.Context, cfg Config, body []byte, what string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Endpoint, bytes.NewReader(body))
 	if err != nil {
 		return &stageError{stage: "request", err: err}
@@ -292,7 +308,7 @@ func export(ctx context.Context, cfg Config, regs []*metrics.Registry) error {
 	}
 
 	if n > 0 {
-		return &stageError{stage: "rejected", err: fmt.Errorf("collector rejected %d data points", n)}
+		return &stageError{stage: "rejected", err: fmt.Errorf("collector rejected %d %s", n, what)}
 	}
 
 	return nil

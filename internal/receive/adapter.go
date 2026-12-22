@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // stageBudget bounds every external call of one stage, including waits
@@ -139,7 +141,14 @@ func (e *extEntry) observeInline(ctx context.Context, b *budget, log *slog.Logge
 
 // run calls an enforced entry within the stage budget and maps failures.
 func (e *extEntry) run(ctx context.Context, log *slog.Logger, id string, req extRequest) extResult {
+	ctx, op := timing.Start(ctx, timing.Policy, req.stage, e.ext.kind())
+
 	res, err := e.ext.call(ctx, req)
+	if err != nil {
+		op.End("failed")
+	} else {
+		op.End(res.action)
+	}
 
 	switch {
 	case err != nil && (e.onError == "continue" || errors.Is(err, errContinue)):

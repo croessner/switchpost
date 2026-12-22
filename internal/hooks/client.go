@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // Config is one registration of this MTA with one scanner.
@@ -704,6 +706,19 @@ type reply struct {
 
 // do sends a request and reads a bounded body.
 func (c *Client) do(req *http.Request) (reply, []byte, error) {
+	ctx, op := timing.Start(req.Context(), timing.HookRequest, c.c.Label)
+
+	r, raw, err := c.exchange(req.WithContext(ctx))
+	if err != nil {
+		op.End(causeOf(err))
+	} else {
+		op.End(timing.ReplyClass(r.StatusCode))
+	}
+
+	return r, raw, err
+}
+
+func (c *Client) exchange(req *http.Request) (reply, []byte, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(req.Context().Err(), context.DeadlineExceeded) {
@@ -782,7 +797,26 @@ func (c *Client) Invoke(ctx context.Context, inv Invocation) (Patch, Subscriptio
 		inv.RequestID = rand.Text()
 	}
 
-	return c.invoke(ctx, inv)
+	stage, _ := inv.State["stage"].(string)
+	ctx, op := timing.Start(ctx, timing.Hook, c.c.Label, stage)
+	p, sub, err := c.invoke(ctx, inv)
+	op.End(causeOf(err))
+
+	return p, sub, err
+}
+
+// causeOf is a failure's fixed word, "ok" without one.
+func causeOf(err error) string {
+	var he *Error
+
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.As(err, &he):
+		return he.Cause
+	}
+
+	return "failed"
 }
 
 func (c *Client) invoke(ctx context.Context, inv Invocation) (Patch, Subscription, error) {

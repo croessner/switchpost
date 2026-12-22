@@ -113,6 +113,9 @@ type Envelope struct {
 	// message as received, before a Milter, hook or rule changed it: a
 	// classic srsmail return needs their proven absence (M6.1).
 	DKIM2 bool `json:"dkim2,omitempty"`
+	// Trace is the span context of a sampled acceptance (internal/timing);
+	// a repeated publication keeps the first one's.
+	Trace string `json:"trace,omitempty"`
 	// Class is the delivery class accepted at publication (queue.classes,
 	// M7.1); empty without one. It bounds parallel deliveries only, and a
 	// repeated publication keeps the first one's.

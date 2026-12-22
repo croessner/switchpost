@@ -115,6 +115,20 @@ func TestScrape(t *testing.T) {
 	})
 }
 
+// deliverTimings waits for the histograms of the delivery's own steps
+// (M7.1).
+func deliverTimings(t *testing.T, addr string) {
+	t.Helper()
+
+	eventually(t, "deliver timings", func() bool {
+		b, err := scrape(addr)
+
+		return err == nil && strings.Contains(b, `switchpost_tcp_connect_seconds_count{network="tcp",result="ok"} `) &&
+			strings.Contains(b, `switchpost_transport_command_seconds_count{protocol="smtp",command="greeting",class="2xx"} 1`) &&
+			strings.Contains(b, `switchpost_transport_command_seconds_count{protocol="smtp",command="data",class="2xx"} 1`)
+	})
+}
+
 // roleCounters waits for every role's counters of the one delivery
 // TestScrape sends (M4.5 WP-4a, WP-4b).
 func roleCounters(t *testing.T, addrs map[string]string) {
@@ -136,6 +150,8 @@ func roleCounters(t *testing.T, addrs map[string]string) {
 		return err == nil && strings.Contains(b, `switchpost_connections_total{listener="test"} `) &&
 			strings.Contains(b, `switchpost_smtp_replies_total{listener="test",command="data",class="2xx"} 1`+"\n") &&
 			strings.Contains(b, `switchpost_message_bytes_count{listener="test"} 1`+"\n") &&
+			strings.Contains(b, `switchpost_smtp_command_seconds_count{listener="test",command="rcpt",class="2xx"} 1`+"\n") &&
+			strings.Contains(b, `switchpost_connection_setup_seconds_count{listener="test",class="2xx"} `) &&
 			!strings.Contains(b, "example.org")
 	})
 
@@ -152,6 +168,8 @@ func roleCounters(t *testing.T, addrs map[string]string) {
 			strings.Contains(b, `switchpost_recipient_results_total{route="relay",outcome="relayed"} 1`) &&
 			strings.Contains(b, `switchpost_egress_smtp_replies_total{egress="mx1",class="2xx"} 1`)
 	})
+
+	deliverTimings(t, addrs["deliver"])
 }
 
 // alertNames checks that every SwitchPost series the shipped alert rules

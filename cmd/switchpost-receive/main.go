@@ -74,9 +74,9 @@ func main() {
 		// Scrapes read the registry beside the role (M4.5 WP-4).
 		reg := scrape.NewRegistry("receive")
 		scraped := scrape.Serve(ctx, log, l.Config.Prometheus, l.Gen.ScrapeProfiles(), l.Instance.Prometheus.Receive, reg)
-		exported := scrape.Export(ctx, log, l.Config, l.Gen.OTelProfiles(), "receive", l.Name, reg)
+		log, finish := scrape.Observe(ctx, log, l.Config, l.Gen.OTelProfiles(), "receive", l.Name, reg)
 
-		defer func() { stop(); <-scraped; <-exported }()
+		defer func() { stop(); <-scraped; finish() }()
 
 		return receive.RunRole(ctx, receive.RoleOptions{
 			Instance: l.Name, Config: l.Instance, TLS: l.Config.TLS, Nauthilus: l.Config.Nauthilus, Routes: l.Config.Routes, DNS: l.Config.DNS, Log: log,

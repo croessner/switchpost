@@ -63,9 +63,9 @@ func main() {
 		// Scrapes read the registry beside the role (M4.5 WP-4).
 		reg := scrape.NewRegistry("deliver")
 		scraped := scrape.Serve(ctx, log, l.Config.Prometheus, l.Gen.ScrapeProfiles(), l.Instance.Prometheus.Deliver, reg)
-		exported := scrape.Export(ctx, log, l.Config, l.Gen.OTelProfiles(), "deliver", l.Name, reg)
+		log, finish := scrape.Observe(ctx, log, l.Config, l.Gen.OTelProfiles(), "deliver", l.Name, reg)
 
-		defer func() { stop(); <-scraped; <-exported }()
+		defer func() { stop(); <-scraped; finish() }()
 
 		return deliver.RunRole(ctx, deliver.RoleOptions{
 			Metrics:  reg,

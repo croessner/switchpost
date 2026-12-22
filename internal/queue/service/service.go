@@ -142,7 +142,9 @@ type Config struct {
 
 // Published describes one durable release.
 type Published struct {
-	QID        queue.QueueID
+	QID queue.QueueID
+	// Trace is the acceptance's span context, empty without a trace.
+	Trace      string
 	Recipients int
 	Length     int64
 }

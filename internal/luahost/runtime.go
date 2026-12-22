@@ -7,6 +7,7 @@ package luahost
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luareg"
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // Program finds the worker program: switchpost-lua next to the running
@@ -165,7 +167,24 @@ func (rt *Runtime) Close() {
 // Call runs the binding in the pool of its mode with lookup.get over the
 // instance's static maps; the duration is the worker's execution time.
 func (rt *Runtime) Call(ctx context.Context, b luaapi.Binding, in map[string]any) (any, time.Duration, error) {
-	return rt.pools[b.Mode].Call(ctx, b, in, rt.lookup)
+	start := time.Now()
+	ctx, op := timing.Start(ctx, timing.Lua, b.Stage, b.Mode)
+	raw, spent, err := rt.pools[b.Mode].Call(ctx, b, in, rt.lookup)
+	result := "ok"
+
+	var ce *luaapi.CallError
+	if errors.As(err, &ce) {
+		result = ce.Class
+	} else if err != nil {
+		result = "failed"
+	}
+
+	// The span holds the whole call; the metrics tell the wait for a worker
+	// from its execution.
+	op.Took(spent).End(result)
+	timing.Observe(timing.LuaWait, time.Since(start)-spent, b.Mode, result)
+
+	return raw, spent, err
 }
 
 // lookup answers lookup.get from the instance's static maps; the pool

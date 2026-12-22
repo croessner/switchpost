@@ -122,9 +122,12 @@ type ServerConfig struct {
 	RcptLimit func() int
 	// OnReply, when set, sees the code of every reply written to the
 	// client and the command it answers ("CONNECT" for the greeting and
-	// a refusal before it, the verb otherwise), for telemetry. It must
-	// not block.
-	OnReply func(verb string, code int)
+	// a refusal before it, the verb otherwise), for telemetry, with the
+	// time since the command was read, the session began or, for a further
+	// reply, the previous one was written. It must not block.
+	OnReply func(verb string, code int, took time.Duration)
+	// OnHandshake, when set, sees every TLS handshake.
+	OnHandshake func(took time.Duration, err error)
 
 	MaxMessageBytes int64 // SIZE and the DATA limit
 	MaxRecipients   int   // default 100; further RCPT get 452 4.5.3
@@ -327,8 +330,9 @@ type session struct {
 	errors   int
 	idle     int
 	pending  int
-	// verb is the command being answered, for OnReply.
-	verb string
+	// verb is the command being answered and since its start, for OnReply.
+	verb  string
+	since time.Time
 }
 
 // Serve runs one server session on conn until QUIT, the end of input, a
@@ -343,7 +347,9 @@ func (c ServerConfig) Serve(ctx context.Context, conn Conn, h Handler) error {
 		ctx:  ctx,
 		conn: conn,
 		h:    h,
-		end:  cfg.Now().Add(cfg.SessionTimeout),
+
+		since: time.Now(),
+		end:   cfg.Now().Add(cfg.SessionTimeout),
 	}
 	s.r = NewReader(flushReader{s}, 0)
 	s.w = bufio.NewWriter(serverWriter{s})
@@ -559,6 +565,8 @@ func (s *session) step() error {
 	s.verb = "UNKNOWN"
 
 	line, err := s.r.ReadLine(limit, s.cfg.CommandDiscard)
+	s.since = time.Now()
+
 	if err != nil {
 		return s.readError(err)
 	}
@@ -1763,5 +1771,7 @@ func (s *session) observe(rp Reply) {
 		verb = "CONNECT"
 	}
 
-	s.cfg.OnReply(verb, rp.Code)
+	now := time.Now()
+	s.cfg.OnReply(verb, rp.Code, now.Sub(s.since))
+	s.since = now
 }

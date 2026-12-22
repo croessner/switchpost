@@ -25,6 +25,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/lookupconn"
+	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/internal/worker"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -191,6 +192,15 @@ func closeHooks(_ uint64, g gen) {
 	g.maps.Close()
 }
 
+// connectTimed records an outbound connection attempt.
+func connectTimed(ctx context.Context, network string, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	ctx, op := timing.Start(ctx, timing.Connect, network)
+	c, err := dial(ctx)
+	op.End(timing.Result(err))
+
+	return c, err
+}
+
 // New returns a service.
 func New(cfg Config) *Service {
 	if cfg.Dial == nil {
@@ -204,6 +214,14 @@ func New(cfg Config) *Service {
 
 	if cfg.DialFrom == nil {
 		cfg.DialFrom = dialFrom
+	}
+
+	dial, from := cfg.Dial, cfg.DialFrom
+	cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return connectTimed(ctx, network, func(ctx context.Context) (net.Conn, error) { return dial(ctx, network, address) })
+	}
+	cfg.DialFrom = func(ctx context.Context, local netip.Addr, network, address string) (net.Conn, error) {
+		return connectTimed(ctx, network, func(ctx context.Context) (net.Conn, error) { return from(ctx, local, network, address) })
 	}
 
 	if cfg.LookupHost == nil {

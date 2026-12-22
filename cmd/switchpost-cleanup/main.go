@@ -61,9 +61,9 @@ func main() {
 		// Scrapes read the registry beside the role (M4.5 WP-4).
 		reg := scrape.NewRegistry("cleanup")
 		scraped := scrape.Serve(ctx, log, l.Config.Prometheus, l.Gen.ScrapeProfiles(), l.Instance.Prometheus.Cleanup, reg)
-		exported := scrape.Export(ctx, log, l.Config, l.Gen.OTelProfiles(), "cleanup", l.Name, reg)
+		log, finish := scrape.Observe(ctx, log, l.Config, l.Gen.OTelProfiles(), "cleanup", l.Name, reg)
 
-		defer func() { stop(); <-scraped; <-exported }()
+		defer func() { stop(); <-scraped; finish() }()
 
 		return cleanup.RunRole(ctx, cleanup.RoleOptions{Metrics: reg, Instance: l.Name, Config: l.Instance, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen,
 			Activated: func(c cleanup.Candidate) { level.Set(cli.Level(c.LogLevel)) },

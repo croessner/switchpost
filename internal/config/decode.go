@@ -558,9 +558,13 @@ func checkFormat(format, s string) (string, bool) {
 	return checkValueFormat(format, s)
 }
 
-// checkValueFormat checks the formats of prefixes and digests.
+// checkValueFormat checks the formats of prefixes, digests and shares.
 func checkValueFormat(format, s string) (string, bool) {
 	switch format {
+	case "ratio":
+		v, err := strconv.ParseFloat(s, 64)
+
+		return "a decimal number from 0 to 1", err == nil && v >= 0 && v <= 1 && strings.Trim(s, "0123456789.") == ""
 	case "sha256":
 		return "a SHA-256 fingerprint: 64 hex digits, optionally in colon-separated pairs", validSHA256(s)
 	case "cidr":

@@ -27,6 +27,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -177,6 +178,10 @@ type session struct {
 	// forwarding service prepared passes without verification, address
 	// mappings, automatic copies or content rules.
 	prepared bool
+	// opened is when the connection was accepted, until its greeting.
+	opened time.Time
+	// trace is the open transaction's sampled span, nil without one.
+	trace *timing.Span
 	// grant is the check of a prepared copy's grant (M6.1).
 	grant copyCheck
 	// redirectAccounts is the listener's smtpd.redirect_accounts (M6.1).
@@ -315,6 +320,10 @@ func (s *session) facts() sessionFacts {
 
 // Mail decides MAIL FROM under the instance's soft bounce.
 func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
+	s.trace.End(false)
+
+	ctx, s.trace = timing.Root(ctx, "submission", timing.Attr{Key: "switchpost.listener", Value: s.listener}, timing.Attr{Key: "switchpost.session_id", Value: s.sid})
+
 	s.pinTransaction()
 
 	if s.waiverLost() {
@@ -420,6 +429,8 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 // Rcpt decides an RCPT and records its outcome for MTA hooks (draft-03
 // §5.4: recipients appear with their status, rejected ones too).
 func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
+	ctx = timing.With(ctx, s.trace)
+
 	// The attempt was charged in Gate; an unauthenticated client's
 	// unknown and relay-denied recipients count towards the harvesting
 	// limit.
@@ -717,6 +728,8 @@ func domainOf(addr string) string {
 // DataStart opens the message at cleanup before 354, so that a capacity
 // refusal is a 452 before any content.
 func (s *session) DataStart(ctx context.Context) smtp.Reply {
+	ctx = timing.With(ctx, s.trace)
+
 	if rp := s.beforeData(ctx); rp.Code != 0 {
 		return s.finish(phaseData, rp)
 	}
@@ -751,7 +764,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 // beginFrame is the transaction's Begin without its recipients.
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
-		ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
+		Trace: s.trace.SpanContext().String(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
 		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
@@ -883,17 +896,25 @@ func (s *session) Data(ctx context.Context, body io.Reader) smtp.DataResult {
 	// SMTP layer may have replaced it.
 	s.dataStart, s.dataBytes = time.Now(), 0
 
-	return s.data(ctx, body)
+	return s.data(timing.With(ctx, s.trace), body)
 }
 
 // replied sees every reply written to the client: the first final reply
 // to message data records the submission metrics.
-func (s *session) replied(verb string, code int) {
-	s.tel.reply(s.listener, verb, code)
+func (s *session) replied(verb string, code int, took time.Duration) {
+	s.tel.reply(timing.With(context.Background(), s.trace), s.listener, verb, code, took)
+
+	if verb == "CONNECT" && !s.opened.IsZero() {
+		timing.Observe(timing.Setup, time.Since(s.opened), s.listener, replyClass(code))
+		s.opened = time.Time{}
+	}
 
 	if (verb == "DATA" || verb == "BDAT") && code != 354 && !s.dataStart.IsZero() {
 		s.tel.data(s.listener, time.Since(s.dataStart), code, s.dataBytes)
 		s.dataStart = time.Time{}
+		s.trace.Set("switchpost.reply_class", replyClass(code))
+		s.trace.End(code/100 == 4)
+		s.trace = nil
 	}
 }
 
@@ -1250,6 +1271,10 @@ func (s *session) pinTransaction() {
 
 // releaseTransaction unpins the last transaction's generation.
 func (s *session) releaseTransaction() {
+	// A transaction that ended before its content; after the final reply
+	// the span has ended already.
+	s.trace.End(false)
+
 	if s.gens != nil {
 		s.gens.release(s.txGen)
 		s.txGen = nil

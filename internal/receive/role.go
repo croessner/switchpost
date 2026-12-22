@@ -488,6 +488,8 @@ func refusePrepared(c net.Conn, lc config.Listener, client, hostname string, imp
 }
 
 func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
+	opened := time.Now()
+
 	c, peer, ok := r.unwrap(ctx, l, c)
 	if !ok {
 		return
@@ -510,6 +512,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 
 	lmtp := l.cfg.Protocol == "lmtp"
 	sess := newSession(g.p, client, lmtp)
+	sess.opened = opened
 	sess.peer, sess.proxied, sess.hideClient = peer, isProxied(c), lc.TraceClient == "hide"
 	sess.gens = r.gens
 	sess.tel = r.tel
@@ -543,7 +546,8 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 		MinDataRate: ic.Admission.MinDataBytesPerSecond, ProgressGrace: ic.Admission.ProgressGrace.Std(),
 		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
 		OnPanic: func(v any) { r.o.Log.Error("session handler panic", "listener", l.name, "type", fmt.Sprintf("%T", v)) },
-		OnReply: sess.replied, GreetingDelay: lc.GreetingDelay.Std(), ForbidUnauthPipelining: lc.RejectUnauthPipelining,
+		OnReply: sess.replied, OnHandshake: handshakeTimed,
+		GreetingDelay: lc.GreetingDelay.Std(), ForbidUnauthPipelining: lc.RejectUnauthPipelining,
 		PrivateMailParam: sess.grant.keyword(),
 	}
 

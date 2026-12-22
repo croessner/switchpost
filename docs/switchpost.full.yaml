@@ -552,7 +552,8 @@ metrics.buckets_seconds: [0.001, 0.01, 0.1, 1, 5, 30]  # draft
 # OTLP export (M4.5 WP-4d). Each role pushes its own registry over OTLP/HTTP with Protobuf, beside
 # scraping. Do not also scrape the same series into the same store. A failed export is logged and
 # retried at the next interval; it never blocks mail. otel.credentials is a bearer token file read at
-# every export. Trace and log export (otel.traces, otel.logs: true) follow in M7.1.
+# every export. otel.traces exports spans of sampled submissions and their delivery attempts, otel.logs a
+# copy of the operational log with its addresses (M7.1); both go out in batches and never block mail.
 otel.service_name: switchpost
 otel.resource:
   "deployment.environment.name": reference
@@ -564,14 +565,15 @@ otel.endpoint: "https://collector.example.net:4318/v1/metrics"
 otel.tls:
   otel.tls_profile_ref: service-client
 # otel.credentials: "${file:/run/secrets/otlp-token}"
-# Trace export, M7.1 (not implemented; these keys are refused in this build):
-# otel.sampler: parentbased_traceidratio
-# otel.sample_rate: 0.01
-# otel.traces_batch:
-#   otel.buffer_spans: 2048
-#   otel.batch_spans: 256
-#   otel.interval: "2s"
-#   otel.timeout: "3s"
+otel.traces_endpoint: "https://collector.example.net:4318/v1/traces"
+otel.logs_endpoint: "https://collector.example.net:4318/v1/logs"
+otel.sampler: parentbased_traceidratio
+otel.sample_rate: "0.01"
+otel.traces_batch:
+  otel.buffer_spans: 2048
+  otel.batch_spans: 256
+  otel.interval: "2s"
+  otel.timeout: "3s"
 
 # Separate reporting service. Only this organization may merge its batches. UTC buckets and outbound retry are separate.
 # Use a durable journal for one owner or PostgreSQL for replicas. This is unrelated to DSN lifetimes.

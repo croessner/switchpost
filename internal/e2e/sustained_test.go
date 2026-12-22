@@ -26,6 +26,9 @@ type level struct {
 	BacklogMax int64   `json:"backlog_max"`
 	BacklogEnd int64   `json:"backlog_end"`
 	Slope      float64 `json:"backlog_slope_per_minute"`
+	// Drain is the time until the last accepted message was delivered
+	// after the load ended.
+	Drain float64 `json:"drain_seconds"`
 	// CPU is the processor time of each role per delivered recipient, RSS
 	// its peak resident memory.
 	CPU map[string]float64 `json:"cpu_ms_per_recipient"`
@@ -51,8 +54,8 @@ func TestSustained(t *testing.T) {
 		l := sustain(t, rate, warm, measured)
 		levels = append(levels, l)
 
-		t.Logf("%.0f/s: accepted %.1f/s, delivered %.1f/s, refused %d, p50 %.1f ms, p99 %.1f ms, backlog max %d end %d slope %.2f/min, cpu %v ms, rss %v KiB",
-			rate, l.Throughput, l.Delivered, l.Refused, l.P50, l.P99, l.BacklogMax, l.BacklogEnd, l.Slope, l.CPU, l.RSS)
+		t.Logf("%.0f/s: accepted %.1f/s, delivered %.1f/s, refused %d, p50 %.1f ms, p99 %.1f ms, backlog max %d end %d slope %.2f/min drain %.0f s, cpu %v ms, rss %v KiB",
+			rate, l.Throughput, l.Delivered, l.Refused, l.P50, l.P99, l.BacklogMax, l.BacklogEnd, l.Slope, l.Drain, l.CPU, l.RSS)
 
 		if l.Refused != 0 || l.P99 > 2000 || l.Slope > 0.01*rate*60 {
 			t.Errorf("%.0f/s misses the target: %d refused, p99 %.0f ms, backlog slope %.2f/min", rate, l.Refused, l.P99, l.Slope)
@@ -102,7 +105,17 @@ func sustainSpec(t *testing.T, spec string) (warm, measured time.Duration, rates
 func sustain(t *testing.T, rate float64, warm, measured time.Duration) level {
 	t.Helper()
 
-	e := start(t)
+	// Four slots deliver about 65 messages a second here; a level above
+	// that needs the slots and the domain bound of a larger deployment.
+	e := startConfig(t, "1m", func(cfg, _ string) string {
+		if rate <= 50 {
+			return cfg
+		}
+
+		cfg = mustReplace(cfg, "    smtp.max_parallel: 4\n", "    smtp.max_parallel: 16\n")
+
+		return mustReplace(cfg, "    smtp.ehlo_name: \"mx.example.test\"\n", "    smtp.ehlo_name: \"mx.example.test\"\n    queue.concurrency:\n      queue.max_per_recipient_domain: 16\n")
+	})
 	defer e.stopAll()
 
 	e.lmtp.mu.Lock()
@@ -161,11 +174,42 @@ func sustain(t *testing.T, rate float64, warm, measured time.Duration) level {
 
 	l.Slope = slope(samples) * 6
 
-	waitFor(t, "every delivery", func() bool { return int64(e.lmtp.count()) >= lr.accepted.Load() })
+	// A backlog drains at the store's pace, so the time grows with it; one
+	// that stops draining fails with the numbers so far.
+	drain := time.Now()
+
+	for last, moved := int64(-1), time.Now(); ; time.Sleep(time.Second) {
+		left := lr.accepted.Load() - int64(e.lmtp.count())
+		if left <= 0 {
+			break
+		}
+
+		if left != last {
+			last, moved = left, time.Now()
+		}
+
+		if time.Since(moved) > 2*time.Minute {
+			t.Fatalf("%.0f/s: %d of %d accepted messages not delivered, no progress for 2 min; %+v, backlog by 10 s %v; outcomes %v",
+				rate, left, lr.accepted.Load(), l, samples, lastOutcomes(e))
+		}
+	}
+
+	l.Drain = time.Since(drain).Seconds()
 
 	l.BacklogEnd = lr.accepted.Load() - int64(e.lmtp.count())
 
 	return l
+}
+
+// lastOutcomes counts the queue's recipient outcomes by state, reason and
+// code.
+func lastOutcomes(e *env) map[string]int {
+	out := map[string]int{}
+	for _, l := range e.logLines("queue", "recipient outcome") {
+		out[fmt.Sprint(l["state"], " ", l["reason"], " ", l["code"])]++
+	}
+
+	return out
 }
 
 // slope is the least-squares slope per sample.

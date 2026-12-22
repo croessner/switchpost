@@ -1178,7 +1178,13 @@ func TestServerOnReply(t *testing.T) {
 	var got []string
 
 	cfg := testConfig()
-	cfg.OnReply = func(verb string, code int) { got = append(got, verb+" "+strconv.Itoa(code)) }
+	cfg.OnReply = func(verb string, code int, took time.Duration) {
+		if took < 0 || took > time.Minute {
+			t.Errorf("%s answered after %v", verb, took)
+		}
+
+		got = append(got, verb+" "+strconv.Itoa(code))
+	}
 
 	in := lines("EHLO client.example.test", "XYZZY", "MAIL FROM:<a@example.test>", "RCPT TO:<b@example.test>", "DATA") +
 		lines("Subject: t", "", "x", ".") + lines("QUIT")

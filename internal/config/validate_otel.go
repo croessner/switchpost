@@ -13,17 +13,20 @@ var OTelOwnAttributes = map[string]bool{
 	"switchpost.role": true, "switchpost.instance": true,
 }
 
-// validateOTel checks OTLP export (M4.5 WP-4d): enabled metrics need an
-// endpoint, trace and log export are not implemented (M7.1), resource
-// names follow the semantic convention spelling, and a TLS profile must
+// validateOTel checks OTLP export (M4.5 WP-4d, M7.1): an enabled
+// signal needs its endpoint, a batch fits the buffer, resource names follow the semantic convention spelling, and a TLS profile must
 // exist.
 func validateOTel(c *Config, fail func(Code, Path, string, ...Source)) {
-	if c.OTelTraces {
-		fail(CodeValueNotImplemented, Path{"otel.traces"}, "false; trace export follows in M7.1")
+	if c.OTelTraces && c.OTelTracesEndpoint == "" {
+		fail(CodeRequired, Path{"otel.traces_endpoint"}, "the collector's OTLP/HTTP traces URL when otel.traces is true")
 	}
 
-	if c.OTelLogs {
-		fail(CodeValueNotImplemented, Path{"otel.logs"}, "false; the operational log stays local, log export follows in M7.1")
+	if c.OTelLogs && c.OTelLogsEndpoint == "" {
+		fail(CodeRequired, Path{"otel.logs_endpoint"}, "the collector's OTLP/HTTP logs URL when otel.logs is true")
+	}
+
+	if c.OTelBatch.BatchSpans > c.OTelBatch.BufferSpans {
+		fail(CodeConflict, Path{"otel.traces_batch", "otel.batch_spans"}, "at most otel.buffer_spans")
 	}
 
 	if c.OTelMetrics && c.OTelEndpoint == "" {

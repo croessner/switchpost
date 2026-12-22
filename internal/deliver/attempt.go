@@ -16,6 +16,7 @@ import (
 	"github.com/croessner/switchpost/internal/hooks"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -40,6 +41,9 @@ func (s *Service) attempt(hard context.Context, l queuewire.Lease) error {
 	// the end of the shutdown budget (see Run).
 	ctx, cancel := context.WithDeadline(hard, l.FixedEnd.Add(-resultReserve))
 	defer cancel()
+
+	ctx, span := attemptTrace(ctx, l)
+	defer span.End(false)
 
 	// Renewals go on until the transaction has returned, also after ctx
 	// ended, so that a late final reply still finds the lease.
@@ -68,6 +72,23 @@ func (s *Service) attempt(hard context.Context, l queuewire.Lease) error {
 	}
 
 	return err
+}
+
+// attemptTrace starts the trace of an attempt of a sampled submission,
+// linked to its acceptance and to its recipients' last attempts (M7.1).
+func attemptTrace(ctx context.Context, l queuewire.Lease) (context.Context, *timing.Span) {
+	accepted := timing.ParseContext(l.Trace)
+	if !accepted.Valid() {
+		return ctx, nil
+	}
+
+	links := []timing.SpanContext{accepted}
+	for _, n := range l.Prior {
+		links = append(links, timing.AttemptContext(accepted, l.QueueID, n))
+	}
+
+	return timing.Attempt(ctx, timing.AttemptContext(accepted, l.QueueID, l.Attempt), "delivery", links,
+		timing.Attr{Key: "switchpost.queue_id", Value: l.QueueID}, timing.Attr{Key: "switchpost.route", Value: l.Route}, timing.Attr{Key: "switchpost.attempt", Value: strconv.FormatInt(l.Attempt, 10)})
 }
 
 // report sends the results, on a fresh connection when the control
@@ -469,6 +490,12 @@ func (a *run) transact(ctx context.Context, route Route, ct *smtp.ClientTLS, con
 		sub.DSN = a.dsn(subIdx)
 
 		hooks := a.luaHooks(ctx, route, conn, host, sub, subIdx)
+		hooks.Timed = func(command string, rp smtp.Reply, took time.Duration) {
+			timing.Record(ctx, timing.Transport, took, luaProtocol(route), command, timing.ReplyClass(rp.Code))
+		}
+		hooks.Handshake = func(took time.Duration, err error) {
+			timing.Record(ctx, timing.Handshake, took, "outbound", timing.Result(err))
+		}
 		hooks.BeforeFinalDot = func(accepted []int) error {
 			return a.risk(subIdx, accepted)
 		}

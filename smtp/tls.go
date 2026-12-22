@@ -135,7 +135,14 @@ func (s *session) handshake() error {
 	}
 
 	tc := tls.Server(nc, s.cfg.TLS)
-	if err := tc.HandshakeContext(s.ctx); err != nil {
+	start := time.Now()
+	err := tc.HandshakeContext(s.ctx)
+
+	if s.cfg.OnHandshake != nil {
+		s.cfg.OnHandshake(time.Since(start), err)
+	}
+
+	if err != nil {
 		return errors.Join(ErrHandshake, handshakeCause(err))
 	}
 

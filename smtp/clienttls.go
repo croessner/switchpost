@@ -134,7 +134,14 @@ func (c *client) startTLS() bool {
 	tc := tls.Client(nc, cfg)
 	_ = nc.SetDeadline(c.cfg.Now().Add(c.cfg.HelloTimeout))
 
-	if err := tc.HandshakeContext(c.ctx); err != nil {
+	start := time.Now()
+	err = tc.HandshakeContext(c.ctx)
+
+	if c.hooks.Handshake != nil {
+		c.hooks.Handshake(time.Since(start), err)
+	}
+
+	if err != nil {
 		return c.failAll(PhaseHello, fmt.Errorf("%w: %w", ErrTLSHandshake, err))
 	}
 

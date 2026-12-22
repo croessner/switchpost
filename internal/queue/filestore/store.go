@@ -254,7 +254,7 @@ func (s *Store) now() time.Time { return s.cfg.Clock.Now() }
 func envSum(env *queue.Envelope) string {
 	// Advice may differ at a repetition; the first class stands.
 	plain := *env
-	plain.Class = ""
+	plain.Class, plain.Trace = "", ""
 
 	b, _ := json.Marshal(plain)
 	h := sha256.Sum256(b)
