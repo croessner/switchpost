@@ -266,7 +266,7 @@ func TestInvalidConfigurations(t *testing.T) {
 		{"tcp endpoint later", "logging.format: json", "logging.format: json\npostgresql.profiles:\n  db:\n    postgresql.endpoint: \"db.example.test:5432\"\n    postgresql.database: sp\n    postgresql.username: sp", CodeValueNotImplemented, "postgresql.profiles/db/postgresql.endpoint", 6},
 		{"endpoint not a socket file", "logging.format: json", "logging.format: json\npostgresql.profiles:\n  db:\n    postgresql.endpoint: \"/run/postgresql/socket\"\n    postgresql.database: sp\n    postgresql.username: sp", CodeInvalidValue, "postgresql.profiles/db/postgresql.endpoint", 6},
 		{"relay permit not implemented", "    smtp.ehlo_name:", "    smtpd.relay_default: permit\n    smtp.ehlo_name:", CodeValueNotImplemented, "core.instances/mx.Kunde.example/smtpd.relay_default", 37},
-		{"grpc transport later", "routing.transport: smtp", "routing.transport: grpc", CodeValueNotImplemented, "routing.routes/relay.example.test/routing.transport", 11},
+		{"grpc transport without a host", "routing.transport: smtp", "routing.transport: grpc", CodeConflict, "routing.routes/relay.example.test/smtp.next_hop", 0},
 		{"string needs quotes", "core.hostname: \"mx.example.test\"", "core.hostname: 2026-01-01", CodeQuoteValue, "core.instances/mx.Kunde.example/core.hostname", 16},
 		{"bool as string", "smtp.final_delivery: true", "smtp.final_delivery: \"true\"", CodeWrongType, "routing.routes/mailbox/smtp.final_delivery", 9},
 		{"bool yes", "smtp.final_delivery: true", "smtp.final_delivery: yes", CodeWrongType, "routing.routes/mailbox/smtp.final_delivery", 9},
@@ -2031,6 +2031,84 @@ func refusesDisabledStages(t *testing.T, fx, bp string) {
 
 	if disabled == 0 {
 		t.Error("the registry names no disabled stage: drop this check")
+	}
+}
+
+// TestGRPCHandoff (M8.1): a grpc route and a relay listener load complete;
+// a missing or foreign part of either is refused, and no route keeps an SMTP
+// next hop beside its relay host.
+func TestGRPCHandoff(t *testing.T) {
+	dir := t.TempDir()
+	in := "core.instances/mx.Kunde.example/grpc.relay/"
+	rt := "routing.routes/west/"
+
+	for _, f := range []string{"key", "old", "cs"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fx := strings.Replace(submissionConfig(t, dir), "routing.routes:\n", `routing.routes:
+  west:
+    routing.transport: grpc
+    grpc.endpoint: "west.example.test:9443"
+    grpc.destination_instance: egress
+    grpc.auth:
+      grpc.method: shared_secret
+      grpc.service_id: sub-west
+      grpc.secret: "${file:`+dir+`/key}"
+`, 1)
+	fx = strings.Replace(fx, "    smtpd.inbound_domains:\n", `    grpc.relay:
+      grpc.listen: "127.0.0.1:9443"
+      grpc.tls_profile_ref: mail
+      grpc.allowed_methods: [shared_secret]
+      grpc.services:
+        east:
+          grpc.allowed_methods: [shared_secret]
+          grpc.permissions: [submit, health]
+          grpc.secret: "${file:`+dir+`/key}"
+          grpc.previous_secret: "${file:`+dir+`/old}"
+          grpc.previous_secret_valid_until: "2027-01-15T12:00:00Z"
+          grpc.source_instances: [submission]
+    routing.per_service:
+      routing.max_messages: 100
+    smtpd.inbound_domains:
+`, 1)
+
+	g, diags := compileString(fx)
+	if g == nil {
+		t.Fatalf("fixture: %v", diags)
+	}
+
+	if r := g.model.Routes["west"]; r.GRPCTimeout.Std() != 30*time.Second || r.GRPCIdle.Std() != 15*time.Minute || r.GRPCMaxCalls != 300 || EgressIdentity("west", r, Instance{}) != "route=west grpc=west.example.test:9443 instance=egress" {
+		t.Fatalf("route %+v", r)
+	}
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+		path     string
+	}{
+		"no destination":     {"    grpc.destination_instance: egress\n", "", CodeRequired, rt + "grpc.destination_instance"},
+		"no method":          {"      grpc.method: shared_secret\n", "", CodeRequired, rt + "grpc.auth/grpc.method"},
+		"secret with mtls":   {"grpc.method: shared_secret", "grpc.method: mtls", CodeConflict, rt + "grpc.auth/grpc.secret"},
+		"smtp next hop":      {"    grpc.destination_instance: egress\n", "    grpc.destination_instance: egress\n    smtp.next_hop: \"a.test:25\"\n", CodeConflict, rt + "smtp.next_hop"},
+		"smtp tls":           {"    grpc.destination_instance: egress\n", "    grpc.destination_instance: egress\n    smtp.tls_policy: verify\n", CodeConflict, "routing.routes/west"},
+		"grpc on smtp":       {"    routing.transport: grpc\n", "    routing.transport: smtp\n    smtp.next_hop: \"a.test:25\"\n", CodeConflict, "routing.routes/west"},
+		"unlisted method":    {"grpc.allowed_methods: [shared_secret]\n      grpc.services", "grpc.allowed_methods: [oauth2]\n      grpc.services", CodeConflict, in + "grpc.services/east/grpc.allowed_methods/0"},
+		"no source":          {"          grpc.source_instances: [submission]\n", "", CodeRequired, in + "grpc.services/east/grpc.source_instances"},
+		"rotation no end":    {"          grpc.previous_secret_valid_until: \"2027-01-15T12:00:00Z\"\n", "", CodeConflict, in + "grpc.services/east/grpc.previous_secret"},
+		"rotation local":     {"2027-01-15T12:00:00Z", "2027-01-15T12:00:00+01:00", CodeInvalidValue, in + "grpc.services/east/grpc.previous_secret_valid_until"},
+		"no server cert":     {"      grpc.tls_profile_ref: mail\n", "", CodeRequired, in + "grpc.tls_profile_ref"},
+		"mtls without names": {"          grpc.allowed_methods: [shared_secret]\n", "          grpc.allowed_methods: [shared_secret, mtls]\n", CodeConflict, in + "grpc.services/east/grpc.dns_sans"},
+	} {
+		if !strings.Contains(fx, tc.old) {
+			t.Fatalf("%s: fixture lacks %q", name, tc.old)
+		}
+
+		if _, diags := compileString(strings.Replace(fx, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
 	}
 }
 

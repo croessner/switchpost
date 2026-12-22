@@ -1338,7 +1338,7 @@ func checkRoute(c *Config, r Ref, p Path, fail func(Code, Path, string, ...Sourc
 
 func checkListenerRefs(in Instance, refs []string, p Path, fail func(Code, Path, string, ...Source)) {
 	for j, ln := range refs {
-		if _, ok := in.Listeners[ln]; !ok {
+		if _, ok := in.Listeners[ln]; !ok && (ln != GRPCListener || in.GRPCRelay.Listen == "") {
 			fail(CodeUnknownReference, p.Index(j), "the name of a listener of this instance")
 		}
 	}
@@ -1628,8 +1628,10 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 
 		// A permit external recipients can match must name who may relay
 		// (POLICY: relay authorization stays effective).
-		if !r.When.Authenticated && len(r.When.ClientIPs) == 0 && len(r.When.ClientCerts) == 0 {
-			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true, smtpd.client_ip_in or smtpd.tls_client_fingerprint_in for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
+		// Every handoff to the relay listener comes from an authenticated
+		// service.
+		if !r.When.Authenticated && !slices.Equal(r.When.Listeners, []string{GRPCListener}) && len(r.When.ClientIPs) == 0 && len(r.When.ClientCerts) == 0 {
+			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true, smtpd.client_ip_in, smtpd.tls_client_fingerprint_in or smtpd.listener_in_ref: [grpc] for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
 		}
 
 		// It also needs a relay host: MX routing is not implemented

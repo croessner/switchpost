@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/clientcreds"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -75,12 +77,12 @@ func TestSyntheticServerGrant(t *testing.T) {
 func grantToken(t *testing.T, id *httptest.Server, client, secret string) string {
 	t.Helper()
 
-	src, err := newTokenSource(ClientCredentials{TokenURL: id.URL, ClientID: client, ClientSecret: secret, Post: true, TLS: id.Client().Transport.(*http.Transport).TLSClientConfig})
+	src, err := clientcreds.New(ClientCredentials{TokenURL: id.URL, ClientID: client, ClientSecret: secret, Post: true, TLS: id.Client().Transport.(*http.Transport).TLSClientConfig})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	token, err := src.get(t.Context())
+	token, err := src.Get(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

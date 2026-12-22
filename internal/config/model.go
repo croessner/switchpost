@@ -141,7 +141,7 @@ type Route struct {
 	// forwarding service, whose private API is the Unix socket NextHop.
 	// Transport discard (M5.3, Postfix discard) reports each recipient
 	// delivered without a connection; it has no next hop.
-	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp|srsmail|discard,later=grpc,reload=next_attempt,view=receive|queue|deliver"`
+	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp|srsmail|discard|grpc,reload=next_attempt,view=receive|queue|deliver"`
 	// NextHop is a fixed host:port, a Unix socket, or mx: the recipient
 	// domain's mail exchangers on port 25 (M3.4 WP-2b).
 	// Receive sees it for an srsmail route's egress identity, the
@@ -200,6 +200,94 @@ type Route struct {
 	// routing.transport: srsmail (M6.1, ARCHITECTURE "Forwarding without
 	// shared queue access").
 	SRSMail SRSMailRoute `cfg:"forwarding.srsmail,reload=next_attempt"`
+	// The grpc.* fields are the relay host of a route with
+	// routing.transport: grpc (M8.1, ARCHITECTURE "Relay hosts for gRPC and
+	// SMTP"): its endpoint and the instance behind it. The TLS profile's CA
+	// or the system roots verify its certificate for the endpoint's name.
+	GRPCEndpoint    string        `cfg:"grpc.endpoint,format=hostport,reload=next_attempt,view=queue|deliver"`
+	GRPCDestination string        `cfg:"grpc.destination_instance,maxlen=128,reload=next_attempt,view=queue|deliver"`
+	GRPCTLSProfile  Ref           `cfg:"grpc.tls_profile_ref,ref=tls_profiles,reload=next_attempt,view=deliver"`
+	GRPCAuth        GRPCAuth      `cfg:"grpc.auth,reload=next_attempt,view=deliver"`
+	GRPCTimeout     Duration      `cfg:"grpc.rpc_timeout,min=1s,max=1h,default=30s,reload=next_attempt,view=deliver"`
+	GRPCIdle        Duration      `cfg:"grpc.idle_timeout,min=1s,max=24h,default=15m,reload=next_attempt,view=deliver"`
+	GRPCKeepalive   GRPCKeepalive `cfg:"grpc.keepalive,reload=next_attempt,view=deliver"`
+	// GRPCWindow and GRPCMaxCalls bound the RPCs a deliver process starts to
+	// the host in any sliding window, every attempt included.
+	GRPCWindow   Duration `cfg:"grpc.window,min=1s,max=1h,default=1m,reload=next_attempt,view=deliver"`
+	GRPCMaxCalls int64    `cfg:"grpc.max_rpc_attempts,min=1,max=1000000,default=300,reload=next_attempt,view=deliver"`
+}
+
+// GRPCAuth is the service login of a grpc route: exactly one method.
+type GRPCAuth struct {
+	Method    string `cfg:"grpc.method,enum=shared_secret|mtls|oauth2,reload=next_attempt"`
+	ServiceID string `cfg:"grpc.service_id,maxlen=64,reload=next_attempt"`
+	Secret    Secret `cfg:"grpc.secret,reload=next_attempt"`
+	// TLSProfile holds the client certificate (mtls).
+	TLSProfile Ref `cfg:"grpc.tls_profile_ref,ref=tls_profiles,reload=next_attempt"`
+	// The client credentials grant (oauth2, RFC 6749 §4.4); the endpoint is
+	// verified with TokenTLSProfile or the system roots.
+	TokenURL        string   `cfg:"grpc.token_url,format=httpsurl,maxlen=4096,reload=next_attempt"`
+	TokenTLSProfile Ref      `cfg:"grpc.token_tls_profile_ref,ref=tls_profiles,reload=next_attempt"`
+	ClientID        string   `cfg:"grpc.client_id,maxlen=256,reload=next_attempt"`
+	ClientSecret    Secret   `cfg:"grpc.client_secret,reload=next_attempt"`
+	Scopes          []string `cfg:"grpc.scopes,max=16,maxlen=128,reload=next_attempt"`
+}
+
+// GRPCKeepalive sends HTTP/2 PINGs on a quiet channel; both sides must
+// allow them. An absent interval sends none.
+type GRPCKeepalive struct {
+	Interval Duration `cfg:"grpc.interval,min=10s,max=24h,reload=next_attempt"`
+	Timeout  Duration `cfg:"grpc.timeout,min=1s,max=5m,default=20s,reload=next_attempt"`
+	Idle     bool     `cfg:"grpc.permit_without_stream,default=false,reload=next_attempt"`
+}
+
+// GRPCRelay is the receiving side of an instance (grpc.relay, M8.1).
+type GRPCRelay struct {
+	Listen     string                 `cfg:"grpc.listen,format=hostport,reload=restart"`
+	TLSProfile Ref                    `cfg:"grpc.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	Methods    []string               `cfg:"grpc.allowed_methods,enum=shared_secret|mtls|oauth2,max=3,reload=next_session"`
+	Services   map[string]GRPCService `cfg:"grpc.services,max=256,reload=next_session"`
+}
+
+// GRPCService is one source service: how it logs in, what it may do, whose
+// jobs it hands over and which recipient domains it may address.
+type GRPCService struct {
+	Methods     []string `cfg:"grpc.allowed_methods,required,nonempty,enum=shared_secret|mtls|oauth2,max=3,reload=next_session"`
+	Permissions []string `cfg:"grpc.permissions,required,nonempty,enum=submit|health,max=2,reload=next_session"`
+	// Secret is the current key, PreviousSecret the one a rotation still
+	// admits before PreviousUntil, an absolute UTC time.
+	Secret         Secret   `cfg:"grpc.secret,reload=next_session"`
+	PreviousSecret Secret   `cfg:"grpc.previous_secret,reload=next_session"`
+	PreviousUntil  string   `cfg:"grpc.previous_secret_valid_until,maxlen=32,reload=next_session"`
+	DNSSANs        []string `cfg:"grpc.dns_sans,format=hostname,max=16,reload=next_session"`
+	IPSANs         []string `cfg:"grpc.ip_sans,format=ip,max=16,reload=next_session"`
+	// Issuer, Audience, Subject and Scope bind the service's access tokens
+	// (RFC 9068); IssuerTLSProfile verifies the issuer.
+	Issuer           string   `cfg:"grpc.issuer,format=httpsurl,maxlen=4096,reload=next_session"`
+	IssuerTLSProfile Ref      `cfg:"grpc.issuer_tls_profile_ref,ref=tls_profiles,reload=next_session"`
+	Audience         string   `cfg:"grpc.audience,maxlen=256,reload=next_session"`
+	Subject          string   `cfg:"grpc.subject,maxlen=256,reload=next_session"`
+	Scope            string   `cfg:"grpc.scope,maxlen=128,reload=next_session"`
+	SourceInstances  []string `cfg:"grpc.source_instances,maxlen=128,max=64,reload=next_session"`
+	RecipientDomains []string `cfg:"grpc.recipient_domains,format=hostname,max=1000,reload=next_session"`
+	// SMTPAccounts are the authenticated accounts under which the same
+	// service submits over SMTP, so both paths share its quota.
+	SMTPAccounts []string `cfg:"grpc.smtp_accounts,maxlen=255,max=16,reload=restart"`
+}
+
+// GRPCKeepalivePolicy is what the relay listener allows its clients.
+type GRPCKeepalivePolicy struct {
+	MinInterval Duration `cfg:"grpc.min_interval,min=10s,max=24h,default=5m,reload=restart"`
+	Idle        bool     `cfg:"grpc.permit_without_stream,default=false,reload=restart"`
+}
+
+// PerService bounds what each service hands over within a sliding window,
+// over SMTP and gRPC together.
+type PerService struct {
+	Window        Duration `cfg:"routing.window,min=1s,max=744h,default=1m,reload=restart"`
+	MaxMessages   int64    `cfg:"routing.max_messages,min=1,max=100000000,reload=restart"`
+	MaxRecipients int64    `cfg:"routing.max_recipients,min=1,max=1000000000,reload=restart"`
+	MaxBytes      int64    `cfg:"routing.max_bytes,min=1,max=1125899906842624,reload=restart"`
 }
 
 // SRSMailRoute configures the srsmail forwarding service of a route. A
@@ -494,6 +582,17 @@ type Instance struct {
 	HandoffTimeout Duration    `cfg:"queue.handoff_timeout,min=1s,max=10m,default=10s,reload=next_transaction,view=receive|cleanup|queue"`
 	Retry          Retry       `cfg:"queue.retry,reload=next_attempt,view=queue"`
 	Concurrency    Concurrency `cfg:"queue.concurrency,reload=next_attempt,view=queue"`
+	// GRPCRelay is the instance's gRPC relay listener (M8.1). The limits
+	// beside it bound the handoffs of one process: MaxActive those under way,
+	// received in the receive role and sent in deliver; the others are the
+	// sender's: per relay host, waiting for a slot, and for how long.
+	GRPCRelay        GRPCRelay           `cfg:"grpc.relay,reload=next_session,view=receive"`
+	GRPCMaxActive    int64               `cfg:"grpc.max_active_transfers,min=1,max=10000,default=32,reload=restart,view=receive|deliver"`
+	GRPCMaxPerEgress int64               `cfg:"grpc.max_active_per_egress,min=1,max=10000,default=8,reload=restart,view=deliver"`
+	GRPCMaxWaiting   int64               `cfg:"grpc.max_waiting,min=0,max=10000,default=0,reload=restart,view=deliver"`
+	GRPCWait         Duration            `cfg:"grpc.wait_timeout,min=1ms,max=1m,default=200ms,reload=restart,view=deliver"`
+	GRPCPolicy       GRPCKeepalivePolicy `cfg:"grpc.keepalive_policy,reload=restart,view=receive"`
+	PerService       PerService          `cfg:"routing.per_service,reload=restart,view=receive|queue"`
 	// Classes are the delivery classes a queue.classify binding may
 	// suggest, RetryProfiles the profiles a queue.retry binding may, and
 	// MaxPace bounds a queue.pace brake (M7.1).

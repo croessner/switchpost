@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/clientcreds"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -138,7 +140,7 @@ func TestClientCredentials(t *testing.T) {
 	}{
 		{func() {}, OK, 1},
 		{func() {}, OK, 1},
-		{func() { now.add(300*time.Second - tokenSkew) }, OK, 2},
+		{func() { now.add(300*time.Second - clientcreds.Skew) }, OK, 2},
 		{func() { auth.fail(status.Error(codes.Unauthenticated, "key changed")) }, Unavailable, 2},
 		{func() { auth.fail(nil) }, OK, 3},
 	} {
@@ -162,12 +164,12 @@ func TestClientCredentialForms(t *testing.T) {
 		cc := startTokens(t, tokens)
 		cc.Post = post
 
-		s, err := newTokenSource(cc)
+		s, err := clientcreds.New(cc)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if tok, err := s.get(t.Context()); err != nil || tok != "t1" {
+		if tok, err := s.Get(t.Context()); err != nil || tok != "t1" {
 			t.Fatalf("%q %v", tok, err)
 		}
 
@@ -206,7 +208,7 @@ func TestClientCredentialsFailures(t *testing.T) {
 		"comma":           {http.StatusOK, `{"access_token":"t%d,x","token_type":"Bearer"}`, CauseUnavailable},
 		"padding inside":  {http.StatusOK, `{"access_token":"t=%d","token_type":"Bearer"}`, CauseUnavailable},
 		"second document": {http.StatusOK, tokenBody + `{}`, CauseUnavailable},
-		"oversized":       {http.StatusOK, tokenBody + strings.Repeat(" ", maxTokenResponseBytes), CauseUnavailable},
+		"oversized":       {http.StatusOK, tokenBody + strings.Repeat(" ", 64<<10), CauseUnavailable},
 		"already expired": {http.StatusOK, `{"access_token":"t%d","token_type":"Bearer","expires_in":0}`, CauseUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -235,7 +237,7 @@ func TestClientCredentialsFailures(t *testing.T) {
 func TestClientCredentialsSlow(t *testing.T) {
 	tokens := &fakeTokens{status: http.StatusOK, body: tokenBody, delay: 300 * time.Millisecond}
 
-	s, err := newTokenSource(startTokens(t, tokens))
+	s, err := clientcreds.New(startTokens(t, tokens))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +249,7 @@ func TestClientCredentialsSlow(t *testing.T) {
 
 	for i := range got {
 		wg.Go(func() {
-			tok, err := s.get(t.Context())
+			tok, err := s.Get(t.Context())
 			if err != nil {
 				t.Error(err)
 			}
@@ -259,7 +261,7 @@ func TestClientCredentialsSlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	if _, err := s.get(ctx); status.Code(err) != codes.DeadlineExceeded {
+	if _, err := s.Get(ctx); status.Code(err) != codes.DeadlineExceeded {
 		t.Errorf("deadline: %v", err)
 	}
 
@@ -279,7 +281,7 @@ func TestClientCredentialsShortLife(t *testing.T) {
 	now := testNow
 	cc.Now = func() time.Time { return now }
 
-	s, err := newTokenSource(cc)
+	s, err := clientcreds.New(cc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +289,7 @@ func TestClientCredentialsShortLife(t *testing.T) {
 	for i, step := range []time.Duration{0, 9 * time.Second, time.Second} {
 		now = now.Add(step)
 
-		if tok, err := s.get(t.Context()); err != nil || (tok == "t1") != (i < 2) {
+		if tok, err := s.Get(t.Context()); err != nil || (tok == "t1") != (i < 2) {
 			t.Fatalf("step %d: %q %v", i, tok, err)
 		}
 	}
@@ -315,7 +317,7 @@ func TestClientCredentialsLateRefusal(t *testing.T) {
 
 	now.add(300 * time.Second)
 
-	if tok, err := p.tokens.get(t.Context()); err != nil || tok != "t2" {
+	if tok, err := p.tokens.Get(t.Context()); err != nil || tok != "t2" {
 		t.Fatalf("renewal: %q %v", tok, err)
 	}
 
@@ -323,7 +325,7 @@ func TestClientCredentialsLateRefusal(t *testing.T) {
 		t.Fatalf("refused call: %+v", v)
 	}
 
-	if tok, err := p.tokens.get(t.Context()); err != nil || tok != "t2" || tokens.count() != 2 {
+	if tok, err := p.tokens.Get(t.Context()); err != nil || tok != "t2" || tokens.count() != 2 {
 		t.Fatalf("after the late refusal: %q %v, %d requests", tok, err, tokens.count())
 	}
 }
@@ -343,16 +345,16 @@ func TestClientCredentialsSlowResponse(t *testing.T) {
 		cc.Now = now.Now
 		tokens.onRequest = func() { now.add(test.took) }
 
-		s, err := newTokenSource(cc)
+		s, err := clientcreds.New(cc)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if _, err := s.get(t.Context()); (err != nil) != test.err {
+		if _, err := s.Get(t.Context()); (err != nil) != test.err {
 			t.Fatalf("took %v: %v", test.took, err)
 		}
 
-		if left := s.until.Sub(now.Now()); !test.err && left != test.use {
+		if left := s.Until().Sub(now.Now()); !test.err && left != test.use {
 			t.Errorf("took %v: used for %v, want %v", test.took, left, test.use)
 		}
 	}

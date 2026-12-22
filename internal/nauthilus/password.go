@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/croessner/switchpost/internal/clientcreds"
+
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
@@ -53,7 +55,7 @@ type Password struct {
 	client authv1.AuthServiceClient
 	unique bool
 	// tokens is set with client credentials only.
-	tokens *tokenSource
+	tokens *clientcreds.Source
 }
 
 // NewPassword prepares the connection; it does not dial until the first
@@ -93,12 +95,12 @@ func NewPassword(c PasswordConfig) (*Password, error) {
 
 // serviceCredential is SwitchPost's own credential; the token source is
 // nil without client credentials.
-func serviceCredential(c PasswordConfig) (credentials.PerRPCCredentials, *tokenSource, error) {
+func serviceCredential(c PasswordConfig) (credentials.PerRPCCredentials, *clientcreds.Source, error) {
 	basic := c.BasicUser != "" || c.BasicPassword != ""
 
 	switch {
 	case c.Client != nil && !basic && c.Bearer == "":
-		s, err := newTokenSource(*c.Client)
+		s, err := clientcreds.New(*c.Client)
 
 		return s, s, err
 	case c.Client == nil && !basic && c.Bearer != "":
@@ -119,7 +121,7 @@ const maxResponseBytes = 1 << 20
 // Close releases the connection.
 func (p *Password) Close() error {
 	if p.tokens != nil {
-		p.tokens.client.CloseIdleConnections()
+		p.tokens.Close()
 	}
 
 	return p.conn.Close()
@@ -177,13 +179,13 @@ func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict
 func withUsedToken(ctx context.Context) (context.Context, *atomic.Pointer[string]) {
 	used := &atomic.Pointer[string]{}
 
-	return context.WithValue(ctx, usedToken{}, used), used
+	return context.WithValue(ctx, clientcreds.UsedToken{}, used), used
 }
 
 // failed maps a failed call and gives up a token Nauthilus refused.
 func (p *Password) failed(ctx context.Context, err error, used *atomic.Pointer[string]) Verdict {
 	if token := used.Load(); p.tokens != nil && token != nil && status.Code(err) == codes.Unauthenticated {
-		p.tokens.refused(ctx, *token)
+		p.tokens.Refused(ctx, *token)
 	}
 
 	return callError(ctx, err)

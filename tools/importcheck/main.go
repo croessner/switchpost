@@ -59,7 +59,8 @@ var thirdParty = map[string][]string{
 	"internal/dnsres":  {"golang.org/x/net/dns/dnsmessage"},
 	"internal/deliver": {"golang.org/x/net/idna"},
 	// Receive's DNS checks of the client (reverse names, DNS lists).
-	"internal/receive": {"golang.org/x/net/dns/dnsmessage", "golang.org/x/net/idna"},
+	"internal/receive": {"golang.org/x/net/dns/dnsmessage", "golang.org/x/net/idna",
+		"google.golang.org/grpc", "google.golang.org/grpc/credentials", "google.golang.org/grpc/keepalive", "google.golang.org/grpc/peer"},
 	// Destination budget maps compare domains as deliver counts them.
 	"internal/config":        {"golang.org/x/net/idna"},
 	"internal/e2e":           {"github.com/jackc/pgx/v5"},
@@ -73,6 +74,14 @@ var thirdParty = map[string][]string{
 		"google.golang.org/grpc/peer", "google.golang.org/grpc/status", "google.golang.org/protobuf/proto",
 		"google.golang.org/protobuf/reflect/protoreflect", "google.golang.org/protobuf/runtime/protoimpl",
 	},
+	// The internal handoff (M8.1): its client in deliver, its server in
+	// receive.
+	"internal/relay": {
+		"google.golang.org/grpc", "google.golang.org/grpc/backoff", "google.golang.org/grpc/codes", "google.golang.org/grpc/connectivity", "google.golang.org/grpc/credentials", "google.golang.org/grpc/keepalive",
+		"google.golang.org/grpc/metadata", "google.golang.org/grpc/peer", "google.golang.org/grpc/status", "google.golang.org/protobuf/proto",
+		"google.golang.org/protobuf/reflect/protoreflect", "google.golang.org/protobuf/runtime/protoimpl",
+	},
+	"internal/clientcreds": {"google.golang.org/grpc/codes", "google.golang.org/grpc/status"},
 	// OTLP export encodes its Protobuf by hand (M4.5 WP-4d).
 	"internal/metrics/otlp": {"google.golang.org/protobuf/encoding/protowire"},
 	"internal/nauthilus": {
@@ -92,11 +101,11 @@ var testOnly = []string{"internal/queue/storetest", "internal/testpki", "interna
 // import (prefixes, relative to the module). Roles absent from the
 // repository are reported as not applicable.
 var allowed = map[string][]string{
-	"receive": {"internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
+	"receive": {"internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
 	// A Lua host resolves the scripts' map lookups (internal/lookup).
 	"cleanup": {"internal/scrape", "internal/timing", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
 	"queue":   {"internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
-	"deliver": {"internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
+	"deliver": {"internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
 	"lua":     {"internal/luaapi", "internal/luavm"},
 	"tlsrpt":  {"internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnsprofile"},
 	"lookup":  {"internal/lookuphelper", "internal/ipc"},

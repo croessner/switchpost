@@ -94,6 +94,12 @@ func EgressIdentity(name string, r Route, in Instance) string {
 		return "route=" + name + " srsmail=" + r.NextHop + " instance=" + r.SRSMail.Instance + " mode=" + r.SRSMail.Mode + " marker=" + strings.ToLower(r.SRSMail.MarkerField)
 	}
 
+	// The instance behind the endpoint takes over the queue's duty: a bound
+	// recipient never moves to another one by a reload (M8.1).
+	if r.Transport == "grpc" {
+		return "route=" + name + " grpc=" + strings.ToLower(r.GRPCEndpoint) + " instance=" + r.GRPCDestination
+	}
+
 	if strings.HasPrefix(r.NextHop, "unix:") || r.Transport == "discard" {
 		return ""
 	}

@@ -187,19 +187,27 @@ func TestRealNauthilusClientCredentials(t *testing.T) {
 		t.Errorf("wrong password: %+v", v)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	if v := p.Lookup(ctx, qualLogin, Facts{ClientIP: "192.0.2.7", SessionID: "Q2", Method: "plain"}); v.Result != OK || v.Account != qualAccount {
 		t.Errorf("lookup: %+v", v)
 	}
 
-	first := p.tokens.token
+	held := func() string {
+		v, err := p.tokens.Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return v
+	}
+	first := held()
 
 	time.Sleep(5 * time.Second)
 
-	if v := verify(p, anna); v.Result != OK || p.tokens.token == first {
-		t.Errorf("after the token's life: %+v, renewed %v", v, p.tokens.token != first)
+	if v := verify(p, anna); v.Result != OK || held() == first {
+		t.Errorf("after the token's life: %+v, renewed %v", v, held() != first)
 	}
 
 	for name, bad := range map[string]*Password{

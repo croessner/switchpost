@@ -105,6 +105,7 @@ func validate(d *decoder, c *Config) {
 		}
 
 		validateRetryProfiles(in, ip, fail)
+		validateGRPCRelay(c, in, ip, fail)
 	}
 
 	validateTCPListens(c, ports, fail, at)
@@ -697,6 +698,7 @@ func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
 		validateRouteTLS(c.Routes[name], Path{"routing.routes", name}, c.TLS, fail)
 		validateRouteAuth(c.Routes[name], Path{"routing.routes", name}, fail)
 		validateRouteSRSMail(c.Routes, name, fail)
+		validateRouteGRPC(c, c.Routes[name], Path{"routing.routes", name}, fail)
 		validateRemovedFields(c.Routes[name].DeliveryHeaders.Remove, Path{"routing.routes", name, "smtp.delivery_headers", "smtp.remove"}, fail)
 
 		for i, e := range c.Routes[name].TemporaryReplies {
@@ -738,6 +740,10 @@ func validateRemovedFields(names []string, p Path, fail func(Code, Path, string,
 // source binding.
 func validateRouteNextHop(r Route, p Path, fail func(Code, Path, string, ...Source)) {
 	switch {
+	case r.Transport == "grpc":
+		if r.NextHop != "" {
+			fail(CodeConflict, p.Child("smtp.next_hop"), "no SMTP next hop on a grpc route; its host is grpc.endpoint")
+		}
 	case r.Transport != "discard" && r.NextHop == "":
 		fail(CodeRequired, p.Child("smtp.next_hop"), "the next hop of the route")
 	case r.Transport != "discard":
