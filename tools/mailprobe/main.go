@@ -80,8 +80,8 @@ type record struct {
 	To        []string  `json:"to,omitempty"`
 	Size      int       `json:"size,omitempty"`
 	Attempts  int       `json:"attempts,omitempty"`
-	// Millis is the accepting transaction's time from the connection to
-	// the final reply, in milliseconds.
+	// Millis is the accepting transaction's time from the dial to the
+	// final reply after the content, without QUIT, in milliseconds.
 	Millis float64 `json:"ms,omitempty"`
 	Reply  string  `json:"reply,omitempty"`
 	Peer   string  `json:"peer,omitempty"`
@@ -286,11 +286,9 @@ func offer(cfg sendConfig, n int64) (record, error) {
 	deadline := time.Now().Add(cfg.retryFor)
 
 	for attempt := 1; ; attempt++ {
-		start := time.Now()
-
-		reply, err := transaction(cfg, id)
+		reply, took, err := transaction(cfg, id)
 		if err == nil {
-			ms := float64(time.Since(start).Microseconds()) / 1000
+			ms := float64(took.Microseconds()) / 1000
 
 			return record{Time: time.Now().UTC(), MessageID: id, From: cfg.from, To: cfg.to, Size: cfg.size, Attempts: attempt, Millis: ms, Reply: reply}, nil
 		}
@@ -320,11 +318,14 @@ var errMalformed = errors.New("malformed reply line")
 // have accepted the message.
 var errUnknown = errors.New("final reply lost")
 
-// transaction runs one SMTP session that offers the message once.
-func transaction(cfg sendConfig, id string) (string, error) {
+// transaction runs one SMTP session that offers the message once; took
+// runs from the dial to the final reply, before QUIT.
+func transaction(cfg sendConfig, id string) (reply string, took time.Duration, err error) {
+	start := time.Now()
+
 	c, err := net.DialTimeout("tcp", cfg.server, 10*time.Second)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer c.Close()
 
@@ -332,46 +333,47 @@ func transaction(cfg sendConfig, id string) (string, error) {
 	s := &session{r: bufio.NewReader(c), w: c}
 
 	if err := s.expect("", "220"); err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	if err := s.expect("EHLO "+cfg.helo, "250"); err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	if cfg.starttls {
 		if s, err = startTLS(cfg, c, s); err != nil {
-			return "", err
+			return "", 0, err
 		}
 	}
 
 	if err := s.expect("MAIL FROM:<"+cfg.from+">", "250"); err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	for _, r := range cfg.to {
 		// 251 is the forwarding reply RCPT may give (RFC 5321 §3.4).
 		if err := s.expect("RCPT TO:<"+r+">", "250", "251"); err != nil {
-			return "", err
+			return "", 0, err
 		}
 	}
 
 	if err := s.expect("DATA", "354"); err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	if _, err := io.WriteString(s.w, content(cfg, id)+".\r\n"); err != nil {
-		return "", errUnknown
+		return "", 0, errUnknown
 	}
 
-	reply, err := final(s)
+	reply, err = final(s)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 
+	took = time.Since(start)
 	_ = s.expect("QUIT", "221")
 
-	return reply, nil
+	return reply, took, nil
 }
 
 // startTLS upgrades the session and repeats EHLO.

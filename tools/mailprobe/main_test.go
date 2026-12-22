@@ -199,6 +199,21 @@ func TestUnclearFinalReply(t *testing.T) {
 	}
 }
 
+// TestTransactionTime ends the transaction time at the final reply after
+// the content, so a slow reply to QUIT does not count.
+func TestTransactionTime(t *testing.T) {
+	addr, _ := fakePeer(t, "250 ok", "250 ok", 1500*time.Millisecond)
+
+	r, err := offer(sendConfig{server: addr, helo: "x", from: "a@x", to: []string{"b@x"}, size: 10, retryFor: 10 * time.Second}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if r.Millis <= 0 || r.Millis >= 1000 {
+		t.Fatalf("transaction time %v ms", r.Millis)
+	}
+}
+
 // TestRcpt251 takes the forwarding reply 251 as an accepted recipient.
 func TestRcpt251(t *testing.T) {
 	addr, sessions := fakePeer(t, "251 2.1.5 will forward", "250 ok")
@@ -213,8 +228,9 @@ func TestRcpt251(t *testing.T) {
 }
 
 // fakePeer serves a scripted SMTP peer that answers RCPT with rcpt and the
-// end of data with final, and counts its sessions.
-func fakePeer(t *testing.T, rcpt, final string) (string, chan struct{}) {
+// end of data with final, and counts its sessions; a quitDelay holds the
+// reply to QUIT.
+func fakePeer(t *testing.T, rcpt, final string, quitDelay ...time.Duration) (string, chan struct{}) {
 	t.Helper()
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -254,6 +270,10 @@ func fakePeer(t *testing.T, rcpt, final string) (string, chan struct{}) {
 						_, _ = c.Write([]byte(final + "\r\n"))
 					case strings.HasPrefix(line, "RCPT"):
 						_, _ = c.Write([]byte(rcpt + "\r\n"))
+					case strings.HasPrefix(line, "QUIT") && len(quitDelay) > 0:
+						time.Sleep(quitDelay[0])
+
+						_, _ = c.Write([]byte("221 bye\r\n"))
 					case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "MAIL"), strings.HasPrefix(line, "QUIT"):
 						_, _ = c.Write([]byte("250 ok\r\n"))
 					}

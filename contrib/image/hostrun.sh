@@ -133,10 +133,13 @@ accepted=$(wc -l <"$run/sent-l1.jsonl" | tr -d ' ')
 # Sustained acceptance means no refusals: every message at its first offer.
 retried=$(grep -cE '"attempts":([02-9]|1[0-9])' "$run/sent-l1.jsonl" || true)
 [ "$retried" = 0 ] || fail "$retried messages of the load phase were refused at first and offered again"
-# Transaction times from the connection to the final reply, in ms.
-lat=$(grep -o '"ms":[0-9.]*' "$run/sent-l1.jsonl" | cut -d: -f2 | sort -n | awk '{ v[NR] = $1 } END {
-	p50 = int(NR * 0.50); p99 = int(NR * 0.99); if (p50 < 1) p50 = 1; if (p99 < 1) p99 = 1
-	printf "p50 %.0f ms, p99 %.0f ms, max %.0f ms", v[p50], v[p99], v[NR] }')
+# Transaction times from the dial to the final reply, in ms: one per
+# accepted message, or the probe predates them. Nearest-rank percentiles.
+samples=$(grep -c '"ms":[0-9]' "$run/sent-l1.jsonl" || true)
+[ "$samples" = "$accepted" ] || fail "$samples transaction times for $accepted messages (a mailprobe without them?)"
+lat=$(grep -o '"ms":[0-9.]*' "$run/sent-l1.jsonl" | cut -d: -f2 | sort -n | awk '
+	function rank(p,  r) { r = NR * p; return (r == int(r)) ? r : int(r) + 1 }
+	{ v[NR] = $1 } END { printf "p50 %.0f ms, p99 %.0f ms, max %.0f ms", v[rank(0.50)], v[rank(0.99)], v[NR] }')
 echo "hostrun: accepted $accepted in ${took}s at the first offer; $lat"
 arrived l1 300
 
