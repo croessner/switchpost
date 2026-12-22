@@ -257,10 +257,18 @@ func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner, maxReceived int
 
 	mime.finish()
 
-	switch {
-	case !endMatches(cr, st.n, raw, &st.dkim2):
+	if !endMatches(cr, st.n, raw, &st.dkim2) {
 		return streamMismatch
-	case scan.hops:
+	}
+
+	return stagedResult(scan.hops, headerOK, full, failed)
+}
+
+// stagedResult classifies staged content whose end frame matched: hops
+// before the header bound, both before the staging limits.
+func stagedResult(hops, headerOK, full, failed bool) streamResult {
+	switch {
+	case hops:
 		return streamHops
 	case !headerOK:
 		return streamHeader

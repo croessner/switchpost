@@ -348,7 +348,7 @@ func (s *Service) message(ctx context.Context, c *ipc.Conn, m ipc.Message, batch
 		valid = validSystemBegin
 	}
 
-	if now := s.cfg.Clock.Now(); len(b.Recipients) == 0 || !b.Deadline.After(now) || b.Deadline.After(now.Add(maxBeginWindow)) || b.MaxReceived < 0 || b.MaxReceived > maxReceivedBound || !valid(b) {
+	if !s.beginBounds(b) || !valid(b) {
 		return refuse(c, cleanupwire.CodeProtocol, "")
 	}
 
@@ -487,18 +487,8 @@ func (m *msg) run(ctx context.Context) error {
 		return m.finishAbort(ctx)
 	case streamCancelled, streamMismatch:
 		return m.finishAbort(ctx)
-	case streamHeader:
-		if err := m.abortDurably(ctx); err != nil {
-			return err
-		}
-
-		return refuse(m.c, cleanupwire.CodeContent, "cleanup.header_too_large")
-	case streamHops:
-		if err := m.abortDurably(ctx); err != nil {
-			return err
-		}
-
-		return refuse(m.c, cleanupwire.CodeContent, "cleanup.too_many_hops")
+	case streamHeader, streamHops:
+		return m.refuseAfterAbort(ctx, contentReason[result])
 	}
 
 	return m.publish(ctx, sealedLen, sealedSum)
@@ -515,6 +505,17 @@ const (
 	streamHeader
 	streamHops
 )
+
+// contentReason names the refusal of a stream result that refuses the
+// content itself.
+var contentReason = map[streamResult]string{streamHeader: "cleanup.header_too_large", streamHops: "cleanup.too_many_hops"}
+
+// beginBounds checks a Begin's recipients, deadline and Received bound.
+func (s *Service) beginBounds(b cleanupwire.Begin) bool {
+	now := s.cfg.Clock.Now()
+
+	return len(b.Recipients) != 0 && b.Deadline.After(now) && !b.Deadline.After(now.Add(maxBeginWindow)) && b.MaxReceived >= 0 && b.MaxReceived <= maxReceivedBound
+}
 
 // maxReceived is receive's smtpd.max_received_headers for the message; an
 // older receive sends none, which takes the default of 100.
@@ -638,10 +639,8 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 		return 0, "", streamHeader
 	}
 
-	last, _ := cr.Last()
-
-	var end cleanupwire.End
-	if ipc.DecodeBody(last, &end) != nil || end.Length != rawLen || end.SHA256 != hex.EncodeToString(raw.Sum(nil)) {
+	end, ok := endFrame(cr, rawLen, raw)
+	if !ok {
 		return 0, "", streamMismatch
 	}
 
@@ -667,6 +666,19 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 	}
 
 	return length, sum, streamOK
+}
+
+// endFrame decodes receive's end frame and checks it against the content
+// that arrived.
+func endFrame(cr *ipc.ContentReader, rawLen int64, raw hash.Hash) (cleanupwire.End, bool) {
+	last, _ := cr.Last()
+
+	var end cleanupwire.End
+	if ipc.DecodeBody(last, &end) != nil || end.Length != rawLen || end.SHA256 != hex.EncodeToString(raw.Sum(nil)) {
+		return end, false
+	}
+
+	return end, true
 }
 
 // publish releases the message within the handoff timeout and receive's
