@@ -2,10 +2,12 @@ package luahost
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/lmdb"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luareg"
 )
@@ -122,13 +124,30 @@ func TestLookupPatterns(t *testing.T) {
 		"plain": {Type: "static", Entries: map[string][]string{"k": {"v"}}},
 		"bad":   {Type: "regexp", Patterns: []config.MapPattern{{Expr: `(`, Values: []string{"x"}}}},
 	}
+
+	file := filepath.Join(t.TempDir(), "m.lmdb")
+	if err := lmdb.Build(file, []lmdb.Entry{{Key: []byte("k"), Value: []byte("a,b")}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	maps["file"] = config.LookupMap{Type: "lmdb", Path: file}
+	maps["closed"] = maps["file"] // in no binding's allowlist
+
 	rt := &Runtime{maps: maps, patterns: regexpMaps(maps)}
+	if err := rt.openFiles(map[string]config.LuaBinding{"b": {Maps: []string{"file"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	defer rt.Close()
 
 	for _, tc := range []struct{ m, key, kind, value string }{
 		{"roles", "abuse@example.test", "hit", "system@example.org,abuse-copy@example.org"},
 		{"roles", "user@example.test", "miss", ""},
 		{"plain", "k", "hit", "v"},
 		{"bad", "x", "error", ""},
+		{"file", "k", "hit", "a,b"},
+		{"file", "x", "miss", ""},
+		{"closed", "k", "error", ""},
 	} {
 		if kind, value, _ := rt.lookup(tc.m, tc.key); kind != tc.kind || value != tc.value {
 			t.Errorf("%s %s: %s %q", tc.m, tc.key, kind, value)

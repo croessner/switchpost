@@ -101,18 +101,19 @@ var testOnly = []string{"internal/queue/storetest", "internal/testpki", "interna
 // import (prefixes, relative to the module). Roles absent from the
 // repository are reported as not applicable.
 var allowed = map[string][]string{
-	"receive": {"internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
+	"receive": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
 	// A Lua host resolves the scripts' map lookups (internal/lookup).
-	"cleanup": {"internal/scrape", "internal/timing", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
-	"queue":   {"internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
-	"deliver": {"internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
+	"cleanup": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
+	"queue":   {"internal/lmdb", "internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
+	"deliver": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
 	"lua":     {"internal/luaapi", "internal/luavm"},
 	"tlsrpt":  {"internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnsprofile"},
 	"lookup":  {"internal/lookuphelper", "internal/ipc"},
+	"map":     {"internal/lmdb", "internal/mapfile"},
 }
 
 // roles fixes the report order.
-var roles = []string{"receive", "cleanup", "queue", "deliver", "lua", "tlsrpt", "lookup"}
+var roles = []string{"receive", "cleanup", "queue", "deliver", "lua", "tlsrpt", "lookup", "map"}
 
 // goosList are the operating systems whose build constraints are checked.
 var goosList = []string{"linux", "darwin"}

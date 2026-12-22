@@ -24,7 +24,7 @@ import (
 // Set holds the clients of the maps Open was asked for. Close ends their
 // connections.
 type Set struct {
-	Maps    map[string]lookup.Map           // maps with a connection
+	Maps    map[string]lookup.Map           // maps with a connection or a file
 	Senders map[string]lookup.SenderChecker // maps with lookup.service: sender
 	closers []func()
 }
@@ -67,6 +67,12 @@ func Open(instance string, ic config.Instance, want func(name string) bool) (*Se
 		return nil, err
 	}
 
+	if err := s.files(ic, want); err != nil {
+		s.Close()
+
+		return nil, err
+	}
+
 	if err := s.bind(ic, want, d.sockets, d.grpcs, d.srs); err != nil {
 		s.Close()
 
@@ -74,6 +80,26 @@ func Open(instance string, ic config.Instance, want func(name string) bool) (*Se
 	}
 
 	return s, nil
+}
+
+// files opens the LMDB maps; a file that is missing or damaged fails the
+// generation. A local read takes no slot of the limiter.
+func (s *Set) files(ic config.Instance, want func(string) bool) error {
+	for name, m := range ic.Maps {
+		if !m.LMDB() || !want(name) {
+			continue
+		}
+
+		f, err := lookup.OpenLMDB(m.Path)
+		if err != nil {
+			return fmt.Errorf("lookup map %s: %w", name, err)
+		}
+
+		s.closers = append(s.closers, f.Close)
+		s.Maps[name] = timed{name: name, m: f}
+	}
+
+	return nil
 }
 
 // bind wraps the map clients behind the opened connections in the

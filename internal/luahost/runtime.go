@@ -56,6 +56,7 @@ type Runtime struct {
 	pools      map[string]*luaapi.Pool
 	maps       map[string]config.LookupMap
 	patterns   map[string]*lookup.Regexp // compiled regexp maps
+	files      map[string]*lookup.LMDB   // the lmdb maps the bindings may ask
 	instance   string
 	generation uint64
 	calls      atomic.Uint64
@@ -89,6 +90,12 @@ func Open(instance string, ic config.Instance, roles ...string) (*Runtime, error
 
 	sources, err := loadSources(ic, own)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := rt.openFiles(own); err != nil {
+		rt.Close()
+
 		return nil, err
 	}
 
@@ -162,6 +169,32 @@ func (rt *Runtime) Close() {
 	for _, p := range rt.pools {
 		p.Close()
 	}
+
+	for _, f := range rt.files {
+		f.Close()
+	}
+}
+
+// openFiles opens the lmdb maps the bindings are allowed to ask.
+func (rt *Runtime) openFiles(own map[string]config.LuaBinding) error {
+	rt.files = map[string]*lookup.LMDB{}
+
+	for _, b := range own {
+		for _, name := range b.Maps {
+			if !rt.maps[name].LMDB() || rt.files[name] != nil {
+				continue
+			}
+
+			f, err := lookup.OpenLMDB(rt.maps[name].Path)
+			if err != nil {
+				return fmt.Errorf("lookup map %s: %w", name, err)
+			}
+
+			rt.files[name] = f
+		}
+	}
+
+	return nil
 }
 
 // Call runs the binding in the pool of its mode with lookup.get over the
@@ -194,6 +227,22 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 	m, ok := rt.maps[mapName]
 	if !ok || m.ConnectionRef != "" {
 		return "error", "", "unavailable"
+	}
+
+	if m.LMDB() {
+		f := rt.files[mapName]
+		if f == nil {
+			return "error", "", "unavailable"
+		}
+
+		switch res := f.Lookup(context.Background(), key); res.Kind {
+		case lookup.Hit:
+			return "hit", string(res.Value), ""
+		case lookup.Miss:
+			return "miss", "", ""
+		default:
+			return "error", "", "unavailable"
+		}
 	}
 
 	if m.Regexp() {
