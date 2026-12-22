@@ -20,7 +20,11 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ID"
       responses:
-        "200": {description: ok}
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/X"}
         "404": {description: missing}
 components:
   parameters:
@@ -32,6 +36,8 @@ components:
       properties:
         a: {type: string}
         b: {$ref: "#/components/schemas/Y"}
+        c: {type: array, items: {$ref: "#/components/schemas/Y"}}
+    Y: {type: string, enum: [p, q]}
 `
 
 // TestCheckFile records a baseline, accepts the unchanged contract and
@@ -61,22 +67,41 @@ func TestCheckFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, want := range []string{"param GET /v1/x/{id} id in=path required=true", "schema X property b type=#/components/schemas/Y", "schema X required a", "response GET /v1/x/{id} 404"} {
-		if !strings.Contains(string(b), want+"\n") {
+	for _, want := range []string{
+		"components.parameters.ID.in=path",
+		"components.schemas.X.properties.b.$ref=#/components/schemas/Y",
+		"components.schemas.X.required[]=a",
+		"paths./v1/x/{id}.get.responses.404",
+		"paths./v1/x/{id}.get.parameters[#/components/parameters/ID].$ref=#/components/parameters/ID",
+	} {
+		if !strings.Contains(string(b), want) {
 			t.Errorf("baseline lacks %q", want)
 		}
 	}
 
 	for _, c := range []struct{ old, new, want string }{
-		{`        "404": {description: missing}` + "\n", "", "no longer published: response GET /v1/x/{id} 404"},
-		{"      required: [a]", "      required: [a, b]", "not in the reviewed baseline: schema X required b"},
-		{"in: path, required: true", "in: query, required: true", "no longer published: param GET"},
+		{`        "404": {description: missing}` + "\n", "", "no longer published: paths./v1/x/{id}.get.responses.404"},
+		{"      required: [a]", "      required: [a, b]", "not in the reviewed baseline: components.schemas.X.required[]=b"},
+		{"in: path, required: true", "in: query, required: true", "no longer published: components.parameters.ID.in=path"},
+		{`schema: {$ref: "#/components/schemas/X"}`, `schema: {$ref: "#/components/schemas/Y"}`, "no longer published: paths./v1/x/{id}.get.responses.200.content.application/json.schema.$ref=#/components/schemas/X"},
+		{`items: {$ref: "#/components/schemas/Y"}`, `items: {$ref: "#/components/schemas/X"}`, "components.schemas.X.properties.c.items.$ref=#/components/schemas/Y"},
+		{"enum: [p, q]", "enum: [p]", "no longer published: components.schemas.Y.enum[]=q"},
+		{"      description: ok\n", "      description: changed text\n", ""},
 	} {
 		if err := os.WriteFile(path, []byte(strings.Replace(contract, c.old, c.new, 1)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
-		if err := checkFile(path, false); err == nil || !strings.Contains(err.Error(), c.want) {
+		err := checkFile(path, false)
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("descriptive change %q failed: %v", c.new, err)
+			}
+
+			continue
+		}
+
+		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("change %q: err = %v, want %q", c.new, err, c.want)
 		}
 	}

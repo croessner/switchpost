@@ -4,9 +4,10 @@
 
 // Command openapicheck compares the published surface of each OpenAPI
 // contract under docs/api with its reviewed baseline, a sorted text file next
-// to it (admin-v1.yaml → admin-v1.surface). The surface lists every
-// operation with its permission, parameters and response codes, and every
-// schema property with its type and whether it is required. A line missing
+// to it (admin-v1.yaml → admin-v1.surface). The surface lists every value
+// below paths and components except descriptions: operations, permissions,
+// parameters, request and response payload schemas, schema properties,
+// array items, enumerations and required fields. A line missing
 // from the contract is an incompatible change of the published API version;
 // a line missing from the baseline is a change nobody recorded. Both fail.
 // With -write the baselines are recorded from the contracts, so every change
@@ -121,115 +122,76 @@ func diff(want, got []string) (removed, added []string) {
 	return removed, added
 }
 
-// surface flattens the published parts of a contract into sorted lines.
+// surface flattens the published parts of a contract into sorted lines:
+// every scalar below paths and components as "location=value", except
+// the descriptive keys, which no client depends on. Operations, parameters,
+// request bodies, response codes and their payload schemas, schema types,
+// properties, array items, enumerations, formats and required fields all
+// appear, so any change to them shows as a removed or an added line.
 func surface(doc *yamlsrc.Node) ([]string, error) {
 	if v := get(doc, "openapi"); v == nil || !strings.HasPrefix(v.Value, "3.") {
 		return nil, fmt.Errorf("not an OpenAPI 3 document")
 	}
 
-	paths := get(doc, "paths")
-	if paths == nil {
+	if get(doc, "paths") == nil {
 		return nil, fmt.Errorf("no paths")
 	}
 
 	var out []string
 
-	for i, p := range paths.Keys {
-		for j, m := range paths.Values[i].Keys {
-			lines, err := operation(doc, strings.ToUpper(m.Value)+" "+p.Value, paths.Values[i].Values[j])
-			if err != nil {
-				return nil, err
-			}
-
-			out = append(out, lines...)
-		}
-	}
-
-	schemas := get(get(doc, "components"), "schemas")
-	if schemas != nil {
-		for i, name := range schemas.Keys {
-			out = append(out, schema(name.Value, schemas.Values[i])...)
-		}
-	}
+	flatten("paths", get(doc, "paths"), &out)
+	flatten("components", get(doc, "components"), &out)
 
 	slices.Sort(out)
 
 	return slices.Compact(out), nil
 }
 
-// operation lists one operation, its parameters and its response codes.
-func operation(doc *yamlsrc.Node, key string, op *yamlsrc.Node) ([]string, error) {
-	out := []string{fmt.Sprintf("op %s id=%s permission=%s", key, value(get(op, "operationId")), value(get(op, "x-permission")))}
+// descriptive are keys that document a contract without changing what a
+// client sends or receives.
+var descriptive = map[string]bool{"description": true, "summary": true, "title": true, "example": true, "examples": true, "externalDocs": true}
 
-	if params := get(op, "parameters"); params != nil {
-		for _, p := range params.Items {
-			p, err := resolve(doc, p)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", key, err)
+// flatten appends the scalars below n. A sequence of scalars (required,
+// enum) lists each value under "location[]", so their order does not
+// matter; a sequence of mappings names each item by its name and location
+// (a parameter), its $ref, or else its position.
+func flatten(at string, n *yamlsrc.Node, out *[]string) {
+	if n == nil {
+		return
+	}
+
+	switch n.Kind {
+	case yamlsrc.Mapping:
+		// Each key is a line of its own, so a key whose content is only
+		// descriptive (a response code with a description) still counts.
+		for i, k := range n.Keys {
+			if !descriptive[k.Value] {
+				*out = append(*out, at+"."+k.Value)
+				flatten(at+"."+k.Value, n.Values[i], out)
 			}
-
-			out = append(out, fmt.Sprintf("param %s %s in=%s required=%s", key, value(get(p, "name")), value(get(p, "in")), value(get(p, "required"))))
 		}
-	}
-
-	if body := get(op, "requestBody"); body != nil {
-		out = append(out, fmt.Sprintf("body %s required=%s", key, value(get(body, "required"))))
-	}
-
-	if resp := get(op, "responses"); resp != nil {
-		for _, code := range resp.Keys {
-			out = append(out, fmt.Sprintf("response %s %s", key, code.Value))
+	case yamlsrc.Sequence:
+		for i, item := range n.Items {
+			flatten(at+"["+itemName(item, i)+"]", item, out)
 		}
+	default:
+		*out = append(*out, at+"="+n.Value)
 	}
-
-	return out, nil
 }
 
-// schema lists the properties of one component schema and its required
-// ones; a property's type is its type keyword or the schema it refers to.
-func schema(name string, s *yamlsrc.Node) []string {
-	out := []string{fmt.Sprintf("schema %s type=%s", name, value(get(s, "type")))}
-
-	if req := get(s, "required"); req != nil {
-		for _, r := range req.Items {
-			out = append(out, fmt.Sprintf("schema %s required %s", name, r.Value))
-		}
+// itemName names one sequence item: empty for a scalar, so equal values
+// collapse into one line, else name@in, the $ref, or the position.
+func itemName(item *yamlsrc.Node, i int) string {
+	switch {
+	case item.Kind != yamlsrc.Mapping:
+		return ""
+	case get(item, "name") != nil:
+		return value(get(item, "name")) + "@" + value(get(item, "in"))
+	case get(item, "$ref") != nil:
+		return get(item, "$ref").Value
+	default:
+		return fmt.Sprint(i)
 	}
-
-	if props := get(s, "properties"); props != nil {
-		for i, p := range props.Keys {
-			t := value(get(props.Values[i], "type"))
-			if ref := get(props.Values[i], "$ref"); ref != nil {
-				t = ref.Value
-			}
-
-			out = append(out, fmt.Sprintf("schema %s property %s type=%s", name, p.Value, t))
-		}
-	}
-
-	return out
-}
-
-// resolve follows a local $ref to a component.
-func resolve(doc, n *yamlsrc.Node) (*yamlsrc.Node, error) {
-	ref := get(n, "$ref")
-	if ref == nil {
-		return n, nil
-	}
-
-	parts, ok := strings.CutPrefix(ref.Value, "#/")
-	if !ok {
-		return nil, fmt.Errorf("unsupported reference %q", ref.Value)
-	}
-
-	cur := doc
-	for _, seg := range strings.Split(parts, "/") {
-		if cur = get(cur, seg); cur == nil {
-			return nil, fmt.Errorf("unresolved reference %q", ref.Value)
-		}
-	}
-
-	return cur, nil
 }
 
 // get is the value of key in mapping n, or nil.

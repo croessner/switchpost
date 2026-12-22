@@ -11,8 +11,9 @@
 #             and any YAML or JSON file declaring an openapi/swagger version.
 #   protobuf: any *.proto file or generated *.pb.go file.
 # Once a contract exists, a dedicated compatibility check must replace this
-# placeholder in the same change; OpenAPI contracts with a reviewed baseline
-# (x.yaml next to x.surface) are checked by tools/openapicheck. Until then the script fails, because a
+# placeholder in the same change; OpenAPI contracts docs/api/<name>.yaml
+# with a reviewed baseline docs/api/<name>.surface are checked by
+# tools/openapicheck. Until then the script fails, because a
 # missing baseline for an existing contract can never count as success.
 # Usage: check-contract.sh openapi|protobuf
 
@@ -48,11 +49,17 @@ case "$kind" in
 		yaml_decl="$(grep_ok git grep -l --untracked -i -E "^(${bom})?[\"']?(openapi|swagger)[\"']?[[:space:]]*:[[:space:]]*[\"']?[0-9]" -- "${exts[@]}")"
 		json_decl="$(grep_ok git grep -l --untracked -i -E "\"(openapi|swagger)\"[[:space:]]*:[[:space:]]*\"[0-9]" -- ':(glob)**/*.json')"
 		files="$(printf '%s\n%s\n%s\n%s\n' "$in_api" "$by_name" "$yaml_decl" "$json_decl" | sed '/^$/d' | sort -u)"
-		# A contract with a reviewed baseline next to it (x.yaml and
-		# x.surface) is checked by tools/openapicheck instead.
+		# A contract that tools/openapicheck compares, docs/api/<name>.yaml
+		# with its baseline docs/api/<name>.surface, is checked there; any
+		# other contract, a baseline elsewhere or a JSON contract included,
+		# still fails here.
 		uncovered=""
 		while IFS= read -r f; do
-			[[ -n "$f" && ! -f "${f%.*}.surface" ]] && uncovered+="$f"$'\n'
+			[[ -z "$f" ]] && continue
+			if [[ "$f" =~ ^docs/api/[^/]+\.yaml$ && -f "${f%.yaml}.surface" ]]; then
+				continue
+			fi
+			uncovered+="$f"$'\n'
 		done <<<"$files"
 		if [[ -n "$files" && -z "$uncovered" ]]; then
 			echo "check-openapi: every contract has a reviewed baseline"

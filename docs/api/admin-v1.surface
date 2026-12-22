@@ -1,206 +1,876 @@
-body POST /v1/config/activate required=true
-body POST /v1/jobs/{qid}/hold required=true
-body POST /v1/jobs/{qid}/release required=true
-op GET /v1/jobs id=list permission=inspect
-op GET /v1/jobs/{qid} id=inspect permission=inspect
-op GET /v1/jobs/{qid}/events id=history permission=inspect
-op GET /v1/jobs/{qid}/explain id=explain permission=inspect
-op GET /v1/status id=status permission=inspect
-op POST /v1/config/activate id=configActivate permission=activate
-op POST /v1/config/check id=configCheck permission=simulate
-op POST /v1/jobs/{qid}/hold id=hold permission=queue_mutate
-op POST /v1/jobs/{qid}/release id=release permission=queue_mutate
-param GET /v1/jobs after in=query required=-
-param GET /v1/jobs held in=query required=-
-param GET /v1/jobs limit in=query required=-
-param GET /v1/jobs state in=query required=-
-param GET /v1/jobs/{qid} qid in=path required=true
-param GET /v1/jobs/{qid}/events from in=query required=-
-param GET /v1/jobs/{qid}/events limit in=query required=-
-param GET /v1/jobs/{qid}/events qid in=path required=true
-param GET /v1/jobs/{qid}/explain from in=query required=-
-param GET /v1/jobs/{qid}/explain limit in=query required=-
-param GET /v1/jobs/{qid}/explain qid in=path required=true
-param GET /v1/jobs/{qid}/explain question in=query required=-
-param POST /v1/jobs/{qid}/hold qid in=path required=true
-param POST /v1/jobs/{qid}/release qid in=path required=true
-response GET /v1/jobs 200
-response GET /v1/jobs 400
-response GET /v1/jobs 403
-response GET /v1/jobs 503
-response GET /v1/jobs/{qid} 200
-response GET /v1/jobs/{qid} 400
-response GET /v1/jobs/{qid} 403
-response GET /v1/jobs/{qid} 404
-response GET /v1/jobs/{qid} 503
-response GET /v1/jobs/{qid}/events 200
-response GET /v1/jobs/{qid}/events 400
-response GET /v1/jobs/{qid}/events 403
-response GET /v1/jobs/{qid}/events 404
-response GET /v1/jobs/{qid}/events 503
-response GET /v1/jobs/{qid}/explain 200
-response GET /v1/jobs/{qid}/explain 400
-response GET /v1/jobs/{qid}/explain 403
-response GET /v1/jobs/{qid}/explain 404
-response GET /v1/jobs/{qid}/explain 503
-response GET /v1/status 200
-response GET /v1/status 403
-response POST /v1/config/activate 200
-response POST /v1/config/activate 400
-response POST /v1/config/activate 403
-response POST /v1/config/activate 409
-response POST /v1/config/activate 503
-response POST /v1/config/check 200
-response POST /v1/config/check 403
-response POST /v1/config/check 409
-response POST /v1/config/check 503
-response POST /v1/jobs/{qid}/hold 200
-response POST /v1/jobs/{qid}/hold 400
-response POST /v1/jobs/{qid}/hold 403
-response POST /v1/jobs/{qid}/hold 404
-response POST /v1/jobs/{qid}/hold 409
-response POST /v1/jobs/{qid}/hold 503
-response POST /v1/jobs/{qid}/release 200
-response POST /v1/jobs/{qid}/release 400
-response POST /v1/jobs/{qid}/release 403
-response POST /v1/jobs/{qid}/release 404
-response POST /v1/jobs/{qid}/release 409
-response POST /v1/jobs/{qid}/release 503
-schema Activation property expected_generation type=string
-schema Activation property reason type=string
-schema Activation required expected_generation
-schema Activation required reason
-schema Activation type=object
-schema ConfigFinding property binding type=string
-schema ConfigFinding property finding type=string
-schema ConfigFinding property path type=string
-schema ConfigFinding property reason type=string
-schema ConfigFinding required binding
-schema ConfigFinding required finding
-schema ConfigFinding required path
-schema ConfigFinding required reason
-schema ConfigFinding type=object
-schema ConfigPlan property activated type=boolean
-schema ConfigPlan property changed type=array
-schema ConfigPlan property findings type=array
-schema ConfigPlan property generation type=string
-schema ConfigPlan property restart type=array
-schema ConfigPlan required activated
-schema ConfigPlan required changed
-schema ConfigPlan required generation
-schema ConfigPlan required restart
-schema ConfigPlan type=object
-schema Event property at type=string
-schema Event property attempt type=integer
-schema Event property code type=integer
-schema Event property enhanced type=string
-schema Event property id type=string
-schema Event property reason type=string
-schema Event property recipient type=integer
-schema Event property route type=string
-schema Event property state type=string
-schema Event required id
-schema Event required recipient
-schema Event required state
-schema Event type=object
-schema Explained property explanations type=array
-schema Explained property inferred type=boolean
-schema Explained property next type=integer
-schema Explained property queue_id type=string
-schema Explained required explanations
-schema Explained required inferred
-schema Explained required queue_id
-schema Explained type=object
-schema Explanation property binding type=string
-schema Explanation property evidence_ids type=array
-schema Explanation property explanation type=string
-schema Explanation property reason type=string
-schema Explanation property status type=string
-schema Explanation required binding
-schema Explanation required status
-schema Explanation type=object
-schema History property events type=array
-schema History property next type=integer
-schema History property queue_id type=string
-schema History required events
-schema History required queue_id
-schema History type=object
-schema Job property accepted_at type=string
-schema Job property from type=string
-schema Job property held type=boolean
-schema Job property max_attempts type=integer
-schema Job property queue_id type=string
-schema Job property recipients type=array
-schema Job property size type=integer
-schema Job property version type=string
-schema Job required accepted_at
-schema Job required from
-schema Job required held
-schema Job required max_attempts
-schema Job required queue_id
-schema Job required recipients
-schema Job required size
-schema Job required version
-schema Job type=object
-schema JobList property jobs type=array
-schema JobList property next type=string
-schema JobList required jobs
-schema JobList type=object
-schema JobSummary property accepted_at type=string
-schema JobSummary property held type=boolean
-schema JobSummary property queue_id type=string
-schema JobSummary property recipients type=integer
-schema JobSummary property size type=integer
-schema JobSummary property states type=object
-schema JobSummary required accepted_at
-schema JobSummary required held
-schema JobSummary required queue_id
-schema JobSummary required recipients
-schema JobSummary required size
-schema JobSummary required states
-schema JobSummary type=object
-schema Mutation property expected_version type=string
-schema Mutation property reason type=string
-schema Mutation property recipients type=array
-schema Mutation required expected_version
-schema Mutation required reason
-schema Mutation type=object
-schema Problem property error type=object
-schema Problem required error
-schema Problem type=object
-schema Recipient property address type=string
-schema Recipient property attempts type=integer
-schema Recipient property code type=integer
-schema Recipient property due type=string
-schema Recipient property enhanced type=string
-schema Recipient property expires type=string
-schema Recipient property failures type=integer
-schema Recipient property hidden type=boolean
-schema Recipient property index type=integer
-schema Recipient property locks type=array
-schema Recipient property paused_at type=string
-schema Recipient property reason type=string
-schema Recipient property remaining type=string
-schema Recipient property route type=string
-schema Recipient property state type=string
-schema Recipient required address
-schema Recipient required attempts
-schema Recipient required failures
-schema Recipient required index
-schema Recipient required route
-schema Recipient required state
-schema Recipient type=object
-schema Result property changed type=array
-schema Result property version type=string
-schema Result required changed
-schema Result required version
-schema Result type=object
-schema Status property generation type=string
-schema Status property instance type=string
-schema Status property permissions type=array
-schema Status property principal type=string
-schema Status property uid type=integer
-schema Status required generation
-schema Status required instance
-schema Status required permissions
-schema Status type=object
+components.parameters
+components.parameters.QueueID
+components.parameters.QueueID.in
+components.parameters.QueueID.in=path
+components.parameters.QueueID.name
+components.parameters.QueueID.name=qid
+components.parameters.QueueID.required
+components.parameters.QueueID.required=true
+components.parameters.QueueID.schema
+components.parameters.QueueID.schema.pattern
+components.parameters.QueueID.schema.pattern=^[A-Za-z0-9._-]{1,64}$
+components.parameters.QueueID.schema.type
+components.parameters.QueueID.schema.type=string
+components.responses
+components.responses.Conflict
+components.responses.Conflict.content
+components.responses.Conflict.content.application/json
+components.responses.Conflict.content.application/json.schema
+components.responses.Conflict.content.application/json.schema.$ref
+components.responses.Conflict.content.application/json.schema.$ref=#/components/schemas/Problem
+components.responses.Forbidden
+components.responses.Forbidden.content
+components.responses.Forbidden.content.application/json
+components.responses.Forbidden.content.application/json.schema
+components.responses.Forbidden.content.application/json.schema.$ref
+components.responses.Forbidden.content.application/json.schema.$ref=#/components/schemas/Problem
+components.responses.Invalid
+components.responses.Invalid.content
+components.responses.Invalid.content.application/json
+components.responses.Invalid.content.application/json.schema
+components.responses.Invalid.content.application/json.schema.$ref
+components.responses.Invalid.content.application/json.schema.$ref=#/components/schemas/Problem
+components.responses.Mutated
+components.responses.Mutated.content
+components.responses.Mutated.content.application/json
+components.responses.Mutated.content.application/json.schema
+components.responses.Mutated.content.application/json.schema.$ref
+components.responses.Mutated.content.application/json.schema.$ref=#/components/schemas/Result
+components.responses.NotFound
+components.responses.NotFound.content
+components.responses.NotFound.content.application/json
+components.responses.NotFound.content.application/json.schema
+components.responses.NotFound.content.application/json.schema.$ref
+components.responses.NotFound.content.application/json.schema.$ref=#/components/schemas/Problem
+components.responses.Unavailable
+components.responses.Unavailable.content
+components.responses.Unavailable.content.application/json
+components.responses.Unavailable.content.application/json.schema
+components.responses.Unavailable.content.application/json.schema.$ref
+components.responses.Unavailable.content.application/json.schema.$ref=#/components/schemas/Problem
+components.schemas
+components.schemas.Activation
+components.schemas.Activation.additionalProperties
+components.schemas.Activation.additionalProperties=false
+components.schemas.Activation.properties
+components.schemas.Activation.properties.expected_generation
+components.schemas.Activation.properties.expected_generation.type
+components.schemas.Activation.properties.expected_generation.type=string
+components.schemas.Activation.properties.reason
+components.schemas.Activation.properties.reason.maxLength
+components.schemas.Activation.properties.reason.maxLength=200
+components.schemas.Activation.properties.reason.minLength
+components.schemas.Activation.properties.reason.minLength=1
+components.schemas.Activation.properties.reason.type
+components.schemas.Activation.properties.reason.type=string
+components.schemas.Activation.required
+components.schemas.Activation.required[]=expected_generation
+components.schemas.Activation.required[]=reason
+components.schemas.Activation.type
+components.schemas.Activation.type=object
+components.schemas.ConfigFinding
+components.schemas.ConfigFinding.additionalProperties
+components.schemas.ConfigFinding.additionalProperties=false
+components.schemas.ConfigFinding.properties
+components.schemas.ConfigFinding.properties.binding
+components.schemas.ConfigFinding.properties.binding.type
+components.schemas.ConfigFinding.properties.binding.type=string
+components.schemas.ConfigFinding.properties.finding
+components.schemas.ConfigFinding.properties.finding.type
+components.schemas.ConfigFinding.properties.finding.type=string
+components.schemas.ConfigFinding.properties.path
+components.schemas.ConfigFinding.properties.path.type
+components.schemas.ConfigFinding.properties.path.type=string
+components.schemas.ConfigFinding.properties.reason
+components.schemas.ConfigFinding.properties.reason.type
+components.schemas.ConfigFinding.properties.reason.type=string
+components.schemas.ConfigFinding.required
+components.schemas.ConfigFinding.required[]=binding
+components.schemas.ConfigFinding.required[]=finding
+components.schemas.ConfigFinding.required[]=path
+components.schemas.ConfigFinding.required[]=reason
+components.schemas.ConfigFinding.type
+components.schemas.ConfigFinding.type=object
+components.schemas.ConfigPlan
+components.schemas.ConfigPlan.additionalProperties
+components.schemas.ConfigPlan.additionalProperties=false
+components.schemas.ConfigPlan.properties
+components.schemas.ConfigPlan.properties.activated
+components.schemas.ConfigPlan.properties.activated.type
+components.schemas.ConfigPlan.properties.activated.type=boolean
+components.schemas.ConfigPlan.properties.changed
+components.schemas.ConfigPlan.properties.changed.items
+components.schemas.ConfigPlan.properties.changed.items.type
+components.schemas.ConfigPlan.properties.changed.items.type=string
+components.schemas.ConfigPlan.properties.changed.type
+components.schemas.ConfigPlan.properties.changed.type=array
+components.schemas.ConfigPlan.properties.findings
+components.schemas.ConfigPlan.properties.findings.items
+components.schemas.ConfigPlan.properties.findings.items.$ref
+components.schemas.ConfigPlan.properties.findings.items.$ref=#/components/schemas/ConfigFinding
+components.schemas.ConfigPlan.properties.findings.type
+components.schemas.ConfigPlan.properties.findings.type=array
+components.schemas.ConfigPlan.properties.generation
+components.schemas.ConfigPlan.properties.generation.type
+components.schemas.ConfigPlan.properties.generation.type=string
+components.schemas.ConfigPlan.properties.restart
+components.schemas.ConfigPlan.properties.restart.items
+components.schemas.ConfigPlan.properties.restart.items.type
+components.schemas.ConfigPlan.properties.restart.items.type=string
+components.schemas.ConfigPlan.properties.restart.type
+components.schemas.ConfigPlan.properties.restart.type=array
+components.schemas.ConfigPlan.required
+components.schemas.ConfigPlan.required[]=activated
+components.schemas.ConfigPlan.required[]=changed
+components.schemas.ConfigPlan.required[]=generation
+components.schemas.ConfigPlan.required[]=restart
+components.schemas.ConfigPlan.type
+components.schemas.ConfigPlan.type=object
+components.schemas.Event
+components.schemas.Event.additionalProperties
+components.schemas.Event.additionalProperties=false
+components.schemas.Event.properties
+components.schemas.Event.properties.at
+components.schemas.Event.properties.at.format
+components.schemas.Event.properties.at.format=date-time
+components.schemas.Event.properties.at.type
+components.schemas.Event.properties.at.type=string
+components.schemas.Event.properties.attempt
+components.schemas.Event.properties.attempt.type
+components.schemas.Event.properties.attempt.type=integer
+components.schemas.Event.properties.code
+components.schemas.Event.properties.code.type
+components.schemas.Event.properties.code.type=integer
+components.schemas.Event.properties.enhanced
+components.schemas.Event.properties.enhanced.type
+components.schemas.Event.properties.enhanced.type=string
+components.schemas.Event.properties.id
+components.schemas.Event.properties.id.type
+components.schemas.Event.properties.id.type=string
+components.schemas.Event.properties.reason
+components.schemas.Event.properties.reason.type
+components.schemas.Event.properties.reason.type=string
+components.schemas.Event.properties.recipient
+components.schemas.Event.properties.recipient.type
+components.schemas.Event.properties.recipient.type=integer
+components.schemas.Event.properties.route
+components.schemas.Event.properties.route.type
+components.schemas.Event.properties.route.type=string
+components.schemas.Event.properties.state
+components.schemas.Event.properties.state.type
+components.schemas.Event.properties.state.type=string
+components.schemas.Event.required
+components.schemas.Event.required[]=id
+components.schemas.Event.required[]=recipient
+components.schemas.Event.required[]=state
+components.schemas.Event.type
+components.schemas.Event.type=object
+components.schemas.Explained
+components.schemas.Explained.additionalProperties
+components.schemas.Explained.additionalProperties=false
+components.schemas.Explained.properties
+components.schemas.Explained.properties.explanations
+components.schemas.Explained.properties.explanations.items
+components.schemas.Explained.properties.explanations.items.$ref
+components.schemas.Explained.properties.explanations.items.$ref=#/components/schemas/Explanation
+components.schemas.Explained.properties.explanations.type
+components.schemas.Explained.properties.explanations.type=array
+components.schemas.Explained.properties.inferred
+components.schemas.Explained.properties.inferred.type
+components.schemas.Explained.properties.inferred.type=boolean
+components.schemas.Explained.properties.next
+components.schemas.Explained.properties.next.minimum
+components.schemas.Explained.properties.next.minimum=1
+components.schemas.Explained.properties.next.type
+components.schemas.Explained.properties.next.type=integer
+components.schemas.Explained.properties.queue_id
+components.schemas.Explained.properties.queue_id.type
+components.schemas.Explained.properties.queue_id.type=string
+components.schemas.Explained.required
+components.schemas.Explained.required[]=explanations
+components.schemas.Explained.required[]=inferred
+components.schemas.Explained.required[]=queue_id
+components.schemas.Explained.type
+components.schemas.Explained.type=object
+components.schemas.Explanation
+components.schemas.Explanation.additionalProperties
+components.schemas.Explanation.additionalProperties=false
+components.schemas.Explanation.properties
+components.schemas.Explanation.properties.binding
+components.schemas.Explanation.properties.binding.type
+components.schemas.Explanation.properties.binding.type=string
+components.schemas.Explanation.properties.evidence_ids
+components.schemas.Explanation.properties.evidence_ids.items
+components.schemas.Explanation.properties.evidence_ids.items.type
+components.schemas.Explanation.properties.evidence_ids.items.type=string
+components.schemas.Explanation.properties.evidence_ids.type
+components.schemas.Explanation.properties.evidence_ids.type=array
+components.schemas.Explanation.properties.explanation
+components.schemas.Explanation.properties.explanation.type
+components.schemas.Explanation.properties.explanation.type=string
+components.schemas.Explanation.properties.reason
+components.schemas.Explanation.properties.reason.type
+components.schemas.Explanation.properties.reason.type=string
+components.schemas.Explanation.properties.status
+components.schemas.Explanation.properties.status.enum
+components.schemas.Explanation.properties.status.enum[]=none
+components.schemas.Explanation.properties.status.enum[]=suggested
+components.schemas.Explanation.properties.status.enum[]=unavailable
+components.schemas.Explanation.properties.status.type
+components.schemas.Explanation.properties.status.type=string
+components.schemas.Explanation.required
+components.schemas.Explanation.required[]=binding
+components.schemas.Explanation.required[]=status
+components.schemas.Explanation.type
+components.schemas.Explanation.type=object
+components.schemas.History
+components.schemas.History.additionalProperties
+components.schemas.History.additionalProperties=false
+components.schemas.History.properties
+components.schemas.History.properties.events
+components.schemas.History.properties.events.items
+components.schemas.History.properties.events.items.$ref
+components.schemas.History.properties.events.items.$ref=#/components/schemas/Event
+components.schemas.History.properties.events.type
+components.schemas.History.properties.events.type=array
+components.schemas.History.properties.next
+components.schemas.History.properties.next.type
+components.schemas.History.properties.next.type=integer
+components.schemas.History.properties.queue_id
+components.schemas.History.properties.queue_id.type
+components.schemas.History.properties.queue_id.type=string
+components.schemas.History.required
+components.schemas.History.required[]=events
+components.schemas.History.required[]=queue_id
+components.schemas.History.type
+components.schemas.History.type=object
+components.schemas.Job
+components.schemas.Job.additionalProperties
+components.schemas.Job.additionalProperties=false
+components.schemas.Job.properties
+components.schemas.Job.properties.accepted_at
+components.schemas.Job.properties.accepted_at.format
+components.schemas.Job.properties.accepted_at.format=date-time
+components.schemas.Job.properties.accepted_at.type
+components.schemas.Job.properties.accepted_at.type=string
+components.schemas.Job.properties.from
+components.schemas.Job.properties.from.type
+components.schemas.Job.properties.from.type=string
+components.schemas.Job.properties.held
+components.schemas.Job.properties.held.type
+components.schemas.Job.properties.held.type=boolean
+components.schemas.Job.properties.max_attempts
+components.schemas.Job.properties.max_attempts.type
+components.schemas.Job.properties.max_attempts.type=integer
+components.schemas.Job.properties.queue_id
+components.schemas.Job.properties.queue_id.type
+components.schemas.Job.properties.queue_id.type=string
+components.schemas.Job.properties.recipients
+components.schemas.Job.properties.recipients.items
+components.schemas.Job.properties.recipients.items.$ref
+components.schemas.Job.properties.recipients.items.$ref=#/components/schemas/Recipient
+components.schemas.Job.properties.recipients.type
+components.schemas.Job.properties.recipients.type=array
+components.schemas.Job.properties.size
+components.schemas.Job.properties.size.type
+components.schemas.Job.properties.size.type=integer
+components.schemas.Job.properties.version
+components.schemas.Job.properties.version.type
+components.schemas.Job.properties.version.type=string
+components.schemas.Job.required
+components.schemas.Job.required[]=accepted_at
+components.schemas.Job.required[]=from
+components.schemas.Job.required[]=held
+components.schemas.Job.required[]=max_attempts
+components.schemas.Job.required[]=queue_id
+components.schemas.Job.required[]=recipients
+components.schemas.Job.required[]=size
+components.schemas.Job.required[]=version
+components.schemas.Job.type
+components.schemas.Job.type=object
+components.schemas.JobList
+components.schemas.JobList.additionalProperties
+components.schemas.JobList.additionalProperties=false
+components.schemas.JobList.properties
+components.schemas.JobList.properties.jobs
+components.schemas.JobList.properties.jobs.items
+components.schemas.JobList.properties.jobs.items.$ref
+components.schemas.JobList.properties.jobs.items.$ref=#/components/schemas/JobSummary
+components.schemas.JobList.properties.jobs.type
+components.schemas.JobList.properties.jobs.type=array
+components.schemas.JobList.properties.next
+components.schemas.JobList.properties.next.type
+components.schemas.JobList.properties.next.type=string
+components.schemas.JobList.required
+components.schemas.JobList.required[]=jobs
+components.schemas.JobList.type
+components.schemas.JobList.type=object
+components.schemas.JobSummary
+components.schemas.JobSummary.additionalProperties
+components.schemas.JobSummary.additionalProperties=false
+components.schemas.JobSummary.properties
+components.schemas.JobSummary.properties.accepted_at
+components.schemas.JobSummary.properties.accepted_at.format
+components.schemas.JobSummary.properties.accepted_at.format=date-time
+components.schemas.JobSummary.properties.accepted_at.type
+components.schemas.JobSummary.properties.accepted_at.type=string
+components.schemas.JobSummary.properties.held
+components.schemas.JobSummary.properties.held.type
+components.schemas.JobSummary.properties.held.type=boolean
+components.schemas.JobSummary.properties.queue_id
+components.schemas.JobSummary.properties.queue_id.type
+components.schemas.JobSummary.properties.queue_id.type=string
+components.schemas.JobSummary.properties.recipients
+components.schemas.JobSummary.properties.recipients.type
+components.schemas.JobSummary.properties.recipients.type=integer
+components.schemas.JobSummary.properties.size
+components.schemas.JobSummary.properties.size.type
+components.schemas.JobSummary.properties.size.type=integer
+components.schemas.JobSummary.properties.states
+components.schemas.JobSummary.properties.states.additionalProperties
+components.schemas.JobSummary.properties.states.additionalProperties.type
+components.schemas.JobSummary.properties.states.additionalProperties.type=integer
+components.schemas.JobSummary.properties.states.type
+components.schemas.JobSummary.properties.states.type=object
+components.schemas.JobSummary.required
+components.schemas.JobSummary.required[]=accepted_at
+components.schemas.JobSummary.required[]=held
+components.schemas.JobSummary.required[]=queue_id
+components.schemas.JobSummary.required[]=recipients
+components.schemas.JobSummary.required[]=size
+components.schemas.JobSummary.required[]=states
+components.schemas.JobSummary.type
+components.schemas.JobSummary.type=object
+components.schemas.Mutation
+components.schemas.Mutation.additionalProperties
+components.schemas.Mutation.additionalProperties=false
+components.schemas.Mutation.properties
+components.schemas.Mutation.properties.expected_version
+components.schemas.Mutation.properties.expected_version.pattern
+components.schemas.Mutation.properties.expected_version.pattern=^[0-9a-f]{16}$
+components.schemas.Mutation.properties.expected_version.type
+components.schemas.Mutation.properties.expected_version.type=string
+components.schemas.Mutation.properties.reason
+components.schemas.Mutation.properties.reason.maxLength
+components.schemas.Mutation.properties.reason.maxLength=200
+components.schemas.Mutation.properties.reason.minLength
+components.schemas.Mutation.properties.reason.minLength=1
+components.schemas.Mutation.properties.reason.type
+components.schemas.Mutation.properties.reason.type=string
+components.schemas.Mutation.properties.recipients
+components.schemas.Mutation.properties.recipients.items
+components.schemas.Mutation.properties.recipients.items.minimum
+components.schemas.Mutation.properties.recipients.items.minimum=0
+components.schemas.Mutation.properties.recipients.items.type
+components.schemas.Mutation.properties.recipients.items.type=integer
+components.schemas.Mutation.properties.recipients.maxItems
+components.schemas.Mutation.properties.recipients.maxItems=10000
+components.schemas.Mutation.properties.recipients.type
+components.schemas.Mutation.properties.recipients.type=array
+components.schemas.Mutation.required
+components.schemas.Mutation.required[]=expected_version
+components.schemas.Mutation.required[]=reason
+components.schemas.Mutation.type
+components.schemas.Mutation.type=object
+components.schemas.Problem
+components.schemas.Problem.additionalProperties
+components.schemas.Problem.additionalProperties=false
+components.schemas.Problem.properties
+components.schemas.Problem.properties.error
+components.schemas.Problem.properties.error.additionalProperties
+components.schemas.Problem.properties.error.additionalProperties=false
+components.schemas.Problem.properties.error.properties
+components.schemas.Problem.properties.error.properties.code
+components.schemas.Problem.properties.error.properties.code.enum
+components.schemas.Problem.properties.error.properties.code.enum[]=forbidden
+components.schemas.Problem.properties.error.properties.code.enum[]=invalid_request
+components.schemas.Problem.properties.error.properties.code.enum[]=locks_full
+components.schemas.Problem.properties.error.properties.code.enum[]=not_found
+components.schemas.Problem.properties.error.properties.code.enum[]=reload_refused
+components.schemas.Problem.properties.error.properties.code.enum[]=stale_version
+components.schemas.Problem.properties.error.properties.code.enum[]=unavailable
+components.schemas.Problem.properties.error.properties.code.type
+components.schemas.Problem.properties.error.properties.code.type=string
+components.schemas.Problem.properties.error.properties.message
+components.schemas.Problem.properties.error.properties.message.type
+components.schemas.Problem.properties.error.properties.message.type=string
+components.schemas.Problem.properties.error.required
+components.schemas.Problem.properties.error.required[]=code
+components.schemas.Problem.properties.error.required[]=message
+components.schemas.Problem.properties.error.type
+components.schemas.Problem.properties.error.type=object
+components.schemas.Problem.required
+components.schemas.Problem.required[]=error
+components.schemas.Problem.type
+components.schemas.Problem.type=object
+components.schemas.Recipient
+components.schemas.Recipient.additionalProperties
+components.schemas.Recipient.additionalProperties=false
+components.schemas.Recipient.properties
+components.schemas.Recipient.properties.address
+components.schemas.Recipient.properties.address.type
+components.schemas.Recipient.properties.address.type=string
+components.schemas.Recipient.properties.attempts
+components.schemas.Recipient.properties.attempts.type
+components.schemas.Recipient.properties.attempts.type=integer
+components.schemas.Recipient.properties.code
+components.schemas.Recipient.properties.code.type
+components.schemas.Recipient.properties.code.type=integer
+components.schemas.Recipient.properties.due
+components.schemas.Recipient.properties.due.format
+components.schemas.Recipient.properties.due.format=date-time
+components.schemas.Recipient.properties.due.type
+components.schemas.Recipient.properties.due.type=string
+components.schemas.Recipient.properties.enhanced
+components.schemas.Recipient.properties.enhanced.type
+components.schemas.Recipient.properties.enhanced.type=string
+components.schemas.Recipient.properties.expires
+components.schemas.Recipient.properties.expires.format
+components.schemas.Recipient.properties.expires.format=date-time
+components.schemas.Recipient.properties.expires.type
+components.schemas.Recipient.properties.expires.type=string
+components.schemas.Recipient.properties.failures
+components.schemas.Recipient.properties.failures.type
+components.schemas.Recipient.properties.failures.type=integer
+components.schemas.Recipient.properties.hidden
+components.schemas.Recipient.properties.hidden.type
+components.schemas.Recipient.properties.hidden.type=boolean
+components.schemas.Recipient.properties.index
+components.schemas.Recipient.properties.index.type
+components.schemas.Recipient.properties.index.type=integer
+components.schemas.Recipient.properties.locks
+components.schemas.Recipient.properties.locks.items
+components.schemas.Recipient.properties.locks.items.type
+components.schemas.Recipient.properties.locks.items.type=string
+components.schemas.Recipient.properties.locks.type
+components.schemas.Recipient.properties.locks.type=array
+components.schemas.Recipient.properties.paused_at
+components.schemas.Recipient.properties.paused_at.format
+components.schemas.Recipient.properties.paused_at.format=date-time
+components.schemas.Recipient.properties.paused_at.type
+components.schemas.Recipient.properties.paused_at.type=string
+components.schemas.Recipient.properties.reason
+components.schemas.Recipient.properties.reason.type
+components.schemas.Recipient.properties.reason.type=string
+components.schemas.Recipient.properties.remaining
+components.schemas.Recipient.properties.remaining.type
+components.schemas.Recipient.properties.remaining.type=string
+components.schemas.Recipient.properties.route
+components.schemas.Recipient.properties.route.type
+components.schemas.Recipient.properties.route.type=string
+components.schemas.Recipient.properties.state
+components.schemas.Recipient.properties.state.type
+components.schemas.Recipient.properties.state.type=string
+components.schemas.Recipient.required
+components.schemas.Recipient.required[]=address
+components.schemas.Recipient.required[]=attempts
+components.schemas.Recipient.required[]=failures
+components.schemas.Recipient.required[]=index
+components.schemas.Recipient.required[]=route
+components.schemas.Recipient.required[]=state
+components.schemas.Recipient.type
+components.schemas.Recipient.type=object
+components.schemas.Result
+components.schemas.Result.additionalProperties
+components.schemas.Result.additionalProperties=false
+components.schemas.Result.properties
+components.schemas.Result.properties.changed
+components.schemas.Result.properties.changed.items
+components.schemas.Result.properties.changed.items.type
+components.schemas.Result.properties.changed.items.type=integer
+components.schemas.Result.properties.changed.type
+components.schemas.Result.properties.changed.type=array
+components.schemas.Result.properties.version
+components.schemas.Result.properties.version.type
+components.schemas.Result.properties.version.type=string
+components.schemas.Result.required
+components.schemas.Result.required[]=changed
+components.schemas.Result.required[]=version
+components.schemas.Result.type
+components.schemas.Result.type=object
+components.schemas.Status
+components.schemas.Status.additionalProperties
+components.schemas.Status.additionalProperties=false
+components.schemas.Status.properties
+components.schemas.Status.properties.generation
+components.schemas.Status.properties.generation.type
+components.schemas.Status.properties.generation.type=string
+components.schemas.Status.properties.instance
+components.schemas.Status.properties.instance.type
+components.schemas.Status.properties.instance.type=string
+components.schemas.Status.properties.permissions
+components.schemas.Status.properties.permissions.items
+components.schemas.Status.properties.permissions.items.enum
+components.schemas.Status.properties.permissions.items.enum[]=activate
+components.schemas.Status.properties.permissions.items.enum[]=inspect
+components.schemas.Status.properties.permissions.items.enum[]=queue_mutate
+components.schemas.Status.properties.permissions.items.enum[]=simulate
+components.schemas.Status.properties.permissions.items.type
+components.schemas.Status.properties.permissions.items.type=string
+components.schemas.Status.properties.permissions.type
+components.schemas.Status.properties.permissions.type=array
+components.schemas.Status.properties.principal
+components.schemas.Status.properties.principal.type
+components.schemas.Status.properties.principal.type=string
+components.schemas.Status.properties.uid
+components.schemas.Status.properties.uid.minimum
+components.schemas.Status.properties.uid.minimum=0
+components.schemas.Status.properties.uid.type
+components.schemas.Status.properties.uid.type=integer
+components.schemas.Status.required
+components.schemas.Status.required[]=generation
+components.schemas.Status.required[]=instance
+components.schemas.Status.required[]=permissions
+components.schemas.Status.type
+components.schemas.Status.type=object
+paths./v1/config/activate
+paths./v1/config/activate.post
+paths./v1/config/activate.post.operationId
+paths./v1/config/activate.post.operationId=configActivate
+paths./v1/config/activate.post.requestBody
+paths./v1/config/activate.post.requestBody.content
+paths./v1/config/activate.post.requestBody.content.application/json
+paths./v1/config/activate.post.requestBody.content.application/json.schema
+paths./v1/config/activate.post.requestBody.content.application/json.schema.$ref
+paths./v1/config/activate.post.requestBody.content.application/json.schema.$ref=#/components/schemas/Activation
+paths./v1/config/activate.post.requestBody.required
+paths./v1/config/activate.post.requestBody.required=true
+paths./v1/config/activate.post.responses
+paths./v1/config/activate.post.responses.200
+paths./v1/config/activate.post.responses.200.content
+paths./v1/config/activate.post.responses.200.content.application/json
+paths./v1/config/activate.post.responses.200.content.application/json.schema
+paths./v1/config/activate.post.responses.200.content.application/json.schema.$ref
+paths./v1/config/activate.post.responses.200.content.application/json.schema.$ref=#/components/schemas/ConfigPlan
+paths./v1/config/activate.post.responses.400
+paths./v1/config/activate.post.responses.400.$ref
+paths./v1/config/activate.post.responses.400.$ref=#/components/responses/Invalid
+paths./v1/config/activate.post.responses.403
+paths./v1/config/activate.post.responses.403.$ref
+paths./v1/config/activate.post.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/config/activate.post.responses.409
+paths./v1/config/activate.post.responses.409.$ref
+paths./v1/config/activate.post.responses.409.$ref=#/components/responses/Conflict
+paths./v1/config/activate.post.responses.503
+paths./v1/config/activate.post.responses.503.$ref
+paths./v1/config/activate.post.responses.503.$ref=#/components/responses/Unavailable
+paths./v1/config/activate.post.x-permission
+paths./v1/config/activate.post.x-permission=activate
+paths./v1/config/check
+paths./v1/config/check.post
+paths./v1/config/check.post.operationId
+paths./v1/config/check.post.operationId=configCheck
+paths./v1/config/check.post.responses
+paths./v1/config/check.post.responses.200
+paths./v1/config/check.post.responses.200.content
+paths./v1/config/check.post.responses.200.content.application/json
+paths./v1/config/check.post.responses.200.content.application/json.schema
+paths./v1/config/check.post.responses.200.content.application/json.schema.$ref
+paths./v1/config/check.post.responses.200.content.application/json.schema.$ref=#/components/schemas/ConfigPlan
+paths./v1/config/check.post.responses.403
+paths./v1/config/check.post.responses.403.$ref
+paths./v1/config/check.post.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/config/check.post.responses.409
+paths./v1/config/check.post.responses.409.$ref
+paths./v1/config/check.post.responses.409.$ref=#/components/responses/Conflict
+paths./v1/config/check.post.responses.503
+paths./v1/config/check.post.responses.503.$ref
+paths./v1/config/check.post.responses.503.$ref=#/components/responses/Unavailable
+paths./v1/config/check.post.x-permission
+paths./v1/config/check.post.x-permission=simulate
+paths./v1/jobs
+paths./v1/jobs.get
+paths./v1/jobs.get.operationId
+paths./v1/jobs.get.operationId=list
+paths./v1/jobs.get.parameters
+paths./v1/jobs.get.parameters[after@query].in
+paths./v1/jobs.get.parameters[after@query].in=query
+paths./v1/jobs.get.parameters[after@query].name
+paths./v1/jobs.get.parameters[after@query].name=after
+paths./v1/jobs.get.parameters[after@query].schema
+paths./v1/jobs.get.parameters[after@query].schema.pattern
+paths./v1/jobs.get.parameters[after@query].schema.pattern=^[A-Za-z0-9._-]{1,64}$
+paths./v1/jobs.get.parameters[after@query].schema.type
+paths./v1/jobs.get.parameters[after@query].schema.type=string
+paths./v1/jobs.get.parameters[held@query].in
+paths./v1/jobs.get.parameters[held@query].in=query
+paths./v1/jobs.get.parameters[held@query].name
+paths./v1/jobs.get.parameters[held@query].name=held
+paths./v1/jobs.get.parameters[held@query].schema
+paths./v1/jobs.get.parameters[held@query].schema.type
+paths./v1/jobs.get.parameters[held@query].schema.type=boolean
+paths./v1/jobs.get.parameters[limit@query].in
+paths./v1/jobs.get.parameters[limit@query].in=query
+paths./v1/jobs.get.parameters[limit@query].name
+paths./v1/jobs.get.parameters[limit@query].name=limit
+paths./v1/jobs.get.parameters[limit@query].schema
+paths./v1/jobs.get.parameters[limit@query].schema.default
+paths./v1/jobs.get.parameters[limit@query].schema.default=50
+paths./v1/jobs.get.parameters[limit@query].schema.maximum
+paths./v1/jobs.get.parameters[limit@query].schema.maximum=100
+paths./v1/jobs.get.parameters[limit@query].schema.minimum
+paths./v1/jobs.get.parameters[limit@query].schema.minimum=1
+paths./v1/jobs.get.parameters[limit@query].schema.type
+paths./v1/jobs.get.parameters[limit@query].schema.type=integer
+paths./v1/jobs.get.parameters[state@query].in
+paths./v1/jobs.get.parameters[state@query].in=query
+paths./v1/jobs.get.parameters[state@query].name
+paths./v1/jobs.get.parameters[state@query].name=state
+paths./v1/jobs.get.parameters[state@query].schema
+paths./v1/jobs.get.parameters[state@query].schema.enum
+paths./v1/jobs.get.parameters[state@query].schema.enum[]=active
+paths./v1/jobs.get.parameters[state@query].schema.enum[]=deferred
+paths./v1/jobs.get.parameters[state@query].schema.enum[]=delivered
+paths./v1/jobs.get.parameters[state@query].schema.enum[]=failed
+paths./v1/jobs.get.parameters[state@query].schema.enum[]=ready
+paths./v1/jobs.get.parameters[state@query].schema.enum[]=relayed
+paths./v1/jobs.get.parameters[state@query].schema.enum[]=uncertain
+paths./v1/jobs.get.parameters[state@query].schema.type
+paths./v1/jobs.get.parameters[state@query].schema.type=string
+paths./v1/jobs.get.responses
+paths./v1/jobs.get.responses.200
+paths./v1/jobs.get.responses.200.content
+paths./v1/jobs.get.responses.200.content.application/json
+paths./v1/jobs.get.responses.200.content.application/json.schema
+paths./v1/jobs.get.responses.200.content.application/json.schema.$ref
+paths./v1/jobs.get.responses.200.content.application/json.schema.$ref=#/components/schemas/JobList
+paths./v1/jobs.get.responses.400
+paths./v1/jobs.get.responses.400.$ref
+paths./v1/jobs.get.responses.400.$ref=#/components/responses/Invalid
+paths./v1/jobs.get.responses.403
+paths./v1/jobs.get.responses.403.$ref
+paths./v1/jobs.get.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/jobs.get.responses.503
+paths./v1/jobs.get.responses.503.$ref
+paths./v1/jobs.get.responses.503.$ref=#/components/responses/Unavailable
+paths./v1/jobs.get.x-permission
+paths./v1/jobs.get.x-permission=inspect
+paths./v1/jobs/{qid}
+paths./v1/jobs/{qid}.get
+paths./v1/jobs/{qid}.get.operationId
+paths./v1/jobs/{qid}.get.operationId=inspect
+paths./v1/jobs/{qid}.get.parameters
+paths./v1/jobs/{qid}.get.parameters[#/components/parameters/QueueID].$ref
+paths./v1/jobs/{qid}.get.parameters[#/components/parameters/QueueID].$ref=#/components/parameters/QueueID
+paths./v1/jobs/{qid}.get.responses
+paths./v1/jobs/{qid}.get.responses.200
+paths./v1/jobs/{qid}.get.responses.200.content
+paths./v1/jobs/{qid}.get.responses.200.content.application/json
+paths./v1/jobs/{qid}.get.responses.200.content.application/json.schema
+paths./v1/jobs/{qid}.get.responses.200.content.application/json.schema.$ref
+paths./v1/jobs/{qid}.get.responses.200.content.application/json.schema.$ref=#/components/schemas/Job
+paths./v1/jobs/{qid}.get.responses.400
+paths./v1/jobs/{qid}.get.responses.400.$ref
+paths./v1/jobs/{qid}.get.responses.400.$ref=#/components/responses/Invalid
+paths./v1/jobs/{qid}.get.responses.403
+paths./v1/jobs/{qid}.get.responses.403.$ref
+paths./v1/jobs/{qid}.get.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/jobs/{qid}.get.responses.404
+paths./v1/jobs/{qid}.get.responses.404.$ref
+paths./v1/jobs/{qid}.get.responses.404.$ref=#/components/responses/NotFound
+paths./v1/jobs/{qid}.get.responses.503
+paths./v1/jobs/{qid}.get.responses.503.$ref
+paths./v1/jobs/{qid}.get.responses.503.$ref=#/components/responses/Unavailable
+paths./v1/jobs/{qid}.get.x-permission
+paths./v1/jobs/{qid}.get.x-permission=inspect
+paths./v1/jobs/{qid}/events
+paths./v1/jobs/{qid}/events.get
+paths./v1/jobs/{qid}/events.get.operationId
+paths./v1/jobs/{qid}/events.get.operationId=history
+paths./v1/jobs/{qid}/events.get.parameters
+paths./v1/jobs/{qid}/events.get.parameters[#/components/parameters/QueueID].$ref
+paths./v1/jobs/{qid}/events.get.parameters[#/components/parameters/QueueID].$ref=#/components/parameters/QueueID
+paths./v1/jobs/{qid}/events.get.parameters[from@query].in
+paths./v1/jobs/{qid}/events.get.parameters[from@query].in=query
+paths./v1/jobs/{qid}/events.get.parameters[from@query].name
+paths./v1/jobs/{qid}/events.get.parameters[from@query].name=from
+paths./v1/jobs/{qid}/events.get.parameters[from@query].schema
+paths./v1/jobs/{qid}/events.get.parameters[from@query].schema.default
+paths./v1/jobs/{qid}/events.get.parameters[from@query].schema.default=0
+paths./v1/jobs/{qid}/events.get.parameters[from@query].schema.minimum
+paths./v1/jobs/{qid}/events.get.parameters[from@query].schema.minimum=0
+paths./v1/jobs/{qid}/events.get.parameters[from@query].schema.type
+paths./v1/jobs/{qid}/events.get.parameters[from@query].schema.type=integer
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].in
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].in=query
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].name
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].name=limit
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema.default
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema.default=50
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema.maximum
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema.maximum=100
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema.minimum
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema.minimum=1
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema.type
+paths./v1/jobs/{qid}/events.get.parameters[limit@query].schema.type=integer
+paths./v1/jobs/{qid}/events.get.responses
+paths./v1/jobs/{qid}/events.get.responses.200
+paths./v1/jobs/{qid}/events.get.responses.200.content
+paths./v1/jobs/{qid}/events.get.responses.200.content.application/json
+paths./v1/jobs/{qid}/events.get.responses.200.content.application/json.schema
+paths./v1/jobs/{qid}/events.get.responses.200.content.application/json.schema.$ref
+paths./v1/jobs/{qid}/events.get.responses.200.content.application/json.schema.$ref=#/components/schemas/History
+paths./v1/jobs/{qid}/events.get.responses.400
+paths./v1/jobs/{qid}/events.get.responses.400.$ref
+paths./v1/jobs/{qid}/events.get.responses.400.$ref=#/components/responses/Invalid
+paths./v1/jobs/{qid}/events.get.responses.403
+paths./v1/jobs/{qid}/events.get.responses.403.$ref
+paths./v1/jobs/{qid}/events.get.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/jobs/{qid}/events.get.responses.404
+paths./v1/jobs/{qid}/events.get.responses.404.$ref
+paths./v1/jobs/{qid}/events.get.responses.404.$ref=#/components/responses/NotFound
+paths./v1/jobs/{qid}/events.get.responses.503
+paths./v1/jobs/{qid}/events.get.responses.503.$ref
+paths./v1/jobs/{qid}/events.get.responses.503.$ref=#/components/responses/Unavailable
+paths./v1/jobs/{qid}/events.get.x-permission
+paths./v1/jobs/{qid}/events.get.x-permission=inspect
+paths./v1/jobs/{qid}/explain
+paths./v1/jobs/{qid}/explain.get
+paths./v1/jobs/{qid}/explain.get.operationId
+paths./v1/jobs/{qid}/explain.get.operationId=explain
+paths./v1/jobs/{qid}/explain.get.parameters
+paths./v1/jobs/{qid}/explain.get.parameters[#/components/parameters/QueueID].$ref
+paths./v1/jobs/{qid}/explain.get.parameters[#/components/parameters/QueueID].$ref=#/components/parameters/QueueID
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].in
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].in=query
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].name
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].name=from
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].schema
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].schema.default
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].schema.default=0
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].schema.minimum
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].schema.minimum=0
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].schema.type
+paths./v1/jobs/{qid}/explain.get.parameters[from@query].schema.type=integer
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].in
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].in=query
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].name
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].name=limit
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema.default
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema.default=50
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema.maximum
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema.maximum=100
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema.minimum
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema.minimum=1
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema.type
+paths./v1/jobs/{qid}/explain.get.parameters[limit@query].schema.type=integer
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].in
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].in=query
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].name
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].name=question
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].schema
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].schema.maxLength
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].schema.maxLength=200
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].schema.type
+paths./v1/jobs/{qid}/explain.get.parameters[question@query].schema.type=string
+paths./v1/jobs/{qid}/explain.get.responses
+paths./v1/jobs/{qid}/explain.get.responses.200
+paths./v1/jobs/{qid}/explain.get.responses.200.content
+paths./v1/jobs/{qid}/explain.get.responses.200.content.application/json
+paths./v1/jobs/{qid}/explain.get.responses.200.content.application/json.schema
+paths./v1/jobs/{qid}/explain.get.responses.200.content.application/json.schema.$ref
+paths./v1/jobs/{qid}/explain.get.responses.200.content.application/json.schema.$ref=#/components/schemas/Explained
+paths./v1/jobs/{qid}/explain.get.responses.400
+paths./v1/jobs/{qid}/explain.get.responses.400.$ref
+paths./v1/jobs/{qid}/explain.get.responses.400.$ref=#/components/responses/Invalid
+paths./v1/jobs/{qid}/explain.get.responses.403
+paths./v1/jobs/{qid}/explain.get.responses.403.$ref
+paths./v1/jobs/{qid}/explain.get.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/jobs/{qid}/explain.get.responses.404
+paths./v1/jobs/{qid}/explain.get.responses.404.$ref
+paths./v1/jobs/{qid}/explain.get.responses.404.$ref=#/components/responses/NotFound
+paths./v1/jobs/{qid}/explain.get.responses.503
+paths./v1/jobs/{qid}/explain.get.responses.503.$ref
+paths./v1/jobs/{qid}/explain.get.responses.503.$ref=#/components/responses/Unavailable
+paths./v1/jobs/{qid}/explain.get.x-permission
+paths./v1/jobs/{qid}/explain.get.x-permission=inspect
+paths./v1/jobs/{qid}/hold
+paths./v1/jobs/{qid}/hold.post
+paths./v1/jobs/{qid}/hold.post.operationId
+paths./v1/jobs/{qid}/hold.post.operationId=hold
+paths./v1/jobs/{qid}/hold.post.parameters
+paths./v1/jobs/{qid}/hold.post.parameters[#/components/parameters/QueueID].$ref
+paths./v1/jobs/{qid}/hold.post.parameters[#/components/parameters/QueueID].$ref=#/components/parameters/QueueID
+paths./v1/jobs/{qid}/hold.post.requestBody
+paths./v1/jobs/{qid}/hold.post.requestBody.content
+paths./v1/jobs/{qid}/hold.post.requestBody.content.application/json
+paths./v1/jobs/{qid}/hold.post.requestBody.content.application/json.schema
+paths./v1/jobs/{qid}/hold.post.requestBody.content.application/json.schema.$ref
+paths./v1/jobs/{qid}/hold.post.requestBody.content.application/json.schema.$ref=#/components/schemas/Mutation
+paths./v1/jobs/{qid}/hold.post.requestBody.required
+paths./v1/jobs/{qid}/hold.post.requestBody.required=true
+paths./v1/jobs/{qid}/hold.post.responses
+paths./v1/jobs/{qid}/hold.post.responses.200
+paths./v1/jobs/{qid}/hold.post.responses.200.$ref
+paths./v1/jobs/{qid}/hold.post.responses.200.$ref=#/components/responses/Mutated
+paths./v1/jobs/{qid}/hold.post.responses.400
+paths./v1/jobs/{qid}/hold.post.responses.400.$ref
+paths./v1/jobs/{qid}/hold.post.responses.400.$ref=#/components/responses/Invalid
+paths./v1/jobs/{qid}/hold.post.responses.403
+paths./v1/jobs/{qid}/hold.post.responses.403.$ref
+paths./v1/jobs/{qid}/hold.post.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/jobs/{qid}/hold.post.responses.404
+paths./v1/jobs/{qid}/hold.post.responses.404.$ref
+paths./v1/jobs/{qid}/hold.post.responses.404.$ref=#/components/responses/NotFound
+paths./v1/jobs/{qid}/hold.post.responses.409
+paths./v1/jobs/{qid}/hold.post.responses.409.$ref
+paths./v1/jobs/{qid}/hold.post.responses.409.$ref=#/components/responses/Conflict
+paths./v1/jobs/{qid}/hold.post.responses.503
+paths./v1/jobs/{qid}/hold.post.responses.503.$ref
+paths./v1/jobs/{qid}/hold.post.responses.503.$ref=#/components/responses/Unavailable
+paths./v1/jobs/{qid}/hold.post.x-permission
+paths./v1/jobs/{qid}/hold.post.x-permission=queue_mutate
+paths./v1/jobs/{qid}/release
+paths./v1/jobs/{qid}/release.post
+paths./v1/jobs/{qid}/release.post.operationId
+paths./v1/jobs/{qid}/release.post.operationId=release
+paths./v1/jobs/{qid}/release.post.parameters
+paths./v1/jobs/{qid}/release.post.parameters[#/components/parameters/QueueID].$ref
+paths./v1/jobs/{qid}/release.post.parameters[#/components/parameters/QueueID].$ref=#/components/parameters/QueueID
+paths./v1/jobs/{qid}/release.post.requestBody
+paths./v1/jobs/{qid}/release.post.requestBody.content
+paths./v1/jobs/{qid}/release.post.requestBody.content.application/json
+paths./v1/jobs/{qid}/release.post.requestBody.content.application/json.schema
+paths./v1/jobs/{qid}/release.post.requestBody.content.application/json.schema.$ref
+paths./v1/jobs/{qid}/release.post.requestBody.content.application/json.schema.$ref=#/components/schemas/Mutation
+paths./v1/jobs/{qid}/release.post.requestBody.required
+paths./v1/jobs/{qid}/release.post.requestBody.required=true
+paths./v1/jobs/{qid}/release.post.responses
+paths./v1/jobs/{qid}/release.post.responses.200
+paths./v1/jobs/{qid}/release.post.responses.200.$ref
+paths./v1/jobs/{qid}/release.post.responses.200.$ref=#/components/responses/Mutated
+paths./v1/jobs/{qid}/release.post.responses.400
+paths./v1/jobs/{qid}/release.post.responses.400.$ref
+paths./v1/jobs/{qid}/release.post.responses.400.$ref=#/components/responses/Invalid
+paths./v1/jobs/{qid}/release.post.responses.403
+paths./v1/jobs/{qid}/release.post.responses.403.$ref
+paths./v1/jobs/{qid}/release.post.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/jobs/{qid}/release.post.responses.404
+paths./v1/jobs/{qid}/release.post.responses.404.$ref
+paths./v1/jobs/{qid}/release.post.responses.404.$ref=#/components/responses/NotFound
+paths./v1/jobs/{qid}/release.post.responses.409
+paths./v1/jobs/{qid}/release.post.responses.409.$ref
+paths./v1/jobs/{qid}/release.post.responses.409.$ref=#/components/responses/Conflict
+paths./v1/jobs/{qid}/release.post.responses.503
+paths./v1/jobs/{qid}/release.post.responses.503.$ref
+paths./v1/jobs/{qid}/release.post.responses.503.$ref=#/components/responses/Unavailable
+paths./v1/jobs/{qid}/release.post.x-permission
+paths./v1/jobs/{qid}/release.post.x-permission=queue_mutate
+paths./v1/status
+paths./v1/status.get
+paths./v1/status.get.operationId
+paths./v1/status.get.operationId=status
+paths./v1/status.get.responses
+paths./v1/status.get.responses.200
+paths./v1/status.get.responses.200.content
+paths./v1/status.get.responses.200.content.application/json
+paths./v1/status.get.responses.200.content.application/json.schema
+paths./v1/status.get.responses.200.content.application/json.schema.$ref
+paths./v1/status.get.responses.200.content.application/json.schema.$ref=#/components/schemas/Status
+paths./v1/status.get.responses.403
+paths./v1/status.get.responses.403.$ref
+paths./v1/status.get.responses.403.$ref=#/components/responses/Forbidden
+paths./v1/status.get.x-permission
+paths./v1/status.get.x-permission=inspect
