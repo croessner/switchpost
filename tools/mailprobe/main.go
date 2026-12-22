@@ -18,6 +18,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -80,8 +81,9 @@ type record struct {
 
 // journal appends records to a file, one synced line each.
 type journal struct {
-	mu sync.Mutex
-	f  *os.File
+	mu     sync.Mutex
+	f      *os.File
+	broken error
 }
 
 // openJournal opens path for appending.
@@ -94,22 +96,51 @@ func openJournal(path string) (*journal, error) {
 	return &journal{f: f}, nil
 }
 
-// add writes r and syncs, so a record survives a crash of the tool.
+// add writes r and syncs, so a record survives a crash of the tool. A
+// record that was not synced is cut off again, so a refused delivery never
+// counts as accepted; when that fails too, the journal takes no more records
+// and the run cannot pass. Records keep <, > and & as they are, so the
+// journal can be searched for a Message-ID.
 func (j *journal) add(r record) error {
-	b, err := json.Marshal(r)
-	if err != nil {
+	var buf bytes.Buffer
+
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(r); err != nil {
 		return err
 	}
 
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	if _, err := j.f.Write(append(b, '\n')); err != nil {
+	if j.broken != nil {
+		return j.broken
+	}
+
+	st, err := j.f.Stat()
+	if err != nil {
 		return err
 	}
 
-	return j.f.Sync()
+	_, err = j.f.Write(buf.Bytes())
+	if err == nil {
+		err = syncFile(j.f)
+	}
+
+	if err != nil {
+		if terr := j.f.Truncate(st.Size()); terr != nil {
+			j.broken = fmt.Errorf("journal: unsynced record left behind: %w", terr)
+		} else if serr := syncFile(j.f); serr != nil {
+			j.broken = fmt.Errorf("journal: unsynced record left behind: %w", serr)
+		}
+	}
+
+	return err
 }
+
+// syncFile flushes f; tests replace it to simulate a failing disk.
+var syncFile = func(f *os.File) error { return f.Sync() }
 
 // sendConfig holds the flags of send.
 type sendConfig struct {
@@ -305,7 +336,8 @@ func transaction(cfg sendConfig, id string) (string, error) {
 	}
 
 	for _, r := range cfg.to {
-		if err := s.expect("RCPT TO:<"+r+">", "250"); err != nil {
+		// 251 is the forwarding reply RCPT may give (RFC 5321 §3.4).
+		if err := s.expect("RCPT TO:<"+r+">", "250", "251"); err != nil {
 			return "", err
 		}
 	}
@@ -380,8 +412,8 @@ type session struct {
 	w io.Writer
 }
 
-// expect sends cmd (unless empty) and checks the reply's code.
-func (s *session) expect(cmd, code string) error {
+// expect sends cmd (unless empty) and checks that the reply has one of codes.
+func (s *session) expect(cmd string, codes ...string) error {
 	if cmd != "" {
 		if _, err := io.WriteString(s.w, cmd+"\r\n"); err != nil {
 			return err
@@ -393,11 +425,13 @@ func (s *session) expect(cmd, code string) error {
 		return err
 	}
 
-	if !strings.HasPrefix(reply, code) {
-		return classify(reply)
+	for _, code := range codes {
+		if strings.HasPrefix(reply, code) {
+			return nil
+		}
 	}
 
-	return nil
+	return classify(reply)
 }
 
 // read reads one possibly multiline reply.
@@ -626,7 +660,12 @@ func (ss *sinkSession) command(line string) bool {
 
 		return false
 	default:
-		ss.greeted = ss.p.other(up, ss.w) || ss.greeted
+		// An accepted greeting clears the transaction like RSET
+		// (RFC 5321 §4.1.1.1).
+		if ss.p.other(up, ss.w) {
+			ss.greeted = true
+			ss.reset()
+		}
 	}
 
 	return true

@@ -79,7 +79,8 @@ touch "$run/smoke/defer"
 compose stop receive >/dev/null 2>&1
 # The drain must start with outstanding work: the peer deferred every
 # message, so none has arrived and the queue holds all 40.
-if grep -q '<s2\.' "$run/smoke/received.jsonl"; then
+# The journal keeps < and > unescaped (mailprobe journal.add).
+if grep -q '"<s2\.' "$run/smoke/received.jsonl"; then
 	echo "image-smoke: FAIL: a message arrived while the peer deferred" >&2
 	exit 1
 fi

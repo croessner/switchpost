@@ -179,11 +179,42 @@ func TestSendFlags(t *testing.T) {
 // TestUnclearFinalReply never offers a message again after a final reply
 // that is neither 250 nor a well-formed refusal.
 func TestUnclearFinalReply(t *testing.T) {
+	addr, sessions := fakePeer(t, "250 ok", "299 odd")
+
+	_, err := offer(sendConfig{server: addr, helo: "x", from: "a@x", to: []string{"b@x"}, size: 10, retryFor: 10 * time.Second}, 1)
+	if !errors.Is(err, errUnknown) {
+		t.Fatalf("err = %v, want the lost final reply", err)
+	}
+
+	if n := len(sessions); n != 1 {
+		t.Fatalf("%d sessions, want one", n)
+	}
+}
+
+// TestRcpt251 takes the forwarding reply 251 as an accepted recipient.
+func TestRcpt251(t *testing.T) {
+	addr, sessions := fakePeer(t, "251 2.1.5 will forward", "250 ok")
+
+	if _, err := offer(sendConfig{server: addr, helo: "x", from: "a@x", to: []string{"b@x"}, size: 10, retryFor: 10 * time.Second}, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := len(sessions); n != 1 {
+		t.Fatalf("%d sessions, want one", n)
+	}
+}
+
+// fakePeer serves a scripted SMTP peer that answers RCPT with rcpt and the
+// end of data with final, and counts its sessions.
+func fakePeer(t *testing.T, rcpt, final string) (string, chan struct{}) {
+	t.Helper()
+
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+
+	t.Cleanup(func() { _ = l.Close() })
 
 	sessions := make(chan struct{}, 10)
 
@@ -212,8 +243,10 @@ func TestUnclearFinalReply(t *testing.T) {
 					case strings.HasPrefix(line, "DATA"):
 						_, _ = c.Write([]byte("354 go\r\n"))
 					case line == ".\r\n":
-						_, _ = c.Write([]byte("299 odd\r\n"))
-					case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "MAIL"), strings.HasPrefix(line, "RCPT"):
+						_, _ = c.Write([]byte(final + "\r\n"))
+					case strings.HasPrefix(line, "RCPT"):
+						_, _ = c.Write([]byte(rcpt + "\r\n"))
+					case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "MAIL"), strings.HasPrefix(line, "QUIT"):
 						_, _ = c.Write([]byte("250 ok\r\n"))
 					}
 				}
@@ -221,14 +254,7 @@ func TestUnclearFinalReply(t *testing.T) {
 		}
 	}()
 
-	_, err = offer(sendConfig{server: l.Addr().String(), helo: "x", from: "a@x", to: []string{"b@x"}, size: 10, retryFor: 10 * time.Second}, 1)
-	if !errors.Is(err, errUnknown) {
-		t.Fatalf("err = %v, want the lost final reply", err)
-	}
-
-	if n := len(sessions); n != 1 {
-		t.Fatalf("%d sessions, want one", n)
-	}
+	return l.Addr().String(), sessions
 }
 
 // TestLMTPReplies expects one final reply per recipient over LMTP.
@@ -389,6 +415,7 @@ func TestSinkProtocol(t *testing.T) {
 	}{
 		{true, [][2]string{{"", "220"}, {"EHLO x", "500"}, {"HELO x", "500"}, {"MAIL FROM:<a@x>", "503"}, {"LHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}}},
 		{false, [][2]string{{"", "220"}, {"LHLO x", "500"}, {"MAIL FROM:<a@x>", "503"}, {"HELO x", "250"}, {"MAIL FROM:<a@x>", "250"}}},
+		{false, [][2]string{{"", "220"}, {"EHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@x>", "250"}, {"EHLO x", "250"}, {"DATA", "503"}, {"MAIL FROM:<a@x>", "250"}}},
 		{false, [][2]string{{"", "220"}, {"EHLO x", "250"}, {"RCPT TO:<b@x>", "503"}, {"DATA", "503"}, {"MAIL FROM:<>", "250"}, {"MAIL FROM:<>", "503"}, {"RCPT TO:<b@x>", "250"}, {"RSET", "250"}, {"RCPT TO:<b@x>", "503"}}},
 	} {
 		conn, err := net.Dial("tcp", startSink(t, &peer{j: j, name: "p", lmtp: c.lmtp}))
@@ -441,5 +468,41 @@ func TestSinkBareLF(t *testing.T) {
 	recs, err := load(path, "")
 	if err != nil || len(recs) != 0 {
 		t.Fatalf("records %d, err %v; want none", len(recs), err)
+	}
+}
+
+// TestJournalSyncFailure cuts off a record that was not synced and keeps
+// <, > and & readable in the records it keeps.
+func TestJournalSyncFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.jsonl")
+
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := j.add(record{MessageID: "<a.1@mailprobe.invalid>", To: []string{"x@y"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := syncFile
+
+	t.Cleanup(func() { syncFile = orig })
+
+	syncFile = func(*os.File) error { return errors.New("disk gone") }
+
+	if err := j.add(record{MessageID: "<a.2@mailprobe.invalid>", To: []string{"x@y"}}); err == nil {
+		t.Fatal("a failed sync was reported as success")
+	}
+
+	syncFile = orig
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(b), "a.2@") || !strings.Contains(string(b), `"<a.1@mailprobe.invalid>"`) {
+		t.Fatalf("journal = %q, want only the synced record, unescaped", b)
 	}
 }
