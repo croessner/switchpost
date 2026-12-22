@@ -196,7 +196,7 @@ type Route struct {
 	EHLOName string `cfg:"smtp.ehlo_name,format=hostname,reload=next_attempt"`
 	BindIPv4 string `cfg:"smtp.bind_ipv4,maxlen=64,reload=next_attempt"`
 	BindIPv6 string `cfg:"smtp.bind_ipv6,maxlen=64,reload=next_attempt"`
-	// DestinationLimitMap names a static lookup.maps entry of the using
+	// DestinationLimitMap names a lookup.maps entry of the using
 	// instance whose hit names a smtp.rate_limits profile for the
 	// recipient domain; a miss takes DefaultDestinationLimit (M3.4 WP-8).
 	DestinationLimitMap     string `cfg:"smtp.destination_limit_map_ref,maxlen=64,reload=restart"`

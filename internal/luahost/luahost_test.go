@@ -133,9 +133,12 @@ func TestLookupPatterns(t *testing.T) {
 
 	maps["file"] = config.LookupMap{Type: "lmdb", Path: file}
 	maps["closed"] = maps["file"] // in no binding's allowlist
+	maps["all"] = config.LookupMap{Type: "list", MapsRef: []string{"plain", "member", "roles"}}
+	maps["member"] = maps["file"]
+	maps["down"] = config.LookupMap{Type: "list", MapsRef: []string{"closed", "plain"}}
 
 	rt := &Runtime{maps: maps, patterns: regexpMaps(maps)}
-	if err := rt.openFiles(&lookup.Files{}, map[string]config.LuaBinding{"b": {Maps: []string{"file"}}}); err != nil {
+	if err := rt.openFiles(&lookup.Files{}, map[string]config.LuaBinding{"b": {Maps: []string{"file", "all"}}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -149,6 +152,10 @@ func TestLookupPatterns(t *testing.T) {
 		{"file", "k", "hit", "a,b"},
 		{"file", "x", "miss", ""},
 		{"closed", "k", "error", ""},
+		{"all", "k", "hit", "v"},
+		{"all", "postmaster@example.test", "hit", "system@example.org,postmaster-copy@example.org"},
+		{"all", "x", "miss", ""},
+		{"down", "k", "error", ""}, // a failed member lets no later one decide
 	} {
 		if kind, value, _ := rt.lookup(tc.m, tc.key); kind != tc.kind || value != tc.value {
 			t.Errorf("%s %s: %s %q", tc.m, tc.key, kind, value)

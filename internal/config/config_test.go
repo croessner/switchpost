@@ -3215,7 +3215,7 @@ func regexpVariants(t *testing.T, src string) {
 		"entries in regexp map":    {"      names:\n        lookup.type: regexp\n", "      names:\n        lookup.type: regexp\n        lookup.entries: {\"@x.example\": [\"@example.test\"]}\n", CodeConflict, in + "lookup.maps/names/lookup.entries"},
 		"regexp over a connection": {"      names:\n        lookup.type: regexp\n", "      names:\n        lookup.type: regexp\n        lookup.connection_ref: dir\n", CodeConflict, in + "lookup.maps/names/lookup.type"},
 		"regexp sender logins": {"      logins:\n        lookup.entries:\n          \"Sales@Example.test\": [\"u-anna\", \"u-ben\"]\n          \"anna@example.test\": [\"u-anna\"]\n",
-			"      logins:\n        lookup.type: regexp\n        lookup.patterns: [{lookup.pattern: '@example\\.test$', lookup.values: [u-anna]}]\n", CodeValueNotImplemented, in + "lookup.maps/logins/lookup.type"},
+			"      logins:\n        lookup.type: regexp\n        lookup.patterns: [{lookup.pattern: '@example\\.test$', lookup.values: [\" u-anna\"]}]\n", CodeInvalidValue, in + "lookup.maps/logins/lookup.patterns/0/lookup.values/0"},
 	} {
 		if !strings.Contains(fx, tc.old) {
 			t.Fatalf("%s: fixture lacks %q", name, tc.old)

@@ -794,3 +794,38 @@ func TestAliasItems(t *testing.T) {
 		}
 	}
 }
+
+// TestMapKinds (M10.5): sender logins and account access from list maps with
+// a regexp member, copies from a list, and internationalized keys met by the
+// U-label and the A-label of a sender.
+func TestMapKinds(t *testing.T) {
+	static := func(entries map[string][]string) config.LookupMap {
+		return config.LookupMap{Type: "static", Entries: entries}
+	}
+	pattern := func(expr, value string) config.LookupMap {
+		return config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: expr, Values: []string{value}}}}
+	}
+
+	r, _ := testRules(t, func(ic *config.Instance) {
+		ic.Maps = map[string]config.LookupMap{
+			"known": static(map[string][]string{"Jörg@bücher.test": {"u1"}, "a@example.test": {"u2"}}), "own": pattern(`^(u[0-9])@example\.test$`, "$1"),
+			"logins": {Type: "list", MapsRef: []string{"known", "own"}},
+			"copies": {Type: "list", MapsRef: []string{"none", "copy"}}, "none": static(map[string][]string{}), "copy": pattern(`^@bücher|^@xn--bcher-kva\.test$`, "copy@example.test"),
+		}
+		ic.MailFromRules = []config.MailFromRule{{ID: "login", Mode: "enforce", Use: "sender_login", MapRef: "logins"}}
+		ic.BccRules = []config.BccRule{{ID: "c", Source: "sender", MapRef: "copies", AllowedDomains: []string{"example.test"}, Route: "mailbox"}}
+	})
+	f := sessionFacts{account: "u1", prepend: &prependSet{log: r.log}}
+
+	for sender, want := range map[string]int{
+		"jörg@BÜCHER.test": 0, "jörg@xn--bcher-kva.test": 0, "u1@example.test": 0, "u2@example.test": 553, "a@example.test": 553, "x@other.test": 553,
+	} {
+		if rp := r.mail(t.Context(), f, sender, nil); rp.Code != want {
+			t.Errorf("%s: %+v, want %d", sender, rp, want)
+		}
+	}
+
+	if got, ok := r.copyTarget(t.Context(), r.bcc[0], "x@bücher.test"); !ok || got != "copy@example.test" {
+		t.Errorf("copy target %q %t", got, ok)
+	}
+}

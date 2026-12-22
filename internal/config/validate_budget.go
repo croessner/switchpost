@@ -9,7 +9,7 @@ import (
 
 // validateBudgets checks the egress budgets (M3.4 WP-8, ARCHITECTURE
 // "Local delivery rates per source IP and recipient domain"): profile
-// references, static destination maps whose hits name profiles, source
+// references, destination maps whose hits name profiles, source
 // addresses as keys, and a counter directory wherever a budget applies.
 func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
 	maps := validateRouteBudgets(c, fail)
@@ -25,7 +25,7 @@ func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
 
 			limited = true
 
-			validateDestinationMap(c, in.Maps[m], ip.Child("lookup.maps").Child(m), fail)
+			validateDestinationMap(c, in, m, ip, fail)
 		}
 
 		for _, a := range sortedKeys(in.SourceIPLimits) {
@@ -40,21 +40,27 @@ func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
 	}
 }
 
-// validateDestinationMap requires a static map whose every hit names a
-// rate profile; dynamic sources are not implemented yet.
-func validateDestinationMap(c *Config, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
-	if refuseRegexp(m, mp, "destination limits", fail) || refuseList(m, mp, "destination limits", fail) {
+// validateDestinationMap requires that every hit names a rate profile. The
+// value of a lookup service, or one a pattern substitutes, is checked when
+// it is looked up (M10.5).
+func validateDestinationMap(c *Config, in Instance, name string, ip Path, fail func(Code, Path, string, ...Source)) {
+	m, mp := in.Maps[name], ip.Child("lookup.maps").Child(name)
+
+	switch {
+	case m.List():
+		for _, ref := range knownMembers(in, m) {
+			validateDestinationMap(c, in, ref, ip, fail)
+		}
+
 		return
-	}
-
-	if m.LMDB() {
-		fail(CodeValueNotImplemented, mp.Child("lookup.type"), "a static map; destination limits from an LMDB map are not implemented")
+	case m.Regexp():
+		validatePatternValues(m, mp, true, func(v string) bool { _, ok := c.RateLimits[v]; return ok }, "the name of a smtp.rate_limits entry", fail)
 
 		return
-	}
-
-	if m.ConnectionRef != "" {
-		fail(CodeValueNotImplemented, mp.Child("lookup.connection_ref"), "a static map; destination limits from a lookup service are not implemented")
+	case m.Dynamic():
+		if m.ConnectionRef != "" && m.Service != "map" {
+			fail(CodeConflict, mp.Child("lookup.service"), "map for destination limits")
+		}
 
 		return
 	}

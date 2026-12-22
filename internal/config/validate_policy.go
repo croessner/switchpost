@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/idna"
 )
@@ -278,7 +280,21 @@ func validateBccMap(in Instance, ip, rp Path, r BccRule, allowed func(Path, stri
 		fail(CodeUnknownReference, rp.Child("bcc.map_ref"), "the name of a lookup.maps entry of this instance")
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a bcc map")
-	case refuseRegexp(m, mp, "bcc maps", fail), refuseList(m, mp, "bcc maps", fail):
+	case m.List():
+		for _, ref := range knownMembers(in, m) {
+			sub := r
+			sub.MapRef = ref
+			validateBccMap(in, ip, rp, sub, allowed, fail)
+		}
+	case m.Regexp():
+		for i, p := range m.Patterns {
+			vp := mp.Child("lookup.patterns").Index(i).Child("lookup.values")
+			if len(p.Values) != 1 {
+				fail(CodeInvalidValue, vp, "one target mailbox")
+			} else if !strings.Contains(p.Values[0], "$") {
+				allowed(vp.Index(0), p.Values[0])
+			}
+		}
 	case !m.Dynamic():
 		seen := map[string]string{}
 
@@ -291,8 +307,8 @@ func validateBccMap(in Instance, ip, rp Path, r BccRule, allowed func(Path, stri
 
 			seen[CanonicalKey(k)] = k
 
-			if !CanonicalTarget(k) {
-				fail(CodeInvalidValue, ep, "an ASCII mailbox or @domain")
+			if !validMapKey(k) {
+				fail(CodeInvalidValue, ep, "a mailbox or @domain")
 			}
 
 			if v := m.Entries[k]; len(v) != 1 {
@@ -367,8 +383,8 @@ func validateCanonicalMap(in Instance, ip Path, key, name string, fail func(Code
 
 			seen[folded] = k
 
-			if !CanonicalTarget(k) {
-				fail(CodeInvalidValue, ep, "an ASCII mailbox or @domain")
+			if !validMapKey(k) {
+				fail(CodeInvalidValue, ep, "a mailbox or @domain")
 			}
 
 			if v := m.Entries[k]; len(v) != 1 || !CanonicalTarget(v[0]) {
@@ -386,8 +402,43 @@ func CanonicalKey(k string) string {
 		return k
 	}
 
-	return k[:at+1] + strings.ToLower(k[at+1:])
+	return k[:at+1] + DomainKey(k[at+1:])
 }
+
+// validMapAddress is an address as a static key: ASCII, or an
+// internationalized one (RFC 6531) whose domain has an A-label form. Keys
+// and queried addresses meet in that form (M10.5).
+func validMapAddress(k string) bool {
+	at := strings.LastIndexByte(k, '@')
+	if at <= 0 {
+		return false
+	}
+
+	domain := DomainKey(k[at+1:])
+	if hasNonASCII(domain) {
+		return false
+	}
+
+	if !hasNonASCII(k[:at]) {
+		return validAddress(k[:at+1] + domain)
+	}
+
+	return utf8.ValidString(k) && at <= 64 && len(k) <= 254 && validHostname(domain) &&
+		!strings.ContainsFunc(k[:at], func(r rune) bool {
+			return unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune(`"(),:;<>@[\]`, r)
+		})
+}
+
+// validMapKey is an address or, with its leading @, a domain.
+func validMapKey(k string) bool {
+	if d, ok := strings.CutPrefix(k, "@"); ok {
+		return validMapDomain(d)
+	}
+
+	return validMapAddress(k)
+}
+
+func validMapDomain(d string) bool { return validHostname(DomainKey(d)) && !hasNonASCII(DomainKey(d)) }
 
 // CanonicalTarget reports whether v is an ASCII mailbox or an @domain.
 func CanonicalTarget(v string) bool {
@@ -435,14 +486,14 @@ func validateAliasEntries(m LookupMap, mp Path, fail func(Code, Path, string, ..
 	for _, k := range sortedKeys(m.Entries) {
 		ep := mp.Child("lookup.entries").Child(k)
 
-		if prev, dup := seen[strings.ToLower(k)]; dup {
+		if prev, dup := seen[mailKey(k)]; dup {
 			fail(CodeConflict, ep, "a key that differs from "+prev+" after lower-casing")
 		}
 
-		seen[strings.ToLower(k)] = k
+		seen[mailKey(k)] = k
 
-		if hasNonASCII(k) || !strings.Contains(k, "@") || !validAddress(k) {
-			fail(CodeInvalidValue, ep, "an ASCII address such as team@example.org")
+		if !validMapAddress(k) {
+			fail(CodeInvalidValue, ep, "an address such as team@example.org")
 		}
 
 		if len(m.Entries[k]) == 0 {
@@ -632,7 +683,7 @@ func validateListMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, st
 // refuseList refuses a list map for a consumer that takes one map only.
 func refuseList(m LookupMap, mp Path, use string, fail func(Code, Path, string, ...Source)) bool {
 	if m.List() {
-		fail(CodeValueNotImplemented, mp.Child("lookup.type"), "a single map; list maps serve recipients, alias, access and canonical maps, not "+use)
+		fail(CodeValueNotImplemented, mp.Child("lookup.type"), "a single map, not a list map, for "+use)
 	}
 
 	return m.List()
@@ -862,7 +913,16 @@ func validateSenderLoginRef(in Instance, ref string, p, ip Path, fail func(Code,
 		fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry with the sender logins")
 	case !ok:
 		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
-	case refuseRegexp(m, mp, "sender_login maps", fail), refuseList(m, mp, "sender_login maps", fail):
+	case m.List():
+		for _, member := range knownMembers(in, m) {
+			if in.Maps[member].Service == "sender" {
+				fail(CodeConflict, ip.Child("lookup.maps").Child(member).Child("lookup.service"), "map in a list map; a sender service decides by itself")
+			}
+
+			validateSenderLoginRef(in, member, p, ip, fail)
+		}
+	case m.Regexp():
+		validatePatternValues(m, mp, false, validAccountID, "an account ID of 1 to 256 octets without control characters", fail)
 	case !m.Dynamic():
 		validateSenderLogins(m, mp, fail)
 	case m.Service == "access":
@@ -1281,7 +1341,11 @@ func validateAccountAccessRef(in Instance, mapRef string, p, ip Path, fail func(
 	m, ok := in.Maps[mapRef]
 	mp := ip.Child("lookup.maps").Child(mapRef)
 
-	if refuseList(m, mp, "account_access maps", fail) {
+	if m.List() {
+		for _, ref := range knownMembers(in, m) {
+			validateAccountAccessRef(in, ref, p, ip, fail)
+		}
+
 		return
 	}
 
@@ -1331,16 +1395,14 @@ func validateRecipientsRef(in Instance, d InboundDomain, p, ip Path, fail func(C
 		for _, k := range sortedKeys(m.Entries) {
 			ep := mp.Child("lookup.entries").Child(k)
 
-			if prev, dup := seen[strings.ToLower(k)]; dup {
+			if prev, dup := seen[mailKey(k)]; dup {
 				fail(CodeConflict, ep, "a key that differs from "+prev+" after lower-casing")
 			}
 
-			seen[strings.ToLower(k)] = k
+			seen[mailKey(k)] = k
 
-			switch at := strings.LastIndexByte(k, '@'); {
-			case hasNonASCII(k):
-				fail(CodeValueNotImplemented, ep, "an ASCII address; internationalized keys need A-labels")
-			case at <= 0 || !validAddress(k):
+			switch {
+			case !validMapAddress(k):
 				fail(CodeInvalidValue, ep, "a recipient address such as anna@example.org")
 			case len(m.Entries[k]) == 0 || slices.Contains(m.Entries[k], ""):
 				fail(CodeRequired, ep, "a non-empty value")
@@ -1358,9 +1420,9 @@ func validateAccessMap(in Instance, m LookupMap, p Path, fail func(Code, Path, s
 		ep := p.Child("lookup.entries").Child(k)
 
 		// Keys fold the domain only; two keys that fold alike collide.
-		folded := strings.ToLower(strings.TrimSuffix(k, "."))
-		if at := strings.LastIndexByte(k, '@'); at >= 0 {
-			folded = k[:at] + "@" + strings.ToLower(strings.TrimSuffix(k[at+1:], "."))
+		folded := CanonicalKey(k)
+		if !strings.Contains(k, "@") {
+			folded = DomainKey(k)
 		}
 
 		if prev, dup := seen[folded]; dup {
@@ -1369,10 +1431,7 @@ func validateAccessMap(in Instance, m LookupMap, p Path, fail func(Code, Path, s
 
 		seen[folded] = k
 
-		switch {
-		case hasNonASCII(k):
-			fail(CodeValueNotImplemented, ep, "an ASCII key; internationalized keys need A-labels")
-		case strings.Contains(k, "@") && !validAddress(k), !strings.Contains(k, "@") && !validHostname(k):
+		if at := strings.Contains(k, "@"); at && !validMapAddress(k) || !at && !validMapDomain(k) {
 			fail(CodeInvalidValue, ep, "an address or a domain")
 		}
 
@@ -1506,9 +1565,19 @@ func checkListenerRefs(in Instance, refs []string, p Path, fail func(Code, Path,
 
 // SenderKey normalizes an envelope address for a sender map: lower-case
 // local part and domain (ARCHITECTURE "Address and preview contract").
-// Non-ASCII keys need A-labels and are not implemented.
+// An internationalized domain is its A-label.
 func SenderKey(local, domain string) string {
 	return strings.ToLower(local) + "@" + DomainKey(domain)
+}
+
+// mailKey is SenderKey of a whole address; other text stays as it is.
+func mailKey(k string) string {
+	at := strings.LastIndexByte(k, '@')
+	if at < 0 {
+		return k
+	}
+
+	return SenderKey(k[:at], k[at+1:])
 }
 
 // DomainKey is the spelling in which domains compare: lower case, no
@@ -1535,20 +1604,13 @@ func validateSenderLogins(m LookupMap, p Path, fail func(Code, Path, string, ...
 	for _, k := range sortedKeys(m.Entries) {
 		ep := p.Child("lookup.entries").Child(k)
 
-		if hasNonASCII(k) {
-			fail(CodeValueNotImplemented, ep, "an ASCII address; internationalized keys need A-labels")
-
-			continue
-		}
-
-		at := strings.LastIndexByte(k, '@')
-		if at <= 0 || !validAddress(k) {
+		if !validMapAddress(k) {
 			fail(CodeInvalidValue, ep, "an envelope address such as anna@example.org")
 
 			continue
 		}
 
-		key := SenderKey(k[:at], k[at+1:])
+		key := mailKey(k)
 		if prev, dup := seen[key]; dup {
 			fail(CodeConflict, ep, "a key that differs from "+prev+" after lower-casing")
 		}
@@ -1871,7 +1933,15 @@ func validateIdentityMap(in Instance, l Listener, lp, ip Path, tls map[string]TL
 		fail(CodeUnknownReference, p, "the name of a lookup.maps entry of this instance")
 
 		return
-	case refuseRegexp(m, mp, "partner identities", fail), refuseList(m, mp, "partner identities", fail):
+	case refuseRegexp(m, mp, "partner identities", fail):
+		return
+	case m.List():
+		for _, member := range knownMembers(in, m) {
+			sub := l
+			sub.IdentityMap = member
+			validateIdentityMap(in, sub, lp, ip, tls, fail)
+		}
+
 		return
 	case m.Dynamic():
 		if m.Service != "" && m.Service != "map" {
@@ -1881,6 +1951,10 @@ func validateIdentityMap(in Instance, l Listener, lp, ip Path, tls map[string]TL
 		return
 	}
 
+	validateIdentityEntries(m, mp, fail)
+}
+
+func validateIdentityEntries(m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
 	seen := map[string]string{}
 
 	for _, k := range sortedKeys(m.Entries) {

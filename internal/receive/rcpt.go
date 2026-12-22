@@ -103,7 +103,7 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 		case "access_map":
 			rr.access = lk.build(ic, c.MapRef, accessMap)
 		case "account_access":
-			rr.access = accountMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+			rr.access = lk.build(ic, c.MapRef, accountMap)
 		}
 
 		r.rcptRules = append(r.rcptRules, rr)

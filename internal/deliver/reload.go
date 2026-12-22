@@ -118,7 +118,7 @@ func (r *reloader) reload(ctx context.Context) error {
 		return err
 	}
 
-	lua, sel, maps, err := openPlans(r.o.Instance, ic, r.o.Log)
+	plan, err := openPlans(r.o.Instance, ic, c.Config.Routes, r.o.Log)
 	if err != nil {
 		closeHooks(0, gen{hooks: regs})
 		review.Close()
@@ -127,7 +127,7 @@ func (r *reloader) reload(ctx context.Context) error {
 	}
 
 	r.svc.cfg.Telemetry.prime(routes)
-	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: sel, Maps: maps, Hooks: regs, LocalName: localName(ic), Lua: lua})
+	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: plan.sel, Maps: plan.maps, LimitMaps: plan.limits, Hooks: regs, LocalName: localName(ic), Lua: plan.lua})
 	r.active, active = routes, true
 
 	r.review.Close()

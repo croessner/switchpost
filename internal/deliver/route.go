@@ -789,54 +789,114 @@ func routeSelection(ic config.Instance) []Choice {
 	return out
 }
 
-// openSelection is routeSelection with the clients of its transport maps
-// behind a lookup connection (M5); the set closes with the generation.
-func openSelection(files *lookup.Files, instance string, ic config.Instance) ([]Choice, *lookupconn.Set, error) {
-	sel := routeSelection(ic)
+// plans are the parts of a generation that open files or connections.
+type plans struct {
+	lua *luaStages
+	sel []Choice
+	// maps holds the clients of the maps behind a lookup connection (M5);
+	// it closes with the generation.
+	maps   *lookupconn.Set
+	limits map[string]lookup.Map
+}
+
+// openMaps is the route selection and the destination limit maps with the
+// clients they need.
+func (p *plans) openMaps(files *lookup.Files, instance string, ic config.Instance, routes map[string]config.Route) error {
+	p.sel = routeSelection(ic)
 	want := map[string]bool{}
 
-	for _, c := range sel {
+	for _, c := range p.sel {
 		if c.Lookup != "" {
 			want[c.Lookup] = true
 		}
 	}
 
-	if len(want) == 0 {
-		return sel, nil, nil
-	}
+	limited := map[string]bool{}
 
-	set, err := lookupconn.Open(instance, ic, files, func(name string) bool { return want[name] })
-	if err != nil {
-		return nil, nil, err
-	}
+	for _, r := range routes {
+		if m := ic.Maps[r.DestinationLimitMap]; r.DestinationLimitMap != "" && !plainMap(m) {
+			limited[r.DestinationLimitMap] = true
 
-	for i := range sel {
-		if sel[i].Lookup != "" {
-			sel[i].Dyn = set.Maps[sel[i].Lookup]
+			for _, name := range append([]string{r.DestinationLimitMap}, m.MapsRef...) {
+				if ic.Maps[name].Dynamic() {
+					want[name] = true
+				}
+			}
 		}
 	}
 
-	return sel, set, nil
+	if len(want) > 0 {
+		set, err := lookupconn.Open(instance, ic, files, func(name string) bool { return want[name] })
+		if err != nil {
+			return err
+		}
+
+		p.maps = set
+	}
+
+	for i := range p.sel {
+		if p.sel[i].Lookup != "" {
+			p.sel[i].Dyn = p.maps.Maps[p.sel[i].Lookup]
+		}
+	}
+
+	p.limits = map[string]lookup.Map{}
+
+	for name := range limited {
+		p.limits[name] = p.limitMap(ic, name)
+	}
+
+	return nil
 }
 
-// openPlans opens the outbound Lua call sites and the route selection
-// with its lookup clients; a failure closes what was opened.
-func openPlans(instance string, ic config.Instance, log *slog.Logger) (*luaStages, []Choice, *lookupconn.Set, error) {
+// plainMap is a static map, whose limits are compiled once.
+func plainMap(m config.LookupMap) bool { return !m.Dynamic() && !m.Regexp() && !m.List() }
+
+// limitMap is a destination map as deliver asks it: with one domain in the
+// counters' spelling.
+func (p *plans) limitMap(ic config.Instance, name string) lookup.Map {
+	m := ic.Maps[name]
+
+	switch {
+	case m.List():
+		out := make(lookup.First, 0, len(m.MapsRef))
+		for _, ref := range m.MapsRef {
+			out = append(out, p.limitMap(ic, ref))
+		}
+
+		return out
+	case m.Dynamic():
+		return p.maps.Maps[name]
+	case m.Regexp():
+		return regexpMap(m)
+	}
+
+	s := lookup.Static{}
+	for k, v := range m.Entries {
+		s[budgetDomain(k)] = v
+	}
+
+	return s
+}
+
+// openPlans opens the outbound Lua call sites and the lookup clients; a
+// failure closes what was opened.
+func openPlans(instance string, ic config.Instance, routes map[string]config.Route, log *slog.Logger) (*plans, error) {
 	files := &lookup.Files{}
 
 	lua, err := openLua(files, instance, ic, log)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 
-	sel, maps, err := openSelection(files, instance, ic)
-	if err != nil {
+	p := &plans{lua: lua}
+	if err := p.openMaps(files, instance, ic, routes); err != nil {
 		lua.close()
 
-		return nil, nil, nil, err
+		return nil, err
 	}
 
-	return lua, sel, maps, nil
+	return p, nil
 }
 
 // regexpMap compiles a regexp transport map; the load checks compiled

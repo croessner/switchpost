@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 )
@@ -716,4 +719,121 @@ func TestBudgetBrakeWait(t *testing.T) {
 	// Past the window the age of the events decides.
 	lower(20, 2*time.Hour)
 	wait(time.Hour)
+}
+
+// TestBudgetLimitMap (M10.5): a map asked per attempt names each domain's
+// profile once per attempt, a miss takes the default, and a failed answer or
+// an unknown profile holds the recipient back before any connection.
+func TestBudgetLimitMap(t *testing.T) {
+	f := newFixture(t)
+	p := &peer{rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	b, err := OpenBudgets(budgetDir(t), nil, time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = b.Close() })
+
+	m := &countingMap{m: lookup.Static{"one.test": {"one"}, "bad.test": {"nowhere"}, "two.test": {"one", "two"}}, fail: "down.test"}
+	route := Route{NextHop: addr, DefaultLimits: perMinute(2), LimitMap: "limits", LimitProfiles: map[string][]Limit{"one": perMinute(1)}}
+
+	one := f.publish("a@example.test", message, "relay", "x@one.test", "y@one.test")
+	def := f.publish("a@example.test", message, "relay", "x@other.test", "y@other.test")
+	held := map[string]queue.QueueID{}
+
+	for _, d := range []string{"down.test", "bad.test", "two.test"} {
+		held[d] = f.publish("a@example.test", message, "relay", "x@"+d)
+	}
+
+	f.delivererCfg(map[string]Route{"relay": route}, func(c *Config) { c.Budgets, c.LimitMaps = b, map[string]lookup.Map{"limits": m} })
+
+	if j := f.waitFinal(one, func(j filestore.Job) bool { return j.Rcpts[0].State.Final() && j.Rcpts[1].Reason != "" }); j.Rcpts[1].Reason != reasonBudgetWait {
+		t.Errorf("profile of the map: %+v", j.Rcpts)
+	}
+
+	f.waitFinal(def, func(j filestore.Job) bool { return j.Rcpts[0].State.Final() && j.Rcpts[1].State.Final() })
+
+	for d, qid := range held {
+		if r := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Reason != "" }).Rcpts[0]; r.Reason != reasonBudgetUnavailable || r.Attempts != 0 {
+			t.Errorf("%s: %+v", d, r)
+		}
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.conns != 2 {
+		t.Errorf("%d connections, want 2", p.conns)
+	}
+
+	if n := m.asked("other.test"); n != 1 {
+		t.Errorf("a domain of one attempt was asked %d times", n)
+	}
+}
+
+type countingMap struct {
+	m    lookup.Map
+	fail string
+
+	mu  sync.Mutex
+	got map[string]int
+}
+
+func (c *countingMap) Lookup(ctx context.Context, key string) lookup.Result {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.got == nil {
+		c.got = map[string]int{}
+	}
+
+	c.got[key]++
+
+	if key == c.fail {
+		return lookup.Result{Kind: lookup.Unavailable}
+	}
+
+	return c.m.Lookup(ctx, key)
+}
+
+func (c *countingMap) asked(key string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.got[key]
+}
+
+// TestLimitMapKinds: list, regexp and static members answer in order with
+// the domain in the counters' spelling, and every profile counts for the
+// longest window.
+func TestLimitMapKinds(t *testing.T) {
+	ic := config.Instance{Maps: map[string]config.LookupMap{
+		"all":    {Type: "list", MapsRef: []string{"static", "re"}},
+		"static": {Type: "static", Entries: map[string][]string{"bücher.test": {"slow"}}},
+		"re":     {Type: "regexp", Patterns: []config.MapPattern{{Expr: `\.example$`, Values: []string{"std"}}}},
+	}}
+	routes := map[string]config.Route{"r": {DestinationLimitMap: "all", DefaultDestinationLimit: "std"}}
+
+	var p plans
+	if err := p.openMaps(&lookup.Files{}, "i", ic, routes); err != nil {
+		t.Fatal(err)
+	}
+
+	for domain, want := range map[string]string{"BÜCHER.test.": "slow", "xn--bcher-kva.test": "slow", "a.example": "std", "other.test": ""} {
+		if got := strings.Join(p.limits["all"].Lookup(t.Context(), budgetDomain(domain)).List, ","); got != want {
+			t.Errorf("%s: %q, want %q", domain, got, want)
+		}
+	}
+
+	window := func(d time.Duration) config.RateProfile {
+		return config.RateProfile{Windows: []config.RateWindow{{Window: config.Duration(d), MaxRecipientAttempts: 1}}}
+	}
+	built := map[string]Route{"r": {}}
+
+	horizon, err := routeLimits(config.Config{Routes: routes, RateLimits: map[string]config.RateProfile{"std": window(time.Minute), "slow": window(time.Hour)}}, ic, built)
+	if err != nil || horizon != time.Hour || built["r"].LimitMap != "all" || len(built["r"].LimitProfiles) != 2 {
+		t.Errorf("horizon %s, %+v, %v", horizon, built["r"], err)
+	}
 }

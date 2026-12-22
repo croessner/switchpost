@@ -281,7 +281,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 
 		if c.Use == "sender_login" {
 			m.mapName = c.MapRef
-			m.logins = senderMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+			m.logins = lk.build(ic, c.MapRef, senderMap)
 			m.checker = lk.senders[c.MapRef]
 		}
 
@@ -315,8 +315,11 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 // senderMap is a sender_login map: a connection map as it is, a static
 // map with its keys normalized like the queried key.
 func senderMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
-	if m.Dynamic() {
+	switch {
+	case m.Dynamic():
 		return dynamic
+	case m.Regexp():
+		return patternMap(m)
 	}
 
 	s := lookup.Static{}

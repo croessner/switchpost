@@ -54,7 +54,7 @@ func TestListMaps(t *testing.T) {
         lookup.maps_ref: [nope]
         lookup.type: regexp`, CodeConflict},
 		"member value":    {"[REJECT]", "[MAYBE]", CodeInvalidValue},
-		"account access":  {"smtpd.use: access_map", "smtpd.use: account_access", CodeValueNotImplemented},
+		"account value":   {"[REJECT]", "[MAYBE]", CodeInvalidValue},
 		"recipient value": {`{"anna@example.test": [u1]}`, `{"anna": [u1]}`, CodeInvalidValue},
 	} {
 		bad := strings.Replace(src, tc.old, tc.new, 1)
@@ -217,6 +217,86 @@ func TestDomainMapConfig(t *testing.T) {
 
 		if _, diags := compileString(src); len(diags) == 0 || !slices.ContainsFunc(diags, func(d Diagnostic) bool { return d.Path.String() == strings.TrimSuffix(c.path, "/") }) {
 			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
+// TestMapKinds (M10.5): sender logins, copies, account access, partner
+// identities, destination limits and Lua take list and, where a key is no
+// hash, regexp maps, each member checked for its use; static keys may be
+// internationalized and meet their A-label form.
+func TestMapKinds(t *testing.T) {
+	compile := func(maps, use string) Diagnostics {
+		t.Helper()
+
+		src := validWith(t, "    core.hostname:", "    lookup.maps:"+maps+"\n"+use+"\n    core.hostname:")
+		_, diags := compileString(src)
+
+		return diags
+	}
+
+	const (
+		login = "    smtpd.mail_from_rules: [{smtpd.use: sender_login, smtpd.map_ref: m}]"
+		acct  = "    smtpd.rcpt_rules: [{smtpd.use: account_access, smtpd.map_ref: m}]"
+		addr  = "    smtpd.rcpt_rules: [{smtpd.use: access_map, smtpd.map_ref: m}]"
+		alias = "    lookup.alias_map_ref: m"
+		canon = "    canonical.classes: [envelope_sender]\n    canonical.map_ref: m"
+		bcc   = "    bcc.rules: [{bcc.id: c, bcc.source: sender, bcc.map_ref: m, bcc.allowed_domains: [example.test], bcc.route_ref: mailbox}]"
+		list  = "\n      m: {lookup.type: list, lookup.maps_ref: [a, b]}"
+	)
+
+	pattern := func(name, value string) string {
+		return "\n      " + name + ": {lookup.type: regexp, lookup.patterns: [{lookup.pattern: '^x', lookup.values: [\"" + value + "\"]}]}"
+	}
+	static := func(name, entry string) string {
+		return "\n      " + name + ": {lookup.type: static, lookup.entries: {" + entry + "}}"
+	}
+
+	for name, tc := range map[string]struct {
+		maps, use string
+		code      Code
+		path      string
+	}{
+		"logins":              {list + static("a", `"a@example.test": u1`) + pattern("b", "u-$1"), login, "", ""},
+		"login value":         {list + static("a", `"a@example.test": u1`) + pattern("b", " u"), login, CodeInvalidValue, "lookup.maps/b/lookup.patterns/0/lookup.values/0"},
+		"account access":      {list + static("a", "u1: REJECT") + pattern("b", "DEFER"), acct, "", ""},
+		"copies":              {list + static("a", `"@example.test": copy@example.test`) + pattern("b", "copy@example.test"), bcc, "", ""},
+		"copy outside":        {list + static("a", `"@example.test": copy@example.test`) + pattern("b", "copy@other.test"), bcc, CodeConflict, "lookup.maps/b/lookup.patterns/0/lookup.values/0"},
+		"login key":           {static("m", `"jörg@bücher.test": u1`), login, "", ""},
+		"login key twice":     {static("m", `"a@bücher.test": u1, "A@xn--bcher-kva.test": u2`), login, CodeConflict, "lookup.maps/m/lookup.entries/a@bücher.test"},
+		"alias key":           {static("m", `"team@bücher.test": a@example.test`), alias, "", ""},
+		"alias key twice":     {static("m", `"team@bücher.test": a@example.test, "Team@BÜCHER.test": b@example.test`), alias, CodeConflict, "lookup.maps/m/lookup.entries/team@bücher.test"},
+		"alias target":        {static("m", `"team@example.test": a@bücher.test`), alias, CodeInvalidValue, "lookup.maps/m/lookup.entries/team@example.test/0"},
+		"access domain":       {static("m", `"bücher.test": REJECT, "ä@bücher.test": DUNNO`), addr, "", ""},
+		"access domain twice": {static("m", `"bücher.test": REJECT, "XN--BCHER-KVA.test.": DUNNO`), addr, CodeConflict, "lookup.maps/m/lookup.entries/bücher.test"},
+		"canonical domain":    {static("m", `"@bücher.test": "@example.test"`), canon, "", ""},
+		"no IDNA domain":      {static("m", `"a@\u2028.test": u1`), login, CodeInvalidValue, "lookup.maps/m/lookup.entries/a@\u2028.test"},
+		"space in local part": {static("m", `"ä b@example.test": u1`), login, CodeInvalidValue, "lookup.maps/m/lookup.entries/\"ä b@example.test\""},
+	} {
+		diags := compile(tc.maps, tc.use)
+		if ok := tc.code == "" && !diags.HasErrors() || tc.code != "" && hasDiag(diags, tc.code, tc.path); !ok {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
+// TestLimitMaps (M10.5): destination limits take every kind of map; a value
+// known at load names a profile.
+func TestLimitMaps(t *testing.T) {
+	c := &Config{RateLimits: map[string]RateProfile{"std": {}}}
+	in := Instance{Maps: map[string]LookupMap{
+		"list": {Type: "list", MapsRef: []string{"re", "file", "static"}}, "re": {Type: "regexp", Patterns: []MapPattern{{Expr: "a", Values: []string{"std"}}, {Expr: "(b)", Values: []string{"$1"}}}},
+		"file": {Type: "lmdb", Path: "/m"}, "static": {Entries: map[string][]string{"example.test": {"std"}}}, "service": {ConnectionRef: "c", Service: "map"},
+		"bad": {Type: "regexp", Patterns: []MapPattern{{Expr: "a", Values: []string{"other"}}}}, "sender": {ConnectionRef: "c", Service: "sender"}, "wrong": {Type: "list", MapsRef: []string{"bad"}},
+	}}
+
+	for name, want := range map[string]int{"list": 0, "re": 0, "file": 0, "static": 0, "service": 0, "bad": 1, "sender": 1, "wrong": 1} {
+		n := 0
+
+		validateDestinationMap(c, in, name, Path{"x"}, func(Code, Path, string, ...Source) { n++ })
+
+		if n != want {
+			t.Errorf("%s: %d diagnostics, want %d", name, n, want)
 		}
 	}
 }

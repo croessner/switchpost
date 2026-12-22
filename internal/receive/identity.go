@@ -24,21 +24,24 @@ func identityMaps(ic config.Instance, lk *lookups) map[string]identityMap {
 			continue
 		}
 
-		id := identityMap{name: l.IdentityMap, m: lk.maps[l.IdentityMap]}
-
-		if m := ic.Maps[l.IdentityMap]; !m.Dynamic() {
-			s := lookup.Static{}
-			for k, v := range m.Entries {
-				s[config.FingerprintKey(k)] = v
-			}
-
-			id.m = s
-		}
-
-		out[name] = id
+		out[name] = identityMap{name: l.IdentityMap, m: lk.build(ic, l.IdentityMap, keyMap)}
 	}
 
 	return out
+}
+
+// keyMap is an identity map with static keys in the form of the queried one.
+func keyMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
+	if m.Dynamic() {
+		return dynamic
+	}
+
+	s := lookup.Static{}
+	for k, v := range m.Entries {
+		s[config.FingerprintKey(k)] = v
+	}
+
+	return s
 }
 
 // identify asks for the client's partner at each MAIL, so a changed map

@@ -69,7 +69,7 @@ func compileHeaders(r *rules, ic config.Instance, lk *lookups) {
 		h := headerRule{
 			check: mailRule{
 				id: c.ID, mode: c.Mode, use: c.Use, mapName: c.MapRef,
-				logins: senderMap(ic.Maps[c.MapRef], lk.maps[c.MapRef]), checker: lk.senders[c.MapRef],
+				logins: lk.build(ic, c.MapRef, senderMap), checker: lk.senders[c.MapRef],
 			},
 			from:   len(c.Fields) == 0 || slices.Contains(c.Fields, "from"),
 			sender: len(c.Fields) == 0 || slices.Contains(c.Fields, "sender"),

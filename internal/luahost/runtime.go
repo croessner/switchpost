@@ -185,16 +185,19 @@ func (rt *Runtime) openFiles(files *lookup.Files, own map[string]config.LuaBindi
 
 	for _, b := range own {
 		for _, name := range b.Maps {
-			if !rt.maps[name].LMDB() || rt.files[name] != nil {
-				continue
-			}
+			// A list map reads the files of its members.
+			for _, ref := range append([]string{name}, rt.maps[name].MapsRef...) {
+				if !rt.maps[ref].LMDB() || rt.files[ref] != nil {
+					continue
+				}
 
-			f, err := files.Open(rt.maps[name].Path)
-			if err != nil {
-				return fmt.Errorf("lookup map %s: %w", name, err)
-			}
+				f, err := files.Open(rt.maps[ref].Path)
+				if err != nil {
+					return fmt.Errorf("lookup map %s: %w", ref, err)
+				}
 
-			rt.files[name] = f
+				rt.files[ref] = f
+			}
 		}
 	}
 
@@ -231,6 +234,21 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 	m, ok := rt.maps[mapName]
 	if !ok || m.ConnectionRef != "" {
 		return "error", "", "unavailable"
+	}
+
+	// The first member that does not miss answers; no member is a list.
+	if m.List() {
+		for _, ref := range m.MapsRef {
+			if rt.maps[ref].List() {
+				return "error", "", "unavailable"
+			}
+
+			if outcome, value, code := rt.lookup(ref, key); outcome != "miss" {
+				return outcome, value, code
+			}
+		}
+
+		return "miss", "", ""
 	}
 
 	if m.LMDB() {

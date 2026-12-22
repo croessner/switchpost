@@ -198,6 +198,8 @@ type run struct {
 	// WP-8); budgetDown marks a session the counters refused.
 	waits      map[int]time.Time
 	budgetDown bool
+	// limits are the profiles limitsFor looked up, by map and domain.
+	limits map[string][]Limit
 	// waitScope is the deciding limit scope per waiting position, and
 	// scopes the scopes of the last reservation's claims (M4.5 WP-4b).
 	waitScope map[int]string

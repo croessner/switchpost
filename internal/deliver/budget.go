@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -975,8 +977,18 @@ func (a *run) budgetBlocked(route Route, network string, src netip.Addr, env smt
 	}
 
 	claims := make([]Claim, len(env.To))
+
 	for i, p := range env.To {
-		claims[i] = Claim{Domain: p.Domain, Limits: route.destinationLimits(p.Domain)}
+		limits, err := a.limitsFor(route, p.Domain)
+		if err != nil {
+			// No connection: without its limit a recipient is not sent.
+			a.s.cfg.Log.Error("egress budget unavailable", "route", a.l.Route, "error", err)
+			a.waits, a.waitScope, a.budgetDown = nil, nil, true
+
+			return refusedAll(len(env.To), errBudgetUnavailable), true
+		}
+
+		claims[i] = Claim{Domain: p.Domain, Limits: limits}
 	}
 
 	waits, blocked := b.Peek(src, claims)
@@ -1035,7 +1047,12 @@ func (a *run) budget(route Route, conn net.Conn, to []smtp.Path) ([]bool, []time
 	limited := len(a.s.cfg.SourceLimits[src]) > 0
 
 	for i, p := range to {
-		claims[i] = Claim{Domain: p.Domain, Limits: route.destinationLimits(p.Domain)}
+		limits, err := a.limitsFor(route, p.Domain)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		claims[i] = Claim{Domain: p.Domain, Limits: limits}
 		limited = limited || len(claims[i].Limits) > 0
 	}
 
@@ -1055,6 +1072,64 @@ func (a *run) budget(route Route, conn net.Conn, to []smtp.Path) ([]bool, []time
 	}
 
 	return granted, waits, rsv, err
+}
+
+// errLimitLookup: a destination map did not answer or named no profile.
+var errLimitLookup = errors.New("deliver: destination limit lookup failed")
+
+// limitsFor is the profile of the recipient domain. A map asked per attempt
+// answers once per attempt and domain; a failure is an error, never the
+// route's default, which may allow more.
+func (a *run) limitsFor(route Route, domain string) ([]Limit, error) {
+	if route.LimitMap == "" {
+		return route.destinationLimits(domain), nil
+	}
+
+	key := budgetDomain(domain)
+	id := route.LimitMap + " " + key
+
+	if l, ok := a.limits[id]; ok {
+		return l, nil
+	}
+
+	m := a.g.limits[route.LimitMap]
+	if m == nil {
+		return nil, errLimitLookup
+	}
+
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var out []Limit
+
+	switch res := m.Lookup(ctx, key); {
+	case res.Kind == lookup.Miss:
+		out = route.DefaultLimits
+	case res.Failed():
+		return nil, fmt.Errorf("%w: map %s, %s", errLimitLookup, route.LimitMap, res.Kind)
+	default:
+		v := res.Items()
+		if len(v) != 1 {
+			return nil, fmt.Errorf("%w: map %s, not one profile name", errLimitLookup, route.LimitMap)
+		}
+
+		l, ok := route.LimitProfiles[v[0]]
+		if !ok {
+			return nil, fmt.Errorf("%w: map %s, an unknown profile", errLimitLookup, route.LimitMap)
+		}
+
+		out = l
+	}
+
+	if a.limits == nil {
+		a.limits = map[string][]Limit{}
+	}
+
+	a.limits[id] = out
+
+	return out, nil
 }
 
 // destinationLimits is the profile of the recipient domain: its entry in
@@ -1092,8 +1167,13 @@ func (a *run) pace(brakes []queuewire.Brake) {
 			err           = ErrNoRate
 		)
 
-		if a.source.IsValid() && a.s.cfg.Budgets != nil {
-			before, after, err = a.s.cfg.Budgets.Brake(a.source, b.Domain, a.g.routes[a.l.Route].destinationLimits(b.Domain), b.Percent, time.Duration(b.DurationMS)*time.Millisecond, b.Rule, b.Reason)
+		limits, lookupErr := a.limitsFor(a.g.routes[a.l.Route], b.Domain)
+
+		switch {
+		case lookupErr != nil:
+			err = lookupErr
+		case a.source.IsValid() && a.s.cfg.Budgets != nil:
+			before, after, err = a.s.cfg.Budgets.Brake(a.source, b.Domain, limits, b.Percent, time.Duration(b.DurationMS)*time.Millisecond, b.Rule, b.Reason)
 		}
 
 		if err != nil {

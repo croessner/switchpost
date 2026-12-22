@@ -48,7 +48,7 @@ func compileBcc(r *rules, ic config.Instance, lk *lookups) {
 		}
 
 		if c.MapRef != "" {
-			b.m = canonicalMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+			b.m = lk.build(ic, c.MapRef, canonicalMap)
 		}
 
 		r.bcc = append(r.bcc, b)

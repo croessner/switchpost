@@ -410,7 +410,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	lua, sel, maps, err := openPlans(o.Instance, ic, o.Log)
+	plan, err := openPlans(o.Instance, ic, o.Config.Routes, o.Log)
 	if err != nil {
 		closeHooks(0, gen{hooks: regs})
 
@@ -421,7 +421,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: sel, SelectionMaps: maps, Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
+		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, SelectionMaps: plan.maps, LimitMaps: plan.limits, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},
@@ -591,6 +591,16 @@ func routeLimits(c config.Config, ic config.Instance, routes map[string]Route) (
 			for k, v := range m.Entries {
 				rt.DestinationLimits[budgetDomain(k)] = limits(c.RateLimits[v[0]])
 				widest(rt.DestinationLimits[budgetDomain(k)])
+			}
+
+			// Any other map may name every profile.
+			if !plainMap(m) {
+				rt.LimitMap, rt.LimitProfiles = r.DestinationLimitMap, map[string][]Limit{}
+
+				for p, w := range c.RateLimits {
+					rt.LimitProfiles[p] = limits(w)
+					widest(rt.LimitProfiles[p])
+				}
 			}
 		}
 

@@ -24,6 +24,7 @@ import (
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/lookupconn"
 	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/internal/worker"
@@ -77,6 +78,11 @@ type Route struct {
 	// (lower case), DefaultLimits those of the others (M3.4 WP-8).
 	DestinationLimits map[string][]Limit
 	DefaultLimits     []Limit
+	// LimitMap names a destination map that is asked at each attempt, a
+	// lookup service, LMDB, regexp or list map (M10.5); its hit names one
+	// of LimitProfiles.
+	LimitMap      string
+	LimitProfiles map[string][]Limit
 	// Auth is the service login of a fixed relay host (M4.4 WP-3b); nil
 	// never sends AUTH. The configuration allows it only with a fixed TCP
 	// next hop and verify.
@@ -107,6 +113,8 @@ type Config struct {
 	// SelectionMaps holds the lookup clients of Selection's transport
 	// maps behind a connection (M5); they close with the generation.
 	SelectionMaps *lookupconn.Set
+	// LimitMaps are the maps Route.LimitMap names.
+	LimitMaps map[string]lookup.Map
 	// Dial opens a connection to a next hop; default net.Dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// DialFrom opens a TCP connection from a bound source address, and
@@ -162,6 +170,7 @@ type gen struct {
 	local     string
 	lua       *luaStages // outbound Lua call sites (M4.4 WP-3); nil without
 	maps      *lookupconn.Set
+	limits    map[string]lookup.Map
 }
 
 // Update is a reload's part for the deliver service.
@@ -170,6 +179,7 @@ type Update struct {
 	Routes    map[string]Route
 	Selection []Choice
 	Maps      *lookupconn.Set
+	LimitMaps map[string]lookup.Map
 	Hooks     []*hookhost.Reg
 	LocalName string
 	Lua       *luaStages
@@ -177,7 +187,7 @@ type Update struct {
 
 // Activate makes u the generation of new attempts.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, maps: u.Maps, hooks: u.Hooks, local: u.LocalName, lua: u.Lua})
+	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, maps: u.Maps, limits: u.LimitMaps, hooks: u.Hooks, local: u.LocalName, lua: u.Lua})
 }
 
 // Generation is the id of the active generation.
@@ -259,7 +269,7 @@ func New(cfg Config) *Service {
 	}
 
 	s := &Service{cfg: cfg}
-	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, maps: cfg.SelectionMaps, hooks: cfg.Hooks, local: cfg.LocalName, lua: cfg.Lua}, func(id uint64, g gen) {
+	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, hooks: cfg.Hooks, local: cfg.LocalName, lua: cfg.Lua}, func(id uint64, g gen) {
 		closeHooks(id, g)
 
 		if s.closed != nil {
