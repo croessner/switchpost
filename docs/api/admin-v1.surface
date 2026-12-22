@@ -1,0 +1,206 @@
+body POST /v1/config/activate required=true
+body POST /v1/jobs/{qid}/hold required=true
+body POST /v1/jobs/{qid}/release required=true
+op GET /v1/jobs id=list permission=inspect
+op GET /v1/jobs/{qid} id=inspect permission=inspect
+op GET /v1/jobs/{qid}/events id=history permission=inspect
+op GET /v1/jobs/{qid}/explain id=explain permission=inspect
+op GET /v1/status id=status permission=inspect
+op POST /v1/config/activate id=configActivate permission=activate
+op POST /v1/config/check id=configCheck permission=simulate
+op POST /v1/jobs/{qid}/hold id=hold permission=queue_mutate
+op POST /v1/jobs/{qid}/release id=release permission=queue_mutate
+param GET /v1/jobs after in=query required=-
+param GET /v1/jobs held in=query required=-
+param GET /v1/jobs limit in=query required=-
+param GET /v1/jobs state in=query required=-
+param GET /v1/jobs/{qid} qid in=path required=true
+param GET /v1/jobs/{qid}/events from in=query required=-
+param GET /v1/jobs/{qid}/events limit in=query required=-
+param GET /v1/jobs/{qid}/events qid in=path required=true
+param GET /v1/jobs/{qid}/explain from in=query required=-
+param GET /v1/jobs/{qid}/explain limit in=query required=-
+param GET /v1/jobs/{qid}/explain qid in=path required=true
+param GET /v1/jobs/{qid}/explain question in=query required=-
+param POST /v1/jobs/{qid}/hold qid in=path required=true
+param POST /v1/jobs/{qid}/release qid in=path required=true
+response GET /v1/jobs 200
+response GET /v1/jobs 400
+response GET /v1/jobs 403
+response GET /v1/jobs 503
+response GET /v1/jobs/{qid} 200
+response GET /v1/jobs/{qid} 400
+response GET /v1/jobs/{qid} 403
+response GET /v1/jobs/{qid} 404
+response GET /v1/jobs/{qid} 503
+response GET /v1/jobs/{qid}/events 200
+response GET /v1/jobs/{qid}/events 400
+response GET /v1/jobs/{qid}/events 403
+response GET /v1/jobs/{qid}/events 404
+response GET /v1/jobs/{qid}/events 503
+response GET /v1/jobs/{qid}/explain 200
+response GET /v1/jobs/{qid}/explain 400
+response GET /v1/jobs/{qid}/explain 403
+response GET /v1/jobs/{qid}/explain 404
+response GET /v1/jobs/{qid}/explain 503
+response GET /v1/status 200
+response GET /v1/status 403
+response POST /v1/config/activate 200
+response POST /v1/config/activate 400
+response POST /v1/config/activate 403
+response POST /v1/config/activate 409
+response POST /v1/config/activate 503
+response POST /v1/config/check 200
+response POST /v1/config/check 403
+response POST /v1/config/check 409
+response POST /v1/config/check 503
+response POST /v1/jobs/{qid}/hold 200
+response POST /v1/jobs/{qid}/hold 400
+response POST /v1/jobs/{qid}/hold 403
+response POST /v1/jobs/{qid}/hold 404
+response POST /v1/jobs/{qid}/hold 409
+response POST /v1/jobs/{qid}/hold 503
+response POST /v1/jobs/{qid}/release 200
+response POST /v1/jobs/{qid}/release 400
+response POST /v1/jobs/{qid}/release 403
+response POST /v1/jobs/{qid}/release 404
+response POST /v1/jobs/{qid}/release 409
+response POST /v1/jobs/{qid}/release 503
+schema Activation property expected_generation type=string
+schema Activation property reason type=string
+schema Activation required expected_generation
+schema Activation required reason
+schema Activation type=object
+schema ConfigFinding property binding type=string
+schema ConfigFinding property finding type=string
+schema ConfigFinding property path type=string
+schema ConfigFinding property reason type=string
+schema ConfigFinding required binding
+schema ConfigFinding required finding
+schema ConfigFinding required path
+schema ConfigFinding required reason
+schema ConfigFinding type=object
+schema ConfigPlan property activated type=boolean
+schema ConfigPlan property changed type=array
+schema ConfigPlan property findings type=array
+schema ConfigPlan property generation type=string
+schema ConfigPlan property restart type=array
+schema ConfigPlan required activated
+schema ConfigPlan required changed
+schema ConfigPlan required generation
+schema ConfigPlan required restart
+schema ConfigPlan type=object
+schema Event property at type=string
+schema Event property attempt type=integer
+schema Event property code type=integer
+schema Event property enhanced type=string
+schema Event property id type=string
+schema Event property reason type=string
+schema Event property recipient type=integer
+schema Event property route type=string
+schema Event property state type=string
+schema Event required id
+schema Event required recipient
+schema Event required state
+schema Event type=object
+schema Explained property explanations type=array
+schema Explained property inferred type=boolean
+schema Explained property next type=integer
+schema Explained property queue_id type=string
+schema Explained required explanations
+schema Explained required inferred
+schema Explained required queue_id
+schema Explained type=object
+schema Explanation property binding type=string
+schema Explanation property evidence_ids type=array
+schema Explanation property explanation type=string
+schema Explanation property reason type=string
+schema Explanation property status type=string
+schema Explanation required binding
+schema Explanation required status
+schema Explanation type=object
+schema History property events type=array
+schema History property next type=integer
+schema History property queue_id type=string
+schema History required events
+schema History required queue_id
+schema History type=object
+schema Job property accepted_at type=string
+schema Job property from type=string
+schema Job property held type=boolean
+schema Job property max_attempts type=integer
+schema Job property queue_id type=string
+schema Job property recipients type=array
+schema Job property size type=integer
+schema Job property version type=string
+schema Job required accepted_at
+schema Job required from
+schema Job required held
+schema Job required max_attempts
+schema Job required queue_id
+schema Job required recipients
+schema Job required size
+schema Job required version
+schema Job type=object
+schema JobList property jobs type=array
+schema JobList property next type=string
+schema JobList required jobs
+schema JobList type=object
+schema JobSummary property accepted_at type=string
+schema JobSummary property held type=boolean
+schema JobSummary property queue_id type=string
+schema JobSummary property recipients type=integer
+schema JobSummary property size type=integer
+schema JobSummary property states type=object
+schema JobSummary required accepted_at
+schema JobSummary required held
+schema JobSummary required queue_id
+schema JobSummary required recipients
+schema JobSummary required size
+schema JobSummary required states
+schema JobSummary type=object
+schema Mutation property expected_version type=string
+schema Mutation property reason type=string
+schema Mutation property recipients type=array
+schema Mutation required expected_version
+schema Mutation required reason
+schema Mutation type=object
+schema Problem property error type=object
+schema Problem required error
+schema Problem type=object
+schema Recipient property address type=string
+schema Recipient property attempts type=integer
+schema Recipient property code type=integer
+schema Recipient property due type=string
+schema Recipient property enhanced type=string
+schema Recipient property expires type=string
+schema Recipient property failures type=integer
+schema Recipient property hidden type=boolean
+schema Recipient property index type=integer
+schema Recipient property locks type=array
+schema Recipient property paused_at type=string
+schema Recipient property reason type=string
+schema Recipient property remaining type=string
+schema Recipient property route type=string
+schema Recipient property state type=string
+schema Recipient required address
+schema Recipient required attempts
+schema Recipient required failures
+schema Recipient required index
+schema Recipient required route
+schema Recipient required state
+schema Recipient type=object
+schema Result property changed type=array
+schema Result property version type=string
+schema Result required changed
+schema Result required version
+schema Result type=object
+schema Status property generation type=string
+schema Status property instance type=string
+schema Status property permissions type=array
+schema Status property principal type=string
+schema Status property uid type=integer
+schema Status required generation
+schema Status required instance
+schema Status required permissions
+schema Status type=object

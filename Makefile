@@ -186,8 +186,10 @@ check-uml:
 generate-uml:
 	@DOCKER="$(DOCKER)" PLANTUML_IMAGE="$(PLANTUML_IMAGE)" ./scripts/check-uml.sh --write
 
+## check-openapi: compare the OpenAPI contracts with their reviewed baselines (record with: go run ./tools/openapicheck -write).
 check-openapi:
 	@./scripts/check-contract.sh openapi
+	@$(GO) run ./tools/openapicheck
 
 PROTO_ENV = PROTOC_VERSION="$(PROTOC_VERSION)" PROTOC_GEN_GO_VERSION="$(PROTOC_GEN_GO_VERSION)" PROTOC_GEN_GO_GRPC_VERSION="$(PROTOC_GEN_GO_GRPC_VERSION)"
 
