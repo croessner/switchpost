@@ -82,7 +82,7 @@ func TestSoften(t *testing.T) {
 func TestSoftBounceClassified(t *testing.T) {
 	known := map[string]smtp.Reply{
 		"replyConnectDenied": replyConnectDenied, "replyHeloDenied": replyHeloDenied, "replySenderDenied": replySenderDenied,
-		"replyRelayDenied": replyRelayDenied, "replyUnknownRecipient": replyUnknownRecipient, "replyRcptDenied": replyRcptDenied,
+		"replyRelayDenied": replyRelayDenied, "replyPartnerUnknown": replyPartnerUnknown, "replyUnknownRecipient": replyUnknownRecipient, "replyRcptDenied": replyRcptDenied,
 		"replyDataDenied": replyDataDenied, "replyMessageDenied": replyMessageDenied, "replyHeaderDenied": replyHeaderDenied,
 		"replyOverLimit": replyOverLimit, "replyHeaderTooBig": replyHeaderTooBig, "replyMalformed": replyMalformed, "replyTooManyHops": replyTooManyHops,
 		"replyVerifyTooBig": replyVerifyTooBig, "replyUnknownRcptDomain": replyUnknownRcptDomain, "replyUnknownHelo": replyUnknownHelo,

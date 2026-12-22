@@ -117,6 +117,10 @@ type session struct {
 	// certFP is the SHA-256 fingerprint of the client certificate,
 	// empty without one or when it is revoked.
 	certFP string
+	// spki is the SHA-256 of the verified client certificate's public key,
+	// empty without one; partner is what the listener's identity map says
+	// of it in this transaction.
+	spki, partner string
 	// prepend is the current transaction's PREPEND header fields.
 	prepend *prependSet
 	// mechs caches the AUTH offer narrowed by Lua for the current hello,
@@ -240,6 +244,12 @@ func (s *session) TLSStarted(_ context.Context, st tls.ConnectionState) {
 	s.tls = &cleanupwire.TLS{Version: tls.VersionName(st.Version), Cipher: tls.CipherSuiteName(st.CipherSuite)}
 
 	s.verified, s.certFP = s.tlsInfo.clientCert(st)
+	s.spki = ""
+
+	if s.verified && !s.delegated {
+		s.spki = certFingerprint(st.PeerCertificates[0].RawSubjectPublicKeyInfo)
+	}
+
 	if s.delegated {
 		s.certFP = "" // XCLIENT before STARTTLS: still the intermediary's certificate
 	}
@@ -332,7 +342,7 @@ func (s *session) waiverLost() bool {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, certVerified: s.verified && !s.delegated, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, partner: s.partner, certVerified: s.verified && !s.delegated, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.
@@ -347,7 +357,11 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 		return s.finish(phaseMail, replyLoginRequired)
 	}
 
-	rp := s.grant.mail(from, time.Now())
+	rp := s.identify(ctx)
+	if rp.Code == 0 {
+		rp = s.grant.mail(from, time.Now())
+	}
+
 	if rp.Code == 0 {
 		rp = s.mail(ctx, from)
 	}

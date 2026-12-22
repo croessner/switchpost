@@ -19,12 +19,13 @@ import (
 // smtp session uses and the pool that decides whether a presented client
 // certificate verified.
 type listenerTLS struct {
-	cfg      *tls.Config
-	certs    *credfile.Certificates
-	implicit bool
-	required bool
-	clientCA *x509.CertPool // nil without client certificates
-	crl      *crlSet        // tls.client_crl_file; nil without
+	cfg       *tls.Config
+	certs     *credfile.Certificates
+	implicit  bool
+	required  bool
+	clientCA  *x509.CertPool // nil without client certificates
+	mandatory bool           // require_and_verify
+	crl       *crlSet        // tls.client_crl_file; nil without
 }
 
 // buildTLS reads the certificates of every profile the listeners use. A
@@ -59,7 +60,7 @@ func buildTLS(ls map[string]config.Listener, profiles map[string]config.TLSProfi
 		}
 
 		built[name] = &listenerTLS{
-			cfg: base.cfg, certs: base.certs, clientCA: base.clientCA, crl: base.crl,
+			cfg: base.cfg, certs: base.certs, clientCA: base.clientCA, mandatory: base.mandatory, crl: base.crl,
 			implicit: l.TLSMode == "implicit", required: l.TLSMode == "starttls_required",
 		}
 	}
@@ -113,6 +114,7 @@ func clientAuthTLS(out *listenerTLS, p config.TLSProfile) error {
 	}
 
 	out.clientCA = pool
+	out.mandatory = p.ClientAuth == "require_and_verify"
 	cfg.ClientCAs = pool
 
 	if p.ClientCRLFile != "" {

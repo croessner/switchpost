@@ -293,7 +293,7 @@ func (p *Policy) call(ctx context.Context, bd luaapi.Binding, f facts, current [
 	bounded := ok && time.Until(dl) < time.Duration(bd.Timeout)*time.Millisecond
 
 	raw, spent, err := p.lua.Call(ctx, bd, in)
-	b.late = b.late || err != nil && bounded && time.Until(dl) < lateMargin && !(observed && f.ownLimit)
+	b.late = b.late || err != nil && bounded && time.Until(dl) < lateMargin && (!observed || !f.ownLimit)
 
 	if !observed {
 		b.calls++

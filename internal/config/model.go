@@ -740,6 +740,10 @@ type Listener struct {
 	// used (RFC 3207 STARTTLS, or implicit TLS per RFC 8314 §3.3).
 	TLSProfile Ref    `cfg:"smtpd.tls_profile_ref,ref=tls_profiles,reload=restart"`
 	TLSMode    string `cfg:"smtpd.tls_mode,enum=none|starttls|starttls_required|implicit,default=none,reload=restart"`
+	// IdentityMap (M10.4) names the lookup.maps entry that maps the SHA-256
+	// of a verified client certificate's public key (SPKI) to the partner
+	// smtpd.partner compares. It grants nothing by itself.
+	IdentityMap string `cfg:"smtpd.identity_map_ref,maxlen=255,reload=next_transaction"`
 	// TraceClient hide leaves the client's address and hello name out of
 	// the Received field of mail from this listener (M5), such as a
 	// submission listener whose users' addresses stay private (RFC 5321
@@ -1400,6 +1404,9 @@ type RelayCondition struct {
 	// ClientCerts (M5) are SHA-256 fingerprints of client certificates,
 	// like Postfix relay_clientcerts with permit_tls_clientcerts.
 	ClientCerts []string `cfg:"smtpd.tls_client_fingerprint_in,format=sha256,max=1000,reload=next_transaction"`
+	// Partner is the identity the listener's smtpd.identity_map_ref gave the
+	// client's verified certificate (M10.4).
+	Partner string `cfg:"smtpd.partner,maxlen=64,reload=next_transaction"`
 }
 
 // MailFromRule is a static rule with an action, or a built-in check

@@ -558,6 +558,7 @@ func validateListeners(in Instance, ip Path, ports map[int64][]binding, tls map[
 		}
 
 		validateListenerTLS(l, lp, tls, fail)
+		validateIdentityMap(in, l, lp, ip, tls, fail)
 		validateProxyProtocol(l.ProxyProtocol, lp.Child("smtpd.proxy_protocol"), fail)
 		validateXClient(l, lp.Child("smtpd.xclient"), fail)
 	}

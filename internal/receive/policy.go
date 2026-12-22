@@ -23,9 +23,10 @@ var (
 	replyNoRelayHost   = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 4, Detail: 0}, Lines: []string{"No route for this recipient"}}
 	// replyLoginRequired is the smtp server's 530 for MAIL before AUTH
 	// (RFC 6409 §4.3), when a login waiver no longer holds.
-	replyLoginRequired = smtp.Reply{Code: 530, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 0}, Lines: []string{"Authentication required"}}
-	replySenderDenied  = smtp.Reply{Code: 553, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Sender address not permitted"}}
-	replySenderDefer   = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Sender check unavailable, try again later"}}
+	replyLoginRequired  = smtp.Reply{Code: 530, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 0}, Lines: []string{"Authentication required"}}
+	replySenderDenied   = smtp.Reply{Code: 553, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Sender address not permitted"}}
+	replyPartnerUnknown = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Client certificate not authorized"}}
+	replySenderDefer    = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Sender check unavailable, try again later"}}
 	// replyUnknownSenderDomain is the permanent reply of
 	// unknown_sender_domain (M5); the temporary one is 451 4.0.0.
 	replyUnknownSenderDomain = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 8}, Lines: []string{"Sender domain not found"}}
@@ -33,12 +34,13 @@ var (
 
 // rules are an instance's relay and MAIL FROM rules, compiled once.
 type rules struct {
-	classOf                                 map[string]string // smtpd.recipient_class of the static domains
-	relayOpen                               bool              // smtpd.relay_default: permit
-	stageTime, messageTime                  time.Duration     // smtpd.timeouts
-	addressTokens                           int               // smtpd.max_address_tokens_per_header, 0: no bound
-	relayRules                              []relayRule       // empty: served domains on every listener (M1)
-	relayHost                               string            // route of external recipients, empty without
+	classOf                                 map[string]string      // smtpd.recipient_class of the static domains
+	identities                              map[string]identityMap // by listener
+	relayOpen                               bool                   // smtpd.relay_default: permit
+	stageTime, messageTime                  time.Duration          // smtpd.timeouts
+	addressTokens                           int                    // smtpd.max_address_tokens_per_header, 0: no bound
+	relayRules                              []relayRule            // empty: served domains on every listener (M1)
+	relayHost                               string                 // route of external recipients, empty without
 	mailRules                               []mailRule
 	mailOK                                  bool // smtpd.mail_from_default permit
 	rcptRules                               []rcptRule
@@ -71,6 +73,7 @@ type relayRule struct {
 	certVerified  bool
 	clients       []netip.Prefix
 	certs         map[string]bool // smtpd.tls_client_fingerprint_in
+	partner       string          // smtpd.partner
 	action        string
 	id, mode      string    // a Lua rule: its index and the binding's mode
 	ext           *extEntry // a Lua rule's binding
@@ -125,6 +128,9 @@ type sessionFacts struct {
 	// certFP is the client certificate's SHA-256 fingerprint; empty
 	// without one, when it is revoked, or after XCLIENT.
 	certFP string
+	// partner is the identity smtpd.identity_map_ref gave the client's
+	// certificate; empty without one.
+	partner string
 	// encrypted says the connection to this server runs over TLS.
 	encrypted bool
 	// nullSender says the transaction's reverse-path is null.
@@ -249,10 +255,12 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 		}
 	}
 
+	r.identities = identityMaps(ic, lk)
+
 	for i, c := range ic.RelayRules {
 		rr := relayRule{
 			listeners: c.When.Listeners, authenticated: c.When.Authenticated,
-			destinations: c.When.Destinations, certVerified: c.When.CertVerified, clients: prefixes(c.When.ClientIPs), certs: fingerprints(c.When.ClientCerts), action: c.Action,
+			destinations: c.When.Destinations, certVerified: c.When.CertVerified, clients: prefixes(c.When.ClientIPs), certs: fingerprints(c.When.ClientCerts), partner: c.When.Partner, action: c.Action,
 			id: "relay-" + strconv.Itoa(i), mode: c.Mode,
 		}
 		rr.ext, rr.mode = luaExtMode(c.LuaRef, c.Mode, lk)
@@ -479,7 +487,7 @@ func (c *relayRule) reaches(dest string) bool {
 // applies reports whether a relay rule runs for a recipient; static
 // skips external entries.
 func (c *relayRule) applies(f sessionFacts, dest string, static bool) bool {
-	return within(c.listeners, f.listener) && (!c.authenticated || f.account != "") && (!c.certVerified || f.certVerified) && c.reaches(dest) && inPrefixes(c.clients, f.client) && certIn(c.certs, f.certFP) && (!static || c.ext == nil)
+	return within(c.listeners, f.listener) && (!c.authenticated || f.account != "") && (!c.certVerified || f.certVerified) && c.reaches(dest) && inPrefixes(c.clients, f.client) && certIn(c.certs, f.certFP) && (c.partner == "" || c.partner == f.partner) && (!static || c.ext == nil)
 }
 
 // mail decides MAIL FROM: rules in order, observe rules only log, the

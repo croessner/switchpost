@@ -1767,6 +1767,7 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 		}
 
 		validateLuaEntry(in, r.LuaRef, "relay", rp.Index(i), fail)
+		validatePartnerRule(in, r.When, rp.Index(i).Child("smtpd.when").Child("smtpd.partner"), fail)
 
 		// A Lua permit is a permit: the same scope and relay host rules
 		// hold (POLICY: relay authorization stays effective).
@@ -1780,8 +1781,8 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 		// Every handoff to the relay listener comes from an authenticated
 		// service.
 		handoff := in.GRPCRelay.Listen != "" && slices.Equal(r.When.Listeners, []string{GRPCListener})
-		if !r.When.Authenticated && !handoff && len(r.When.ClientIPs) == 0 && len(r.When.ClientCerts) == 0 {
-			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true, smtpd.client_ip_in, smtpd.tls_client_fingerprint_in or smtpd.listener_in_ref: [grpc] for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
+		if !r.When.Authenticated && !handoff && len(r.When.ClientIPs) == 0 && len(r.When.ClientCerts) == 0 && r.When.Partner == "" {
+			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true, smtpd.client_ip_in, smtpd.tls_client_fingerprint_in, smtpd.partner or smtpd.listener_in_ref: [grpc] for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
 		}
 
 		// It also needs a relay host: MX routing is not implemented
@@ -1791,6 +1792,88 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 		}
 	}
 }
+
+// validatePartnerRule: a partner exists only on a listener that asks for
+// one, so a rule that cannot match any is a mistake.
+func validatePartnerRule(in Instance, w RelayCondition, p Path, fail func(Code, Path, string, ...Source)) {
+	if w.Partner == "" {
+		return
+	}
+
+	if !ValidPartner(w.Partner) {
+		fail(CodeInvalidValue, p, partnerForm)
+	}
+
+	for name, l := range in.Listeners {
+		if l.IdentityMap != "" && (len(w.Listeners) == 0 || slices.Contains(w.Listeners, name)) {
+			return
+		}
+	}
+
+	fail(CodeConflict, p, "smtpd.identity_map_ref on a listener the rule applies to")
+}
+
+const partnerForm = "a partner name of 1 to 64 characters a-z, A-Z, 0-9, '_', '.' or '-'"
+
+// ValidPartner checks a partner name, also one a lookup service returned.
+func ValidPartner(s string) bool {
+	return s != "" && len(s) <= 64 && !strings.ContainsFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '.' && r != '-'
+	})
+}
+
+// validateIdentityMap checks a listener's identity map: a client CA that
+// verifies the certificates, and static entries from the hex SHA-256 of a
+// public key to one partner.
+func validateIdentityMap(in Instance, l Listener, lp, ip Path, tls map[string]TLSProfile, fail func(Code, Path, string, ...Source)) {
+	ref, p := l.IdentityMap, lp.Child("smtpd.identity_map_ref")
+	if ref == "" {
+		return
+	}
+
+	if auth := tls[string(l.TLSProfile)].ClientAuth; auth != "verify_if_given" && auth != "require_and_verify" {
+		fail(CodeConflict, p, "a tls.profiles entry with tls.client_auth verify_if_given or require_and_verify")
+	}
+
+	m, ok := in.Maps[ref]
+	mp := ip.Child("lookup.maps").Child(ref)
+
+	switch {
+	case !ok:
+		fail(CodeUnknownReference, p, "the name of a lookup.maps entry of this instance")
+
+		return
+	case refuseRegexp(m, mp, "partner identities", fail), refuseList(m, mp, "partner identities", fail):
+		return
+	case m.Dynamic():
+		if m.Service != "" && m.Service != "map" {
+			fail(CodeConflict, mp.Child("lookup.service"), "map for partner identities")
+		}
+
+		return
+	}
+
+	seen := map[string]string{}
+
+	for _, k := range sortedKeys(m.Entries) {
+		ep := mp.Child("lookup.entries").Child(k)
+		key := FingerprintKey(k)
+
+		switch v := m.Entries[k]; {
+		case !validSHA256(k):
+			fail(CodeInvalidValue, ep, "the SHA-256 of a client's public key: 64 hex digits, optionally in colon-separated pairs")
+		case seen[key] != "":
+			fail(CodeConflict, ep, "a key that differs from "+seen[key]+" in more than its form")
+		case len(v) != 1 || !ValidPartner(v[0]):
+			fail(CodeInvalidValue, ep, partnerForm)
+		}
+
+		seen[key] = k
+	}
+}
+
+// FingerprintKey is the compared form of a SHA-256 fingerprint.
+func FingerprintKey(s string) string { return strings.ToLower(strings.ReplaceAll(s, ":", "")) }
 
 // validateRelayDefault: relaying without a matching rule is possible only
 // where nobody anonymous can connect, on submission listeners and loopback

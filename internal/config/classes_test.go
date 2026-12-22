@@ -106,3 +106,43 @@ func TestSNINames(t *testing.T) {
 		}
 	}
 }
+
+// TestPartnerConfig (M10.4): an identity map needs verified certificates and
+// entries from a key to one name, and smtpd.partner a listener with a map.
+func TestPartnerConfig(t *testing.T) {
+	key := strings.Repeat("a1", 32)
+	file := filepath.Join(t.TempDir(), "x.pem")
+
+	if err := os.WriteFile(file, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	src := func(auth, listener, entries, partner string) string {
+		s := validWith(t, "        smtpd.max_connections: 20\n", "        smtpd.max_connections: 20\n        smtpd.tls_mode: starttls_required\n        smtpd.tls_profile_ref: p\n"+listener)
+		s = strings.Replace(s, "    core.hostname:", "    lookup.maps: {partners: {lookup.type: static, lookup.entries: {"+entries+"}}}\n    routing.defaults: {routing.relayhost_ref: mailbox}\n    smtpd.relay_rules: [{smtpd.when: {smtpd.partner: "+partner+"}, smtpd.action: permit}]\n    core.hostname:", 1)
+
+		return s + "\ntls.profiles:\n  p: {tls.certificates: [{tls.chain: \"${file:" + file + "}\", tls.private_key: \"${file:" + file + "}\"}], tls.client_auth: " + auth + ", tls.client_ca_file: " + file + "}\n"
+	}
+
+	const ref = "        smtpd.identity_map_ref: partners\n"
+
+	for name, tc := range map[string]struct {
+		src  string
+		code Code
+		path string
+	}{
+		"valid":         {src("require_and_verify", ref, key+": north", "north"), "", ""},
+		"no map asked":  {src("require_and_verify", "", key+": north", "north"), CodeConflict, "smtpd.partner"},
+		"unknown map":   {src("require_and_verify", "        smtpd.identity_map_ref: other\n", key+": north", "north"), CodeUnknownReference, "smtpd.identity_map_ref"},
+		"no key":        {src("require_and_verify", ref, "north: north", "north"), CodeInvalidValue, "lookup.entries/north"},
+		"two partners":  {src("require_and_verify", ref, key+": [north, south]", "north"), CodeInvalidValue, "lookup.entries/" + key},
+		"same key":      {src("require_and_verify", ref, key+": north, "+strings.ToUpper(key)+": south", "north"), CodeConflict, "lookup.entries/" + key},
+		"partner name":  {src("require_and_verify", ref, key+": north", "\"no rth\""), CodeInvalidValue, "smtpd.partner"},
+		"no client CAs": {strings.Replace(src("request", ref, key+": north", "north"), ", tls.client_ca_file: "+file, "", 1), CodeConflict, "smtpd.identity_map_ref"},
+	} {
+		_, diags := compileBytes("test.yaml", []byte(tc.src), Options{Getenv: noEnv})
+		if ok := tc.code == "" && !diags.HasErrors() || tc.code != "" && hasDiag(diags, tc.code, tc.path); !ok {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
