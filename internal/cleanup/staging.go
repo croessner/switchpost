@@ -93,6 +93,8 @@ func (m *msg) runStaged(ctx context.Context) error {
 		return m.finishAbort(ctx)
 	case streamHeader:
 		return m.refuseAfterAbort(ctx, "cleanup.header_too_large")
+	case streamHops:
+		return m.refuseAfterAbort(ctx, "cleanup.too_many_hops")
 	case streamStagingFull:
 		return m.refuseAfterAbort(ctx, "cleanup.staging_full")
 	default:
@@ -199,7 +201,7 @@ func (m *msg) stage() (*staged, streamResult) {
 		mime, st.content = newMIMEFieldScanner(onField), found
 	}
 
-	if r := st.read(m.c.Content(cleanupwire.OpEnd), mime); r != streamOK {
+	if r := st.read(m.c.Content(cleanupwire.OpEnd), mime, m.maxReceived()); r != streamOK {
 		return st, r
 	}
 
@@ -220,8 +222,8 @@ func (m *msg) stage() (*staged, streamResult) {
 
 // read stages the content and checks the end frame; it reads to the end
 // even after a write failure so the connection stays in step.
-func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner) streamResult {
-	scan := newHeaderScanner()
+func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner, maxReceived int) streamResult {
+	scan := newHeaderScanner(maxReceived)
 	raw := sha256.New()
 	buf := make([]byte, ipc.MaxContent)
 	headerOK, full, failed := true, false, false
@@ -258,6 +260,8 @@ func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner) streamResult {
 	switch {
 	case !endMatches(cr, st.n, raw, &st.dkim2):
 		return streamMismatch
+	case scan.hops:
+		return streamHops
 	case !headerOK:
 		return streamHeader
 	case full:

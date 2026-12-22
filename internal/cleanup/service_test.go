@@ -470,6 +470,50 @@ func TestHeaderBound(t *testing.T) {
 	}
 }
 
+// TestReceivedBound refuses a message with one Received field more than
+// cleanup.max_received_headers and publishes nothing (RFC 5321 §6.3).
+func TestReceivedBound(t *testing.T) {
+	dir := shortDir(t)
+	qs, st := realQueue(t, dir)
+	f := newCleanup(t, dir, qs, nil)
+	r := f.dial()
+
+	b := begin("a@example.test")
+	b.MaxReceived = 3
+	r.send(cleanupwire.OpBegin, b)
+	_ = r.read()
+
+	r.content(strings.Repeat("Received: from a by b\r\n", 4)+"\r\nbody\r\n", 0)
+
+	var e cleanupwire.Error
+	if m := r.read(); m.Op != cleanupwire.OpError || ipc.DecodeBody(m, &e) != nil || e.Code != cleanupwire.CodeContent || e.Reason != "cleanup.too_many_hops" {
+		t.Fatalf("refusal %+v", e)
+	}
+
+	if len(st.Candidates(10)) != 0 {
+		t.Fatal("published")
+	}
+}
+
+// TestReceivedBoundRange refuses a Received bound beyond the configurable
+// range as a protocol error.
+func TestReceivedBoundRange(t *testing.T) {
+	dir := shortDir(t)
+	qs, _ := realQueue(t, dir)
+	f := newCleanup(t, dir, qs, nil)
+
+	for _, n := range []int{-1, maxReceivedBound + 1} {
+		r := f.dial()
+		b := begin("a@example.test")
+		b.MaxReceived = n
+		r.send(cleanupwire.OpBegin, b)
+
+		if code := r.errCode(r.read()); code != cleanupwire.CodeProtocol {
+			t.Fatalf("%d: code %q", n, code)
+		}
+	}
+}
+
 // fakeQueue answers the ingest protocol and can lose the publish reply.
 type fakeQueue struct {
 	mu        sync.Mutex
@@ -727,7 +771,7 @@ func TestHeaderScanner(t *testing.T) {
 		{" leading continuation\r\n", true},
 		{":empty name\r\n", true},
 	} {
-		h := newHeaderScanner()
+		h := newHeaderScanner(0)
 		h.scan([]byte(tc.in))
 
 		if h.done != tc.done {

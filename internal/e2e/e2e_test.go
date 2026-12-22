@@ -1052,6 +1052,17 @@ func sessionLimits(t *testing.T, c *client) {
 	big := "Subject: big\r\n\r\n" + strings.Repeat(strings.Repeat("y", 70)+"\r\n", 1000)
 	expect(t, c.cmd(big+"."), "552 ")
 
+	// RFC 5321 §6.3: 101 Received fields are refused at the end of DATA,
+	// after 354, and nothing is queued (the cleanup tests pass 100).
+	hops := func(n int) string {
+		return strings.Repeat("Received: from a\r\n\tby b; Mon, 21 Dec 2026 10:00:00 +0000\r\n", n) + "Subject: hops\r\n\r\nx\r\n"
+	}
+
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<hops@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354")
+	expect(t, c.cmd(hops(101)+"."), "554 5.4.6")
+
 	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
 	expect(t, c.cmd("RCPT TO:<smuggle@example.test>"), "250 ")
 	expect(t, c.cmd("DATA"), "354")

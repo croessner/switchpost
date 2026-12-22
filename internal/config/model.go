@@ -838,6 +838,11 @@ type DSNText struct {
 type SessionLimits struct {
 	MaxMessageBytes       int64 `cfg:"smtpd.max_message_bytes,min=1024,max=1099511627776,default=52428800,reload=next_session"`
 	MaxAcceptedRecipients int64 `cfg:"smtpd.max_accepted_recipients,min=1,max=100000,default=100,reload=next_session"`
+	// MaxReceivedHeaders bounds the outer Received fields of incoming
+	// content (RFC 5321 §6.3): cleanup counts them and one more refuses
+	// the message at the end of DATA with 554 5.4.6 (ARCHITECTURE "Loop
+	// detection at the end of the headers on a public MX").
+	MaxReceivedHeaders    int64 `cfg:"smtpd.max_received_headers,min=1,max=1000,default=100,reload=next_session"`
 	MaxDataLineBytes      int64 `cfg:"smtpd.max_data_line_bytes,draft,min=1000,max=65536,default=1000,reload=next_session"`
 	MaxSessionMessages    int64 `cfg:"smtpd.max_session_messages,draft,min=1,max=10000,default=50,reload=next_session"`
 	MaxCommandBufferBytes int64 `cfg:"smtpd.max_command_buffer_bytes,draft,min=512,max=1048576,default=16384,reload=next_session"`

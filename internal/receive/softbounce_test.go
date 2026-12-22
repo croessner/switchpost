@@ -84,7 +84,7 @@ func TestSoftBounceClassified(t *testing.T) {
 		"replyConnectDenied": replyConnectDenied, "replyHeloDenied": replyHeloDenied, "replySenderDenied": replySenderDenied,
 		"replyRelayDenied": replyRelayDenied, "replyUnknownRecipient": replyUnknownRecipient, "replyRcptDenied": replyRcptDenied,
 		"replyDataDenied": replyDataDenied, "replyMessageDenied": replyMessageDenied, "replyHeaderDenied": replyHeaderDenied,
-		"replyOverLimit": replyOverLimit, "replyHeaderTooBig": replyHeaderTooBig, "replyMalformed": replyMalformed,
+		"replyOverLimit": replyOverLimit, "replyHeaderTooBig": replyHeaderTooBig, "replyMalformed": replyMalformed, "replyTooManyHops": replyTooManyHops,
 		"replyVerifyTooBig": replyVerifyTooBig, "replyUnknownRcptDomain": replyUnknownRcptDomain, "replyUnknownHelo": replyUnknownHelo,
 		"replyUnknownClient": replyUnknownClient, "replyUnknownSenderDomain": replyUnknownSenderDomain,
 		"replyLoginRequired": replyLoginRequired,

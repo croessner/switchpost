@@ -141,6 +141,10 @@ type Begin struct {
 	// original job's recipients; such a message has origin system and no
 	// session facts (M3.5 WP-2).
 	Report *queuewire.ReportOf `json:"report_of,omitempty"`
+	// MaxReceived is smtpd.max_received_headers: cleanup refuses content
+	// with more outer Received fields (RFC 5321 §6.3); 0 from an older
+	// receive takes 100.
+	MaxReceived int `json:"max_received,omitempty"`
 	// Deadline is when receive stops waiting for the outcome.
 	Deadline time.Time `json:"deadline"`
 }

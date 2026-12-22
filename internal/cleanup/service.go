@@ -348,7 +348,7 @@ func (s *Service) message(ctx context.Context, c *ipc.Conn, m ipc.Message, batch
 		valid = validSystemBegin
 	}
 
-	if now := s.cfg.Clock.Now(); len(b.Recipients) == 0 || !b.Deadline.After(now) || b.Deadline.After(now.Add(maxBeginWindow)) || !valid(b) {
+	if now := s.cfg.Clock.Now(); len(b.Recipients) == 0 || !b.Deadline.After(now) || b.Deadline.After(now.Add(maxBeginWindow)) || b.MaxReceived < 0 || b.MaxReceived > maxReceivedBound || !valid(b) {
 		return refuse(c, cleanupwire.CodeProtocol, "")
 	}
 
@@ -493,6 +493,12 @@ func (m *msg) run(ctx context.Context) error {
 		}
 
 		return refuse(m.c, cleanupwire.CodeContent, "cleanup.header_too_large")
+	case streamHops:
+		if err := m.abortDurably(ctx); err != nil {
+			return err
+		}
+
+		return refuse(m.c, cleanupwire.CodeContent, "cleanup.too_many_hops")
 	}
 
 	return m.publish(ctx, sealedLen, sealedSum)
@@ -507,6 +513,24 @@ const (
 	streamCancelled
 	streamMismatch
 	streamHeader
+	streamHops
+)
+
+// maxReceived is receive's smtpd.max_received_headers for the message; an
+// older receive sends none, which takes the default of 100.
+func (m *msg) maxReceived() int {
+	if m.b.MaxReceived == 0 {
+		return defaultMaxReceived
+	}
+
+	return m.b.MaxReceived
+}
+
+// defaultMaxReceived is the Received bound when receive names none;
+// maxReceivedBound is the highest smtpd.max_received_headers.
+const (
+	defaultMaxReceived = 100
+	maxReceivedBound   = 1000
 )
 
 // stream copies receive's content to the queue behind the Received field
@@ -519,7 +543,7 @@ func (m *msg) stream() (int64, string, streamResult) {
 	queueOK := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil
 
 	cr := m.c.Content(cleanupwire.OpEnd)
-	scan, mime := newHeaderScanner(), newMIMEScanner()
+	scan, mime := newHeaderScanner(m.maxReceived()), newMIMEScanner()
 	wrote := false
 	// The trace header goes out before the first content: the MIME
 	// structure and the TLS-Required tag include the PREPEND fields.
@@ -566,7 +590,7 @@ func (m *msg) stream() (int64, string, streamResult) {
 			m.tlsOptional = mime.tlsOptional()
 			m.scanDKIM2 = scan.dkim2
 
-			return m.closeStream(cr, err, rawLen, raw, sealed, int64(len(hdr)), queueOK, headerOK)
+			return m.closeStream(cr, err, rawLen, raw, sealed, int64(len(hdr)), queueOK, headerOK, scan.hops)
 		}
 	}
 }
@@ -600,7 +624,7 @@ func (m *msg) trace() Trace {
 	return trace
 }
 
-func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, sealed hash.Hash, hdrLen int64, queueOK, headerOK bool) (int64, string, streamResult) {
+func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, sealed hash.Hash, hdrLen int64, queueOK, headerOK, hops bool) (int64, string, streamResult) {
 	switch {
 	case errors.Is(err, ipc.ErrInterrupted):
 		if last, _ := cr.Last(); last.Op == cleanupwire.OpCancel {
@@ -610,6 +634,8 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 		return 0, "", streamConnLost
 	case !errors.Is(err, io.EOF):
 		return 0, "", streamConnLost
+	case hops:
+		return 0, "", streamHops
 	case !headerOK:
 		return 0, "", streamHeader
 	}

@@ -666,7 +666,7 @@ func originalTo(routes map[string]config.Route) map[string]bool {
 
 func policy(name string, ic config.Instance) *Policy {
 	p := &Policy{
-		Instance: name, Hostname: ic.Hostname, Domains: map[string]string{}, Postmaster: ic.Postmaster, MaxFinal: int(ic.MaxFinalRecipient), SoftBounce: ic.SoftBounce,
+		Instance: name, Hostname: ic.Hostname, Domains: map[string]string{}, Postmaster: ic.Postmaster, MaxFinal: int(ic.MaxFinalRecipient), MaxReceived: int(ic.Limits.MaxReceivedHeaders), SoftBounce: ic.SoftBounce,
 		SessionTimeout: ic.Timeouts.Session.Std(), HandoffTimeout: ic.HandoffTimeout.Std(),
 		CleanupSocket: filepath.Join(ic.RuntimeDirectory, CleanupSocket), SpoolDir: filepath.Join(ic.RuntimeDirectory, SpoolDirectory), CleanupUID: ipc.ServerUID(ic.IPC.CleanupUID), DialTimeout: 5 * time.Second,
 	}

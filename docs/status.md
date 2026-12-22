@@ -72,6 +72,7 @@ The ESC column gives the Enhanced Status Code when applicable to the session. A 
 | data.malformed after content | 554 | 5.6.0 | Message content malformed | Bare CR or LF or an over-long line; nothing is published |
 | data.unavailable at DATA or after content | 451 | 4.3.0 | Message not accepted, try again later | Cleanup or the queue unavailable before the end of content, or a durable abort after it; nothing is published. An unknown outcome after the end of content closes the connection without a reply |
 | data.header_too_large after content | 552 | 5.3.4 | Header section too large | The header section exceeds 1 MiB; nothing is published |
+| data.too_many_hops after content | 554 | 5.4.6 | Too many hops | More outer `Received` fields than `smtpd.max_received_headers` (default 100), RFC 5321 §6.3; nothing is published, and soft bounce keeps it permanent |
 | data.unverifiable after content | 552 | 5.3.4 | Message too large to verify | A message no account submitted exceeds `dkim2.message_bytes` while `dkim2.verify` is on; refused unverified, nothing is published; soft bounce answers 451 4.7.0 (M3.5 WP-7c3) |
 | rcpt.postmaster_unrouted at RCPT | 451 | 4.3.0 | Recipient lookup unavailable | The bare `<Postmaster>` target is not at a served domain (configuration gap); same reply as rcpt.lookup_unavailable |
 | session.timeout | 421 | 4.4.2 | Timeout, closing connection | Command, DATA or session deadline expired |

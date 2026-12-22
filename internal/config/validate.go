@@ -156,7 +156,8 @@ func validateRedirectDomains(in Instance, ip Path, c *Config, fail func(Code, Pa
 // validateLoops refuses a route of a served domain whose next hop is a
 // listening endpoint of the same instance (design r2 §12). A route to
 // another instance is allowed. Host names other than localhost are not
-// resolved at load; general loop detection is a recorded gap.
+// resolved at load. A loop across hosts ends at
+// smtpd.max_received_headers, which cleanup enforces.
 func validateLoops(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source), at func(Path) Source) {
 	for i, dom := range in.InboundDomains {
 		r, ok := c.Routes[string(dom.Route)]

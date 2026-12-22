@@ -41,6 +41,7 @@ var (
 	replyTooMany      = smtp.Reply{Code: 452, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 5, Detail: 3}, Lines: []string{"Too many recipients"}}
 	replyHeaderTooBig = smtp.Reply{Code: 552, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 3, Detail: 4}, Lines: []string{"Header section too large"}}
 	replyMalformed    = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 0}, Lines: []string{"Message content malformed"}}
+	replyTooManyHops  = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 4, Detail: 6}, Lines: []string{"Too many hops"}}
 )
 
 // clarifyWindow is the time cleanup may spend resolving a lost publish
@@ -57,6 +58,8 @@ type Policy struct {
 	// MaxFinal is cleanup.max_final_recipients: an RCPT whose alias
 	// leaves would cross it gets 452 4.5.3 at RCPT, not at DATA.
 	MaxFinal int
+	// MaxReceived is smtpd.max_received_headers, sent with each Begin.
+	MaxReceived int
 	// OriginalTo names the routes whose copies carry X-Original-To: a
 	// mailbox reached from two received addresses stays two recipients
 	// there, one copy each (ARCHITECTURE "Isolated copies", M4.1 WP-3).
@@ -739,7 +742,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
 
@@ -1119,6 +1122,7 @@ func (s *session) outcome(m ipc.Message) smtp.DataResult {
 // comes only after a durable abort, so a final reply is safe.
 var contentRefusals = map[string]smtp.Reply{
 	"cleanup.header_too_large": replyHeaderTooBig,
+	"cleanup.too_many_hops":    replyTooManyHops,
 	"cleanup.policy_denied":    replyMessageDenied,
 	"cleanup.policy_deferred":  replyDataDefer,
 	"cleanup.staging_full":     replyStorageFull,

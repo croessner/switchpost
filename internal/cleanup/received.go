@@ -147,9 +147,19 @@ type headerScanner struct {
 	// DKIM2-Signature or Message-Instance field (M6.1).
 	field []byte
 	dkim2 bool
+	// received counts the outer Received fields; maxReceived bounds them
+	// (0: no bound) and hops records that the bound was passed (RFC 5321
+	// §6.3, ARCHITECTURE "Loop detection at the end of the headers").
+	received    int
+	maxReceived int
+	hops        bool
 }
 
-func newHeaderScanner() *headerScanner { return &headerScanner{first: true} }
+// newHeaderScanner scans a header section; maxReceived bounds its Received
+// fields (0: no bound).
+func newHeaderScanner(maxReceived int) *headerScanner {
+	return &headerScanner{first: true, maxReceived: maxReceived}
+}
 
 // dkim2Name reports the name of a DKIM2-Signature or Message-Instance
 // field, in any case.
@@ -158,11 +168,15 @@ func dkim2Name(n []byte) bool {
 }
 
 // scan consumes content and reports whether the header section stayed
-// within its bound.
+// within its bounds: its size and the number of Received fields.
 func (h *headerScanner) scan(p []byte) bool {
 	for _, c := range p {
 		if h.done {
 			return true
+		}
+
+		if h.hops {
+			return false
 		}
 
 		h.n++
@@ -219,6 +233,11 @@ func (h *headerScanner) nameOctet(c byte) {
 	case c == ':' && h.lineLen > 1:
 		h.name, h.valid, h.started = false, true, true
 		h.dkim2 = h.dkim2 || dkim2Name(h.field)
+
+		if bytes.EqualFold(h.field, []byte("Received")) {
+			h.received++
+			h.hops = h.maxReceived > 0 && h.received > h.maxReceived
+		}
 	case c < 33 || c > 126:
 		h.name = false
 	case len(h.field) <= len("Message-Instance"):
