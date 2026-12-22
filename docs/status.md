@@ -28,7 +28,7 @@ The ESC column gives the Enhanced Status Code when applicable to the session. A 
 | auth.mechanism at AUTH | 504 | 5.5.4 | Unrecognized authentication type | Mechanism unknown or not offered to this session; never sent to Nauthilus |
 | auth.cancelled at AUTH | 501 | 5.0.0 | Authentication canceled | The client answered a challenge with `*` ([RFC 4954 §4](https://www.rfc-editor.org/rfc/rfc4954.html#section-4)) |
 | auth.encoding at AUTH | 501 | 5.5.2 | Invalid base64 data | A response that is not strict base64 |
-| auth.required at MAIL | 530 | 5.7.0 | Authentication required | A submission listener before a successful AUTH ([RFC 6409 §4.3](https://www.rfc-editor.org/rfc/rfc6409.html#section-4.3)) |
+| auth.required at MAIL | 530 | 5.7.0 | Authentication required | A submission listener before a successful AUTH, unless a relay permit names the client certificate ([RFC 6409 §4.3](https://www.rfc-editor.org/rfc/rfc6409.html#section-4.3)) |
 | mail.ok at MAIL | 250 | 2.1.0 | Sender OK | Envelope opened |
 | rcpt.ok at RCPT | 250 | 2.1.5 | Recipient OK | Record only this recipient |
 | rcpt.unknown (reason) | 550 | 5.1.1 | No such mailbox | Reject only this recipient; the default disclosure `generic` answers `550 5.0.0 Recipient unavailable`, and `smtpd.reject_policy` may make it `450 4.0.0` (see below) |

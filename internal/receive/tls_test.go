@@ -564,6 +564,60 @@ func TestClientCertificateRelay(t *testing.T) {
 	}
 }
 
+// TestClientCertificateSubmission: on a submission listener a relay
+// permit for the client's certificate stands in for the login, like
+// Postfix permit_tls_clientcerts; another certificate, none, or a permit
+// kept to another listener still needs AUTH (RFC 6409 §4.3).
+func TestClientCertificateSubmission(t *testing.T) {
+	ca, profiles := tlsProfiles(t, "none")
+	p := profiles["mail"]
+	p.ClientAuth = "request"
+	profiles["mail"] = p
+
+	self := testpki.NewCA(t, "self")
+	client, other := self.Client(t, "client.example.test"), self.Client(t, "other.example.test")
+	fp := certFingerprint(client.Cert.Certificate[0])
+
+	for _, tc := range []struct {
+		name   string
+		when   config.RelayCondition
+		cert   *tls.Certificate
+		waived bool
+	}{
+		{"pinned", config.RelayCondition{ClientCerts: []string{fp}}, &client.Cert, true},
+		{"other", config.RelayCondition{ClientCerts: []string{fp}}, &other.Cert, false},
+		{"none", config.RelayCondition{ClientCerts: []string{fp}}, nil, false},
+		{"elsewhere", config.RelayCondition{Listeners: []string{"mx"}, ClientCerts: []string{fp}}, &client.Cert, false},
+		// A permit by address names no certificate: still a login.
+		{"address", config.RelayCondition{ClientIPs: []string{"127.0.0.0/8"}}, &client.Cert, false},
+	} {
+		addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+			tlsListeners(ic)
+			ic.Listeners["sub"] = config.Listener{Protocol: "submission", Addresses: []string{"127.0.0.1"}, Port: 587, MaxConnections: 10, TLSMode: "starttls_required", TLSProfile: "mail"}
+			ic.RelayDefault = "reject"
+			ic.RelayRules = []config.RelayRule{{When: tc.when, Action: "permit"}}
+		}, profiles)
+
+		c := dial(t, addrs["sub"])
+		c.ehlo()
+		c.startTLS(ca, tc.cert)
+		c.ehlo()
+
+		got := c.cmd("MAIL FROM:<sender@example.org>")
+		if !tc.waived {
+			expect(t, got, "530 5.7.0")
+
+			continue
+		}
+
+		expect(t, got, "250 ")
+
+		if got := c.cmd("RCPT TO:<x@example.net>"); strings.Contains(got, "Relaying denied") {
+			t.Errorf("%s: %q", tc.name, got)
+		}
+	}
+}
+
 // TestClientCertificateCRLChecks: a CRL must be signed by the client CA
 // and decode completely, or the file is refused and a renewal keeps the
 // last lists; a CRL not yet current fails closed; and a certificate

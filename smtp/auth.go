@@ -527,9 +527,40 @@ func checkCredentials(c Credentials) (Credentials, error) {
 	return c, nil
 }
 
-// requireAuth reports whether MAIL must wait for authentication.
+// LoginWaiver is an optional Handler extension for AuthRequired:
+// LoginWaived reports whether this session may start a transaction
+// without AUTH, because the client authenticated another way, such as
+// with a TLS client certificate (RFC 6409 §4.3 leaves the means to the
+// MSA). The recipients are still decided by the Handler.
+type LoginWaiver interface {
+	LoginWaived(ctx context.Context) bool
+}
+
+// requireAuth reports whether MAIL must wait for authentication. A
+// panic in LoginWaived is reported and keeps the requirement.
 func (s *session) requireAuth() bool {
-	return s.cfg.AuthRequired && !s.authenticated
+	if !s.cfg.AuthRequired || s.authenticated {
+		return false
+	}
+
+	w, ok := s.h.(LoginWaiver)
+	if !ok {
+		return true
+	}
+
+	waived := false
+
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				s.panicked(v)
+			}
+		}()
+
+		waived = w.LoginWaived(s.ctx)
+	}()
+
+	return !waived
 }
 
 // validXtext checks an xtext value (RFC 3461 §4): printable ASCII except

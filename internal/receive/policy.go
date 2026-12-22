@@ -417,6 +417,26 @@ func (r *rules) relay(ctx context.Context, f sessionFacts, final bool, rcpt stri
 	return "", replyRelayDenied, false
 }
 
+// certRelay reports whether a static relay permit names the client's
+// certificate by smtpd.tls_client_fingerprint_in, for an external
+// recipient on this listener. Such a client needs no login on a
+// submission listener, like Postfix permit_tls_clientcerts; the relay
+// check still decides each recipient in rule order.
+func (r *rules) certRelay(f sessionFacts) bool {
+	if f.certFP == "" {
+		return false
+	}
+
+	for i := range r.relayRules {
+		c := &r.relayRules[i]
+		if c.certs != nil && c.action == "permit" && !c.authenticated && !c.finalOnly && c.applies(f, false, true) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // applies reports whether a relay rule runs for a recipient; static
 // skips external entries.
 func (c *relayRule) applies(f sessionFacts, final, static bool) bool {

@@ -277,6 +277,12 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 	return smtp.Reply{}
 }
 
+// LoginWaived lets a client whose certificate a relay permit names start
+// a transaction on a submission listener without AUTH (smtp.LoginWaiver).
+func (s *session) LoginWaived(context.Context) bool {
+	return s.p.Rules != nil && s.p.Rules.certRelay(s.facts())
+}
+
 func (s *session) facts() sessionFacts {
 	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
 }

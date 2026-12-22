@@ -240,6 +240,28 @@ func TestAuthRequired(t *testing.T) {
 	}
 }
 
+// waiverHandler answers LoginWaived with waived.
+type waiverHandler struct {
+	recHandler
+	waived bool
+}
+
+func (h *waiverHandler) LoginWaived(context.Context) bool { return h.waived }
+
+// TestAuthRequiredWaived: a Handler that vouches for the client lets MAIL
+// start without AUTH; one that does not keeps the 530.
+func TestAuthRequiredWaived(t *testing.T) {
+	for _, waived := range []bool{true, false} {
+		cfg := testConfig()
+		cfg.AuthRequired = true
+
+		out, _, _ := run(t, cfg, &waiverHandler{waived: waived}, chunks("EHLO c.example\r\n", "MAIL FROM:<a@example.test>\r\n", "QUIT\r\n"))
+		if got := strings.Contains(out, "250 2.1.0"); got != waived || strings.Contains(out, "530 5.7.0") == waived {
+			t.Errorf("waived %v:\n%s", waived, out)
+		}
+	}
+}
+
 func TestAuthNotOffered(t *testing.T) {
 	// No AuthHandler, or an empty set: no EHLO line, AUTH 502, MAIL AUTH=
 	// unknown, and the long AUTH line limit does not apply.
