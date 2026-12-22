@@ -1,0 +1,132 @@
+// SwitchPost handoff contract (ARCHITECTURE "Optional internal handoff over
+// gRPC and Protobuf", M8.1): one SwitchPost instance hands a message to
+// another one with its own queue. Implementing it fixes version v1: later
+// changes are additive, and a sender names what the receiver must know in
+// Begin.required.
+//
+// One stream is one attempt. The client sends Begin and waits for the
+// Admission. With an admitted recipient it sends the content in chunks and
+// End; without one it ends the stream. The receiver answers one Final for
+// all admitted recipients, positive only after its durable acceptance. A
+// stream that ends without a Final after End leaves the outcome open: the
+// message may have been accepted.
+syntax = "proto3";
+
+package switchpost.relay.v1;
+
+option go_package = "github.com/croessner/switchpost/internal/relay/relayv1";
+
+service RelayService {
+  // Handoff needs the submit permission.
+  rpc Handoff(stream HandoffRequest) returns (stream HandoffResponse);
+  // Health needs the health permission and grants nothing else.
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+message HandoffRequest {
+  oneof part {
+    Begin begin = 1;
+    bytes chunk = 2;
+    End end = 3;
+  }
+}
+
+message HandoffResponse {
+  oneof part {
+    Admission admission = 1;
+    Final final = 2;
+  }
+}
+
+message Begin {
+  // Features of this contract the receiver must know; an unknown one ends
+  // the handoff before any recipient is admitted.
+  repeated string required = 1;
+  // The handoff is the message's transfer over this hop; every attempt of it
+  // has its own attempt ID. Both only correlate, they deduplicate nothing.
+  string handoff_id = 2;
+  string attempt_id = 3;
+  // The source queue, its job and the destination queue the client means.
+  string source_instance = 4;
+  string destination_instance = 5;
+  string queue_id = 6;
+  // Provenance as the source recorded it. It documents and grants nothing.
+  Provenance provenance = 7;
+  // The reverse-path, empty for the null path.
+  string reverse_path = 8;
+  repeated Recipient recipients = 9;
+  // MAIL parameters of the outbound copy.
+  string ret = 10;
+  string envid = 11;
+  bool eight_bit = 12;
+  bool smtputf8 = 13;
+  bool require_tls = 14;
+  bool tls_optional = 15;
+  // The content's expected length in octets, for the receiver's limits, as
+  // SIZE in SMTP; End carries the exact one.
+  uint64 size = 16;
+}
+
+message Provenance {
+  // external or system.
+  string origin = 1;
+  // mail, report or alert.
+  string message_kind = 2;
+  // The original job of a generated report.
+  string report_of = 3;
+  // An authenticated submission's account at the source.
+  string account = 4;
+  // Acceptance at the source, in milliseconds since the Unix epoch.
+  int64 accepted_at_ms = 5;
+}
+
+message Recipient {
+  // Stable within the handoff; every answer names it.
+  string id = 1;
+  string address = 2;
+  // The address as received at the source, when it differs.
+  string original = 3;
+  // RCPT parameters.
+  string notify = 4;
+  string orcpt = 5;
+  // Delivery time left at the source when the attempt began.
+  int64 remaining_ms = 6;
+}
+
+message End {
+  // Length and SHA-256 of all chunks together: the receiver accepts nothing
+  // whose content differs, so a cut stream never counts as whole.
+  uint64 length = 1;
+  bytes sha256 = 2;
+}
+
+message Reply {
+  // An SMTP reply code of class 2, 4 or 5.
+  uint32 code = 1;
+  // An enhanced status code (RFC 3463).
+  string enhanced = 2;
+  string text = 3;
+}
+
+message Admission {
+  repeated Decision decisions = 1;
+}
+
+message Decision {
+  string id = 1;
+  Reply reply = 2;
+}
+
+message Final {
+  Reply reply = 1;
+  // The receiver's queue ID after a positive reply, for the logs.
+  string queue_id = 2;
+}
+
+message HealthRequest {
+  string destination_instance = 1;
+}
+
+message HealthResponse {
+  bool serving = 1;
+}

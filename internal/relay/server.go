@@ -1,0 +1,491 @@
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"log/slog"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/relay/relayv1"
+	"github.com/croessner/switchpost/smtp"
+)
+
+// Features this build knows in Begin.required.
+const (
+	FeatureDSN        = "dsn"
+	FeatureRequireTLS = "require_tls"
+	FeatureUTF8       = "smtputf8"
+)
+
+var features = []string{FeatureDSN, FeatureRequireTLS, FeatureUTF8}
+
+// Session carries out one handoff under the receiver's own rules, as an
+// SMTP transaction does.
+type Session interface {
+	// Admit decides the transaction and each recipient; the replies are in
+	// the order of b.Recipients.
+	Admit(ctx context.Context, b *relayv1.Begin) []smtp.Reply
+	// Content takes the message for the admitted recipients. known is false
+	// when the publication could not be resolved: then no reply is final.
+	Content(ctx context.Context, body io.Reader) (rp smtp.Reply, queueID string, known bool)
+	// Close ends the handoff, also one without content.
+	Close()
+}
+
+// ServerConfig configures the receiving side of one instance.
+type ServerConfig struct {
+	Instance string
+	Registry func() *Registry
+	// Open begins a handoff of an authenticated service.
+	Open func(ctx context.Context, s *Service) Session
+	// Serving reports whether the instance takes mail, for Health.
+	Serving func() bool
+	// MaxActive bounds the handoffs of all services together; one beyond it
+	// is refused at once, never queued.
+	MaxActive int
+	// MaxBytes, MaxRecipients and MaxLine bound a message as smtpd.limits do.
+	MaxBytes      int64
+	MaxRecipients int
+	MaxLine       int
+	// Idle bounds the wait for each part of a stream, Total the stream.
+	Idle, Total time.Duration
+	Log         *slog.Logger
+	// OnHandoff counts a finished handoff: its result is admitted, refused,
+	// accepted, rejected, unknown, cut or a refusal before the admission.
+	OnHandoff func(service, result string, took time.Duration)
+}
+
+// Server implements the receiving side of the contract.
+type Server struct {
+	relayv1.UnimplementedRelayServiceServer
+
+	cfg   ServerConfig
+	slots chan struct{}
+}
+
+// NewServer returns a server for registration with a grpc.Server.
+func NewServer(c ServerConfig) *Server {
+	return &Server{cfg: c, slots: make(chan struct{}, c.MaxActive)}
+}
+
+// login authenticates an RPC and checks its permission.
+func (s *Server) login(ctx context.Context, perm string) (*Service, error) {
+	svc, err := s.cfg.Registry().Authenticate(ctx)
+	if err != nil {
+		s.cfg.Log.Warn("relay login refused", "cause", cause(err))
+
+		return nil, status.Error(codes.Unauthenticated, "service not authenticated")
+	}
+
+	if !svc.Allows(perm) {
+		s.cfg.Log.Warn("relay request refused", "service", svc.ID, "permission", perm)
+
+		return nil, status.Error(codes.PermissionDenied, "the service lacks the "+perm+" permission")
+	}
+
+	return svc, nil
+}
+
+// cause is a login failure's local reason without its fixed first line.
+func cause(err error) string {
+	return strings.ReplaceAll(strings.TrimPrefix(err.Error(), ErrUnauthenticated.Error()+"\n"), "\n", ": ")
+}
+
+// Health implements relayv1.RelayServiceServer.
+func (s *Server) Health(ctx context.Context, r *relayv1.HealthRequest) (*relayv1.HealthResponse, error) {
+	if _, err := s.login(ctx, PermHealth); err != nil {
+		return nil, err
+	}
+
+	return &relayv1.HealthResponse{Serving: r.GetDestinationInstance() == s.cfg.Instance && s.cfg.Serving()}, nil
+}
+
+// Handoff implements relayv1.RelayServiceServer.
+func (s *Server) Handoff(stream grpc.BidiStreamingServer[relayv1.HandoffRequest, relayv1.HandoffResponse]) error {
+	start := time.Now()
+
+	svc, err := s.login(stream.Context(), PermSubmit)
+	if err != nil {
+		return err
+	}
+
+	result := "refused"
+
+	defer func() {
+		if s.cfg.OnHandoff != nil {
+			s.cfg.OnHandoff(svc.ID, result, time.Since(start))
+		}
+	}()
+
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		result = "busy"
+
+		return status.Error(codes.ResourceExhausted, "too many active handoffs")
+	}
+
+	ctx, cancel := context.WithTimeout(stream.Context(), s.cfg.Total)
+	defer cancel()
+
+	in := &parts{ctx: ctx, stream: stream, idle: s.cfg.Idle}
+
+	first, err := in.next()
+	if err != nil {
+		return err
+	}
+
+	b := first.GetBegin()
+	if b == nil {
+		return status.Error(codes.InvalidArgument, "the stream does not start with begin")
+	}
+
+	if err := s.checkBegin(svc, b); err != nil {
+		s.cfg.Log.Warn("handoff refused", "service", svc.ID, "handoff_id", printable(b.GetHandoffId()), "cause", status.Convert(err).Message())
+
+		return err
+	}
+
+	result, err = s.carry(ctx, svc, b, in, stream)
+
+	return err
+}
+
+// carry runs the admitted stages of one handoff and names its result.
+func (s *Server) carry(ctx context.Context, svc *Service, b *relayv1.Begin, in *parts, out interface {
+	Send(*relayv1.HandoffResponse) error
+}) (string, error) {
+	sess := s.cfg.Open(ctx, svc)
+	defer sess.Close()
+
+	replies := s.admit(ctx, svc, sess, b)
+	adm := &relayv1.Admission{}
+	admitted := 0
+
+	for i, rp := range replies {
+		if rp.Code/100 == 2 {
+			admitted++
+		}
+
+		adm.Decisions = append(adm.Decisions, &relayv1.Decision{Id: b.GetRecipients()[i].GetId(), Reply: wireReply(rp)})
+	}
+
+	if err := out.Send(&relayv1.HandoffResponse{Part: &relayv1.HandoffResponse_Admission{Admission: adm}}); err != nil {
+		return "cut", err
+	}
+
+	if admitted == 0 {
+		return "refused", nil
+	}
+
+	body := &content{in: in, max: s.cfg.MaxBytes, line: s.cfg.MaxLine, sum: sha256.New()}
+	rp, qid, known := sess.Content(ctx, body)
+
+	switch {
+	case body.err != nil && !errors.Is(body.err, errContent):
+		// The stream broke before its end: nothing was published, and nobody
+		// is left to answer.
+		return "cut", body.err
+	case body.err != nil:
+		// The session gave the message up at the reader's error.
+		rp, qid, known = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 6}, Lines: []string{"Message content refused"}}, "", true
+	}
+
+	if !known {
+		// No decision may be claimed either way (Common acceptance
+		// semantics, "Uncertain local commit").
+		return "unknown", status.Error(codes.Unavailable, "the outcome is not known")
+	}
+
+	if rp.Code/100 != 2 {
+		qid = ""
+	}
+
+	s.cfg.Log.Info("handoff finished", "service", svc.ID, "handoff_id", b.GetHandoffId(), "attempt_id", b.GetAttemptId(), "source_instance", b.GetSourceInstance(), "source_queue_id", b.GetQueueId(),
+		"admitted", admitted, "code", rp.Code, "queue_id", qid)
+
+	if err := out.Send(&relayv1.HandoffResponse{Part: &relayv1.HandoffResponse_Final{Final: &relayv1.Final{Reply: wireReply(rp), QueueId: qid}}}); err != nil {
+		return "cut", err
+	}
+
+	if qid == "" {
+		return "rejected", nil
+	}
+
+	return "accepted", nil
+}
+
+var replyDestination = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"The service may not address this domain"}}
+
+// admit asks the session about the recipients the service may address and
+// refuses the others.
+func (s *Server) admit(ctx context.Context, svc *Service, sess Session, b *relayv1.Begin) []smtp.Reply {
+	out := make([]smtp.Reply, len(b.GetRecipients()))
+	ask := &relayv1.Begin{
+		Required: b.GetRequired(), HandoffId: b.GetHandoffId(), AttemptId: b.GetAttemptId(), SourceInstance: b.GetSourceInstance(), QueueId: b.GetQueueId(), Provenance: b.GetProvenance(),
+		ReversePath: b.GetReversePath(), Ret: b.GetRet(), Envid: b.GetEnvid(), EightBit: b.GetEightBit(), Smtputf8: b.GetSmtputf8(), RequireTls: b.GetRequireTls(), TlsOptional: b.GetTlsOptional(), Size: b.GetSize(),
+	}
+
+	var at []int
+
+	for i, r := range b.GetRecipients() {
+		if a := r.GetAddress(); !svc.SendsTo(a[strings.LastIndexByte(a, '@')+1:]) {
+			out[i] = replyDestination
+
+			continue
+		}
+
+		ask.Recipients, at = append(ask.Recipients, r), append(at, i)
+	}
+
+	if len(at) == 0 {
+		return out
+	}
+
+	for k, rp := range sess.Admit(ctx, ask) {
+		out[at[k]] = rp
+	}
+
+	return out
+}
+
+// token is an opaque identifier of the contract.
+var token = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+func printable(s string) string {
+	if !token.MatchString(s) {
+		return "invalid"
+	}
+
+	return s
+}
+
+// checkBegin refuses a handoff this receiver cannot judge or the service
+// may not make, before any recipient is admitted.
+func (s *Server) checkBegin(svc *Service, b *relayv1.Begin) error {
+	for _, f := range b.GetRequired() {
+		if !slices.Contains(features, f) {
+			return status.Error(codes.FailedPrecondition, "a required feature is not supported")
+		}
+	}
+
+	switch {
+	case b.GetDestinationInstance() != s.cfg.Instance:
+		return status.Error(codes.FailedPrecondition, "another destination instance")
+	case !token.MatchString(b.GetHandoffId()) || !token.MatchString(b.GetAttemptId()) || !token.MatchString(b.GetSourceInstance()) || !token.MatchString(b.GetQueueId()):
+		return status.Error(codes.InvalidArgument, "malformed identifier")
+	case !svc.SendsFrom(b.GetSourceInstance()):
+		return status.Error(codes.PermissionDenied, "the service may not submit for this source queue")
+	case len(b.GetRecipients()) == 0 || len(b.GetRecipients()) > s.cfg.MaxRecipients:
+		return status.Error(codes.InvalidArgument, "number of recipients")
+	case b.GetSize() > uint64(s.cfg.MaxBytes): //nolint:gosec // a positive limit
+		return status.Error(codes.InvalidArgument, "message exceeds the size limit")
+	case !validEnvelope(b) || !validProvenance(b.GetProvenance()):
+		return status.Error(codes.InvalidArgument, "malformed envelope")
+	}
+
+	return nil
+}
+
+// validEnvelope checks the addresses and parameters as the queue does.
+func validEnvelope(b *relayv1.Begin) bool {
+	utf8 := b.GetSmtputf8()
+
+	if !queuewire.ValidAddress(b.GetReversePath(), queuewire.MaxAddress, true) || !utf8 && !queuewire.ASCII(b.GetReversePath()) || !queuewire.ValidDSN(b.GetRet(), b.GetEnvid()) {
+		return false
+	}
+
+	seen := map[string]bool{}
+
+	for _, r := range b.GetRecipients() {
+		if !token.MatchString(r.GetId()) || seen[r.GetId()] || r.GetRemainingMs() < 0 {
+			return false
+		}
+
+		seen[r.GetId()] = true
+
+		if !queuewire.ValidAddress(r.GetAddress(), queuewire.MaxAddress, false) || !queuewire.ValidAddress(r.GetOriginal(), queuewire.MaxAddress, true) || !utf8 && !queuewire.ASCII(r.GetAddress()) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func validProvenance(p *relayv1.Provenance) bool {
+	return p != nil && slices.Contains([]string{"external", "system"}, p.GetOrigin()) && slices.Contains([]string{"mail", "report", "alert"}, p.GetMessageKind()) &&
+		(p.GetReportOf() == "" || token.MatchString(p.GetReportOf())) && (p.GetAccount() == "" || queuewire.ValidAccount(p.GetAccount())) && p.GetAcceptedAtMs() >= 0
+}
+
+func wireReply(rp smtp.Reply) *relayv1.Reply {
+	return &relayv1.Reply{Code: uint32(rp.Code), Enhanced: enhanced(rp.Enhanced), Text: strings.Join(rp.Lines, " ")} //nolint:gosec // a three-digit code
+}
+
+func enhanced(e smtp.EnhancedCode) string {
+	if e.IsZero() {
+		return ""
+	}
+
+	return e.String()
+}
+
+// parts reads a stream with a deadline per part.
+type parts struct {
+	ctx    context.Context //nolint:containedctx // the stream's own
+	stream interface {
+		Recv() (*relayv1.HandoffRequest, error)
+	}
+	idle time.Duration
+}
+
+type part struct {
+	m   *relayv1.HandoffRequest
+	err error
+}
+
+// next waits for a part. Returning after a timeout ends the RPC, which ends
+// the pending receive.
+func (p *parts) next() (*relayv1.HandoffRequest, error) {
+	got := make(chan part, 1)
+
+	go func() {
+		m, err := p.stream.Recv()
+		got <- part{m, err}
+	}()
+
+	t := time.NewTimer(p.idle)
+	defer t.Stop()
+
+	select {
+	case r := <-got:
+		if errors.Is(r.err, io.EOF) {
+			return nil, status.Error(codes.Aborted, "the stream ended early")
+		}
+
+		return r.m, r.err
+	case <-t.C:
+		return nil, status.Error(codes.DeadlineExceeded, "no data within the time limit")
+	case <-p.ctx.Done():
+		return nil, status.FromContextError(p.ctx.Err()).Err()
+	}
+}
+
+// errContent is content the receiver refuses for good.
+var errContent = errors.New("relay: content refused")
+
+// content reads the chunks up to a matching End. Only then it answers
+// io.EOF, so a cut or altered stream never reaches a publication.
+type content struct {
+	in   *parts
+	max  int64
+	line int
+
+	sum  hash.Hash
+	n    int64
+	rest []byte
+	err  error
+	done bool
+
+	// The line being read: its length and whether its last octet was CR.
+	col int
+	cr  bool
+}
+
+func (c *content) Read(p []byte) (int, error) {
+	for len(c.rest) == 0 && c.err == nil && !c.done {
+		c.fill()
+	}
+
+	switch {
+	case c.err != nil:
+		return 0, c.err
+	case len(c.rest) == 0:
+		return 0, io.EOF
+	}
+
+	n := copy(p, c.rest)
+	c.rest = c.rest[n:]
+
+	return n, nil
+}
+
+func (c *content) fill() {
+	m, err := c.in.next()
+	if err != nil {
+		c.err = err
+
+		return
+	}
+
+	switch v := m.GetPart().(type) {
+	case *relayv1.HandoffRequest_Chunk:
+		c.n += int64(len(v.Chunk))
+		if c.n > c.max {
+			c.err = fmt.Errorf("%w: size", errContent)
+
+			return
+		}
+
+		if !c.lines(v.Chunk) {
+			c.err = fmt.Errorf("%w: line format", errContent)
+
+			return
+		}
+
+		_, _ = c.sum.Write(v.Chunk)
+		c.rest = v.Chunk
+	case *relayv1.HandoffRequest_End:
+		if v.End.GetLength() != uint64(c.n) || !bytes.Equal(v.End.GetSha256(), c.sum.Sum(nil)) || c.col != 0 || c.cr { //nolint:gosec // a length
+			c.err = fmt.Errorf("%w: length or checksum", errContent)
+
+			return
+		}
+
+		c.done = true
+	default:
+		c.err = status.Error(codes.InvalidArgument, "unexpected part")
+	}
+}
+
+// lines checks what the SMTP layer checks of DATA (RFC 5321 §2.3.8): lines
+// end with CRLF, neither octet stands alone and no line exceeds the limit.
+func (c *content) lines(b []byte) bool {
+	for _, o := range b {
+		switch {
+		case c.cr:
+			if o != '\n' {
+				return false
+			}
+
+			c.cr, c.col = false, 0
+
+			continue
+		case o == '\r':
+			c.cr = true
+
+			continue
+		case o == '\n':
+			return false
+		}
+
+		if c.col++; c.col > c.line {
+			return false
+		}
+	}
+
+	return true
+}

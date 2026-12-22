@@ -5,8 +5,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
 # check-proto guards the protobuf contracts: copies of the Nauthilus API
-# definitions SwitchPost consumes, SwitchPost's own lookup contract
-# (internal/lookup/proto), and the Go code generated from them.
+# definitions SwitchPost consumes, SwitchPost's own lookup and
+# handoff contracts (internal/lookup/proto, internal/relay/proto), and the Go code generated from them.
 #   1. Every *.proto and *.pb.go file in the repository is listed in
 #      internal/nauthilus/proto/SHA256SUMS; an unlisted file fails.
 #   2. Every listed file matches its recorded SHA-256, so neither the copy
@@ -39,6 +39,10 @@ generate() {
 		--go_out="$out" --go_opt=module=$module \
 		--go-grpc_out="$out" --go-grpc_opt=module=$module \
 		switchpost/lookup/v1/lookup.proto)
+	(cd internal/relay/proto && protoc -I . \
+		--go_out="$out" --go_opt=module=$module \
+		--go-grpc_out="$out" --go-grpc_opt=module=$module \
+		switchpost/relay/v1/relay.proto)
 	(cd "$dir" && protoc -I . \
 		--go_out="$out" --go_opt=module=$module \
 		--go_opt=Mapi/auth/v1/auth.proto=$module/nauthilus/authv1 \
@@ -91,7 +95,7 @@ if pinned_generators; then
 	tmp="$(mktemp -d)"
 	trap 'rm -rf "$tmp"' EXIT
 	generate "$tmp"
-	for f in "$tmp"/nauthilus/*/*.pb.go "$tmp"/lookup/*/*.pb.go; do
+	for f in "$tmp"/nauthilus/*/*.pb.go "$tmp"/lookup/*/*.pb.go "$tmp"/relay/*/*.pb.go; do
 		rel=internal/${f#"$tmp"/}
 		cmp -s "$f" "$rel" || fail "$rel differs from freshly generated code"
 	done
