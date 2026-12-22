@@ -576,7 +576,7 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 		return err
 	}
 
-	if err := s.charge(ctx, tx, env, length, now); err != nil {
+	if err := s.charge(ctx, tx, env, now); err != nil {
 		return err
 	}
 
@@ -688,8 +688,8 @@ func (s *Store) discharge(ctx context.Context, tx pgx.Tx, r *queue.ReportOf) err
 // summed in the database per window, and each
 // publication deletes a bounded batch of expired rows of any key, so a
 // key that is never charged again does not stay.
-func (s *Store) charge(ctx context.Context, tx pgx.Tx, env queue.Envelope, length int64, now time.Time) error {
-	charges := queue.Charges(s.cfg.Quotas, env, length)
+func (s *Store) charge(ctx context.Context, tx pgx.Tx, env queue.Envelope, now time.Time) error {
+	charges := queue.Charges(s.cfg.Quotas, env)
 	if len(charges) == 0 {
 		return nil
 	}

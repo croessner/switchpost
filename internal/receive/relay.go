@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,10 @@ func newHandoffAccess(ic config.Instance, profiles map[string]config.TLSProfile)
 	tc, err := relayTLS(ic, profiles)
 	if err != nil {
 		return handoffAccess{}, fmt.Errorf("grpc.relay: %w", err)
+	}
+
+	if tc != nil {
+		reg.ClientCAs = tc.ClientCAs
 	}
 
 	return handoffAccess{services: reg, relayTLS: tc, smtpServices: smtpServices(ic)}, nil
@@ -211,10 +216,12 @@ func (r *role) serveRelay(ctx context.Context, wg *sync.WaitGroup) (func(), erro
 		return g.relayTLS, nil
 	}}
 
-	l, err := r.o.Listen("tcp", ic.GRPCRelay.Listen)
+	open, err := r.o.Listen("tcp", ic.GRPCRelay.Listen)
 	if err != nil {
 		return nil, fmt.Errorf("grpc.relay: %w", err)
 	}
+
+	l := boundedListener{Listener: open, slots: r.instance}
 
 	if r.o.Bound != nil {
 		r.o.Bound(config.GRPCListener, l.Addr())
@@ -223,19 +230,13 @@ func (r *role) serveRelay(ctx context.Context, wg *sync.WaitGroup) (func(), erro
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(cfg)),
 		grpc.MaxRecvMsgSize(4<<20), grpc.ConnectionTimeout(30*time.Second),
+		grpc.MaxConcurrentStreams(uint32(min(ic.GRPCMaxActive, 1000)+8)), //nolint:gosec // bounded
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: ic.GRPCPolicy.MinInterval.Std(), PermitWithoutStream: ic.GRPCPolicy.Idle}),
 	)
 
 	relayv1.RegisterRelayServiceServer(srv, relay.NewServer(relay.ServerConfig{
 		Instance: r.o.Instance, MaxActive: int(ic.GRPCMaxActive), Log: r.o.Log, Idle: relayIdle, Total: relayTotal,
-		MaxBytes: ic.Limits.MaxMessageBytes, MaxRecipients: int(ic.Limits.MaxAcceptedRecipients), MaxLine: int(ic.Limits.MaxDataLineBytes),
-		Registry: func() *relay.Registry {
-			g := r.gens.acquire()
-			defer r.gens.release(g)
-
-			return g.services
-		},
-		Open:    r.openHandoff,
+		Pin:     r.pinHandoff,
 		Serving: func() bool { return ctx.Err() == nil },
 		OnHandoff: func(service, result string, took time.Duration) {
 			r.tel.handoff(service, result, took)
@@ -258,17 +259,54 @@ func (r *role) serveRelay(ctx context.Context, wg *sync.WaitGroup) (func(), erro
 	}, nil
 }
 
-// handoffSession is one handoff as a transaction.
-type handoffSession struct {
-	r  *role
-	g  *generation
-	s  *session
-	id string
+// boundedListener counts the connections against smtpd.max_connections like
+// those of the SMTP listeners; one beyond it is closed.
+type boundedListener struct {
+	net.Listener
+	slots chan struct{}
 }
 
-func (r *role) openHandoff(ctx context.Context, svc *relay.Service) relay.Session {
+func (l boundedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+
+		if admit(l.slots) {
+			return &boundedConn{Conn: c, free: sync.OnceFunc(func() { <-l.slots })}, nil
+		}
+
+		_ = c.Close()
+	}
+}
+
+type boundedConn struct {
+	net.Conn
+	free func()
+}
+
+func (c *boundedConn) Close() error {
+	defer c.free()
+
+	return c.Conn.Close()
+}
+
+// handoffSession is one handoff as a transaction.
+type handoffSession struct{ s *session }
+
+// pinHandoff gives an RPC the active generation until its end.
+func (r *role) pinHandoff() relay.Generation {
 	g := r.gens.acquire()
 
+	return relay.Generation{
+		Registry: g.services, Release: func() { r.gens.release(g) },
+		Open:     func(ctx context.Context, svc *relay.Service) relay.Session { return r.openHandoff(ctx, g, svc) },
+		MaxBytes: g.cfg.Limits.MaxMessageBytes, MaxRecipients: int(g.cfg.Limits.MaxAcceptedRecipients), MaxLine: int(g.cfg.Limits.MaxDataLineBytes),
+	}
+}
+
+func (r *role) openHandoff(ctx context.Context, g *generation, svc *relay.Service) relay.Session {
 	client := ""
 
 	var remote netip.Addr
@@ -281,7 +319,7 @@ func (r *role) openHandoff(ctx context.Context, svc *relay.Service) relay.Sessio
 	}
 
 	s := newSession(g.p, client, false)
-	s.gens, s.tel, s.peer, s.service = r.gens, r.tel, remote, svc.ID
+	s.fixed, s.tel, s.peer, s.service = g, r.tel, remote, svc.ID
 	s.listener, s.ingress = config.GRPCListener, "relay"
 	s.srsModes, s.srsBindings = g.srsModes, g.srsBindings
 	s.protocol = cleanupwire.ProtocolHandoff
@@ -292,13 +330,13 @@ func (r *role) openHandoff(ctx context.Context, svc *relay.Service) relay.Sessio
 		}
 	}
 
-	return &handoffSession{r: r, g: g, s: s, id: svc.ID}
+	return &handoffSession{s: s}
 }
 
 var replyRelaySyntax = smtp.Reply{Code: 501, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 5, Detail: 4}, Lines: []string{"Invalid envelope"}}
 
-// Admit runs MAIL and RCPT. The arguments go through the SMTP parser, so an
-// envelope means exactly what it would mean on the wire.
+// Admit runs MAIL and RCPT with the paths and parameters the SMTP parser
+// would have given for the same envelope.
 func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Reply {
 	h.s.helo = b.GetSourceInstance()
 	out := make([]smtp.Reply, len(b.GetRecipients()))
@@ -311,9 +349,13 @@ func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Rep
 		return out
 	}
 
-	from, err := smtp.ParseMailFrom(mailArgument(b), smtp.MailOptions{SMTPUTF8Offered: true})
-	if err != nil {
-		return all(replyRelaySyntax)
+	from := smtp.MailFrom{Path: smtp.Path{Null: true}, Params: mailParams(b), SMTPUTF8: b.GetSmtputf8()}
+
+	if v := b.GetReversePath(); v != "" {
+		var ok bool
+		if from.Path, ok = relay.Mailbox(v, b.GetSmtputf8()); !ok {
+			return all(replyRelaySyntax)
+		}
 	}
 
 	if rp := h.s.Mail(ctx, from); rp.Code != 0 {
@@ -321,16 +363,14 @@ func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Rep
 	}
 
 	for i, r := range b.GetRecipients() {
-		arg := "TO:<" + r.GetAddress() + ">" + param("NOTIFY", r.GetNotify()) + param("ORCPT", r.GetOrcpt())
-
-		to, err := smtp.ParseRcptTo(arg, smtp.RcptOptions{SMTPUTF8: from.SMTPUTF8})
-		if err != nil {
+		path, ok := relay.Mailbox(r.GetAddress(), b.GetSmtputf8())
+		if !ok {
 			out[i] = replyRelaySyntax
 
 			continue
 		}
 
-		if out[i] = h.s.Rcpt(ctx, to); out[i].Code == 0 {
+		if out[i] = h.s.Rcpt(ctx, smtp.RcptTo{Path: path, Params: params([2]string{"NOTIFY", r.GetNotify()}, [2]string{"ORCPT", r.GetOrcpt()})}); out[i].Code == 0 {
 			out[i] = smtp.Reply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, Lines: []string{"Recipient OK"}}
 		}
 	}
@@ -338,30 +378,41 @@ func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Rep
 	return out
 }
 
-func mailArgument(b *relayv1.Begin) string {
-	arg := "FROM:<" + b.GetReversePath() + ">" + param("RET", b.GetRet()) + param("ENVID", b.GetEnvid())
+// mailParams are the MAIL parameters of an envelope.
+func mailParams(b *relayv1.Begin) []smtp.Param {
+	size := ""
 	if b.GetSize() > 0 {
-		arg += fmt.Sprintf(" SIZE=%d", b.GetSize())
+		size = strconv.FormatUint(b.GetSize(), 10)
 	}
 
-	for _, p := range []struct {
-		set  bool
-		text string
-	}{{b.GetEightBit(), " BODY=8BITMIME"}, {b.GetSmtputf8(), " SMTPUTF8"}, {b.GetRequireTls(), " REQUIRETLS"}} {
-		if p.set {
-			arg += p.text
+	out := params([2]string{"RET", b.GetRet()}, [2]string{"ENVID", b.GetEnvid()}, [2]string{"SIZE", size})
+
+	if b.GetEightBit() {
+		out = append(out, smtp.Param{Keyword: "BODY", Value: "8BITMIME", HasValue: true})
+	}
+
+	if b.GetSmtputf8() {
+		out = append(out, smtp.Param{Keyword: "SMTPUTF8"})
+	}
+
+	if b.GetRequireTls() {
+		out = append(out, smtp.Param{Keyword: "REQUIRETLS"})
+	}
+
+	return out
+}
+
+// params are those of the named parameters that have a value.
+func params(ps ...[2]string) []smtp.Param {
+	var out []smtp.Param
+
+	for _, p := range ps {
+		if p[1] != "" {
+			out = append(out, smtp.Param{Keyword: p[0], Value: p[1], HasValue: true})
 		}
 	}
 
-	return arg
-}
-
-func param(k, v string) string {
-	if v == "" {
-		return ""
-	}
-
-	return " " + k + "=" + v
+	return out
 }
 
 // Content runs DATA; a closed session without a reply is an outcome nobody
@@ -381,13 +432,12 @@ func (h *handoffSession) Content(ctx context.Context, body io.Reader) (smtp.Repl
 	return rp, strings.TrimPrefix(strings.Join(rp.Lines, " "), "Queued as "), true
 }
 
-// Close releases the transaction and the generation.
+// Close ends the transaction.
 func (h *handoffSession) Close() {
 	h.s.endTrace()
 	h.s.milters.close()
 	h.s.closeCleanup()
 	h.s.releaseTransaction()
-	h.r.gens.release(h.g)
 }
 
 // handoff counts a finished handoff by service and result.

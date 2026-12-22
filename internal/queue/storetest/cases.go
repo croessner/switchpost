@@ -1213,6 +1213,10 @@ func testServiceQuota(f *fixture) {
 		e := envelope(1, "q")
 		e.Service, e.Account, e.Client = service, account, "192.0.2.7"
 
+		if service != "" {
+			e.ServiceBytes = int64(len(body))
+		}
+
 		return e
 	}
 

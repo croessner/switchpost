@@ -2627,8 +2627,7 @@ core.instances:
 # F. Add to lookup.maps for an immutable local map. LMDB first. Gate CDB separately.
 # local_access:
 #   lookup.type: lmdb
-#   lookup.path: "/var/lib/switchpost/maps/access.lmdb"  # draft
-#   lookup.read_only: true  # draft
+#   lookup.path: "/var/lib/switchpost/maps/access.lmdb"  # built with switchpost-map, taken at each reload
 
 # G. Replace a route policy_map_ref with an inline pin set, never combine policies.
 # smtp.tls_policy: fingerprint

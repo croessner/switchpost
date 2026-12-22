@@ -122,6 +122,12 @@ func validateGRPCGrant(a GRPCAuth, p Path, fail func(Code, Path, string, ...Sour
 func validateGRPCRelay(c *Config, in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
 	validatePerService(in, ip, fail)
 
+	// Reserved also without the listener: a relay rule for it trusts the
+	// service login that only a handoff has.
+	if _, taken := in.Listeners[GRPCListener]; taken {
+		fail(CodeConflict, ip.Child("smtpd.listeners").Child(GRPCListener), "another name: rules name the relay listener "+GRPCListener)
+	}
+
 	r, p := in.GRPCRelay, ip.Child("grpc.relay")
 
 	if r.Listen == "" {
@@ -130,10 +136,6 @@ func validateGRPCRelay(c *Config, in Instance, ip Path, fail func(Code, Path, st
 		}
 
 		return
-	}
-
-	if _, taken := in.Listeners[GRPCListener]; taken {
-		fail(CodeConflict, ip.Child("smtpd.listeners").Child(GRPCListener), "another name: rules name the relay listener "+GRPCListener)
 	}
 
 	validateGRPCProfile(c, r.TLSProfile, p.Child("grpc.tls_profile_ref"), true, fail)

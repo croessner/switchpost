@@ -558,7 +558,7 @@ func (s *Store) Publish(acc queue.AcceptanceID, env queue.Envelope, length int64
 		return first, err
 	}
 
-	charges, err := s.admit(env, length, now)
+	charges, err := s.admit(env, now)
 	if err != nil {
 		return "", err
 	}
@@ -700,8 +700,8 @@ func (s *Store) reportable(r *queue.ReportOf) bool {
 // together against the recorded ones: all fit, or none is recorded
 // (ARCHITECTURE "Acceptance and concurrency"). s.mu is held, so no other
 // publication sees the counters in between.
-func (s *Store) admit(env queue.Envelope, length int64, now time.Time) ([]queue.Charge, error) {
-	charges := queue.Charges(s.cfg.Quotas, env, length)
+func (s *Store) admit(env queue.Envelope, now time.Time) ([]queue.Charge, error) {
+	charges := queue.Charges(s.cfg.Quotas, env)
 
 	// A charge no wait admits decides before one that only has to wait.
 	for _, c := range charges {

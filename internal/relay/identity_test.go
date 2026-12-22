@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/croessner/switchpost/internal/relay/relayv1"
+	"github.com/croessner/switchpost/internal/testpki"
 )
 
 // login runs one handoff and returns its status.
@@ -152,6 +153,20 @@ func TestCertificate(t *testing.T) {
 		t.Errorf("domains: %s", outcomes(res))
 	}
 
+	// A client CA withdrawn by a reload ends the trust in open channels too.
+	open, trusted := with("cert.test", nil), f.reg.ClientCAs
+	if code := login(t, open); code != codes.OK {
+		t.Fatalf("before the withdrawal: %v", code)
+	}
+
+	f.set(func() { f.reg.ClientCAs = testpki.NewCA(t, "new CA").Pool() })
+
+	if code := login(t, open); code != codes.Unauthenticated {
+		t.Errorf("after the client CA's withdrawal: %v", code)
+	}
+
+	f.set(func() { f.reg.ClientCAs = trusted })
+
 	f.reg.Services["twin"] = &Service{ID: "twin", Methods: []string{MethodMTLS}, Permissions: []string{PermSubmit}, DNSSANs: []string{"CERT.test"}, IPSANs: []net.IP{net.ParseIP("192.0.2.1")}, Queues: []string{"submission"}}
 
 	if code := login(t, with("cert.test", nil)); code != codes.Unauthenticated {
@@ -211,7 +226,12 @@ func newIssuer(t *testing.T) *issuer {
 func (i *issuer) token(t *testing.T, alg, kid string, claims map[string]any) string {
 	t.Helper()
 
-	h, _ := json.Marshal(map[string]string{"alg": alg, "kid": kid, "typ": "at+jwt"})
+	typ := "at+jwt"
+	if v, ok := claims["test-typ"].(string); ok {
+		typ = v
+	}
+
+	h, _ := json.Marshal(map[string]string{"alg": alg, "kid": kid, "typ": typ})
 	c, _ := json.Marshal(claims)
 	input := b64(h) + "." + b64(c)
 	sum := sha256.Sum256([]byte(input))
@@ -249,7 +269,7 @@ func TestAccessTokens(t *testing.T) {
 	v := NewJWTVerifier(JWTConfig{Issuer: i.srv.URL, Audience: "egress", Subject: "west", Scope: "relay.submit", HTTP: i.srv.Client(), Now: clock})
 
 	claims := func(edit func(map[string]any)) map[string]any {
-		c := map[string]any{"iss": i.srv.URL, "aud": []string{"other", "egress"}, "sub": "west", "scope": "a relay.submit", "exp": now.Add(5 * time.Minute).Unix(), "nbf": now.Unix()}
+		c := map[string]any{"iss": i.srv.URL, "aud": []string{"other", "egress"}, "sub": "west", "scope": "a relay.submit", "exp": now.Add(5 * time.Minute).Unix(), "nbf": now.Unix(), "iat": now.Unix(), "jti": "1", "client_id": "west"}
 		if edit != nil {
 			edit(c)
 		}
@@ -279,6 +299,10 @@ func TestAccessTokens(t *testing.T) {
 		"other subject":  i.token(t, "ES256", "e", claims(func(c map[string]any) { c["sub"] = "east" })),
 		"other issuer":   i.token(t, "ES256", "e", claims(func(c map[string]any) { c["iss"] = "https://x.test" })),
 		"scope":          i.token(t, "ES256", "e", claims(func(c map[string]any) { c["scope"] = "relay.submitter" })),
+		"ID token":       i.token(t, "ES256", "e", claims(func(c map[string]any) { c["test-typ"] = "JWT" })),
+		"no type":        i.token(t, "ES256", "e", claims(func(c map[string]any) { c["test-typ"] = "" })),
+		"no client":      i.token(t, "ES256", "e", claims(func(c map[string]any) { delete(c, "client_id") })),
+		"future issue":   i.token(t, "ES256", "e", claims(func(c map[string]any) { c["iat"] = now.Add(time.Hour).Unix() })),
 		"no token":       "x",
 	} {
 		if v.Verify(t.Context(), tok) == nil {

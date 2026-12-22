@@ -19,22 +19,24 @@ func TestCharges(t *testing.T) {
 
 	profiles := []QuotaProfile{{Key: QuotaClientIP}, {Key: QuotaAccount}}
 
-	got := Charges(profiles, env, 700)
+	got := Charges(profiles, env)
 	if len(got) != 2 || got[0] != (Charge{Key: "ip 192.0.2.7", Messages: 1, Accepted: 2, Final: 11, Bucket: MinBucket}) || got[1].Key != "account u1" {
 		t.Fatalf("charges %+v", got)
 	}
 
 	env.Account = ""
-	if got := Charges(profiles, env, 700); len(got) != 1 {
+	if got := Charges(profiles, env); len(got) != 1 {
 		t.Fatalf("without an account: %+v", got)
 	}
 
-	// A service is charged the message's size too; the other keys are not.
-	env.Service = "west"
+	// A service is charged the message's size too, and no other key.
+	env.Service, env.ServiceBytes = "west", 700
 
-	if got := Charges([]QuotaProfile{{Key: QuotaClientIP}, {Key: QuotaService}}, env, 700); len(got) != 2 || got[0].Bytes != 0 || got[1] != (Charge{Key: "service west", Messages: 1, Accepted: 2, Final: 11, Bytes: 700, Bucket: MinBucket}) {
+	if got := Charges([]QuotaProfile{{Key: QuotaClientIP}, {Key: QuotaService}}, env); len(got) != 1 || got[0] != (Charge{Key: "service west", Messages: 1, Accepted: 2, Final: 11, Bytes: 700, Bucket: MinBucket}) {
 		t.Fatalf("service charges %+v", got)
 	}
+
+	env.Service = ""
 
 	// All limits apply together: the hour has room, the minute not.
 	p := []QuotaProfile{{Key: QuotaClientIP, Limits: []QuotaLimit{{Window: time.Hour, Messages: 100}, {Window: time.Minute, Final: 10}}}}
@@ -50,7 +52,7 @@ func TestRecordBucket(t *testing.T) {
 	p := QuotaProfile{Key: QuotaClientIP, Limits: []QuotaLimit{{Window: time.Second, Messages: 2}, {Window: time.Hour, Messages: 100}}}
 	env := Envelope{Client: "192.0.2.1", Recipients: []Recipient{{Original: "a@example.test", Effective: "a@example.test"}}}
 
-	c := Charges([]QuotaProfile{p}, env, 700)[0]
+	c := Charges([]QuotaProfile{p}, env)[0]
 	if c.Bucket != time.Millisecond {
 		t.Fatalf("bucket %v, want 1ms", c.Bucket)
 	}

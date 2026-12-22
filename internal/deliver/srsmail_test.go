@@ -648,7 +648,7 @@ func TestSRSMailRouteBuilt(t *testing.T) {
 		SigningDomain: "forward.example.test", MarkerField: "X-Sieve-Redirected-From", UnmarkedRoute: "direct", MaxMessageBytes: 4096, WorkingSetBytes: 1 << 20,
 		ClassicLocalRoute: "return-classic-local", LocalDomains: []string{"Local.Test"}}}
 
-	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{})
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +660,7 @@ func TestSRSMailRouteBuilt(t *testing.T) {
 	}
 
 	r.SRSMail.Token = config.SecretFile(filepath.Join(t.TempDir(), "missing"))
-	if _, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{}); err == nil {
+	if _, err := buildRoutes(config.Config{Routes: map[string]config.Route{"forward": r}}, config.Instance{}, nil); err == nil {
 		t.Fatal("route built without its token")
 	}
 }
@@ -1187,7 +1187,7 @@ func srsReturnRouteBuilt(t *testing.T) {
 
 	r := config.Route{Transport: "srsmail", NextHop: "unix:/run/srsmail/api.sock", SRSMail: config.SRSMailRoute{Mode: "return", Token: config.SecretFile(token), Instance: "mx-1", Route: "return"}}
 
-	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"returns": r}}, config.Instance{})
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"returns": r}}, config.Instance{}, nil)
 	if err != nil || !routes["returns"].SRSMail.Return {
 		t.Fatalf("return mode lost: %v", err)
 	}

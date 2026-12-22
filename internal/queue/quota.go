@@ -75,10 +75,11 @@ type Usage struct {
 // Charges is the contribution of env to each active profile: one message,
 // the accepted RCPT commands it carries (the distinct received origins of
 // its visible recipients) and its visible final recipients. Automatic
-// copies are not the submitter's. length is the message's size in the
-// queue, counted for a service only. A profile whose key the envelope lacks
+// copies are not the submitter's. A message a service hands over charges the
+// service's quota alone: its submission was charged where it was accepted.
+// A profile whose key the envelope lacks
 // charges nothing.
-func Charges(profiles []QuotaProfile, env Envelope, length int64) []Charge {
+func Charges(profiles []QuotaProfile, env Envelope) []Charge {
 	accepted, final := counted(env)
 
 	var out []Charge
@@ -87,12 +88,13 @@ func Charges(profiles []QuotaProfile, env Envelope, length int64) []Charge {
 		key, size := "", int64(0)
 
 		switch {
+		case p.Key == QuotaService && env.Service != "":
+			key, size = "service "+env.Service, env.ServiceBytes
+		case env.Service != "":
 		case p.Key == QuotaAccount && env.Account != "":
 			key = "account " + env.Account
 		case p.Key == QuotaClientIP && env.Client != "":
 			key = "ip " + env.Client
-		case p.Key == QuotaService && env.Service != "":
-			key, size = "service "+env.Service, length
 		}
 
 		if key != "" && !slices.ContainsFunc(out, func(c Charge) bool { return c.Key == key }) {

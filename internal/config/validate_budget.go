@@ -47,6 +47,12 @@ func validateDestinationMap(c *Config, m LookupMap, mp Path, fail func(Code, Pat
 		return
 	}
 
+	if m.LMDB() {
+		fail(CodeValueNotImplemented, mp.Child("lookup.type"), "a static map; destination limits from an LMDB map are not implemented")
+
+		return
+	}
+
 	if m.ConnectionRef != "" {
 		fail(CodeValueNotImplemented, mp.Child("lookup.connection_ref"), "a static map; destination limits from a lookup service are not implemented")
 

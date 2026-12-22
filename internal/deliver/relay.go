@@ -53,7 +53,7 @@ func closeRelays(routes map[string]Route) {
 
 // openRelay reads a route's credentials again at every activation, so a
 // reload switches to a rotated key; nothing connects yet.
-func openRelay(r config.Route, profiles map[string]config.TLSProfile) (*Relay, error) {
+func openRelay(r config.Route, profiles map[string]config.TLSProfile, calls *relay.Calls) (*Relay, error) {
 	host, _, err := net.SplitHostPort(r.GRPCEndpoint)
 	if err != nil {
 		return nil, errors.New("grpc.endpoint: not host:port")
@@ -72,7 +72,7 @@ func openRelay(r config.Route, profiles map[string]config.TLSProfile) (*Relay, e
 	c := relay.ClientConfig{
 		Endpoint: r.GRPCEndpoint, TLS: tc, Method: a.Method, Service: a.ServiceID, Timeout: r.GRPCTimeout.Std(), Idle: r.GRPCIdle.Std(),
 		PingEvery: r.GRPCKeepalive.Interval.Std(), PingTimeout: r.GRPCKeepalive.Timeout.Std(), PingIdle: r.GRPCKeepalive.Idle,
-		Window: r.GRPCWindow.Std(), MaxCalls: int(r.GRPCMaxCalls),
+		Window: r.GRPCWindow.Std(), MaxCalls: int(r.GRPCMaxCalls), Calls: calls,
 	}
 
 	out := &Relay{Destination: r.GRPCDestination, Service: a.ServiceID}
@@ -127,12 +127,15 @@ func relayToken(a config.GRPCAuth, profiles map[string]config.TLSProfile) (*clie
 	return clientcreds.New(clientcreds.Config{TokenURL: a.TokenURL, TLS: tc, ClientID: a.ClientID, ClientSecret: secret, Scopes: a.Scopes})
 }
 
-// relayGate bounds a process's running handoffs, in total and per relay
-// host, over every channel and generation. A few more may wait briefly; the
+// relayGate bounds a process's running handoffs, in total and per
+// destination instance whatever route names it, over every channel and generation. A few more may wait briefly; the
 // others stay in the queue (ARCHITECTURE "Concurrency and overload").
 type relayGate struct {
 	total, perHost, waiting int
 	wait                    time.Duration
+	// windows are the started calls by route; every generation's client of
+	// the route counts in the same one.
+	windows map[string]*relay.Calls
 
 	mu     sync.Mutex
 	active int
@@ -144,8 +147,25 @@ type relayGate struct {
 func newRelayGate(ic config.Instance) *relayGate {
 	return &relayGate{
 		total: int(ic.GRPCMaxActive), perHost: int(ic.GRPCMaxPerEgress), waiting: int(ic.GRPCMaxWaiting), wait: ic.GRPCWait.Std(),
-		hosts: map[string]int{}, freed: make(chan struct{}),
+		windows: map[string]*relay.Calls{},
+		hosts:   map[string]int{}, freed: make(chan struct{}),
 	}
+}
+
+// calls is the call window of a route, shared by all generations.
+func (g *relayGate) calls(route string) *relay.Calls {
+	if g == nil {
+		return nil
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.windows[route] == nil {
+		g.windows[route] = &relay.Calls{}
+	}
+
+	return g.windows[route]
 }
 
 // acquire takes a slot for host and returns its release, or false when none
@@ -238,7 +258,7 @@ func (a *run) viaRelay(ctx context.Context, route Route, env smtp.Envelope, send
 		return luaDeferFill(results, sendIdx)
 	}
 
-	release, ok := a.s.cfg.RelayGate.acquire(ctx, a.l.Route)
+	release, ok := a.s.cfg.RelayGate.acquire(ctx, route.Relay.Destination)
 	if !ok {
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reasonRelayBusy)
 	}

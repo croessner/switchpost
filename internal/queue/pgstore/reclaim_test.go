@@ -341,7 +341,7 @@ func TestQuotaChargeOneRow(t *testing.T) {
 
 	env := queue.Envelope{Client: "192.0.2.5", Recipients: []queue.Recipient{{Original: "a@example.test", Effective: "a@example.test", Route: "r"}}}
 
-	if err := s.inTx(ctx, "charge", func(tx pgx.Tx) error { return s.charge(ctx, tx, env, 100, now) }); err != nil {
+	if err := s.inTx(ctx, "charge", func(tx pgx.Tx) error { return s.charge(ctx, tx, env, now) }); err != nil {
 		t.Fatal(err)
 	}
 

@@ -81,7 +81,7 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 // queried key (local parts stay exact).
 func addressMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
 	switch {
-	case m.ConnectionRef != "":
+	case m.Dynamic():
 		return dynamic
 	case m.Regexp():
 		return patternMap(m)
@@ -130,7 +130,7 @@ func recipientKey(addr string) string {
 // recipientKey.
 func directoryMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
 	switch {
-	case m.ConnectionRef != "":
+	case m.Dynamic():
 		return dynamic
 	case m.Regexp():
 		return patternMap(m)
@@ -199,7 +199,7 @@ func accountKeys(account string) []string {
 // accountMap is an account_access map: static keys are account IDs and
 // stay as written.
 func accountMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
-	if m.ConnectionRef != "" || m.Regexp() {
+	if m.Dynamic() || m.Regexp() {
 		return addressMap(m, dynamic)
 	}
 

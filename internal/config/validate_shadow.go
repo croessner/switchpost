@@ -71,7 +71,7 @@ func covers(in Instance, e, c RouteChoice) (string, bool) {
 // mapCovers reports whether a static transport map has a key that every
 // recipient in dom (any recipient when dom is empty) hits.
 func mapCovers(m LookupMap, dom string) (string, bool) {
-	if m.ConnectionRef != "" {
+	if m.Dynamic() {
 		return "", false
 	}
 

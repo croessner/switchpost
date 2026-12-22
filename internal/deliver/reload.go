@@ -75,7 +75,7 @@ func (r *reloader) reload(ctx context.Context) error {
 		bound = config.RestartChanges(r.o.Gen, c.Gen, "deliver", r.o.Instance)
 	}
 
-	routes, err := buildRoutes(c.Config, ic)
+	routes, err := buildRoutes(c.Config, ic, r.svc.cfg.RelayGate)
 	if err != nil {
 		return err
 	}

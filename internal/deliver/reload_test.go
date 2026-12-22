@@ -103,7 +103,7 @@ func TestDeliverReload(t *testing.T) {
 		},
 	}
 
-	routes, err := buildRoutes(base, base.Instances["mx1"])
+	routes, err := buildRoutes(base, base.Instances["mx1"], nil)
 	if err != nil {
 		t.Fatal(err)
 	}

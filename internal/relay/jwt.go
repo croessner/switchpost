@@ -38,7 +38,10 @@ type JWTConfig struct {
 type JWTVerifier struct {
 	cfg JWTConfig
 
-	mu      sync.Mutex
+	// reading holds the one that reads the key set.
+	reading chan struct{}
+
+	mu      sync.Mutex // guards the fields below, never held for I/O
 	keys    map[string]crypto.PublicKey
 	fetched time.Time
 	tried   time.Time
@@ -59,7 +62,9 @@ const (
 
 // NewJWTVerifier returns a verifier; it reads the issuer's keys with the
 // first token.
-func NewJWTVerifier(c JWTConfig) *JWTVerifier { return &JWTVerifier{cfg: c} }
+func NewJWTVerifier(c JWTConfig) *JWTVerifier {
+	return &JWTVerifier{cfg: c, reading: make(chan struct{}, 1)}
+}
 
 var errToken = errors.New("relay: access token not valid")
 
@@ -71,12 +76,16 @@ type jwtHeader struct {
 }
 
 type jwtClaims struct {
-	Iss   string   `json:"iss"`
-	Sub   string   `json:"sub"`
-	Aud   audience `json:"aud"`
-	Exp   *float64 `json:"exp"`
-	Nbf   *float64 `json:"nbf"`
-	Scope string   `json:"scope"`
+	Iss string   `json:"iss"`
+	Sub string   `json:"sub"`
+	Aud audience `json:"aud"`
+	Exp *float64 `json:"exp"`
+	Nbf *float64 `json:"nbf"`
+	Iat *float64 `json:"iat"`
+	Jti string   `json:"jti"`
+	// Client is the OAuth client the token was issued to.
+	Client string `json:"client_id"`
+	Scope  string `json:"scope"`
 }
 
 // audience is a string or a list of strings (RFC 7519 §4.1.3).
@@ -112,8 +121,14 @@ func (v *JWTVerifier) Verify(ctx context.Context, token string) error {
 		c jwtClaims
 	)
 
-	if segment(parts[0], &h) != nil || segment(parts[1], &c) != nil || h.Crit != nil || h.Typ != "" && !strings.EqualFold(strings.TrimPrefix(strings.ToLower(h.Typ), "application/"), "at+jwt") && !strings.EqualFold(h.Typ, "JWT") {
+	if segment(parts[0], &h) != nil || segment(parts[1], &c) != nil || h.Crit != nil {
 		return errToken
+	}
+
+	// Another kind of token of the same issuer is no access token (RFC 9068
+	// §4).
+	if t := strings.ToLower(h.Typ); t != "at+jwt" && t != "application/at+jwt" {
+		return fmt.Errorf("%w: not of the type at+jwt", errToken)
 	}
 
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
@@ -141,6 +156,8 @@ func (v *JWTVerifier) claims(c jwtClaims) error {
 	switch {
 	case c.Exp == nil || now >= *c.Exp, c.Nbf != nil && now+skew < *c.Nbf:
 		return fmt.Errorf("%w: outside its validity", errToken)
+	case c.Iat == nil || *c.Iat > now+skew || c.Jti == "" || c.Client == "":
+		return fmt.Errorf("%w: lacks a claim every access token has", errToken)
 	case c.Iss != v.cfg.Issuer, !slices.Contains(c.Aud, v.cfg.Audience), c.Sub != v.cfg.Subject:
 		return fmt.Errorf("%w: issued for another service", errToken)
 	case v.cfg.Scope != "" && !slices.Contains(strings.Fields(c.Scope), v.cfg.Scope):
@@ -200,30 +217,75 @@ func signed(alg string, key crypto.PublicKey, input, sig []byte) bool {
 }
 
 // key returns the issuer's key kid, reading the key set when it is stale or
-// lacks the key, at most once per keysRetry.
+// lacks the key, at most once per keysRetry. A token whose key is known
+// never waits for that read.
 func (v *JWTVerifier) key(ctx context.Context, kid string) (crypto.PublicKey, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	k, read := v.known(kid)
+	if !read {
+		return usable(k)
+	}
 
-	now := v.cfg.Now()
-	k, known := v.keys[kid]
-
-	if (!known || now.Sub(v.fetched) > keysFresh) && now.Sub(v.tried) > keysRetry {
-		v.tried = now
-
-		if keys, err := v.fetch(ctx); err == nil {
-			v.keys, v.fetched = keys, now
-			k, known = keys[kid]
-		} else if !known {
-			return nil, fmt.Errorf("relay: issuer keys unavailable: %w", err)
+	if k != nil {
+		select {
+		case v.reading <- struct{}{}:
+		default:
+			return k, nil // another call reads
+		}
+	} else {
+		select {
+		case v.reading <- struct{}{}:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("relay: issuer keys unavailable: %w", ctx.Err())
 		}
 	}
 
-	if !known || now.Sub(v.fetched) > keysFor {
+	defer func() { <-v.reading }()
+
+	// The call before may have read it meanwhile.
+	if k, read = v.known(kid); !read {
+		return usable(k)
+	}
+
+	v.mu.Lock()
+	v.tried = v.cfg.Now()
+	v.mu.Unlock()
+
+	keys, err := v.fetch(ctx)
+	if err != nil {
+		if k != nil {
+			return k, nil
+		}
+
+		return nil, fmt.Errorf("relay: issuer keys unavailable: %w", err)
+	}
+
+	v.mu.Lock()
+	v.keys, v.fetched = keys, v.cfg.Now()
+	v.mu.Unlock()
+
+	return usable(keys[kid])
+}
+
+func usable(k crypto.PublicKey) (crypto.PublicKey, error) {
+	if k == nil {
 		return nil, fmt.Errorf("%w: no current key", errToken)
 	}
 
 	return k, nil
+}
+
+// known returns the key while it may be used, and whether the key set should
+// be read now.
+func (v *JWTVerifier) known(kid string) (k crypto.PublicKey, read bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	now := v.cfg.Now()
+	if now.Sub(v.fetched) <= keysFor {
+		k = v.keys[kid]
+	}
+
+	return k, (k == nil || now.Sub(v.fetched) > keysFresh) && now.Sub(v.tried) > keysRetry
 }
 
 // fetch reads the discovery document and the key set it names, which must

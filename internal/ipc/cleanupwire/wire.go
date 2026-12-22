@@ -185,6 +185,9 @@ type End struct {
 	// message as received, before any change removed them (M6.1): a
 	// classic srsmail return needs their proven absence.
 	DKIM2 bool `json:"dkim2,omitempty"`
+	// Received is the length before any change, for the quota of
+	// Begin.Service; absent without one.
+	Received int64 `json:"received,omitempty"`
 }
 
 // Released answers End when the message is durably published.

@@ -761,7 +761,7 @@ func routeSelection(ic config.Instance) []Choice {
 
 	for _, e := range ic.RouteSelection {
 		switch {
-		case e.MapRef != "" && ic.Maps[e.MapRef].ConnectionRef != "":
+		case e.MapRef != "" && ic.Maps[e.MapRef].Dynamic():
 			allowed := map[string]bool{}
 			for _, r := range e.Routes {
 				allowed[r] = true

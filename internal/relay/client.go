@@ -46,7 +46,10 @@ type ClientConfig struct {
 	// retries of the queue included; zero sets no bound.
 	Window   time.Duration
 	MaxCalls int
-	Now      func() time.Time
+	// Calls holds the started RPCs; clients that replace each other at a
+	// reload share one, so a reload opens no new window.
+	Calls *Calls
+	Now   func() time.Time
 }
 
 // Client hands messages to one relay host over a shared channel, which
@@ -55,9 +58,12 @@ type Client struct {
 	cfg  ClientConfig
 	conn *grpc.ClientConn
 	api  relayv1.RelayServiceClient
+}
 
-	mu    sync.Mutex
-	calls []time.Time
+// Calls are the RPCs started to one relay host in the last window.
+type Calls struct {
+	mu sync.Mutex
+	at []time.Time
 }
 
 // ChunkSize is the content of one stream part.
@@ -71,6 +77,10 @@ func NewClient(c ClientConfig) (*Client, error) {
 
 	if c.Now == nil {
 		c.Now = time.Now
+	}
+
+	if c.Calls == nil {
+		c.Calls = &Calls{}
 	}
 
 	opts := []grpc.DialOption{
@@ -113,17 +123,20 @@ func (c *Client) start() error {
 		return nil
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	l := c.cfg.Calls
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
 	now := c.cfg.Now()
-	c.calls = slices.DeleteFunc(c.calls, func(t time.Time) bool { return !t.After(now.Add(-c.cfg.Window)) })
+	l.at = slices.DeleteFunc(l.at, func(t time.Time) bool { return !t.After(now.Add(-c.cfg.Window)) })
 
-	if len(c.calls) >= c.cfg.MaxCalls {
-		return &ErrCallLimit{Next: c.calls[0].Add(c.cfg.Window)}
+	if n := len(l.at); n >= c.cfg.MaxCalls {
+		// Room comes when all but MaxCalls-1 of them have left the window.
+		return &ErrCallLimit{Next: l.at[n-c.cfg.MaxCalls].Add(c.cfg.Window)}
 	}
 
-	c.calls = append(c.calls, now)
+	l.at = append(l.at, now)
 
 	return nil
 }
@@ -182,13 +195,11 @@ func (c *Client) Handoff(ctx context.Context, b *relayv1.Begin, body io.Reader, 
 		return res, ""
 	}
 
-	// After End the outcome is decided at the other side: the wait for it
-	// lasts to the RPC's deadline even when ctx ends.
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.cfg.Timeout)
+	// ctx ends with the lease or the shutdown budget, also while the final
+	// reply is awaited: the result is uncertain then, and no RPC outlives the
+	// attempt that owns it.
+	rctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	defer cancel()
-
-	stop := context.AfterFunc(ctx, cancel)
-	defer stop()
 
 	cctx, err := c.credentials(rctx)
 	if err != nil {
@@ -204,7 +215,7 @@ func (c *Client) Handoff(ctx context.Context, b *relayv1.Begin, body io.Reader, 
 		return res, ""
 	}
 
-	h.stream, h.stop = stream, stop
+	h.stream = stream
 
 	return res, h.run(body, beforeEnd)
 }
@@ -215,7 +226,6 @@ type handoff struct {
 	b      *relayv1.Begin
 	res    *smtp.Result
 	stream grpc.BidiStreamingClient[relayv1.HandoffRequest, relayv1.HandoffResponse]
-	stop   func() bool
 	open   []int // admitted recipients without a final reply
 }
 
@@ -314,7 +324,15 @@ func (h *handoff) content(body io.Reader, beforeEnd func([]int) error) bool {
 	var n uint64
 
 	for {
-		k, err := io.ReadFull(body, buf)
+		k, end, err := fill(body, buf)
+		if err != nil {
+			// The local source failed or ended early: the stream ends without
+			// End, so the receiver keeps nothing.
+			h.fail(smtp.PhaseContent, err)
+
+			return false
+		}
+
 		if k > 0 {
 			_, _ = sum.Write(buf[:k])
 			n += uint64(k)
@@ -326,16 +344,8 @@ func (h *handoff) content(body io.Reader, beforeEnd func([]int) error) bool {
 			}
 		}
 
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		if end {
 			break
-		}
-
-		if err != nil {
-			// The local source failed: the stream ends without End, so the
-			// receiver keeps nothing.
-			h.fail(smtp.PhaseContent, err)
-
-			return false
 		}
 	}
 
@@ -349,10 +359,7 @@ func (h *handoff) content(body io.Reader, beforeEnd func([]int) error) bool {
 		return false
 	}
 
-	// From here on the receiver may accept the message: neither a stop nor a
-	// lost lease cuts the wait for its decision.
-	h.stop()
-
+	// From here on the receiver may accept the message.
 	h.res.Terminated = true
 
 	if err := h.stream.Send(&relayv1.HandoffRequest{Part: &relayv1.HandoffRequest_End{End: &relayv1.End{Length: n, Sha256: sum.Sum(nil)}}}); err != nil {
@@ -362,6 +369,26 @@ func (h *handoff) content(body io.Reader, beforeEnd func([]int) error) bool {
 	_ = h.stream.CloseSend()
 
 	return true
+}
+
+// fill reads the next part of the content. Only the reader's own io.EOF is
+// its end: any other error, io.ErrUnexpectedEOF of a broken source
+// included, is a failure.
+func fill(r io.Reader, buf []byte) (n int, end bool, err error) {
+	for n < len(buf) {
+		k, err := r.Read(buf[n:])
+		n += k
+
+		if err == io.EOF { // a wrapped EOF is a broken source
+			return n, true, nil
+		}
+
+		if err != nil {
+			return n, false, err
+		}
+	}
+
+	return n, false, nil
 }
 
 // early handles a stream the receiver ended while content was still sent: a

@@ -165,7 +165,7 @@ func mapRoutes(in Instance, e RouteChoice, ip, ep Path, check func(string, Path)
 	m, mp := in.Maps[e.MapRef], ip.Child("lookup.maps").Child(e.MapRef)
 
 	switch {
-	case m.ConnectionRef != "":
+	case m.Dynamic():
 		for ri, r := range e.Routes {
 			check(r, ep.Child("smtp.route_allowlist_ref").Index(ri))
 		}
@@ -248,7 +248,7 @@ func validateTransportMap(c *Config, in Instance, e RouteChoice, ep, ip Path, fa
 		return
 	}
 
-	if m.ConnectionRef != "" {
+	if m.Dynamic() {
 		validateDynamicTransport(c, m, e, ep, mp, fail)
 
 		return
@@ -301,7 +301,7 @@ func validateDynamicTransport(c *Config, m LookupMap, e RouteChoice, ep, mp Path
 	}
 
 	if len(e.Routes) == 0 {
-		fail(CodeRequired, ep.Child("smtp.route_allowlist_ref"), "the routes the lookup service may name")
+		fail(CodeRequired, ep.Child("smtp.route_allowlist_ref"), "the routes the map may name")
 	}
 
 	archive := ArchiveRoutes(*c)

@@ -89,7 +89,9 @@ func (s *Service) SendsTo(domain string) bool {
 type Registry struct {
 	Methods  []string
 	Services map[string]*Service
-	Now      func() time.Time
+	// ClientCAs are the roots a client certificate must chain to now.
+	ClientCAs *x509.CertPool
+	Now       func() time.Time
 }
 
 // ErrUnauthenticated is the only answer to a failed login; the cause is for
@@ -213,14 +215,9 @@ func (r *Registry) byToken(ctx context.Context, id, header string) (*Service, er
 // byCertificate maps the names of the verified leaf to exactly one service.
 // A service ID the client states must be that one.
 func (r *Registry) byCertificate(ctx context.Context, id string) (*Service, error) {
-	leaf := verifiedLeaf(ctx)
-	if leaf == nil {
-		return nil, denied("no credential")
-	}
-
-	// A reused connection outlives the handshake: the validity counts now.
-	if now := r.Now(); now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return nil, denied("client certificate outside its validity")
+	leaf, err := r.verified(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	var found *Service
@@ -254,18 +251,29 @@ func names(s *Service, leaf *x509.Certificate) bool {
 	}) || slices.ContainsFunc(leaf.IPAddresses, func(a net.IP) bool { return slices.ContainsFunc(s.IPSANs, a.Equal) })
 }
 
-// verifiedLeaf is the client certificate TLS verified for client
-// authentication, nil without one.
-func verifiedLeaf(ctx context.Context) *x509.Certificate {
+// verified is the client certificate of the connection, verified for client
+// authentication as of now: a reused connection outlives its handshake, the
+// certificate's validity and the client CA it was admitted with.
+func (r *Registry) verified(ctx context.Context) (*x509.Certificate, error) {
 	p, ok := peer.FromContext(ctx)
 	if !ok {
-		return nil
+		return nil, denied("no credential")
 	}
 
 	info, ok := p.AuthInfo.(credentials.TLSInfo)
-	if !ok || len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
-		return nil
+	if !ok || len(info.State.PeerCertificates) == 0 || r.ClientCAs == nil {
+		return nil, denied("no credential")
 	}
 
-	return info.State.VerifiedChains[0][0]
+	o := x509.VerifyOptions{Roots: r.ClientCAs, Intermediates: x509.NewCertPool(), CurrentTime: r.Now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	for _, c := range info.State.PeerCertificates[1:] {
+		o.Intermediates.AddCert(c)
+	}
+
+	leaf := info.State.PeerCertificates[0]
+	if _, err := leaf.Verify(o); err != nil {
+		return nil, denied("client certificate not valid")
+	}
+
+	return leaf, nil
 }

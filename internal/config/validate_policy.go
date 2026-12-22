@@ -279,7 +279,7 @@ func validateBccMap(in Instance, ip, rp Path, r BccRule, allowed func(Path, stri
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a bcc map")
 	case refuseRegexp(m, mp, "bcc maps", fail), refuseList(m, mp, "bcc maps", fail):
-	case m.ConnectionRef == "":
+	case !m.Dynamic():
 		seen := map[string]string{}
 
 		for _, k := range sortedKeys(m.Entries) {
@@ -354,7 +354,7 @@ func validateCanonicalMap(in Instance, ip Path, key, name string, fail func(Code
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a canonical map")
 	case m.Regexp():
 		validatePatternValues(m, mp, true, CanonicalTarget, "one ASCII mailbox or one @domain", fail)
-	case m.ConnectionRef == "":
+	case !m.Dynamic():
 		seen := map[string]string{}
 
 		for _, k := range sortedKeys(m.Entries) {
@@ -422,7 +422,7 @@ func validateAliasRef(in Instance, ip Path, fail func(Code, Path, string, ...Sou
 		fail(CodeConflict, mp.Child("lookup.service"), "map for an alias map")
 	case m.Regexp():
 		validatePatternValues(m, mp, false, func(a string) bool { return !hasNonASCII(a) && strings.Contains(a, "@") && validAddress(a) }, "an ASCII target address", fail)
-	case m.ConnectionRef == "":
+	case !m.Dynamic():
 		validateAliasEntries(m, mp, fail)
 	}
 }
@@ -497,7 +497,25 @@ func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, 
 		return
 	}
 
+	if m.LMDB() || m.Path != "" {
+		validateFileMap(m, mp, fail)
+
+		return
+	}
+
 	validateKeyedMap(in, m, mp, fail)
+}
+
+// validateFileMap checks an LMDB map: a local file and nothing else.
+func validateFileMap(m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case !m.LMDB():
+		fail(CodeConflict, mp.Child("lookup.path"), "lookup.path only with lookup.type lmdb")
+	case m.ConnectionRef != "" || m.Name != "" || len(m.Entries) > 0:
+		fail(CodeConflict, mp.Child("lookup.type"), "an lmdb map has only lookup.path")
+	case m.Path == "":
+		fail(CodeRequired, mp.Child("lookup.path"), "the map file, built with switchpost-map")
+	}
 }
 
 // validateKeyedMap checks a static map or a data set of a connection.
@@ -507,7 +525,7 @@ func validateKeyedMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, s
 		fail(CodeConflict, mp.Child("lookup.name"), "lookup.name only with lookup.connection_ref")
 	case m.ConnectionRef == "" && len(m.Entries) == 0:
 		fail(CodeRequired, mp.Child("lookup.entries"), "the entries of this static map, or lookup.connection_ref")
-	case m.ConnectionRef == "":
+	case !m.Dynamic():
 	case len(m.Entries) > 0:
 		fail(CodeConflict, mp.Child("lookup.entries"), "no entries in a map of a connection")
 	case m.Name == "":
@@ -815,7 +833,7 @@ func validateSenderLoginRef(in Instance, ref string, p, ip Path, fail func(Code,
 	case !ok:
 		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
 	case refuseRegexp(m, mp, "sender_login maps", fail), refuseList(m, mp, "sender_login maps", fail):
-	case m.ConnectionRef == "":
+	case !m.Dynamic():
 		validateSenderLogins(m, mp, fail)
 	case m.Service == "access":
 		fail(CodeConflict, mp.Child("lookup.service"), "map or sender for a sender_login map")
@@ -1108,7 +1126,7 @@ func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, P
 		}
 	case m.Regexp():
 		validatePatternValues(m, mp, true, func(v string) bool { return validAccessValue(in, v) }, accessWant, fail)
-	case m.ConnectionRef == "":
+	case !m.Dynamic():
 		validateAccessMap(in, m, mp, fail)
 	case m.Service == "sender":
 		fail(CodeConflict, mp.Child("lookup.service"), "map or access for an access map")
@@ -1125,7 +1143,7 @@ func validateAccountAccessRef(in Instance, mapRef string, p, ip Path, fail func(
 		return
 	}
 
-	if !ok || m.ConnectionRef != "" || m.Regexp() {
+	if !ok || m.Dynamic() || m.Regexp() {
 		validateAccessRef(in, mapRef, p, ip, fail)
 
 		return
@@ -1165,7 +1183,7 @@ func validateRecipientsRef(in Instance, d InboundDomain, p, ip Path, fail func(C
 		}
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a recipients map")
-	case m.ConnectionRef == "":
+	case !m.Dynamic():
 		seen := map[string]string{}
 
 		for _, k := range sortedKeys(m.Entries) {
@@ -1630,7 +1648,8 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 		// (POLICY: relay authorization stays effective).
 		// Every handoff to the relay listener comes from an authenticated
 		// service.
-		if !r.When.Authenticated && !slices.Equal(r.When.Listeners, []string{GRPCListener}) && len(r.When.ClientIPs) == 0 && len(r.When.ClientCerts) == 0 {
+		handoff := in.GRPCRelay.Listen != "" && slices.Equal(r.When.Listeners, []string{GRPCListener})
+		if !r.When.Authenticated && !handoff && len(r.When.ClientIPs) == 0 && len(r.When.ClientCerts) == 0 {
 			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true, smtpd.client_ip_in, smtpd.tls_client_fingerprint_in or smtpd.listener_in_ref: [grpc] for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
 		}
 

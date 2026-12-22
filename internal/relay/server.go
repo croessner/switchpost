@@ -48,18 +48,15 @@ type Session interface {
 // ServerConfig configures the receiving side of one instance.
 type ServerConfig struct {
 	Instance string
-	Registry func() *Registry
-	// Open begins a handoff of an authenticated service.
-	Open func(ctx context.Context, s *Service) Session
+	// Pin returns the active configuration generation; an RPC uses the one
+	// for its login, its rights, its limits and the whole transaction, and
+	// releases it at its end.
+	Pin func() Generation
 	// Serving reports whether the instance takes mail, for Health.
 	Serving func() bool
 	// MaxActive bounds the handoffs of all services together; one beyond it
 	// is refused at once, never queued.
 	MaxActive int
-	// MaxBytes, MaxRecipients and MaxLine bound a message as smtpd.limits do.
-	MaxBytes      int64
-	MaxRecipients int
-	MaxLine       int
 	// Idle bounds the wait for each part of a stream, Total the stream.
 	Idle, Total time.Duration
 	Log         *slog.Logger
@@ -68,22 +65,52 @@ type ServerConfig struct {
 	OnHandoff func(service, result string, took time.Duration)
 }
 
+// Generation is what one configuration generation decides about an RPC.
+type Generation struct {
+	Registry *Registry
+	// Open begins a handoff of an authenticated service.
+	Open func(ctx context.Context, s *Service) Session
+	// MaxBytes, MaxRecipients and MaxLine bound a message as smtpd.limits do;
+	// MaxLine counts the CRLF.
+	MaxBytes      int64
+	MaxRecipients int
+	MaxLine       int
+	Release       func()
+}
+
 // Server implements the receiving side of the contract.
 type Server struct {
 	relayv1.UnimplementedRelayServiceServer
 
 	cfg   ServerConfig
 	slots chan struct{}
+	// logins bounds the RPCs whose service is not known yet, and health
+	// checks.
+	logins chan struct{}
 }
+
+// loginTime bounds the login of an RPC, the read of an issuer's keys
+// included.
+const loginTime = 15 * time.Second
 
 // NewServer returns a server for registration with a grpc.Server.
 func NewServer(c ServerConfig) *Server {
-	return &Server{cfg: c, slots: make(chan struct{}, c.MaxActive)}
+	return &Server{cfg: c, slots: make(chan struct{}, c.MaxActive), logins: make(chan struct{}, c.MaxActive+8)}
 }
 
 // login authenticates an RPC and checks its permission.
-func (s *Server) login(ctx context.Context, perm string) (*Service, error) {
-	svc, err := s.cfg.Registry().Authenticate(ctx)
+func (s *Server) login(ctx context.Context, g Generation, perm string) (*Service, error) {
+	select {
+	case s.logins <- struct{}{}:
+		defer func() { <-s.logins }()
+	default:
+		return nil, status.Error(codes.ResourceExhausted, "too many logins")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, loginTime)
+	defer cancel()
+
+	svc, err := g.Registry.Authenticate(ctx)
 	if err != nil {
 		s.cfg.Log.Warn("relay login refused", "cause", cause(err))
 
@@ -106,7 +133,10 @@ func cause(err error) string {
 
 // Health implements relayv1.RelayServiceServer.
 func (s *Server) Health(ctx context.Context, r *relayv1.HealthRequest) (*relayv1.HealthResponse, error) {
-	if _, err := s.login(ctx, PermHealth); err != nil {
+	g := s.cfg.Pin()
+	defer g.Release()
+
+	if _, err := s.login(ctx, g, PermHealth); err != nil {
 		return nil, err
 	}
 
@@ -117,7 +147,10 @@ func (s *Server) Health(ctx context.Context, r *relayv1.HealthRequest) (*relayv1
 func (s *Server) Handoff(stream grpc.BidiStreamingServer[relayv1.HandoffRequest, relayv1.HandoffResponse]) error {
 	start := time.Now()
 
-	svc, err := s.login(stream.Context(), PermSubmit)
+	g := s.cfg.Pin()
+	defer g.Release()
+
+	svc, err := s.login(stream.Context(), g, PermSubmit)
 	if err != nil {
 		return err
 	}
@@ -154,22 +187,22 @@ func (s *Server) Handoff(stream grpc.BidiStreamingServer[relayv1.HandoffRequest,
 		return status.Error(codes.InvalidArgument, "the stream does not start with begin")
 	}
 
-	if err := s.checkBegin(svc, b); err != nil {
+	if err := s.checkBegin(g, svc, b); err != nil {
 		s.cfg.Log.Warn("handoff refused", "service", svc.ID, "handoff_id", printable(b.GetHandoffId()), "cause", status.Convert(err).Message())
 
 		return err
 	}
 
-	result, err = s.carry(ctx, svc, b, in, stream)
+	result, err = s.carry(ctx, g, svc, b, in, stream)
 
 	return err
 }
 
 // carry runs the admitted stages of one handoff and names its result.
-func (s *Server) carry(ctx context.Context, svc *Service, b *relayv1.Begin, in *parts, out interface {
+func (s *Server) carry(ctx context.Context, g Generation, svc *Service, b *relayv1.Begin, in *parts, out interface {
 	Send(*relayv1.HandoffResponse) error
 }) (string, error) {
-	sess := s.cfg.Open(ctx, svc)
+	sess := g.Open(ctx, svc)
 	defer sess.Close()
 
 	replies := s.admit(ctx, svc, sess, b)
@@ -192,7 +225,7 @@ func (s *Server) carry(ctx context.Context, svc *Service, b *relayv1.Begin, in *
 		return "refused", nil
 	}
 
-	body := &content{in: in, max: s.cfg.MaxBytes, line: s.cfg.MaxLine, sum: sha256.New()}
+	body := &content{in: in, max: g.MaxBytes, line: g.MaxLine, sum: sha256.New()}
 	rp, qid, known := sess.Content(ctx, body)
 
 	switch {
@@ -276,7 +309,7 @@ func printable(s string) string {
 
 // checkBegin refuses a handoff this receiver cannot judge or the service
 // may not make, before any recipient is admitted.
-func (s *Server) checkBegin(svc *Service, b *relayv1.Begin) error {
+func (s *Server) checkBegin(g Generation, svc *Service, b *relayv1.Begin) error {
 	for _, f := range b.GetRequired() {
 		if !slices.Contains(features, f) {
 			return status.Error(codes.FailedPrecondition, "a required feature is not supported")
@@ -290,9 +323,9 @@ func (s *Server) checkBegin(svc *Service, b *relayv1.Begin) error {
 		return status.Error(codes.InvalidArgument, "malformed identifier")
 	case !svc.SendsFrom(b.GetSourceInstance()):
 		return status.Error(codes.PermissionDenied, "the service may not submit for this source queue")
-	case len(b.GetRecipients()) == 0 || len(b.GetRecipients()) > s.cfg.MaxRecipients:
+	case len(b.GetRecipients()) == 0 || len(b.GetRecipients()) > g.MaxRecipients:
 		return status.Error(codes.InvalidArgument, "number of recipients")
-	case b.GetSize() > uint64(s.cfg.MaxBytes): //nolint:gosec // a positive limit
+	case b.GetSize() > uint64(g.MaxBytes): //nolint:gosec // a positive limit
 		return status.Error(codes.InvalidArgument, "message exceeds the size limit")
 	case !validEnvelope(b) || !validProvenance(b.GetProvenance()):
 		return status.Error(codes.InvalidArgument, "malformed envelope")
@@ -305,7 +338,7 @@ func (s *Server) checkBegin(svc *Service, b *relayv1.Begin) error {
 func validEnvelope(b *relayv1.Begin) bool {
 	utf8 := b.GetSmtputf8()
 
-	if !queuewire.ValidAddress(b.GetReversePath(), queuewire.MaxAddress, true) || !utf8 && !queuewire.ASCII(b.GetReversePath()) || !queuewire.ValidDSN(b.GetRet(), b.GetEnvid()) {
+	if !validReversePath(b.GetReversePath(), utf8) || !queuewire.ValidDSN(b.GetRet(), b.GetEnvid()) {
 		return false
 	}
 
@@ -331,7 +364,31 @@ func validRecipient(r *relayv1.Recipient, utf8 bool) bool {
 		return false
 	}
 
-	return queuewire.ValidAddress(r.GetAddress(), queuewire.MaxAddress, false) && queuewire.ValidAddress(r.GetOriginal(), queuewire.MaxAddress, true) && (utf8 || queuewire.ASCII(r.GetAddress()))
+	_, ok := Mailbox(r.GetAddress(), utf8)
+
+	return ok && queuewire.ValidAddress(r.GetOriginal(), queuewire.MaxAddress, true)
+}
+
+func validReversePath(v string, utf8 bool) bool {
+	_, ok := Mailbox(v, utf8)
+
+	return ok || v == ""
+}
+
+// Mailbox reads one address of the contract. It must be exactly one mailbox
+// in the SMTP grammar: nothing of it may end the path early and become a
+// parameter (RFC 5321 §4.1.2).
+func Mailbox(v string, utf8 bool) (smtp.Path, bool) {
+	if !queuewire.ValidAddress(v, queuewire.MaxAddress, false) || !utf8 && !queuewire.ASCII(v) {
+		return smtp.Path{}, false
+	}
+
+	to, err := smtp.ParseRcptTo("TO:<"+v+">", smtp.RcptOptions{SMTPUTF8: utf8})
+	if err != nil || len(to.Params) != 0 || to.Path.Local+"@"+to.Path.Domain != v {
+		return smtp.Path{}, false
+	}
+
+	return to.Path, true
 }
 
 func validProvenance(p *relayv1.Provenance) bool {
@@ -490,7 +547,7 @@ func (c *content) lines(b []byte) bool {
 			return false
 		}
 
-		if c.col++; c.col > c.line {
+		if c.col++; c.col+2 > c.line {
 			return false
 		}
 	}

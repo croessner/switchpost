@@ -1032,7 +1032,8 @@ func TestRelayAndSenderRules(t *testing.T) {
 		"colliding keys":                     {`"anna@example.test": ["u-anna"]`, `"sales@example.test": ["u-anna"]`, CodeConflict, in + "lookup.maps/logins/lookup.entries/sales@example.test"},
 		"not an address":                     {`"anna@example.test": ["u-anna"]`, `"anna": ["u-anna"]`, CodeInvalidValue, in + "lookup.maps/logins/lookup.entries/anna"},
 		"no accounts":                        {`"anna@example.test": ["u-anna"]`, `"anna@example.test": []`, CodeRequired, in + "lookup.maps/logins/lookup.entries/anna@example.test"},
-		"other map type":                     {"      logins:\n        lookup.entries:", "      logins:\n        lookup.type: lmdb\n        lookup.entries:", CodeValueNotImplemented, in + "lookup.maps/logins/lookup.type"},
+		"lmdb map with entries":              {"      logins:\n        lookup.entries:", "      logins:\n        lookup.type: lmdb\n        lookup.path: /maps/l\n        lookup.entries:", CodeConflict, in + "lookup.maps/logins/lookup.type"},
+		"path of a static map":               {"      logins:\n        lookup.entries:", "      logins:\n        lookup.path: /maps/l\n        lookup.entries:", CodeConflict, in + "lookup.maps/logins/lookup.path"},
 		"cdb map":                            {"      logins:\n        lookup.entries:", "      logins:\n        lookup.type: cdb\n        lookup.entries:", CodeValueNotImplemented, in + "lookup.maps/logins/lookup.type"},
 		"unconditioned external permit": {"      - smtpd.when:\n          smtpd.authenticated: true\n        smtpd.action: permit", "      - smtpd.action: permit",
 			CodeConflict, in + "smtpd.relay_rules/1/smtpd.when"},
@@ -2099,6 +2100,7 @@ func TestGRPCHandoff(t *testing.T) {
 		"no source":          {"          grpc.source_instances: [submission]\n", "", CodeRequired, in + "grpc.services/east/grpc.source_instances"},
 		"rotation no end":    {"          grpc.previous_secret_valid_until: \"2027-01-15T12:00:00Z\"\n", "", CodeConflict, in + "grpc.services/east/grpc.previous_secret"},
 		"rotation local":     {"2027-01-15T12:00:00Z", "2027-01-15T12:00:00+01:00", CodeInvalidValue, in + "grpc.services/east/grpc.previous_secret_valid_until"},
+		"listener name":      {"    smtpd.listeners:\n", "    smtpd.listeners:\n      grpc:\n        smtpd.protocol: smtp\n        smtpd.addresses: [\"127.0.0.1\"]\n        smtpd.port: 2599\n", CodeConflict, "core.instances/mx.Kunde.example/smtpd.listeners/grpc"},
 		"no server cert":     {"      grpc.tls_profile_ref: mail\n", "", CodeRequired, in + "grpc.tls_profile_ref"},
 		"mtls without names": {"          grpc.allowed_methods: [shared_secret]\n", "          grpc.allowed_methods: [shared_secret, mtls]\n", CodeConflict, in + "grpc.services/east/grpc.dns_sans"},
 	} {

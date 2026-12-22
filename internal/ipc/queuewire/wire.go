@@ -404,7 +404,8 @@ type Envelope struct {
 	Prepared bool `json:"prepared,omitempty"`
 	// Service is the source service whose quota the message uses (M8.1); an
 	// older queue refuses it as an unknown field.
-	Service string `json:"service,omitempty"`
+	Service      string `json:"service,omitempty"`
+	ServiceBytes int64  `json:"service_bytes,omitempty"`
 	// Trace is the acceptance's sampled span context, stored with the job;
 	// an older queue refuses it as an unknown field.
 	Trace string `json:"trace,omitempty"`

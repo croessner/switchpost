@@ -295,7 +295,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 // senderMap is a sender_login map: a connection map as it is, a static
 // map with its keys normalized like the queried key.
 func senderMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
-	if m.ConnectionRef != "" {
+	if m.Dynamic() {
 		return dynamic
 	}
 

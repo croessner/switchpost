@@ -62,14 +62,14 @@ type Candidate struct {
 }
 
 // buildRoutes builds the routes of c for instance ic.
-func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) {
+func buildRoutes(c config.Config, ic config.Instance, gate *relayGate) (map[string]Route, error) {
 	routes := map[string]Route{}
 	archive := config.ArchiveRoutes(c)
 
 	for name, r := range c.Routes {
 		if r.Transport == "grpc" {
 			// A handoff has its own channel instead of a next hop.
-			rl, err := openRelay(r, c.TLS)
+			rl, err := openRelay(r, c.TLS, gate.calls(name))
 			if err != nil {
 				closeRelays(routes)
 
@@ -349,7 +349,9 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return errors.New("core.runtime_directory is required to run the deliver role")
 	}
 
-	routes, err := buildRoutes(o.Config, ic)
+	gate := newRelayGate(ic)
+
+	routes, err := buildRoutes(o.Config, ic, gate)
 	if err != nil {
 		return err
 	}
@@ -415,7 +417,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: sel, SelectionMaps: maps, Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: newRelayGate(ic),
+		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: sel, SelectionMaps: maps, Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate,
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},

@@ -973,7 +973,7 @@ func TestTemporaryReplies(t *testing.T) {
 		t.Error("softened without expressions")
 	}
 
-	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"relay": {NextHop: "relay.example.test:25", TLSPolicy: "none", TemporaryReplies: []string{"^final 554 "}}}}, config.Instance{})
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"relay": {NextHop: "relay.example.test:25", TLSPolicy: "none", TemporaryReplies: []string{"^final 554 "}}}}, config.Instance{}, nil)
 	if err != nil || len(routes["relay"].Temporary) != 1 {
 		t.Errorf("route expressions: %v %v", routes["relay"].Temporary, err)
 	}

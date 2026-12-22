@@ -178,6 +178,9 @@ type session struct {
 	// forwarding service prepared passes without verification, address
 	// mappings, automatic copies or content rules.
 	prepared bool
+	// fixed is the generation a handoff pins for its login and transaction;
+	// nil for an SMTP session, whose transactions pin their own.
+	fixed *generation
 	// service is the source service of a handoff, or of a login under one of
 	// its SMTP accounts (M8.1); empty otherwise.
 	service string
@@ -980,6 +983,10 @@ func (s *session) data(ctx context.Context, body io.Reader) smtp.DataResult {
 	}
 
 	end := cleanupwire.End{Length: n, SHA256: hex.EncodeToString(h.Sum(nil)), DKIM2: dkim2}
+	if s.sourceService() != "" {
+		end.Received = s.dataBytes
+	}
+
 	if err := s.send(cleanupwire.OpEnd, end, time.Now().Add(s.p.HandoffTimeout+clarifyWindow)); err != nil {
 		// The end frame did not leave in full: cleanup cannot publish.
 		s.closeCleanup()
@@ -1283,13 +1290,19 @@ func dialCleanup(ctx context.Context, p *Policy) (*ipc.Conn, error) {
 // rules, maps and limits take effect at the next MAIL, while TLS, AUTH
 // and the listener stay as the session started.
 func (s *session) pinTransaction() {
-	if s.gens == nil {
-		return
+	g := s.fixed
+
+	if g == nil {
+		if s.gens == nil {
+			return
+		}
+
+		g = s.gens.acquire()
+		s.gens.release(s.txGen)
+		s.txGen = g
 	}
 
-	g := s.gens.acquire()
-	s.gens.release(s.txGen)
-	s.txGen, s.p = g, g.p
+	s.p = g.p
 	// The forwarding facts publication records come from the same
 	// generation as the routes RCPT uses (M6.1).
 	s.redirectMarker, s.redirectRoute, s.srsModes, s.srsBindings = g.redirectMarker, string(g.cfg.RoutingDefaults.RelayHost), g.srsModes, g.srsBindings

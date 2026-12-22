@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"google.golang.org/grpc"
@@ -103,6 +105,8 @@ type fixture struct {
 
 	addr string
 	conn int
+	pins int
+	gen  func(*Generation)
 }
 
 func (f *fixture) clock() time.Time {
@@ -163,6 +167,25 @@ func (l countListener) Accept() (net.Conn, error) {
 	return c, err
 }
 
+// pin gives the registry of the moment; every pin must be released.
+func (f *fixture) pin() Generation {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.pins++
+
+	g := Generation{
+		Registry: f.reg, MaxBytes: 1 << 20, MaxRecipients: 10, MaxLine: 1000,
+		Open:    func(context.Context, *Service) Session { return &fakeSession{f: f} },
+		Release: func() { f.set(func() { f.pins-- }) },
+	}
+	if f.gen != nil {
+		f.gen(&g)
+	}
+
+	return g
+}
+
 func newFixture(t *testing.T, edit func(*ServerConfig)) *fixture {
 	t.Helper()
 
@@ -174,9 +197,8 @@ func newFixture(t *testing.T, edit func(*ServerConfig)) *fixture {
 	}}
 
 	f.cfg = ServerConfig{
-		Instance: "egress", Registry: func() *Registry { return f.reg }, Serving: func() bool { return true }, MaxActive: 4, MaxBytes: 1 << 20, MaxRecipients: 10, MaxLine: 998,
+		Instance: "egress", Pin: f.pin, Serving: func() bool { return true }, MaxActive: 4,
 		Idle: 2 * time.Second, Total: 10 * time.Second, Log: slog.New(slog.NewTextHandler(f, nil)),
-		Open: func(context.Context, *Service) Session { return &fakeSession{f: f} },
 	}
 	if edit != nil {
 		edit(&f.cfg)
@@ -184,6 +206,7 @@ func newFixture(t *testing.T, edit func(*ServerConfig)) *fixture {
 
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(f.ca.PEM)
+	f.reg.ClientCAs = pool
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -329,11 +352,12 @@ func (failing) Read([]byte) (int, error) { return 0, errors.New("queue gone") }
 // TestContentChecks: a line format SMTP refuses, a message over the limit
 // and a line too long are refused for good, and nothing is published.
 func TestContentChecks(t *testing.T) {
-	f := newFixture(t, func(c *ServerConfig) { c.MaxBytes = 4096 })
+	f := newFixture(t, nil)
+	f.gen = func(g *Generation) { g.MaxBytes = 4096 }
 	c := f.client(nil)
 
 	for name, body := range map[string]string{
-		"bare LF": "Subject: x\n\r\n", "bare CR": "Subject: x\rx\r\n", "no final CRLF": "Subject: x\r\n\r\nx", "long line": strings.Repeat("x", 999) + "\r\n", "size": strings.Repeat(mail, 400),
+		"bare LF": "Subject: x\n\r\n", "bare CR": "Subject: x\rx\r\n", "no final CRLF": "Subject: x\r\n\r\nx", "long line": strings.Repeat("x", 999) + "\r\n", "long line at a part's end": strings.Repeat("x", 1000) + "\r\n", "size": strings.Repeat(mail, 400),
 	} {
 		b := begin("one@dest.test")
 
@@ -345,6 +369,112 @@ func TestContentChecks(t *testing.T) {
 
 	if len(f.contents()) != 0 {
 		t.Fatalf("published %d refused messages", len(f.contents()))
+	}
+
+	// The limit counts the CRLF, as on the wire.
+	if res, _ := c.Handoff(t.Context(), begin("one@dest.test"), strings.NewReader(strings.Repeat("x", 998)+"\r\n"), risked); outcomes(res) != "accepted/final" {
+		t.Errorf("a line at the limit: %s %v", outcomes(res), res.Err)
+	}
+}
+
+// TestTruncatedSource: a source that breaks before its own end is no end of
+// the message, whatever end-of-file error it gives.
+func TestTruncatedSource(t *testing.T) {
+	f := newFixture(t, nil)
+	c := f.client(nil)
+
+	for _, err := range []error{io.ErrUnexpectedEOF, fmt.Errorf("fetch: %w", io.ErrUnexpectedEOF), fmt.Errorf("fetch: %w", io.EOF)} {
+		body := io.MultiReader(strings.NewReader(strings.Repeat(mail, 5000)), iotest.ErrReader(err))
+
+		res, _ := c.Handoff(t.Context(), begin("one@dest.test"), body, func([]int) error { t.Error("risk for a truncated message"); return nil })
+		if outcomes(res) != "temporary/content" || len(f.contents()) != 0 {
+			t.Fatalf("%v: %s, %d published", err, outcomes(res), len(f.contents()))
+		}
+	}
+}
+
+// TestAttemptEnd: the wait for the final reply ends with the attempt's
+// context, and the result is uncertain.
+func TestAttemptEnd(t *testing.T) {
+	f := newFixture(t, nil)
+	stuck := make(chan struct{})
+
+	f.gen = func(g *Generation) {
+		g.Open = func(context.Context, *Service) Session { return stuckSession{&fakeSession{f: f}, stuck} }
+	}
+
+	defer close(stuck)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	start := time.Now()
+
+	res, _ := f.client(nil).Handoff(ctx, begin("one@dest.test"), strings.NewReader(mail), risked)
+	if outcomes(res) != "uncertain/final" || time.Since(start) > 3*time.Second {
+		t.Fatalf("%s after %v: %v", outcomes(res), time.Since(start), res.Err)
+	}
+}
+
+type stuckSession struct {
+	*fakeSession
+	stuck chan struct{}
+}
+
+func (s stuckSession) Content(ctx context.Context, body io.Reader) (smtp.Reply, string, bool) {
+	rp, q, ok := s.fakeSession.Content(ctx, body)
+	<-s.stuck
+
+	return rp, q, ok
+}
+
+// TestOneGeneration: an RPC keeps the generation of its login; the next one
+// sees the new rights.
+func TestOneGeneration(t *testing.T) {
+	f := newFixture(t, nil)
+	c := f.client(nil)
+	pr, pw := io.Pipe()
+	done := make(chan smtp.Result, 1)
+
+	go func() {
+		res, _ := c.Handoff(context.Background(), begin("one@dest.test"), pr, risked)
+		done <- res
+	}()
+
+	_, _ = pw.Write([]byte(mail)) // read after the admission
+
+	f.set(func() { f.reg = &Registry{Now: f.clock} })
+
+	_ = pw.Close()
+
+	if res := <-done; outcomes(res) != "accepted/final" {
+		t.Errorf("a running handoff: %s %v", outcomes(res), res.Err)
+	}
+
+	if res, _ := c.Handoff(t.Context(), begin("one@dest.test"), strings.NewReader(mail), risked); status.Code(res.Err) != codes.Unauthenticated {
+		t.Errorf("after the reload: %v", res.Err)
+	}
+
+	eventually(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		return f.pins == 0
+	})
+}
+
+func TestMailbox(t *testing.T) {
+	for v, want := range map[string]bool{
+		"a@b.test": true, `"a b>c"@b.test`: true, "ü@b.test": false, "a@[192.0.2.1]": true,
+		"a@b.test> ENVID=x SIZE=1": false, "a@b.test>": false, "@x.test:a@b.test": false, "a": false, "": false, "Postmaster": false,
+	} {
+		if _, ok := Mailbox(v, false); ok != want {
+			t.Errorf("%q: %v", v, ok)
+		}
+	}
+
+	if _, ok := Mailbox("ü@b.test", true); !ok {
+		t.Error("UTF-8 refused")
 	}
 }
 
@@ -364,6 +494,8 @@ func TestBeginChecks(t *testing.T) {
 		"no recipient":      {func(b *relayv1.Begin) { b.Recipients = nil }, codes.InvalidArgument},
 		"repeated id":       {func(b *relayv1.Begin) { b.Recipients = append(b.Recipients, b.Recipients[0]) }, codes.InvalidArgument},
 		"address injection": {func(b *relayv1.Begin) { b.Recipients[0].Address = "a@b.test>\r\nRCPT TO:<c@d.test" }, codes.InvalidArgument},
+		"parameter":         {func(b *relayv1.Begin) { b.ReversePath = "a@b.test> ENVID=x" }, codes.InvalidArgument},
+		"notify injection":  {func(b *relayv1.Begin) { b.Recipients[0].Notify = "NEVER ORCPT=x" }, codes.InvalidArgument},
 		"utf8 undeclared":   {func(b *relayv1.Begin) { b.ReversePath = "ü@src.test" }, codes.InvalidArgument},
 		"no provenance":     {func(b *relayv1.Begin) { b.Provenance = nil }, codes.InvalidArgument},
 		"size":              {func(b *relayv1.Begin) { b.Size = 1 << 30 }, codes.InvalidArgument},
@@ -390,15 +522,16 @@ func TestBeginChecks(t *testing.T) {
 func TestLimits(t *testing.T) {
 	opened := make(chan struct{}, 8)
 
-	f := newFixture(t, func(c *ServerConfig) {
-		open := c.Open
-		c.MaxActive, c.Idle = 1, 300*time.Millisecond
-		c.Open = func(ctx context.Context, s *Service) Session {
+	f := newFixture(t, func(c *ServerConfig) { c.MaxActive, c.Idle = 1, 300*time.Millisecond })
+	f.gen = func(g *Generation) {
+		open := g.Open
+		g.Open = func(ctx context.Context, s *Service) Session {
 			opened <- struct{}{}
 
 			return open(ctx, s)
 		}
-	})
+	}
+
 	c := f.client(nil)
 
 	pr, pw := io.Pipe()
@@ -425,7 +558,9 @@ func TestLimits(t *testing.T) {
 		t.Fatalf("silent stream: %s %v", outcomes(res), res.Err)
 	}
 
-	limited := f.client(func(c *ClientConfig) { c.Window, c.MaxCalls, c.Now = time.Minute, 1, f.clock })
+	calls := &Calls{}
+	limit := func(c *ClientConfig) { c.Window, c.MaxCalls, c.Now, c.Calls = time.Minute, 1, f.clock, calls }
+	limited := f.client(limit)
 
 	if res, _ := limited.Handoff(t.Context(), begin("one@dest.test"), strings.NewReader(mail), risked); res.Err != nil {
 		t.Fatal(res.Err)
@@ -433,7 +568,8 @@ func TestLimits(t *testing.T) {
 
 	var full *ErrCallLimit
 
-	res, _ := limited.Handoff(t.Context(), begin("one@dest.test"), strings.NewReader(mail), risked)
+	// Also for the client a reload puts in its place.
+	res, _ := f.client(limit).Handoff(t.Context(), begin("one@dest.test"), strings.NewReader(mail), risked)
 	if !errors.As(res.Err, &full) || !full.Next.Equal(f.clock().Add(time.Minute)) || !res.Recipients[0].Local {
 		t.Fatalf("call window: %v", res.Err)
 	}

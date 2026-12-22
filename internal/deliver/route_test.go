@@ -572,7 +572,7 @@ func TestDiscardRoute(t *testing.T) {
 		t.Fatalf("kept: %+v sent %v", j.Rcpts[0], sentB())
 	}
 
-	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"void": {Transport: "discard"}, "out": {Transport: "smtp", NextHop: b, TLSPolicy: "none"}}}, config.Instance{})
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"void": {Transport: "discard"}, "out": {Transport: "smtp", NextHop: b, TLSPolicy: "none"}}}, config.Instance{}, nil)
 	if err != nil || !routes["void"].Discard || routes["out"].Discard {
 		t.Fatalf("routes %+v %v", routes, err)
 	}
