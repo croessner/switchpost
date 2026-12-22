@@ -106,12 +106,14 @@ func TestDomainMemo(t *testing.T) {
 
 	// A new policy generation drops the answers of the last one.
 	r2, m2 := domainRules(t, lookup.Result{Kind: lookup.Miss})
-	if _, ok := r2.knownRoute(f, map[string]string{}, "dyn.test"); ok {
-		t.Fatal("knownRoute read the old generation")
-	}
-
 	if served, _ := r2.isServed(ctx, f, "dyn.test"); served || m2.n != 1 {
 		t.Fatalf("a reload kept the old answer: served=%v lookups=%d", served, m2.n)
+	}
+
+	r.isServed(ctx, f, "dyn.test") // back to the first generation's answer
+
+	if _, ok := r2.knownRoute(f, map[string]string{}, "dyn.test"); ok {
+		t.Fatal("knownRoute read the old generation")
 	}
 
 	for i := range maxSessionDomains {

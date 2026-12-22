@@ -207,7 +207,7 @@ func TestDomainMapConfig(t *testing.T) {
 		"unknown":          {"smtpd.domain_map_ref: hosted", "smtpd.domain_map_ref: nope", in + "smtpd.domain_map_ref"},
 		"srsmail":          {"smtpd.domain_map_ref: hosted", "smtpd.domain_map_ref: srsmap", in + "smtpd.domain_map_ref"},
 		"twice":            {entry, entry + entry, "core.instances/mx.Kunde.example/smtpd.inbound_domains/3/smtpd.domain_map_ref"},
-		"static after map": {"    smtpd.inbound_domains:\n", "    smtpd.inbound_domains:\n" + entry, "core.instances/mx.Kunde.example/smtpd.inbound_domains/1/smtpd.domain"},
+		"static after map": {"      - smtpd.domain: \"relay.example.test\"\n", entry + "      - smtpd.domain: \"relay.example.test\"\n", "core.instances/mx.Kunde.example/smtpd.inbound_domains/2/smtpd.domain"},
 		"return route":     {entry, "      - smtpd.domain_map_ref: hosted\n        smtpd.route_ref: back\n", in + "smtpd.route_ref"},
 	} {
 		src := strings.Replace(strings.Replace(ok, c.old, c.new, 1), "\ncore.instances:", strings.ReplaceAll(returnRoute, "@TOKEN@", token)+"\ncore.instances:", 1)
