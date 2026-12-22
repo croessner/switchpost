@@ -43,6 +43,7 @@ func (f *fixture) report(l queue.Lease, rcpt int, o queue.Outcome) {
 	res := queue.Result{Recipient: rcpt, Outcome: o, Code: 250, Enhanced: "2.0.0", Reason: "peer.accepted"}
 	if o == queue.OutcomeDeferred {
 		res.Code, res.Enhanced, res.Reason = 451, "4.7.1", "peer.deferred"
+		res.Evidence = "host=a tls=1.3"
 	}
 
 	if err := f.s.Report(f.ctx, queue.Token(l.Token), []queue.Result{res}); err != nil {
