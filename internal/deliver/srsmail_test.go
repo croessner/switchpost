@@ -1552,6 +1552,44 @@ func TestSRSMailProducerAliasOnly(t *testing.T) {
 	}
 }
 
+// TestSRSMailProducerAliasDKIM2Removed: an alias forward whose DKIM2
+// fields were removed after receipt never reaches srsmail, which could
+// take it for a message that had none; one that kept them does.
+func TestSRSMailProducerAliasDKIM2Removed(t *testing.T) {
+	for _, test := range []struct {
+		name, content string
+		received      bool
+		state         queue.State
+	}{
+		{"removed", "Subject: s\r\n\r\nbody\r\n", true, queue.StateFailed},
+		{"kept", "DKIM2-Signature: i=1\r\nSubject: s\r\n\r\nbody\r\n", true, queue.StateRelayed},
+		{"never", "Subject: s\r\n\r\nbody\r\n", false, queue.StateRelayed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			srs := &fakeSRSMail{}
+			sock := srs.listen(t)
+
+			qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", DKIM2: test.received, Recipients: []queue.Recipient{
+				{Original: "team@hosted.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "team@hosted.test", Rule: "alias", Path: []string{"x@remote.test"}}}},
+			}}, test.content, "forward")
+			f.deliverer(srsRoutes(sock, "direct"))
+
+			j := f.waitFinal(qid, settled(1))
+			if j.Rcpts[0].State != test.state || test.state == queue.StateFailed && j.Rcpts[0].Reason != reasonSRSDKIM2 {
+				t.Fatalf("rcpt %+v", j.Rcpts[0])
+			}
+
+			srs.mu.Lock()
+			defer srs.mu.Unlock()
+
+			if (len(srs.contexts) == 0) != (test.state == queue.StateFailed) {
+				t.Fatalf("contexts %d", len(srs.contexts))
+			}
+		})
+	}
+}
+
 // TestSRSMailMarkerChanged: a redirect admitted under another marker
 // field than the route names now waits, never taking the unmarked route
 // without SRS.

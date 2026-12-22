@@ -83,6 +83,7 @@ const (
 	reasonSRSMarkerChanged = "srsmail.marker_changed"
 	reasonSRSRouteChanged  = "srsmail.route_changed"
 	reasonSRSORCPT         = "srsmail.orcpt"
+	reasonSRSDKIM2         = "srsmail.dkim2_removed"
 	reasonSRSSize          = "srsmail.size"
 	reasonSRSBusy          = "srsmail.busy"
 	reasonSRSUnconfirmed   = "srsmail.unconfirmed"
@@ -300,6 +301,8 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 		a.srsTaken[k] = true
 	}
 
+	signed := a.l.DKIM2 || dkim2Fields(content)
+
 	// outbound.transmit sees only the recipients of this copy.
 	a.envTo(env, sendIdx)
 
@@ -320,6 +323,19 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 	defer release()
 
 	plan := a.srsPlan(content, from)
+
+	// srsmail may forward an alias expansion without DKIM2 fields on the
+	// classic path and sees only this copy: a message that lost its
+	// fields here must not pass as one that never had any.
+	if aliasPlan && signed && !dkim2Fields(plan.message) {
+		a.s.cfg.Log.Warn("alias forward refused, its DKIM2 fields were removed", "queue_id", a.l.QueueID, "route", a.l.Route)
+
+		for _, k := range sendIdx {
+			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSDKIM2
+		}
+
+		return results
+	}
 
 	for _, k := range sendIdx {
 		if ctx.Err() != nil {
