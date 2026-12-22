@@ -1610,6 +1610,10 @@ core.instances:
           smtpd.ingress_in: [submission]
           smtpd.sender_is_null: true
         smtpd.action: reject
+      # M5.3: Postfix reject_unlisted_sender; a sender at a served domain must be an alias or a recipient.
+      # - smtpd.when:
+      #     smtpd.listener_in_ref: [public-mx]
+      #   smtpd.use: unlisted_sender
       - smtpd.id: audit-sales-only
         smtpd.mode: observe
         smtpd.when:

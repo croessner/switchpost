@@ -67,3 +67,40 @@ func TestListMaps(t *testing.T) {
 		}
 	}
 }
+
+// TestUnlistedSenderRule: unlisted_sender takes no map or action and needs
+// an alias or recipients map to ask.
+func TestUnlistedSenderRule(t *testing.T) {
+	const anchor = `    core.hostname: "mx.example.test"`
+
+	rule := "\n    smtpd.mail_from_rules:\n      - {smtpd.use: unlisted_sender}"
+	dir := "\n    lookup.maps:\n      dir: {lookup.type: static, lookup.entries: {\"anna@example.test\": [u1]}}"
+	withDir := func(src string) string {
+		return strings.Replace(src, `      - smtpd.domain: "example.test"
+        smtpd.route_ref: mailbox`, `      - smtpd.domain: "example.test"
+        smtpd.route_ref: mailbox
+        smtpd.recipients_map_ref: dir`, 1)
+	}
+
+	mustCompile(t, withDir(validWith(t, anchor, anchor+dir+rule)))
+
+	for name, tc := range map[string]struct {
+		src  string
+		code Code
+	}{
+		"no map to ask": {validWith(t, anchor, anchor+rule), CodeRequired},
+		"with a map":    {withDir(validWith(t, anchor, anchor+dir+rule[:len(rule)-1]+", smtpd.map_ref: dir}")), CodeConflict},
+		"with action":   {withDir(validWith(t, anchor, anchor+dir+rule[:len(rule)-1]+", smtpd.action: reject}")), CodeConflict},
+	} {
+		_, diags := compileString(tc.src)
+
+		found := false
+		for _, d := range diags {
+			found = found || d.Code == tc.code
+		}
+
+		if !found {
+			t.Errorf("%s: %v, want %s", name, diags, tc.code)
+		}
+	}
+}

@@ -1035,10 +1035,23 @@ func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail f
 		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map with a DNS check")
 	case strings.HasPrefix(use, "unknown_") && in.DNSCheckProfile == "":
 		fail(CodeRequired, ip.Child("smtpd.dns_profile_ref"), "the resolver profile of the DNS checks")
+	case use == "unlisted_sender":
+		validateUnlistedSender(in, mapRef, p, fail)
 	case use == "access_map":
 		validateAccessRef(in, mapRef, p, ip, fail)
 	case use == "account_access":
 		validateAccountAccessRef(in, mapRef, p, ip, fail)
+	}
+}
+
+// validateUnlistedSender checks an unlisted_sender rule: no map of its
+// own, and an alias or recipients map to ask.
+func validateUnlistedSender(in Instance, mapRef string, p Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case mapRef != "":
+		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map with unlisted_sender; it asks the alias map and the recipients maps")
+	case in.AliasMap == "" && !slices.ContainsFunc(in.InboundDomains, func(d InboundDomain) bool { return d.RecipientsMap != "" }):
+		fail(CodeRequired, p.Child("smtpd.use"), "lookup.alias_map_ref or a smtpd.recipients_map_ref, which unlisted_sender asks")
 	}
 }
 

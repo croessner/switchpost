@@ -627,3 +627,49 @@ func TestListMaps(t *testing.T) {
 		}
 	}
 }
+
+// TestUnlistedSender: unlisted_sender (M5.3) accepts a sender at a served
+// domain that is an alias or a recipient, also by its base address, and
+// any sender elsewhere, the null sender and one at a served domain
+// without a directory; it rejects one listed in neither map and defers
+// when a map fails.
+func TestUnlistedSender(t *testing.T) {
+	// The empty alias value would defer, but a sender at another domain
+	// is never looked up.
+	addr, _ := aliasPipeline(t, map[string][]string{"team@example.test": {"user@example.test"}}, func(ic *config.Instance) {
+		ic.Maps["odd"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^(x)?odd@remote\.test$`, Values: []string{"$1"}}}}
+		ic.Maps["all"] = config.LookupMap{Type: "list", MapsRef: []string{"aliases", "odd"}}
+		ic.AliasMap = "all"
+		ic.Maps["broken"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^(x)?broken@flaky\.test$`, Values: []string{"$1"}}}}
+		ic.InboundDomains = append(ic.InboundDomains,
+			config.InboundDomain{Domain: "open.test", Route: "mailbox"},
+			config.InboundDomain{Domain: "flaky.test", Route: "mailbox", RecipientsMap: "broken"})
+		ic.RecipientDelimiter = "+"
+		ic.MailFromRules = []config.MailFromRule{{ID: "listed", Mode: "enforce", Use: "unlisted_sender"}}
+	})
+
+	for sender, want := range map[string]string{
+		"":                      "250 ",
+		"user@example.test":     "250 ",
+		"User+tag@Example.TEST": "250 ",
+		"team@example.test":     "250 ",
+		"team+x@example.test":   "250 ",
+		"stranger@remote.test":  "250 ",
+		"odd@remote.test":       "250 ",
+		"anyone@open.test":      "250 ",
+		"ghost@example.test":    "553 5.7.1",
+		"ghost+x@other.test":    "553 5.7.1",
+		"broken@flaky.test":     "451 4.7.1",
+		"nobody@flaky.test":     "553 5.7.1",
+	} {
+		c := dial(t, addr)
+		expect(t, c.cmd("EHLO client.example.test"), "250 ")
+
+		if got := c.cmd("MAIL FROM:<" + sender + ">"); !strings.HasPrefix(got, want) {
+			t.Errorf("%q: %q, want %q", sender, got, want)
+		}
+
+		expect(t, c.cmd("QUIT"), "221 ")
+		_ = c.c.Close()
+	}
+}

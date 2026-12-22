@@ -1172,7 +1172,10 @@ type MailFromRule struct {
 	// Use access_map looks up the sender address, then its domain.
 	// Use unknown_sender_domain (M5) refuses a sender whose domain is
 	// not served here and has no MX and no address in DNS, or a Null MX.
-	Use    string `cfg:"smtpd.use,enum=sender_login|access_map|unknown_sender_domain,reload=next_transaction"`
+	// Use unlisted_sender (M5.3) refuses a sender at a served domain that
+	// is neither an alias nor in the domain's recipients map, like
+	// Postfix reject_unlisted_sender.
+	Use    string `cfg:"smtpd.use,enum=sender_login|access_map|unknown_sender_domain|unlisted_sender,reload=next_transaction"`
 	MapRef string `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
 	// LuaRef names an inbound.mail_from binding instead of an action or
 	// a check.

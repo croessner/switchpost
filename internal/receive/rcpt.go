@@ -299,6 +299,44 @@ func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
 	return smtp.Reply{}, true
 }
 
+// unlistedSender is unlisted_sender (M5.3), Postfix
+// reject_unlisted_sender: a sender at a served domain must be an alias or
+// a recipient of that domain's directory. The null sender, a sender at
+// another domain and one at a served domain without a directory
+// continue; a genuine miss in both maps rejects; a failed lookup defers.
+func (r *rules) unlistedSender(ctx context.Context, sender string) string {
+	if sender == "" || !r.served[domainOf(sender)] {
+		return "continue"
+	}
+
+	if r.aliases != nil {
+		res := r.aliases.m.Lookup(ctx, recipientKey(sender))
+		if base, _, ok := r.extension(sender); ok && res.Kind == lookup.Miss {
+			res = r.aliases.m.Lookup(ctx, recipientKey(base))
+		}
+
+		switch {
+		case res.Failed() || (res.Kind != lookup.Miss && res.Empty()):
+			r.lookupFailed("aliases", r.aliases.name, res)
+
+			return "defer"
+		case res.Kind != lookup.Miss:
+			return "continue"
+		}
+	}
+
+	// A served domain without a directory accepts every recipient, so
+	// every sender there is listed.
+	switch rp, ok := r.directory(ctx, sender); {
+	case ok:
+		return "continue"
+	case rp.Code == replyUnknownRecipient.Code && rp.Enhanced == replyUnknownRecipient.Enhanced:
+		return "reject"
+	default:
+		return "defer"
+	}
+}
+
 // recipient applies the recipient directory to a recipient at a served
 // domain and then the RCPT rules, and returns the effective recipient.
 // postmaster at a served domain (ARCHITECTURE "Receiving mail for

@@ -524,6 +524,8 @@ func (r *rules) mailAction(ctx context.Context, c *mailRule, f sessionFacts, sen
 		return r.senderLogin(ctx, c, f, sender)
 	case c.use == "access_map":
 		return r.accessCheck(ctx, f, c.id, c.mapName, c.access, accessKeys(sender))
+	case c.use == "unlisted_sender":
+		return r.unlistedSender(ctx, sender)
 	case c.use == "unknown_sender_domain":
 		ctx, cancel := context.WithTimeout(ctx, stageBudget)
 		defer cancel()
