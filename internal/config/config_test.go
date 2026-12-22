@@ -2613,13 +2613,27 @@ func routeSelectionFixture(t *testing.T) string {
 }
 
 // TestRouteSelectionFinalRecipients (M5.3): smtp.final_recipients is
-// accepted on a transport map and refused on a hook entry.
+// accepted on a transport map and refused on a hook entry, and an
+// unflagged entry never shadows a flagged one.
 func TestRouteSelectionFinalRecipients(t *testing.T) {
 	fx := routeSelectionFixture(t)
 
 	final := strings.Replace(fx, "        smtp.map_ref: transports\n", "        smtp.map_ref: transports\n        smtp.final_recipients: true\n", 1)
 	if g, d := compileString(final); g == nil || d.HasErrors() || !g.model.Instances["mx.Kunde.example"].RouteSelection[0].FinalRecipients {
 		t.Fatalf("smtp.final_recipients on a transport map refused: %v", d)
+	}
+
+	// The map covers the billing condition for every other recipient, but
+	// recipients on a final route pass the unflagged map by and reach the
+	// flagged condition: no shadowing warning.
+	cond := strings.Replace(fx, "        smtp.route_ref: mailbox\n", "        smtp.route_ref: mailbox\n        smtp.final_recipients: true\n", 1)
+	if _, d := compileString(cond); d.HasErrors() || hasDiag(d, CodeRouteShadowed, "") {
+		t.Fatalf("a flagged condition after an unflagged map: %v", d)
+	}
+
+	both := strings.Replace(cond, "        smtp.map_ref: transports\n", "        smtp.map_ref: transports\n        smtp.final_recipients: true\n", 1)
+	if _, d := compileString(both); !hasDiag(d, CodeRouteShadowed, "smtp.route_selection/1") {
+		t.Fatalf("a flagged condition after a flagged map: %v", d)
 	}
 
 	hook := strings.Replace(fx, "      - smtp.mta_hook_ref: router\n", "      - smtp.mta_hook_ref: router\n        smtp.final_recipients: true\n", 1)

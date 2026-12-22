@@ -47,6 +47,10 @@ func covers(in Instance, e, c RouteChoice) (string, bool) {
 	switch {
 	case e.HookRef != "" || e.LuaRef != "":
 		return "", false
+	case c.FinalRecipients && !e.FinalRecipients:
+		// Recipients on a final delivery route pass e by and reach c
+		// (smtp.final_recipients, M5.3).
+		return "", false
 	case e.Use == "transport_map" && e.LookupKey == "sender":
 		// Sender keys prove nothing about a recipient domain.
 		return "", false
