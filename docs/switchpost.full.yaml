@@ -2354,15 +2354,15 @@ core.instances:
       queue.repeat_interval: "1h"
       queue.notify_interval: "1h"
       queue.max_messages: 10000
-    queue.classes:  # draft
+    queue.classes:
       transactional:
         queue.max_active_deliveries: 20
-    queue.retry_profiles:  # draft
+    queue.retry_profiles:
       slow:
         queue.initial_interval: "15m"
         queue.max_interval: "4h"
         queue.jitter_percent: 10
-    queue.max_pace_duration: "10m"  # draft
+    queue.max_pace_duration: "10m"
 
     # Explicit null clears the external hub. Unassigned external mail uses implicit SMTP MX if no specific rule applies.
     routing.defaults:

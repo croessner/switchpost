@@ -3279,6 +3279,8 @@ Group only compatible recipients. Evaluate recipient exclusions before exposing 
 
 Only the final five rows are advisory. A no-op or rejected suggestion retains the normal Go decision. A delivery class may inform resource allocation within allowed limits. It cannot change the 3:1 cycle, oldest eligible ordering, quotas, holds or due times. A temporary brake stores its original limit, absolute expiry and reason in durable local state. Overlapping brakes use the most restrictive active limit. Restarts never renew them. A retry profile cannot shorten the required delay, reset age, skip jitter bounds, spend extra attempts, extend a lease or bypass a hold. Unknown handoffs follow recovery, never a Lua retry suggestion.
 
+**Implementation status (M7.1, December 22, 2026).** The five queue rows run in the queue manager. An accepted class is stored with the job and bounds parallel deliveries of its jobs only. A retry profile yields the later of the normal delay and its own. A brake is applied and kept by the delivery worker that owns the local rate counters, since the queue manager holds none, and reaches it with the answer to the recorded failure; one lost on the way is suggested again at the next failure. `dsn.prepare` may hold a report for at most one hour, so no script suppresses a mandatory one.
+
 The DSN producer owns the stable report event key, one-time delay notice, empty reverse-path, original envelope destination, NOTIFY including NEVER, enhanced status mapping, template safety, DKIM2 handling and double-bounce termination. A generated DSN goes through the normal guarded Cleanup path. An externally received report does not acquire system origin. No report event authorizes a fresh delivery of the original.
 
 #### Advisory result examples

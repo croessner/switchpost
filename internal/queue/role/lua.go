@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -23,24 +24,29 @@ import (
 
 // luaGen is the queue manager's Lua runtime of one generation: the
 // config.check and ops.explain bindings its management API runs (M4.5
-// WP-3, ARCHITECTURE "Reports and additional advisory functions").
+// WP-3) and the queue role's own rows (M7.1, ARCHITECTURE "Reports and
+// additional advisory functions").
 type luaGen struct {
 	rt             *luahost.Runtime
 	check, explain []luaapi.Binding
-	refs           int
-	retired        bool
+	// rows are the queue role's own bindings per stage, and advice what
+	// they may name (M7.1).
+	rows    map[string][]luaapi.Binding
+	advice  advice
+	refs    int
+	retired bool
 }
 
-// openLuaGen starts the runtime of the lua.calls entries at config.check
-// and ops.explain; nil without such a binding. A missing or unsafe script
+// openLuaGen starts the runtime of the lua.calls entries at the
+// configuration, operations and queue rows; nil without such a binding. A missing or unsafe script
 // fails the generation, as in every other role.
 func openLuaGen(instance string, ic config.Instance) (*luaGen, error) {
-	rt, err := luahost.Open(instance, ic, luareg.RoleConfig, luareg.RoleOps)
+	rt, err := luahost.Open(instance, ic, luareg.RoleConfig, luareg.RoleOps, luareg.RoleQueue)
 	if err != nil || rt == nil {
 		return nil, err
 	}
 
-	g := &luaGen{rt: rt}
+	g := &luaGen{rt: rt, rows: map[string][]luaapi.Binding{}, advice: newAdvice(ic)}
 
 	for _, c := range ic.LuaCalls {
 		b, ok := rt.Bindings[c.BindingRef]
@@ -53,6 +59,8 @@ func openLuaGen(instance string, ic config.Instance) (*luaGen, error) {
 			g.check = append(g.check, b)
 		case "ops.explain":
 			g.explain = append(g.explain, b)
+		default:
+			g.rows[c.Stage] = append(g.rows[c.Stage], b)
 		}
 	}
 
@@ -65,6 +73,11 @@ type luaHolder struct {
 	mu  sync.Mutex
 	cur *luaGen
 	log *slog.Logger
+	// jobs are observed calls and notices of the queue rows, run by one
+	// worker started with the first of them.
+	start   sync.Once
+	jobs    chan func()
+	dropped atomic.Int64
 }
 
 func (h *luaHolder) acquire() *luaGen {
@@ -116,8 +129,9 @@ func (h *luaHolder) swap(next *luaGen) {
 	}
 }
 
-// call runs one binding over the fields it may read.
-func (g *luaGen) call(ctx context.Context, b luaapi.Binding, fields map[string]any) (luaapi.Result, error) {
+// call runs one binding over the fields it may read; qid names the job it
+// concerns, empty for none.
+func (g *luaGen) call(ctx context.Context, b luaapi.Binding, fields map[string]any, qid string) (luaapi.Result, error) {
 	in := map[string]any{}
 
 	for _, k := range b.Read {
@@ -132,7 +146,12 @@ func (g *luaGen) call(ctx context.Context, b luaapi.Binding, fields map[string]a
 		}
 	}
 
-	in["meta"] = g.rt.Meta(ctx, b, "", b.Mode == "observe")
+	meta := g.rt.Meta(ctx, b, "", b.Mode == "observe")
+	if qid != "" {
+		meta["queue_id"] = qid
+	}
+
+	in["meta"] = meta
 
 	cctx, cancel := context.WithTimeout(ctx, time.Duration(b.Timeout)*time.Millisecond+time.Second)
 	defer cancel()
@@ -164,7 +183,7 @@ func (h *luaHolder) checkConfig(ctx context.Context, fields map[string]any, know
 	}
 
 	check := func(ctx context.Context, b luaapi.Binding) (luaapi.Result, error) {
-		res, err := g.call(ctx, b, fields)
+		res, err := g.call(ctx, b, fields, "")
 		if err == nil && res.Action == "suggest" && !known(res.Path) {
 			// The unverified path is script output: it stays out of
 			// logs and answers.
@@ -278,7 +297,7 @@ func (h *luaHolder) Explain(ctx context.Context, qid string, events []admin.Even
 	fields, offered := explainFields(events, question)
 
 	explain := func(ctx context.Context, b luaapi.Binding) (luaapi.Result, error) {
-		res, err := g.call(ctx, b, fields)
+		res, err := g.call(ctx, b, fields, "")
 		if err == nil && res.Action == "suggest" && slices.ContainsFunc(res.EvidenceIDs, func(id string) bool { return !offered[id] }) {
 			err = fmt.Errorf("%w: evidence not among the offered events", luaapi.ErrInvalid)
 		}

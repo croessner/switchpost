@@ -92,7 +92,7 @@ var testOnly = []string{"internal/queue/storetest", "internal/testpki", "interna
 // import (prefixes, relative to the module). Roles absent from the
 // repository are reported as not applicable.
 var allowed = map[string][]string{
-	"receive": {"internal/scrape", "internal/metrics", "internal/receive", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
+	"receive": {"internal/scrape", "internal/metrics", "internal/receive", "internal/copygrant", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
 	// A Lua host resolves the scripts' map lookups (internal/lookup).
 	"cleanup": {"internal/scrape", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
 	"queue":   {"internal/scrape", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},

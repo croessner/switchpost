@@ -90,7 +90,17 @@ func (a *run) report(hard context.Context, results []queuewire.Result) error {
 		m, err := c.call(queuewire.OpReport, rep, time.Now().Add(resultReserve))
 		if err == nil {
 			err = expectOp(m, nil, queuewire.OpReported)
-			if err == nil || !transient(err) {
+			if err == nil {
+				// The report is recorded whatever the advice says.
+				var rp queuewire.Reported
+				if ipc.DecodeBody(m, &rp) == nil {
+					a.pace(rp.Brakes)
+				}
+
+				return nil
+			}
+
+			if !transient(err) {
 				return err
 			}
 		}
@@ -143,6 +153,10 @@ type run struct {
 	// one may still move to the unmarked route.
 	srsPending bool
 	srsTaken   map[int]bool
+
+	// source is the address the last budgeted session left from, whose
+	// limits a rate reduction lowers (M7.1).
+	source netip.Addr
 
 	// bindFailed records a failed source bind during an mx pass.
 	bindFailed bool

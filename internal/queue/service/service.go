@@ -130,6 +130,11 @@ type Config struct {
 	// pending record, then marks them escalated, so a record reaches it
 	// at least once, also after a crash (M4.5f). nil leaves them pending.
 	OnCopyFailure func(queue.CopyFailure)
+	// Advice runs the queue role's Lua rows; nil runs none (M7.1).
+	Advice Advisor
+	// Classes bound the parallel deliveries per delivery class
+	// (queue.classes).
+	Classes map[string]int
 	// Reports enables the generated failure reports; nil leaves the
 	// obligations pending (M3.5 WP-2).
 	Reports *Reports
@@ -173,6 +178,8 @@ type Service struct {
 	// OnBindingWait; it is cleared when it reaches maxBindWarned, so a
 	// long wait may be reported again.
 	bindMu     sync.Mutex
+	recentMu   sync.Mutex
+	recent     recentFailures
 	bindWarned map[string]bool
 	// cur holds the values a reload may change (M4.5 WP-1).
 	cur atomic.Pointer[Live]
@@ -185,6 +192,7 @@ type Live struct {
 	SoftBounce bool
 	DSNMaxAge  time.Duration
 	Reports    *Reports
+	Classes    map[string]int
 }
 
 // Reload replaces the live values (M4.5 WP-1); the caller has checked
@@ -198,7 +206,7 @@ func (s *Service) live() *Live {
 		return l
 	}
 
-	return &Live{SoftBounce: s.cfg.SoftBounce, DSNMaxAge: s.cfg.DSNMaxAge, Reports: s.cfg.Reports}
+	return &Live{SoftBounce: s.cfg.SoftBounce, DSNMaxAge: s.cfg.DSNMaxAge, Reports: s.cfg.Reports, Classes: s.cfg.Classes}
 }
 
 // reports is the current report settings, or nil.
@@ -247,7 +255,7 @@ func New(cfg Config) *Service {
 	}
 
 	s := &Service{cfg: cfg, out: newOutages(cfg.Outage)}
-	s.Reload(Live{SoftBounce: cfg.SoftBounce, DSNMaxAge: cfg.DSNMaxAge, Reports: cfg.Reports})
+	s.Reload(Live{SoftBounce: cfg.SoftBounce, DSNMaxAge: cfg.DSNMaxAge, Reports: cfg.Reports, Classes: cfg.Classes})
 
 	return s
 }

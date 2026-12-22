@@ -72,6 +72,8 @@ func (s *Service) report(c *ipc.Conn, m ipc.Message) error {
 	ctx, cancel := s.decide()
 	defer cancel()
 
+	var out queuewire.Reported
+
 	res, err := results(req.Results)
 	if err == nil {
 		info, known, ierr := s.cfg.Store.LeaseInfo(ctx, queue.Token(req.Token))
@@ -79,13 +81,26 @@ func (s *Service) report(c *ipc.Conn, m ipc.Message) error {
 		// The store gets the effective outcome; the outage table and
 		// the log see what the peer answered (M3.5 WP-6b).
 		stored, soft := s.soften(res)
+
+		var job queue.Job
+
+		if known && ierr == nil && s.cfg.Advice != nil {
+			// Read before the report: the advice sees the attempt's own
+			// counts. Without the job it is left out.
+			if j, ok, jerr := s.cfg.Store.Job(ctx, info.QID); ok && jerr == nil {
+				job = j
+				stored = s.spaced(ctx, job, info.Route, stored, soft)
+			}
+		}
+
 		if err = s.cfg.Store.Report(ctx, queue.Token(req.Token), stored); err == nil && known && ierr == nil {
 			s.out.report(info.Route, queue.Token(req.Token), res, s.cfg.Clock.Now())
 			s.reported(ctx, info, res, soft)
+			out.Brakes = s.brakes(ctx, job, info.Route, res)
 		}
 	}
 
-	return s.reply(c, queuewire.OpReported, nil, err)
+	return s.reply(c, queuewire.OpReported, out, err)
 }
 
 // soften stores a permanent failure as a deferral under soft bounce: the
@@ -251,6 +266,7 @@ func (s *Service) reserve() (queuewire.Lease, bool, error) {
 	}
 
 	perRoute, perDomain := inUse(active)
+	fullClass := s.fullClasses(active)
 
 	if err := s.reclaimProbes(ctx); err != nil {
 		return queuewire.Lease{}, false, err
@@ -271,7 +287,7 @@ func (s *Service) reserve() (queuewire.Lease, bool, error) {
 		keep := func(c *queue.Candidate) bool {
 			// A paused endpoint is skipped here, before Lease, so it costs
 			// no attempt and no cursor step.
-			if c.Retry != retry || (lim.routeLimit(c.Route) > 0 && perRoute[c.Route] >= lim.routeLimit(c.Route)) || !s.out.allow(c.Route, now) {
+			if c.Retry != retry || lim.full(c, perRoute, fullClass) || !s.out.allow(c.Route, now) {
 				return false
 			}
 
@@ -403,6 +419,35 @@ func inUse(active []queue.ActiveLease) (perRoute, perDomain map[string]int) {
 	}
 
 	return perRoute, perDomain
+}
+
+// full reports a candidate whose route or delivery class has no room.
+func (l Limits) full(c *queue.Candidate, perRoute map[string]int, class map[string]bool) bool {
+	n := l.routeLimit(c.Route)
+
+	return n > 0 && perRoute[c.Route] >= n || class[c.Class]
+}
+
+// fullClasses names the delivery classes whose configured bound of
+// parallel deliveries is reached (M7.1). A class without a bound, also one
+// no longer configured, is never full.
+func (s *Service) fullClasses(active []queue.ActiveLease) map[string]bool {
+	limits := s.live().Classes
+	if len(limits) == 0 {
+		return nil
+	}
+
+	used, full := map[string]int{}, map[string]bool{}
+
+	for _, a := range active {
+		used[a.Class]++
+	}
+
+	for name, n := range limits {
+		full[name] = used[name] >= n
+	}
+
+	return full
 }
 
 // leaseTries bounds the candidates one reservation tries to lease; the
@@ -630,6 +675,7 @@ func (s *Service) reported(ctx context.Context, info queue.ActiveLease, res []qu
 	}
 
 	s.cfg.OnReport(r)
+	s.reportDone(j, res)
 }
 
 // reclaimProbes frees the slot of every probe whose lease ended without a

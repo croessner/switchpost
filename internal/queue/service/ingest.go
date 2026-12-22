@@ -371,6 +371,10 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 		return s.reply(c, "", nil, queue.ErrUnavailable)
 	}
 
+	if s.cfg.Advice != nil {
+		qe.Class = s.cfg.Advice.Classify(ctx, qe, req.Length)
+	}
+
 	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
 	if err == nil {
 		failpoint.Hit(failpoint.QueueAfterPublish)

@@ -64,6 +64,42 @@ func (p RetryPolicy) Delay(failures int64, rnd func() float64) (delay, base time
 	return min(max(delay, base), p.MaxInterval), base
 }
 
+// RetryProfile is a named, wider spacing of attempts
+// (queue.retry_profiles).
+type RetryProfile struct {
+	InitialInterval, MaxInterval time.Duration
+	JitterPercent                int64
+}
+
+// Spacing is the profile that applies to a deferral: none without a real
+// attempt or with a known next time.
+func (r Result) Spacing() *RetryProfile {
+	if r.Outcome != OutcomeDeferred || !r.NotBefore.IsZero() || NoAttempt(r.Reason) {
+		return nil
+	}
+
+	return r.Profile
+}
+
+// Advised is Delay under an accepted profile: the later of the policy's
+// own delay and the profile's, for the same jitter draw, so a profile
+// never shortens one.
+func (p RetryPolicy) Advised(prof *RetryProfile, failures int64, rnd func() float64) (delay, base time.Duration) {
+	if prof == nil {
+		return p.Delay(failures, rnd)
+	}
+
+	if rnd != nil {
+		draw := rnd()
+		rnd = func() float64 { return draw }
+	}
+
+	delay, base = p.Delay(failures, rnd)
+	wide, wideBase := RetryPolicy{InitialInterval: prof.InitialInterval, MaxInterval: prof.MaxInterval, JitterPercent: prof.JitterPercent}.Delay(failures, rnd)
+
+	return max(delay, wide), max(base, wideBase)
+}
+
 // DefaultRand is the jitter source of production stores.
 func DefaultRand() float64 { return rand.Float64() } //nolint:gosec // jitter, not security
 

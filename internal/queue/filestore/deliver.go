@@ -86,7 +86,7 @@ func (s *Store) dueGroups(now time.Time) []Candidate {
 
 			c := byRoute[route]
 			if c == nil {
-				c = &Candidate{QID: queue.QueueID(qid), Route: route.route, Retry: true, Due: r.Due, Hidden: route.hidden}
+				c = &Candidate{QID: queue.QueueID(qid), Route: route.route, Retry: true, Due: r.Due, Hidden: route.hidden, Class: j.Env.Class}
 				byRoute[route] = c
 				routes = append(routes, route)
 			}
@@ -394,7 +394,7 @@ func (s *Store) next(j *Job, res queue.Result, leaseHeld bool, now time.Time) (u
 	case queue.OutcomeUncertain:
 		// A controlled, delayed retry; the duplicate risk stays recorded
 		// in the state until the next attempt.
-		s.retry(j, &u, queue.StateUncertain, now)
+		s.retry(j, &u, queue.StateUncertain, nil, now)
 	default:
 		return update{}, fmt.Errorf("filestore: unknown outcome %q", res.Outcome)
 	}
@@ -434,7 +434,7 @@ func (s *Store) deferred(j *Job, r RecipientInfo, res queue.Result, u *update, r
 		u.Attempts, u.Code, u.Enhanced = max(r.Attempts-1, 0), r.Code, r.Enhanced
 	}
 
-	s.retry(j, u, queue.StateDeferred, now)
+	s.retry(j, u, queue.StateDeferred, res.Spacing(), now)
 
 	if !res.NotBefore.IsZero() && u.State == queue.StateDeferred {
 		// At least the initial interval: a scanner cannot drive a
@@ -452,10 +452,10 @@ func (s *Store) deferred(j *Job, r RecipientInfo, res queue.Result, u *update, r
 // retry schedules the next attempt or ends the recipient when its attempts
 // or lifetime are exhausted. A held recipient's lifetime is paused; the
 // attempt cap still applies, since it counts real attempts.
-func (s *Store) retry(j *Job, u *update, st queue.State, now time.Time) {
+func (s *Store) retry(j *Job, u *update, st queue.State, prof *queue.RetryProfile, now time.Time) {
 	u.Failures++
 
-	delay, base := s.cfg.Retry.Delay(u.Failures, s.cfg.Rand)
+	delay, base := s.cfg.Retry.Advised(prof, u.Failures, s.cfg.Rand)
 	r := j.Rcpts[u.R]
 
 	if end := queue.Termination(r.Lifetime(now), j.MaxAttempts > 0 && u.Attempts >= j.MaxAttempts); end != "" {
@@ -876,7 +876,7 @@ func (s *Store) hold(t, qid string, rcpts []int, lock string) ([]int, error) {
 
 func (s *Store) activeLease(l *Lease) ActiveLease {
 	j := s.st.Jobs[l.QID]
-	a := ActiveLease{QID: queue.QueueID(l.QID), Attempt: l.Attempt, Rcpts: append([]int(nil), l.Rcpts...)}
+	a := ActiveLease{QID: queue.QueueID(l.QID), Class: j.Env.Class, Attempt: l.Attempt, Rcpts: append([]int(nil), l.Rcpts...)}
 	seen := map[string]bool{}
 
 	for _, i := range l.Rcpts {

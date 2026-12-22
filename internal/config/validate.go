@@ -103,9 +103,28 @@ func validate(d *decoder, c *Config) {
 		if in.Retry.InitialInterval > in.Retry.MaxInterval {
 			fail(CodeConflict, ip.Child("queue.retry").Child("queue.initial_interval"), "at most queue.max_interval")
 		}
+
+		validateRetryProfiles(in, ip, fail)
 	}
 
 	validateTCPListens(c, ports, fail, at)
+}
+
+// validateRetryProfiles refuses a profile that would retry sooner than
+// queue.retry: advice never shortens a required delay (M7.1).
+func validateRetryProfiles(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	for name, r := range in.RetryProfiles {
+		p := ip.Child("queue.retry_profiles").Child(name)
+
+		switch {
+		case r.InitialInterval > r.MaxInterval:
+			fail(CodeConflict, p.Child("queue.initial_interval"), "at most queue.max_interval")
+		case r.InitialInterval < in.Retry.InitialInterval:
+			fail(CodeConflict, p.Child("queue.initial_interval"), "at least queue.initial_interval of queue.retry; a profile never shortens the delay")
+		case r.MaxInterval < in.Retry.MaxInterval:
+			fail(CodeConflict, p.Child("queue.max_interval"), "at least queue.max_interval of queue.retry; a profile never shortens the delay")
+		}
+	}
 }
 
 // validatePostmaster requires that the effective postmaster of an

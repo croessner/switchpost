@@ -360,7 +360,7 @@ func Binding(name string, b config.LuaBinding, inst config.LuaBudget, cpu time.D
 		ID: name, Stage: b.Stage, Mode: b.Mode, OnError: b.OnError, Digest: digest, Source: b.File,
 		Read: b.Read, Required: b.Required, Actions: b.Actions, ReplyKeys: b.ReplyKeys, ReasonKeys: b.ReasonKeys,
 		Operations: b.Operations, HeaderNames: b.HeaderNames, Maps: b.Maps, Routes: b.Routes, Params: params(b),
-		Findings: b.Findings, Explanations: b.Explanations,
+		Findings: b.Findings, Explanations: b.Explanations, Classes: b.Classes, RetryProfiles: b.RetryProfile, Categories: b.Categories,
 		Timeout:  max(timeout.Milliseconds(), 1),
 		MaxInput: lower(b.Budget.MaxInputBytes, inst.MaxInputBytes), MaxOutput: lower(b.Budget.MaxOutputBytes, inst.MaxOutputBytes),
 		MaxDepth: lower(b.Budget.MaxDepth, inst.MaxDepth), MaxLookup: lookups,

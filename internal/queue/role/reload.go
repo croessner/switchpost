@@ -241,7 +241,7 @@ func (r *reloader) activate(ctx context.Context, c Candidate, ic config.Instance
 		return plan, err
 	}
 
-	r.svc.Reload(service.Live{SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Reports: &reports})
+	r.svc.Reload(service.Live{SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Reports: &reports, Classes: classLimits(ic)})
 	r.active, r.cur = next, c.Gen
 
 	switch {

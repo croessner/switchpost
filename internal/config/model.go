@@ -485,6 +485,12 @@ type Instance struct {
 	HandoffTimeout Duration    `cfg:"queue.handoff_timeout,min=1s,max=10m,default=10s,reload=next_transaction,view=receive|cleanup|queue"`
 	Retry          Retry       `cfg:"queue.retry,reload=next_attempt,view=queue"`
 	Concurrency    Concurrency `cfg:"queue.concurrency,reload=next_attempt,view=queue"`
+	// Classes are the delivery classes a queue.classify binding may
+	// suggest, RetryProfiles the profiles a queue.retry binding may, and
+	// MaxPace bounds a queue.pace brake (M7.1).
+	Classes       map[string]QueueClass   `cfg:"queue.classes,max=64,reload=next_attempt,view=queue"`
+	RetryProfiles map[string]RetryProfile `cfg:"queue.retry_profiles,max=64,reload=next_attempt,view=queue"`
+	MaxPace       Duration                `cfg:"queue.max_pace_duration,min=1s,max=24h,default=10m,reload=next_attempt,view=queue"`
 
 	EHLOName string `cfg:"smtp.ehlo_name,format=hostname,reload=next_attempt,view=queue|deliver"`
 	// BindIPv4 and BindIPv6 bind outbound connections per family: auto
@@ -994,6 +1000,21 @@ type Retry struct {
 	// DSNMaxAge is the lifetime of a generated report or alert from its
 	// own publication; zero inherits MaxAge (M3.5 WP-4).
 	DSNMaxAge Duration `cfg:"queue.dsn_max_age,min=1h,max=720h,reload=next_attempt"`
+}
+
+// QueueClass is a delivery class: a bound on the parallel deliveries of
+// the jobs that carry it, within every other limit (ARCHITECTURE
+// "Reports and additional advisory functions").
+type QueueClass struct {
+	MaxActive int64 `cfg:"queue.max_active_deliveries,required,min=1,max=100000,reload=next_attempt"`
+}
+
+// RetryProfile spaces the attempts of a recipient more widely than
+// queue.retry; a shorter interval has no effect.
+type RetryProfile struct {
+	InitialInterval Duration `cfg:"queue.initial_interval,required,min=1s,max=24h,reload=next_attempt"`
+	MaxInterval     Duration `cfg:"queue.max_interval,required,min=1m,max=168h,reload=next_attempt"`
+	JitterPercent   int64    `cfg:"queue.jitter_percent,min=0,max=100,default=10,reload=next_attempt"`
 }
 
 // TargetOutage controls the pause of a failing endpoint (ARCHITECTURE

@@ -559,3 +559,107 @@ func TestBudgetKeepsDSNParameters(t *testing.T) {
 		t.Fatalf("RCPT commands %q", p.rcpts)
 	}
 }
+
+// room is what a fresh window grants src for domain at ten a minute;
+// nothing stays counted.
+func room(t *testing.T, b *Budgets, src netip.Addr, domain string) int {
+	t.Helper()
+
+	g, _, r, err := b.Reserve(src, claims(domain, 20, perMinute(10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	all := make([]int, len(g))
+	for i := range all {
+		all[i] = i
+	}
+
+	if err := b.Settle(r, all); err != nil {
+		t.Fatal(err)
+	}
+
+	return granted(g)
+}
+
+// TestBudgetBrake (M7.1): a rate reduction lowers the pair's limit for
+// its time only, the lowest of overlapping ones applies, a restart keeps
+// the absolute end and another domain or source is untouched.
+func TestBudgetBrake(t *testing.T) {
+	clk := &budgetClock{t: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)}
+	dir, limits := budgetDir(t), perMinute(10)
+
+	open := func() *Budgets {
+		b, err := OpenBudgets(dir, map[netip.Addr][]Limit{}, time.Minute, clk.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return b
+	}
+
+	brake := func(b *Budgets, percent int64, d time.Duration) int64 {
+		t.Helper()
+
+		_, after, err := b.Brake(egressIP, "Slow.example.", limits, percent, d, "pace", "busy")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return after[0].Max
+	}
+
+	b := open()
+
+	if n := brake(b, 50, 10*time.Minute); n != 5 {
+		t.Fatalf("limit %d after 50%%", n)
+	}
+
+	// Shorter but lower, then weaker and shorter: 20 % until it ends.
+	if n := brake(b, 20, 2*time.Minute); n != 2 {
+		t.Fatalf("limit %d after 20%%", n)
+	}
+
+	if n := brake(b, 90, time.Minute); n != 2 {
+		t.Fatalf("limit %d after a weaker one", n)
+	}
+
+	if a, o, s := room(t, b, egressIP, "slow.example"), room(t, b, egressIP, "other.example"), room(t, b, netip.MustParseAddr("192.0.2.12"), "slow.example"); a != 2 || o != 10 || s != 10 {
+		t.Fatalf("room %d, other domain %d, other source %d", a, o, s)
+	}
+
+	clk.add(3 * time.Minute)
+
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	b = open()
+
+	if n := room(t, b, egressIP, "slow.example"); n != 5 {
+		t.Fatalf("room %d after the lower one ended and a restart, want 5", n)
+	}
+
+	// The compacted journal keeps the end of the first acceptance.
+	clk.add(7*time.Minute - time.Second)
+
+	if n := room(t, b, egressIP, "slow.example"); n != 5 {
+		t.Fatalf("room %d just before the end", n)
+	}
+
+	clk.add(time.Second)
+
+	if n := room(t, b, egressIP, "slow.example"); n != 10 {
+		t.Fatalf("room %d after the end: a restart renewed the reduction", n)
+	}
+
+	if n := brake(b, 1, time.Minute); n != 1 {
+		t.Fatalf("limit %d at 1%%, want at least one command", n)
+	}
+
+	if _, _, err := b.Brake(egressIP, "free.example", nil, 50, time.Minute, "pace", "busy"); !errors.Is(err, ErrNoRate) {
+		t.Fatalf("a domain without a limit: %v", err)
+	}
+
+	_ = b.Close()
+}

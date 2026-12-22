@@ -419,6 +419,8 @@ func validateLuaGrants(c *Config, in Instance, row luareg.Row, b LuaBinding, p P
 		fail(CodeRequired, p.Child("lua.route_allowlist_ref"), "the routes a select may name")
 	}
 
+	validateAdviceGrants(in, row, b, p, fail)
+
 	archive := ArchiveRoutes(*c)
 
 	for i, r := range b.Routes {
@@ -428,6 +430,47 @@ func validateLuaGrants(c *Config, in Instance, row luareg.Row, b LuaBinding, p P
 			// Only archive copies take an archive route.
 			fail(CodeConflict, p.Child("lua.route_allowlist_ref").Index(i), "a route that does not serve archive copies")
 		}
+	}
+}
+
+// validateAdviceGrants checks the classes, profiles and categories a
+// queue advice may name: each must exist, and a binding that may suggest
+// needs at least one (M7.1).
+func validateAdviceGrants(in Instance, row luareg.Row, b LuaBinding, p Path, fail func(Code, Path, string, ...Source)) {
+	for i, n := range b.Classes {
+		if _, ok := in.Classes[n]; !ok {
+			fail(CodeUnknownReference, p.Child("lua.class_allowlist_ref").Index(i), "the name of a queue.classes entry of this instance")
+		}
+	}
+
+	for i, n := range b.RetryProfile {
+		if _, ok := in.RetryProfiles[n]; !ok {
+			fail(CodeUnknownReference, p.Child("lua.retry_profile_allowlist_ref").Index(i), "the name of a queue.retry_profiles entry of this instance")
+		}
+	}
+
+	for i, n := range b.Categories {
+		if !luaKeyRE.MatchString(n) {
+			fail(CodeInvalidValue, p.Child("lua.categories").Index(i), "lowercase letters, digits, ., _ and -")
+		}
+	}
+
+	if !slices.Contains(b.Actions, "suggest") {
+		return
+	}
+
+	need := func(key string, list []string, what string) {
+		if len(list) == 0 {
+			fail(CodeRequired, p.Child(key), what)
+		}
+	}
+
+	switch row.Stage {
+	case "queue.classify":
+		need("lua.class_allowlist_ref", b.Classes, "the classes a suggestion may name")
+	case "queue.retry":
+		need("lua.retry_profile_allowlist_ref", b.RetryProfile, "the profiles a suggestion may name")
+		need("lua.categories", b.Categories, "the categories a suggestion may name")
 	}
 }
 

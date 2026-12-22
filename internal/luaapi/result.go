@@ -6,10 +6,13 @@
 package luaapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/croessner/switchpost/internal/luareg"
 )
@@ -34,7 +37,10 @@ type Binding struct {
 	// Findings and Explanations are lua.findings and lua.explanations:
 	// the keys a config.check or ops.explain suggestion may name (M4.5
 	// WP-3).
-	Findings, Explanations                   []string
+	Findings, Explanations []string
+	// Classes, RetryProfiles and Categories are the grants of
+	// queue.classify and queue.retry.
+	Classes, RetryProfiles, Categories       []string
 	Params                                   map[string]any
 	Timeout                                  int64 // milliseconds
 	MaxInput, MaxOutput, MaxDepth, MaxLookup int64
@@ -71,6 +77,12 @@ type Result struct {
 	// checks that it offered each ID.
 	Explanation string
 	EvidenceIDs []string
+	// ClassRef is a queue.classify suggestion, a granted class; Category
+	// and RetryProfileRef are a queue.retry one; RatePercent and Duration
+	// a queue.pace one, whose length the role caps.
+	ClassRef, Category, RetryProfileRef string
+	RatePercent                         int64
+	Duration                            time.Duration
 }
 
 // ErrInvalid marks a result that breaks the contract; the binding's
@@ -449,5 +461,68 @@ func checkSuggest(b Binding, m map[string]any, res *Result, allowed []string) ([
 		return append(allowed, "explanation", "evidence_ids"), nil
 	}
 
+	return checkQueueAdvice(b, m, res, allowed)
+}
+
+// checkQueueAdvice validates a suggestion of the queue's own rows: a
+// granted class, a granted category and profile, or a rate and duration.
+func checkQueueAdvice(b Binding, m map[string]any, res *Result, allowed []string) ([]string, error) {
+	switch b.Stage {
+	case "queue.classify":
+		if res.ClassRef, _ = m["class_ref"].(string); !slices.Contains(b.Classes, res.ClassRef) {
+			return nil, invalid("class not granted")
+		}
+
+		return append(allowed, "class_ref"), nil
+	case "queue.retry":
+		if res.Category, _ = m["category"].(string); !slices.Contains(b.Categories, res.Category) {
+			return nil, invalid("category not granted")
+		}
+
+		if res.RetryProfileRef, _ = m["retry_profile_ref"].(string); !slices.Contains(b.RetryProfiles, res.RetryProfileRef) {
+			return nil, invalid("retry profile not granted")
+		}
+
+		return append(allowed, "category", "retry_profile_ref"), nil
+	case "queue.pace":
+		percent, ok := integer(m["rate_percent"])
+		if !ok || percent < 1 || percent > 100 {
+			return nil, invalid("rate_percent outside 1 to 100")
+		}
+
+		ms, ok := integer(m["duration_ms"])
+		if !ok || ms < 1 {
+			return nil, invalid("duration_ms is not positive")
+		}
+
+		res.RatePercent, res.Duration = percent, time.Duration(min(ms, maxPaceMS))*time.Millisecond
+
+		return append(allowed, "rate_percent", "duration_ms"), nil
+	}
+
 	return nil, invalid("no suggestion at this stage")
+}
+
+// maxPaceMS keeps a suggested duration within time.Duration; the role
+// caps it far lower (queue.max_pace_duration).
+const maxPaceMS = int64(24 * time.Hour / time.Millisecond)
+
+// integer is a whole number within the exact range of a double.
+func integer(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case json.Number:
+		i, err := n.Int64()
+
+		return i, err == nil
+	case float64:
+		if n != math.Trunc(n) || math.Abs(n) > 1<<53-1 {
+			return 0, false
+		}
+
+		return int64(n), true
+	}
+
+	return 0, false
 }

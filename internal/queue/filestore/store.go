@@ -252,7 +252,11 @@ func (s *Store) fail(err error) error {
 func (s *Store) now() time.Time { return s.cfg.Clock.Now() }
 
 func envSum(env *queue.Envelope) string {
-	b, _ := json.Marshal(env)
+	// Advice may differ at a repetition; the first class stands.
+	plain := *env
+	plain.Class = ""
+
+	b, _ := json.Marshal(plain)
 	h := sha256.Sum256(b)
 
 	return hex.EncodeToString(h[:])

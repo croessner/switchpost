@@ -87,12 +87,12 @@ var Registry = []Row{
 	{Stage: "outbound.reply", Type: TypeNotice, Role: RoleDeliver, Read: f("protocol command recipient reply final"), Executed: true},
 	{Stage: "outbound.delivery", Type: TypeNotice, Role: RoleDeliver, Read: f("route results elapsed_ms"), Executed: true},
 	{Stage: "outbound.handoff", Type: TypePlan, Role: RoleDeliver, Read: f("service_id route binding recipients message_bytes")},
-	{Stage: "dsn.prepare", Type: TypePlan, Role: RoleQueue, Read: f("report_kind results original_queue_id return_mode message_bytes")},
+	{Stage: "dsn.prepare", Type: TypePlan, Role: RoleQueue, Read: f("report_kind results original_queue_id return_mode message_bytes"), Executed: true},
 	{Stage: "dsn.transmit", Type: TypePlan, Role: RoleDeliver, Read: f("report_kind original_queue_id route recipient return_mode tls"), Executed: true},
-	{Stage: "dsn.result", Type: TypeNotice, Role: RoleQueue, Read: f("report_kind original_queue_id results")},
-	{Stage: "queue.classify", Type: TypeAdvice, Role: RoleQueue, Read: f("origin auth message_kind message_bytes recipient_count")},
-	{Stage: "queue.pace", Type: TypeAdvice, Role: RoleQueue, Read: f("binding recipient_domain reply recent_failures limits")},
-	{Stage: "queue.retry", Type: TypeAdvice, Role: RoleQueue, Read: f("binding last_result attempts consecutive_failures remaining_ms limits")},
+	{Stage: "dsn.result", Type: TypeNotice, Role: RoleQueue, Read: f("report_kind original_queue_id results"), Executed: true},
+	{Stage: "queue.classify", Type: TypeAdvice, Role: RoleQueue, Read: f("origin auth message_kind message_bytes recipient_count"), Executed: true},
+	{Stage: "queue.pace", Type: TypeAdvice, Role: RoleQueue, Read: f("binding recipient_domain reply recent_failures limits"), Executed: true},
+	{Stage: "queue.retry", Type: TypeAdvice, Role: RoleQueue, Read: f("binding last_result attempts consecutive_failures remaining_ms limits"), Executed: true},
 	// The queue manager runs the configuration and operations rows with
 	// its management API (M4.5 WP-3).
 	{Stage: "config.check", Type: TypeAdvice, Role: RoleConfig, Read: f("candidate previous_generation changed_paths"), Executed: true},
@@ -231,11 +231,18 @@ const (
 )
 
 // unprovided are registry fields this build never fills; rcpt_options
-// is filled at outbound.rcpt only (M4.4 WP-3).
+// is filled at outbound.rcpt only (M4.4 WP-3), limits at the queue advice
+// rows (M7.1).
 var unprovided = []string{"rcpt_options", "limits", "findings"}
 
 // Unprovided reports a field this build never fills at stage; a binding
 // cannot require it.
 func Unprovided(stage, field string) bool {
-	return slices.Contains(unprovided, field) && (stage != "outbound.rcpt" || field != "rcpt_options")
+	switch {
+	case stage == "outbound.rcpt" && field == "rcpt_options",
+		(stage == "queue.pace" || stage == "queue.retry") && field == "limits":
+		return false
+	}
+
+	return slices.Contains(unprovided, field)
 }

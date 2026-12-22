@@ -432,6 +432,8 @@ func (s *Store) blocksComplete(ctx context.Context, tx pgx.Tx, qid string, lengt
 
 // envSum identifies an envelope for an idempotent repeat of Publish.
 func envSum(env queue.Envelope) string {
+	// Advice may differ at a repetition; the first class stands.
+	env.Class = ""
 	b, _ := json.Marshal(env) //nolint:errchkjson // strings and bools only
 
 	h := sha256.Sum256(b)
@@ -594,9 +596,9 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 		reportOf = &v
 	}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO sp_job (namespace, qid, acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, env_account, env_sender, require_tls, env_ret, env_envid, report_of, smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2)
+	if _, err := tx.Exec(ctx, `INSERT INTO sp_job (namespace, qid, acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, env_account, env_sender, require_tls, env_ret, env_envid, report_of, smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
-		ns, qid, string(acc), env.From, env.EightBit, length, sum, micro(now), micro(now.Add(policy.MaxAge)), policy.MaxAttempts, env.Account, env.Sender, env.RequireTLS, env.Ret, env.EnvID, reportOf, env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared, env.RedirectMarker, env.RedirectRoute, nonNil(env.ReturnRoutes), nonNil(env.ForwardRoutes), nonNil(env.ReturnBindings), env.DKIM2); err != nil {
+		ns, qid, string(acc), env.From, env.EightBit, length, sum, micro(now), micro(now.Add(policy.MaxAge)), policy.MaxAttempts, env.Account, env.Sender, env.RequireTLS, env.Ret, env.EnvID, reportOf, env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared, env.RedirectMarker, env.RedirectRoute, nonNil(env.ReturnRoutes), nonNil(env.ForwardRoutes), nonNil(env.ReturnBindings), env.DKIM2, env.Class); err != nil {
 		return err
 	}
 

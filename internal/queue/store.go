@@ -155,6 +155,8 @@ type Inventory struct {
 type Candidate struct {
 	QID   QueueID
 	Route string
+	// Class is the job's delivery class.
+	Class string
 	Rcpts []int
 	// Retry is set when every recipient was attempted before; such a
 	// candidate counts as a retry for the 3:1 selection.
@@ -183,6 +185,8 @@ type Candidate struct {
 type ActiveLease struct {
 	QID   QueueID
 	Route string
+	// Class is the job's delivery class; only Active fills it.
+	Class string
 	// Domains are the distinct recipient domains of the lease.
 	Domains []string
 	// Attempt counts the leases of the job; Rcpts are the recipient

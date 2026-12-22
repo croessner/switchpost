@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -56,6 +57,22 @@ type budgetRecord struct {
 	ID   uint64           `json:"id,omitempty"`
 	Done *time.Time       `json:"d,omitempty"`
 	Sent map[string]int64 `json:"n,omitempty"`
+	// Brake is accepted queue.pace advice (M7.1); such a record counts
+	// nothing.
+	Brake *brake `json:"b,omitempty"`
+}
+
+// brake lowers the limits of a source and domain pair to Percent until
+// Until, an absolute time no restart renews. Limits are those it was
+// accepted against and Rule and Reason name the advice, for the operator
+// who reads the journal.
+type brake struct {
+	Key     string    `json:"k"`
+	Percent int64     `json:"p"`
+	Until   time.Time `json:"u"`
+	Limits  []Limit   `json:"l"`
+	Rule    string    `json:"r"`
+	Reason  string    `json:"why"`
 }
 
 // Budgets are the durable counters of one egress, owned exclusively
@@ -88,7 +105,70 @@ type Budgets struct {
 	// pairLimits are the destination limits last claimed per source and
 	// domain key, for the window gauges.
 	pairLimits map[string][]Limit
+	// brakes are the accepted reductions per pair key that have not
+	// ended; the lowest one applies.
+	brakes map[string][]brake
 }
+
+// ErrNoRate reports a brake for a pair without a local limit.
+var ErrNoRate = errors.New("deliver: no local rate to reduce")
+
+// Brake lowers the limits of a source and recipient domain to percent for
+// d, durably, and returns them before and after. It never lifts one: of
+// overlapping brakes the most restrictive applies, and one that another
+// covers in rate and time is not recorded again (M7.1, ARCHITECTURE
+// "Reports and additional advisory functions").
+func (b *Budgets) Brake(src netip.Addr, domain string, limits []Limit, percent int64, d time.Duration, rule, reason string) (before, after []Limit, err error) {
+	if len(limits) == 0 || percent < 1 || percent > 100 || d <= 0 {
+		return nil, nil, ErrNoRate
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	key := pairKey(src.Unmap(), budgetDomain(domain))
+	now := b.now()
+	n := brake{Key: key, Percent: percent, Until: now.Add(d), Limits: limits, Rule: rule, Reason: reason}
+	before = b.braked(key, limits, now)
+
+	if slices.ContainsFunc(b.brakes[key], func(o brake) bool { return o.Percent <= n.Percent && !o.Until.Before(n.Until) }) {
+		return before, before, nil
+	}
+
+	if err := b.write(budgetRecord{T: now, Brake: &n}); err != nil {
+		return nil, nil, err
+	}
+
+	return before, b.braked(key, limits, now), nil
+}
+
+// braked returns limits under the lowest brake of key active at now; at
+// least one command stays allowed per window. b.mu is held.
+func (b *Budgets) braked(key string, limits []Limit, now time.Time) []Limit {
+	percent := int64(100)
+
+	for _, k := range b.brakes[key] {
+		if now.Before(k.Until) {
+			percent = min(percent, k.Percent)
+		}
+	}
+
+	if percent == 100 {
+		return limits
+	}
+
+	out := slices.Clone(limits)
+
+	for i := range out {
+		// Divided first, so a large limit never overflows.
+		out[i].Max = max(out[i].Max/100*percent+out[i].Max%100*percent/100, 1)
+	}
+
+	return out
+}
+
+// pairKey is the counter key of a source and domain.
+func pairKey(src netip.Addr, domain string) string { return "pair " + src.String() + " " + domain }
 
 // WindowPeak is the window of one limit scope closest to its limit:
 // the commands it counts and its limit.
@@ -155,7 +235,7 @@ func (b *Budgets) Peaks() map[string]WindowPeak {
 	}
 
 	for key, limits := range b.pairLimits {
-		consider("domain", key, limits)
+		consider("domain", key, b.braked(key, limits, now))
 	}
 
 	return out
@@ -254,7 +334,7 @@ func OpenBudgets(dir string, ip map[netip.Addr][]Limit, horizon time.Duration, n
 		return nil, fmt.Errorf("deliver: egress counters %s are %w: %w", dir, ErrCountersOwned, err)
 	}
 
-	b := &Budgets{dir: dir, ip: ip, horizon: horizon, now: now, lock: lock, events: map[string][]budgetEvent{}, lastSrc: map[string]netip.Addr{}, pairLimits: map[string][]Limit{}}
+	b := &Budgets{dir: dir, ip: ip, horizon: horizon, now: now, lock: lock, events: map[string][]budgetEvent{}, lastSrc: map[string]netip.Addr{}, pairLimits: map[string][]Limit{}, brakes: map[string][]brake{}}
 
 	if err := b.compact(true); err != nil {
 		_ = lock.Close()
@@ -287,7 +367,7 @@ func (b *Budgets) compact(first bool) error {
 		}
 	}
 
-	b.events, b.open = map[string][]budgetEvent{}, map[uint64]budgetRecord{}
+	b.events, b.open, b.brakes = map[string][]budgetEvent{}, map[uint64]budgetRecord{}, map[string][]brake{}
 
 	if err := b.replay(); err != nil {
 		return err
@@ -406,9 +486,25 @@ func (b *Budgets) writeCompacted(enc *json.Encoder) error {
 		}
 	}
 
+	if err := b.writeBrakes(enc); err != nil {
+		return err
+	}
+
 	for _, id := range slices.Sorted(maps.Keys(b.open)) {
 		if err := enc.Encode(b.open[id]); err != nil {
 			return err
+		}
+	}
+
+	return nil
+}
+
+func (b *Budgets) writeBrakes(enc *json.Encoder) error {
+	for _, k := range sortedKeys(b.brakes) {
+		for _, br := range b.brakes[k] {
+			if err := enc.Encode(budgetRecord{T: b.now(), Brake: &br}); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -466,6 +562,25 @@ func syncDirectory(dir string) error {
 // apply adds a record: a positive count is a new event, a negative one
 // releases from the event of the same time.
 func (b *Budgets) apply(r budgetRecord) {
+	if r.Brake != nil {
+		now, k := b.now(), r.Brake.Key
+
+		// The new one replaces those it covers and those that ended.
+		kept := slices.DeleteFunc(slices.Clone(b.brakes[k]), func(o brake) bool {
+			return !now.Before(o.Until) || r.Brake.Percent <= o.Percent && !r.Brake.Until.Before(o.Until)
+		})
+
+		if now.Before(r.Brake.Until) {
+			kept = append(kept, *r.Brake)
+		}
+
+		if b.brakes[k] = kept; len(kept) == 0 {
+			delete(b.brakes, k)
+		}
+
+		return
+	}
+
 	if r.ID > b.nextID {
 		b.nextID = r.ID
 	}
@@ -599,11 +714,11 @@ func (b *Budgets) Reserve(src netip.Addr, claims []Claim) ([]bool, []time.Time, 
 
 		domain := budgetDomain(c.Domain)
 		b.lastSrc[domain] = src
-		pairKey := "pair " + src.String() + " " + domain
-		checks := []check{{ipKey, b.ip[src]}, {pairKey, c.Limits}}
+		pair := pairKey(src, domain)
+		checks := []check{{ipKey, b.ip[src]}, {pair, b.braked(pair, c.Limits, now)}}
 
 		if len(c.Limits) > 0 {
-			b.pairLimits[pairKey] = c.Limits
+			b.pairLimits[pair] = c.Limits
 		}
 
 		var (
@@ -760,7 +875,7 @@ func (b *Budgets) Usage(src netip.Addr, domain string, window time.Duration) (to
 
 	src = src.Unmap()
 
-	return sum("ip " + src.String()), sum("pair " + src.String() + " " + budgetDomain(domain))
+	return sum("ip " + src.String()), sum(pairKey(src, budgetDomain(domain)))
 }
 
 // Peek reports, without counting, whether no claim has room: then each
@@ -786,7 +901,7 @@ func (b *Budgets) Peek(src netip.Addr, claims []Claim) ([]time.Time, bool) {
 
 		s = s.Unmap()
 
-		for key, limits := range map[string][]Limit{"ip " + s.String(): b.ip[s], "pair " + s.String() + " " + domain: c.Limits} {
+		for key, limits := range map[string][]Limit{"ip " + s.String(): b.ip[s], pairKey(s, domain): b.braked(pairKey(s, domain), c.Limits, now)} {
 			for _, l := range limits {
 				if t, full := b.full(key, l, 0, now); full && t.After(waits[i]) {
 					waits[i], scopes[i] = t, limitScope(key)
@@ -885,6 +1000,7 @@ func (a *run) budget(route Route, conn net.Conn, to []smtp.Path) ([]bool, []time
 	}
 
 	src := tcp.AddrPort().Addr().Unmap()
+	a.source = src
 	claims := make([]Claim, len(to))
 	limited := len(a.s.cfg.SourceLimits[src]) > 0
 
@@ -931,4 +1047,42 @@ func sortedKeys[V any](m map[string]V) []string {
 	slices.Sort(out)
 
 	return out
+}
+
+// pace applies the rate reductions the queue manager accepted for this
+// attempt to its source address's own limits (M7.1). Advice that arrives
+// for a domain without a local limit has no effect, and one lost with the
+// reply is asked for again at the next failure.
+func (a *run) pace(brakes []queuewire.Brake) {
+	log := a.s.cfg.Log
+
+	for _, b := range brakes {
+		var (
+			before, after []Limit
+			err           = ErrNoRate
+		)
+
+		if a.source.IsValid() && a.s.cfg.Budgets != nil {
+			before, after, err = a.s.cfg.Budgets.Brake(a.source, b.Domain, a.g.routes[a.l.Route].destinationLimits(b.Domain), b.Percent, time.Duration(b.DurationMS)*time.Millisecond, b.Rule, b.Reason)
+		}
+
+		if err != nil {
+			log.Info("rate reduction without effect", "stage", "queue.pace", "rule", b.Rule, "queue_id", a.l.QueueID, "route", a.l.Route, "domain", b.Domain, "error", err)
+
+			continue
+		}
+
+		log.Info("rate reduced", "stage", "queue.pace", "rule", b.Rule, "queue_id", a.l.QueueID, "reason", b.Reason, "route", a.l.Route, "domain", b.Domain, "source_ip", a.source.String(),
+			"previous", limitText(before), "limit", limitText(after), "duration", time.Duration(b.DurationMS)*time.Millisecond)
+	}
+}
+
+// limitText writes limits as max/window, in order.
+func limitText(limits []Limit) string {
+	out := make([]string, len(limits))
+	for i, l := range limits {
+		out[i] = fmt.Sprintf("%d/%s", l.Max, l.Window)
+	}
+
+	return strings.Join(out, ",")
 }

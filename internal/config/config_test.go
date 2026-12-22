@@ -2032,6 +2032,71 @@ func refusesDisabledStages(t *testing.T, fx, bp string) {
 	}
 }
 
+// TestQueueAdvice (M7.1): the queue's advisory bindings load with their
+// classes and profiles; an unknown name, a missing grant and a profile
+// that would retry sooner than queue.retry are refused.
+func TestQueueAdvice(t *testing.T) {
+	dir := t.TempDir()
+	in := "core.instances/mx.Kunde.example/"
+	bind := func(name, stage, extra string) string {
+		return "      " + name + ":\n        lua.api_version: 1\n        lua.language: lua51\n        lua.file: \"queue.lua\"\n        lua.stage: " + stage +
+			"\n        lua.mode: enforce\n        lua.on_error: continue\n        lua.actions: [suggest]\n        lua.reason_keys: [known]\n" + extra
+	}
+	fx := strings.Replace(submissionConfig(t, dir), "    smtpd.inbound_domains:\n", `    queue.classes:
+      bulk:
+        queue.max_active_deliveries: 5
+    queue.retry_profiles:
+      slow:
+        queue.initial_interval: "15m"
+        queue.max_interval: "8h"
+    queue.max_pace_duration: "20m"
+    lua.root: "/etc/switchpost/lua"
+    lua.bindings:
+`+bind("classify", "queue.classify", "        lua.class_allowlist_ref: [bulk]\n")+
+		bind("retry", "queue.retry", "        lua.retry_profile_allowlist_ref: [slow]\n        lua.categories: [overload]\n")+
+		bind("pace", "queue.pace", "        lua.read: [limits]\n        lua.required: [limits]\n")+`    lua.calls:
+      - lua.stage: queue.classify
+        lua.binding_ref: classify
+      - lua.stage: queue.retry
+        lua.binding_ref: retry
+      - lua.stage: queue.pace
+        lua.binding_ref: pace
+    smtpd.inbound_domains:
+`, 1)
+
+	g, diags := compileString(fx)
+	if g == nil {
+		t.Fatalf("fixture: %v", diags)
+	}
+
+	if ic := g.model.Instances["mx.Kunde.example"]; ic.Classes["bulk"].MaxActive != 5 || ic.RetryProfiles["slow"].JitterPercent != 10 || ic.MaxPace.Std() != 20*time.Minute {
+		t.Fatalf("model: %+v %+v %v", ic.Classes, ic.RetryProfiles, ic.MaxPace.Std())
+	}
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+		path     string
+	}{
+		"unknown class":     {"_allowlist_ref: [bulk]", "_allowlist_ref: [other]", CodeUnknownReference, "lua.bindings/classify/lua.class_allowlist_ref/0"},
+		"no class":          {"        lua.class_allowlist_ref: [bulk]\n", "", CodeRequired, "lua.bindings/classify/lua.class_allowlist_ref"},
+		"unknown profile":   {"_allowlist_ref: [slow]", "_allowlist_ref: [other]", CodeUnknownReference, "lua.bindings/retry/lua.retry_profile_allowlist_ref/0"},
+		"no category":       {"        lua.categories: [overload]\n", "", CodeRequired, "lua.bindings/retry/lua.categories"},
+		"sooner":            {`initial_interval: "15m"`, `initial_interval: "1s"`, CodeConflict, "queue.retry_profiles/slow/queue.initial_interval"},
+		"lower maximum":     {`max_interval: "8h"`, `max_interval: "2h"`, CodeConflict, "queue.retry_profiles/slow/queue.max_interval"},
+		"above its maximum": {`initial_interval: "15m"`, `initial_interval: "9h"`, CodeConflict, "queue.retry_profiles/slow/queue.initial_interval"},
+		"foreign grant":     {"        lua.read: [limits]\n", "        lua.read: [limits]\n        lua.categories: [overload]\n", CodeConflict, "lua.bindings/pace/lua.categories"},
+	} {
+		if !strings.Contains(fx, tc.old) {
+			t.Fatalf("%s: fixture lacks %q", name, tc.old)
+		}
+
+		if _, diags := compileString(strings.Replace(fx, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, in+tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
 func TestLuaBindings(t *testing.T) {
 	dir := t.TempDir()
 	in := "core.instances/mx.Kunde.example/"

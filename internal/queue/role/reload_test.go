@@ -85,6 +85,8 @@ func TestQueueLeavesClassified(t *testing.T) {
 		// The config.check and ops.explain runtime starts anew with each
 		// activation (M4.5 WP-3).
 		"core.instances/*/lua.", "core.instances/*/lookup.maps/",
+		// Advice and class bounds follow the active generation (M7.1).
+		"core.instances/*/queue.classes/", "core.instances/*/queue.retry_profiles/", "core.instances/*/queue.max_pace_duration",
 	}
 	refused := []string{
 		// Lease shapes and egress identities (startView).

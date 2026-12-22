@@ -118,10 +118,7 @@ func Run(ctx context.Context, o Options) error {
 		return err
 	}
 
-	policy := queue.RetryPolicy{
-		InitialInterval: ic.Retry.InitialInterval.Std(), MaxInterval: ic.Retry.MaxInterval.Std(),
-		JitterPercent: ic.Retry.JitterPercent, MaxAttempts: ic.Retry.MaxAttempts, MaxAge: ic.Retry.MaxAge.Std(),
-	}
+	policy := retryPolicy(ic.Retry)
 
 	// The configuration and operations Lua rows run with the management
 	// API (M4.5 WP-3); a script that cannot start fails the start, as in
@@ -192,7 +189,8 @@ func Run(ctx context.Context, o Options) error {
 	liveReports(reports, ic, o.Templates)
 
 	svc := service.New(service.Config{
-		Reports:   reports,
+		Reports: reports,
+		Advice:  lua, Classes: classLimits(ic),
 		OnPublish: tel.onPublish, OnReplay: tel.onReplay, OnReport: tel.onReport, OnCopyFailure: tel.copyFailed, OneDomain: mx, SignSubmitted: ic.DKIM2.Enabled && ic.DKIM2.Sign, ForwardReturn: forwardReturn(ic.DKIM2), ForwardBatch: forwardBatch(ic.DKIM2), FinalRoutes: finalRoutes(o.Routes), SRSModes: srsModes(o.Routes), SRSMarkers: srsMarkers(o.Routes), OneRecipient: perRecipient(o.Routes), RecipientCaps: recipientCaps(o.Routes), Bindings: bindings, OnBindingWait: tel.onBindingWait,
 		Store: st, Retry: policy, SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Instance: o.Instance, Generation: o.Generation, Drain: ShutdownBudget,
 		Outage: service.Outage{

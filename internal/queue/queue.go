@@ -113,6 +113,10 @@ type Envelope struct {
 	// message as received, before a Milter, hook or rule changed it: a
 	// classic srsmail return needs their proven absence (M6.1).
 	DKIM2 bool `json:"dkim2,omitempty"`
+	// Class is the delivery class accepted at publication (queue.classes,
+	// M7.1); empty without one. It bounds parallel deliveries only, and a
+	// repeated publication keeps the first one's.
+	Class string `json:"class,omitempty"`
 	// Sender is the canonical reverse-path for outbound MAIL FROM; empty
 	// means From. From stays the target of reports (ARCHITECTURE
 	// "Canonical rewriting and automatic blind copies"). Reports address
@@ -435,6 +439,10 @@ type Result struct {
 	// NotBefore, for a deferral only, replaces the computed retry time
 	// (an outbound hook's nextAttemptAt); the lifetime still bounds it.
 	NotBefore time.Time `json:"not_before,omitzero"`
+	// Profile, for a deferral only, spaces the next attempt more widely
+	// than the retry policy, never less (queue.retry advice, M7.1). It
+	// has no effect with NotBefore or without an attempt.
+	Profile *RetryProfile `json:"profile,omitempty"`
 	// DelayAt, for a deferral only, reschedules the recipient's delay
 	// notice while it is not yet recorded (an outbound hook's
 	// nextDsnAt, MTA Hooks -03 §6.5; M3.5 WP-7). It never changes the

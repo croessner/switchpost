@@ -62,6 +62,9 @@ type fixture struct {
 	// softBounce is Config.SoftBounce; onReport is Config.OnReport.
 	softBounce bool
 	onReport   func(Reported)
+	// advice and classes are Config.Advice and Config.Classes.
+	advice  Advisor
+	classes map[string]int
 	// tick overrides Config.Tick (one hour).
 	tick   time.Duration
 	waitMu sync.Mutex
@@ -131,7 +134,7 @@ func (f *fixture) start() {
 
 	f.svc = New(Config{
 		Store: store, Clock: f.clk, Retry: policy, DSNMaxAge: f.dsnMaxAge, Limits: f.limits, Outage: f.outage, Instance: "mx1", Tick: cmp.Or(f.tick, time.Hour), Drain: f.drain, RequestTimeout: f.request,
-		OnFailed: func(err error) { f.failed <- err }, Bindings: f.bindings, OneRecipient: f.oneRecipient, SRSModes: f.srsModes, SRSMarkers: f.srsMarkers, RecipientCaps: f.recipientCaps, Reports: f.reports, SoftBounce: f.softBounce, OnReport: f.onReport,
+		OnFailed: func(err error) { f.failed <- err }, Bindings: f.bindings, OneRecipient: f.oneRecipient, SRSModes: f.srsModes, SRSMarkers: f.srsMarkers, RecipientCaps: f.recipientCaps, Reports: f.reports, SoftBounce: f.softBounce, OnReport: f.onReport, Advice: f.advice, Classes: f.classes,
 		OnBindingWait: func(_, route, bound, current string) {
 			f.waitMu.Lock()
 			defer f.waitMu.Unlock()

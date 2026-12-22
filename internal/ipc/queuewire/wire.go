@@ -779,6 +779,23 @@ type Report struct {
 	Results []Result `json:"results"`
 }
 
+// Reported answers a Report. Brakes are accepted queue.pace advice for
+// the attempt's own source address (M7.1); an older worker ignores them.
+type Reported struct {
+	Brakes []Brake `json:"brakes,omitempty"`
+}
+
+// Brake lowers the worker's local rate to a recipient domain to Percent
+// of its limits for DurationMS from now. Rule and Reason name the
+// binding and its registered reason, for the worker's log and journal.
+type Brake struct {
+	Domain     string `json:"domain"`
+	Percent    int64  `json:"percent"`
+	DurationMS int64  `json:"duration_ms"`
+	Rule       string `json:"rule"`
+	Reason     string `json:"reason"`
+}
+
 // MaxBinding bounds an egress identity (LeaseRecipient.Binding): load
 // refuses a route whose identity is longer, and the queue budgets it in
 // every lease entry.

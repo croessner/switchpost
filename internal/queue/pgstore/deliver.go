@@ -159,7 +159,8 @@ func (s *Store) groups(ctx context.Context, tx pgx.Tx, now time.Time, qids []str
 
 	var keys []key
 
-	rows, err := tx.Query(ctx, `SELECT r.qid, r.r, r.route, r.effective, r.attempts, r.due, r.hidden, coalesce(r.binding, ''), r.selected
+	rows, err := tx.Query(ctx, `SELECT r.qid, r.r, r.route, r.effective, r.attempts, r.due, r.hidden, coalesce(r.binding, ''), r.selected,
+			(SELECT j.class FROM sp_job j WHERE j.namespace = $1 AND j.qid = r.qid)
 		FROM unnest($2::text[]) q(qid) CROSS JOIN LATERAL (SELECT * FROM sp_recipient x
 			WHERE x.namespace = $1 AND x.qid = q.qid AND x.token IS NULL AND x.state IN ('ready', 'deferred', 'uncertain')
 				AND x.due <= $3 AND cardinality(x.locks) = 0 AND x.expires > $3 ORDER BY x.r OFFSET 0) r
@@ -169,18 +170,18 @@ func (s *Store) groups(ctx context.Context, tx pgx.Tx, now time.Time, qids []str
 	}
 
 	var (
-		qid, route, addr, bound string
-		r                       int
-		attempts, due           int64
-		hidden, selected        bool
+		qid, route, addr, bound, class string
+		r                              int
+		attempts, due                  int64
+		hidden, selected               bool
 	)
 
-	_, err = pgx.ForEachRow(rows, []any{&qid, &r, &route, &addr, &attempts, &due, &hidden, &bound, &selected}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&qid, &r, &route, &addr, &attempts, &due, &hidden, &bound, &selected, &class}, func() error {
 		k := key{qid, route, hidden}
 
 		c := byKey[k]
 		if c == nil {
-			c = &queue.Candidate{QID: queue.QueueID(qid), Route: route, Retry: true, Due: fromMicro(due), Hidden: hidden}
+			c = &queue.Candidate{QID: queue.QueueID(qid), Route: route, Retry: true, Due: fromMicro(due), Hidden: hidden, Class: class}
 			byKey[k] = c
 			keys = append(keys, k)
 		}
@@ -835,7 +836,7 @@ func (s *Store) next(j jobRow, rs recipientState, res queue.Result, now time.Tim
 	case queue.OutcomeDeferred:
 		s.deferred(j, rs, res, &u, queue.DueAtOnce(res, rebind), now)
 	case queue.OutcomeUncertain:
-		s.retry(j, rs.life, &u, queue.StateUncertain, now)
+		s.retry(j, rs.life, &u, queue.StateUncertain, nil, now)
 	default:
 		return u, fmt.Errorf("%w: unknown outcome", queue.ErrConflict)
 	}
@@ -865,7 +866,7 @@ func (s *Store) deferred(j jobRow, rs recipientState, res queue.Result, u *queue
 		u.Attempts, u.Code, u.Enhanced = max(rs.attempts-1, 0), rs.life.Code, rs.life.Enhanced
 	}
 
-	s.retry(j, rs.life, u, queue.StateDeferred, now)
+	s.retry(j, rs.life, u, queue.StateDeferred, res.Spacing(), now)
 
 	if !res.NotBefore.IsZero() && u.State == queue.StateDeferred {
 		// At least the initial interval.
@@ -886,10 +887,10 @@ func (s *Store) deferred(j jobRow, rs recipientState, res queue.Result, u *queue
 
 // retry schedules the next attempt or ends the recipient, as the file
 // store: a held recipient's lifetime is paused, the attempt cap applies.
-func (s *Store) retry(j jobRow, life queue.RecipientInfo, u *queue.RecipientInfo, st queue.State, now time.Time) {
+func (s *Store) retry(j jobRow, life queue.RecipientInfo, u *queue.RecipientInfo, st queue.State, prof *queue.RetryProfile, now time.Time) {
 	u.Failures++
 
-	delay, base := s.cfg.Retry.Delay(u.Failures, s.cfg.Rand)
+	delay, base := s.cfg.Retry.Advised(prof, u.Failures, s.cfg.Rand)
 
 	if end := queue.Termination(life.Lifetime(now), j.maxAttempts > 0 && u.Attempts >= j.maxAttempts); end != "" {
 		// The local reason ends the recipient; the last reply stays
@@ -1232,11 +1233,12 @@ func (s *Store) Active(ctx context.Context) ([]queue.ActiveLease, error) {
 
 	err := s.inTx(ctx, "active", func(tx pgx.Tx) error {
 		type row struct {
-			token, qid string
-			attempt    int64
+			token, qid, class string
+			attempt           int64
 		}
 
-		rows, err := tx.Query(ctx, "SELECT token, qid, attempt FROM sp_lease WHERE namespace = $1 ORDER BY token", s.cfg.Namespace)
+		rows, err := tx.Query(ctx, `SELECT l.token, l.qid, l.attempt, j.class FROM sp_lease l JOIN sp_job j ON j.namespace = l.namespace AND j.qid = l.qid
+			WHERE l.namespace = $1 ORDER BY l.token`, s.cfg.Namespace)
 		if err != nil {
 			return err
 		}
@@ -1244,7 +1246,7 @@ func (s *Store) Active(ctx context.Context) ([]queue.ActiveLease, error) {
 		ls, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
 
-			err := r.Scan(&x.token, &x.qid, &x.attempt)
+			err := r.Scan(&x.token, &x.qid, &x.attempt, &x.class)
 
 			return x, err
 		})
@@ -1260,6 +1262,7 @@ func (s *Store) Active(ctx context.Context) ([]queue.ActiveLease, error) {
 				return err
 			}
 
+			a.Class = l.class
 			out = append(out, a)
 		}
 
@@ -1281,9 +1284,9 @@ func (s *Store) Job(ctx context.Context, qid queue.QueueID) (queue.Job, bool, er
 
 		var reportOf string
 
-		err := tx.QueryRow(ctx, `SELECT acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, content_released, COALESCE(env_account, ''), COALESCE(env_sender, ''), require_tls, COALESCE(env_ret, ''), COALESCE(env_envid, ''), COALESCE(report_of, ''), smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2
+		err := tx.QueryRow(ctx, `SELECT acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, content_released, COALESCE(env_account, ''), COALESCE(env_sender, ''), require_tls, COALESCE(env_ret, ''), COALESCE(env_envid, ''), COALESCE(report_of, ''), smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class
 			FROM sp_job WHERE namespace = $1 AND qid = $2`, s.cfg.Namespace, string(qid)).Scan(
-			&j.Acc, &j.Env.From, &j.Env.EightBit, &j.Len, &j.Sum, &acc, &exp, &j.MaxAttempts, &j.ContentReleased, &j.Env.Account, &j.Env.Sender, &j.Env.RequireTLS, &j.Env.Ret, &j.Env.EnvID, &reportOf, &j.Env.SMTPUTF8, &j.Env.UTF8Header, &j.Env.TLSOptional, &j.Env.RedirectInput, &j.Env.Prepared, &j.Env.RedirectMarker, &j.Env.RedirectRoute, &j.Env.ReturnRoutes, &j.Env.ForwardRoutes, &j.Env.ReturnBindings, &j.Env.DKIM2)
+			&j.Acc, &j.Env.From, &j.Env.EightBit, &j.Len, &j.Sum, &acc, &exp, &j.MaxAttempts, &j.ContentReleased, &j.Env.Account, &j.Env.Sender, &j.Env.RequireTLS, &j.Env.Ret, &j.Env.EnvID, &reportOf, &j.Env.SMTPUTF8, &j.Env.UTF8Header, &j.Env.TLSOptional, &j.Env.RedirectInput, &j.Env.Prepared, &j.Env.RedirectMarker, &j.Env.RedirectRoute, &j.Env.ReturnRoutes, &j.Env.ForwardRoutes, &j.Env.ReturnBindings, &j.Env.DKIM2, &j.Env.Class)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

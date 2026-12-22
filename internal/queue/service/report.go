@@ -248,6 +248,10 @@ func (s *Service) attemptReport(ctx context.Context, rp *reporter, qid queue.Que
 	// Fresh clock readings: earlier submissions of the round may have
 	// taken minutes.
 	since, failed := rp.since[qid]
+	if failed {
+		ctx = context.WithValue(ctx, waitedKey{}, s.cfg.Clock.Now().Sub(since))
+	}
+
 	if reason := s.generateReport(ctx, qid, failed && s.cfg.Clock.Now().Sub(since) >= reportBackoffMax); reason != "" {
 		if !failed {
 			rp.since[qid] = s.cfg.Clock.Now()
@@ -291,6 +295,18 @@ const (
 	kindExpanded
 	kindDelayed
 )
+
+// String is the kind's name in Lua and in a lease (reportKindName).
+func (k reportKind) String() string {
+	switch k {
+	case kindExpanded:
+		return "expanded"
+	case kindDelayed:
+		return "delay"
+	default:
+		return "final"
+	}
+}
 
 // kindOf picks the kind of a job's next report.
 func kindOf(j queue.Job) reportKind {
@@ -420,7 +436,7 @@ func (s *Service) generateReport(ctx context.Context, qid queue.QueueID, failing
 	}
 
 	reason := s.reportJob(ctx, qid, j)
-	if end, ok := obligationEnd(j); reason != "" && !signWaits(reason) && failing && cfg.MaxAge > 0 && ok && s.cfg.Clock.Now().After(end.Add(cfg.MaxAge)) {
+	if end, ok := obligationEnd(j); reason != "" && reason != reasonAdvised && !signWaits(reason) && failing && cfg.MaxAge > 0 && ok && s.cfg.Clock.Now().After(end.Add(cfg.MaxAge)) {
 		// The terminal path: an obligation past its recipients'
 		// lifetimes and the DSN lifetime is dropped with a log (M3.5
 		// WP-4, AR2, AR6).
@@ -497,6 +513,10 @@ func (s *Service) reportJob(ctx context.Context, qid queue.QueueID, j queue.Job)
 	hdr, orig, reason := s.returned(cfg, qid, wantsFull(cfg, j, r))
 	if reason != "" {
 		return reason
+	}
+
+	if s.reportHeld(ctx, qid, j, k, idx, returnMode(hdr, orig)) {
+		return reasonAdvised
 	}
 
 	r.Headers, r.Original = hdr, orig
