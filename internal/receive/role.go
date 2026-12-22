@@ -372,6 +372,17 @@ func (r *role) reload(ctx context.Context, id uint64) error {
 		return err
 	}
 
+	active := r.gens.acquire()
+	err = unsoundRenewal(active.tls, g.tls)
+	r.gens.release(active)
+
+	if err != nil {
+		review.Close()
+		g.close()
+
+		return err
+	}
+
 	r.gens.swap(g)
 	r.review.Close()
 	r.review = review
@@ -577,7 +588,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	}
 
 	if lt != nil {
-		cfg.TLS, cfg.ImplicitTLS, cfg.TLSRequired = lt.cfg, lt.implicit, lt.required
+		cfg.TLS, cfg.ImplicitTLS, cfg.TLSRequired = r.currentTLS(sess, l.name), lt.implicit, lt.required
 	}
 
 	// A trusted XCLIENT intermediary is not counted as a client: it

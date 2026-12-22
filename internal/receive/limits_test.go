@@ -3,13 +3,16 @@
 package receive
 
 import (
+	"context"
 	"crypto/tls"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
@@ -173,6 +176,20 @@ func TestListBudget(t *testing.T) {
 		t.Error("each call has its own time")
 	}
 
+	// A lookup that hangs ends with the list and defers, also behind
+	// another that used most of the time.
+	short := &rules{stageTime: 300 * time.Millisecond, log: slog.New(slog.DiscardHandler)}
+	short.mailRules = []mailRule{{id: "a", mode: "observe", use: "access_map", access: hangingMap{}}, {id: "b", mode: "enforce", use: "sender_login", logins: hangingMap{}}}
+	start := time.Now()
+
+	if rp := short.mail(t.Context(), sessionFacts{account: "a1", prepend: &prependSet{log: short.log}}, "a@example.org", nil); rp.Code != 451 {
+		t.Errorf("hanging lookups: %+v", rp)
+	}
+
+	if took := time.Since(start); took < 250*time.Millisecond || took > 2*time.Second {
+		t.Errorf("the list took %s", took)
+	}
+
 	if a, b := r.budgetOf(t.Context(), "relay"), r.budgetOf(t.Context(), "relay"); a == b {
 		t.Error("calls outside a list share a budget")
 	}
@@ -185,4 +202,12 @@ func TestStageTimeouts(t *testing.T) {
 	if r.limit("rcpt") != time.Second || r.limit("end_of_message") != 2*time.Second || (&rules{}).limit("rcpt") != stageBudget {
 		t.Error("wrong stage limit")
 	}
+}
+
+type hangingMap struct{}
+
+func (hangingMap) Lookup(ctx context.Context, _ string) lookup.Result {
+	<-ctx.Done()
+
+	return lookup.Result{Kind: lookup.Timeout}
 }

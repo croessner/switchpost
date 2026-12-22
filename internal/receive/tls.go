@@ -209,6 +209,41 @@ func (t *listenerTLS) clientCert(st tls.ConnectionState) (verified bool, fingerp
 	return false, ""
 }
 
+// currentTLS is the TLS configuration of one session: the listener's in the
+// generation active at its handshake, so STARTTLS on a connection opened
+// before a reload uses the new certificates. Whether a listener has TLS, and
+// which kind, changes with a restart only.
+func (r *role) currentTLS(sess *session, name string) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		g := r.gens.acquire()
+		defer r.gens.release(g)
+
+		lt := g.tls[name]
+		if lt == nil {
+			return nil, errors.New("no TLS on this listener")
+		}
+
+		lt.certs.Check()
+		sess.tlsInfo = lt
+
+		return lt.cfg, nil
+	}}
+}
+
+// unsoundRenewal refuses a candidate whose certificates are expired, not yet
+// valid or damaged where the active generation's are sound: a reload is no
+// way around the check of a renewal.
+func unsoundRenewal(active, next map[string]*listenerTLS) error {
+	for _, name := range slices.Sorted(maps.Keys(next)) {
+		old := active[name]
+		if err := next[name].certs.Sound(); err != nil && old != nil && old.certs.Sound() == nil {
+			return fmt.Errorf("listener %s: %w", name, err)
+		}
+	}
+
+	return nil
+}
+
 // warnCertificates logs server certificates outside their validity period.
 // They still load: refusing to start would take the listener down with
 // them, and a renewed file is picked up while the role runs.
@@ -216,6 +251,10 @@ func warnCertificates(ls map[string]*listenerTLS, now time.Time, log *slog.Logge
 	seen := map[*x509.Certificate]bool{}
 
 	for _, name := range slices.Sorted(maps.Keys(ls)) {
+		if err := ls[name].certs.Sound(); err != nil {
+			log.Warn("server certificate files are not sound", "listener", name, "error", err)
+		}
+
 		for _, c := range ls[name].certs.All() {
 			leaf := c.Leaf
 			if leaf == nil || seen[leaf] {

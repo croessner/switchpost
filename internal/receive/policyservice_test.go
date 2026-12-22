@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/lookup"
 )
 
 // policyServer answers each request by its recipient (or protocol state
@@ -362,5 +363,26 @@ func TestPolicyServiceMail(t *testing.T) {
 
 	if seen["ok@example.org"] != 1 || seen["canonical@example.org"] != 0 {
 		t.Errorf("asked: %v", seen)
+	}
+}
+
+// TestPolicyConditionalLogin: DEFER_IF_REJECT also softens the refusal of the
+// sender_login check that runs behind a later permit.
+func TestPolicyConditionalLogin(t *testing.T) {
+	r, _ := testRules(t, nil)
+	r.mailRules = []mailRule{
+		{id: "cond", mode: "enforce", action: "defer_if_reject"},
+		{id: "ok", mode: "enforce", action: "permit"},
+		{id: "login", mode: "enforce", use: "sender_login", logins: lookup.Static{"a@example.org": {"other"}}},
+	}
+	f := sessionFacts{account: "a1", prepend: &prependSet{log: r.log}}
+
+	if rp := r.mail(t.Context(), f, "a@example.org", nil); rp.Code != 451 {
+		t.Errorf("conditional refusal: %+v", rp)
+	}
+
+	r.mailRules = r.mailRules[1:]
+	if rp := r.mail(t.Context(), f, "a@example.org", nil); rp.Code != 553 {
+		t.Errorf("plain refusal: %+v", rp)
 	}
 }

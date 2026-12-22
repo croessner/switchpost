@@ -97,7 +97,11 @@ func ServerTLS(p config.TLSProfile) (*tls.Config, error) {
 		return nil, fmt.Errorf("server: %w", err)
 	}
 
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.Get}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.Get, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		certs.Check()
+
+		return nil, nil //nolint:nilnil // the configuration stays
+	}}
 	if p.MinVersion == "1.3" {
 		cfg.MinVersion = tls.VersionTLS13
 	}

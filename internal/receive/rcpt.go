@@ -252,6 +252,9 @@ func accountMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
 // one with it, and any error, empty value or other value is "error"
 // without searching further.
 func (r *rules) accessCheck(ctx context.Context, f sessionFacts, rule, mapName string, m lookup.Map, keys []string) string {
+	ctx, cancel := listBound(ctx)
+	defer cancel()
+
 	for _, k := range keys {
 		res := m.Lookup(ctx, k)
 

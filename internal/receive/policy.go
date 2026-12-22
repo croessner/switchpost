@@ -405,6 +405,8 @@ func inPrefixes(set []netip.Prefix, ip netip.Addr) bool {
 // With static set, external entries are skipped: an address an envelope
 // change added is decided by the static rules only (M3.4 WP-9b).
 func (r *rules) relay(ctx context.Context, f sessionFacts, dest, rcpt string, static bool) (route string, rp smtp.Reply, ok bool) {
+	ctx = r.withBudget(ctx, "relay")
+
 	for i := range r.relayRules {
 		c := &r.relayRules[i]
 		if !c.applies(f, dest, static) {
@@ -512,14 +514,6 @@ func (r *rules) mailList(ctx context.Context, f sessionFacts, sender string, opt
 	// defer_if_permit and defer_if_reject of a policy service.
 	var cond condDefer
 
-	permitted := func(rp smtp.Reply) smtp.Reply {
-		if rp.Code == 0 && cond.ifPermit {
-			return replySenderDefer
-		}
-
-		return rp
-	}
-
 	for i := range r.mailRules {
 		c := &r.mailRules[i]
 		if !c.applies(f, sender, luaPermitted) {
@@ -541,14 +535,14 @@ func (r *rules) mailList(ctx context.Context, f sessionFacts, sender string, opt
 		case action == "permit" && c.lua:
 			luaPermitted = true
 		case action == "permit":
-			return permitted(r.requiredAfter(ctx, i+1, f, sender))
+			return cond.reply(r.requiredAfter(ctx, i+1, f, sender))
 		default:
 			return mailReply(cond.final(action))
 		}
 	}
 
 	if r.mailOK || luaPermitted {
-		return permitted(smtp.Reply{})
+		return cond.reply(smtp.Reply{})
 	}
 
 	return mailReply(cond.final("reject"))
@@ -689,6 +683,9 @@ func (r *rules) senderLogin(ctx context.Context, c *mailRule, f sessionFacts, se
 	if f.account == "" {
 		return "defer"
 	}
+
+	ctx, cancel := listBound(ctx)
+	defer cancel()
 
 	at := strings.LastIndexByte(sender, '@')
 	if at <= 0 {

@@ -1,7 +1,9 @@
 package credfile
 
 import (
+	"bytes"
 	"crypto/tls"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -40,8 +42,10 @@ type Certificates struct {
 // certSet is one consistent state of a profile's files.
 type certSet struct {
 	files []os.FileInfo
-	def   []*tls.Certificate
-	sni   map[string][]*tls.Certificate
+	// damaged: a chain or key file holds a PEM block that does not decode.
+	damaged bool
+	def     []*tls.Certificate
+	sni     map[string][]*tls.Certificate
 }
 
 // LoadCertificates reads every chain and key of a profile.
@@ -125,12 +129,12 @@ func readSet(p config.TLSProfile) (*certSet, error) {
 	set := &certSet{files: before, sni: map[string][]*tls.Certificate{}}
 
 	var err error
-	if set.def, err = readPairs(p.Certificates, ""); err != nil {
+	if set.def, err = set.readPairs(p.Certificates, ""); err != nil {
 		return nil, err
 	}
 
 	for _, name := range sortedNames(p) {
-		if set.sni[strings.ToLower(name)], err = readPairs(p.SNI[name].Certificates, "tls.sni "+name+" "); err != nil {
+		if set.sni[strings.ToLower(name)], err = set.readPairs(p.SNI[name].Certificates, "tls.sni "+name+" "); err != nil {
 			return nil, err
 		}
 	}
@@ -147,7 +151,7 @@ func readSet(p config.TLSProfile) (*certSet, error) {
 	return set, nil
 }
 
-func readPairs(cs []config.TLSCertificate, at string) ([]*tls.Certificate, error) {
+func (s *certSet) readPairs(cs []config.TLSCertificate, at string) ([]*tls.Certificate, error) {
 	out := make([]*tls.Certificate, 0, len(cs))
 
 	for i, c := range cs {
@@ -166,11 +170,34 @@ func readPairs(cs []config.TLSCertificate, at string) ([]*tls.Certificate, error
 			return nil, fmt.Errorf("%scertificate %d: chain and key do not form a key pair", at, i)
 		}
 
+		s.damaged = s.damaged || !wholePEM(chain)
+
 		out = append(out, &pair)
 	}
 
 	return out, nil
 }
+
+// wholePEM reports whether every block a file begins also decodes. The pair
+// only proves its leaf: tls.X509KeyPair skips a cut-off intermediate.
+func wholePEM(data []byte) bool {
+	blocks := 0
+
+	for rest := data; ; blocks++ {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			return blocks == bytes.Count(data, []byte("-----BEGIN "))
+		}
+	}
+}
+
+// Sound tells what is wrong with the certificates in use: one is outside
+// its validity period, or a file holds a damaged block.
+func (c *Certificates) Sound() error { return c.cur.Load().valid(c.now()) }
+
+// Check looks at the files when the interval is over. Get does it too, but
+// a resumed TLS 1.3 session selects no certificate.
+func (c *Certificates) Check() { c.current() }
 
 // All returns every certificate in use, the default ones first.
 func (c *Certificates) All() []*tls.Certificate {
@@ -241,6 +268,10 @@ func (c *Certificates) check(now time.Time) {
 // valid refuses a renewal outside its validity period; the first load at
 // start only warns, because there is nothing to keep instead.
 func (s *certSet) valid(now time.Time) error {
+	if s.damaged {
+		return errors.New("a certificate file holds a damaged block")
+	}
+
 	all := slices.Clone(s.def)
 	for _, cs := range s.sni {
 		all = append(all, cs...)

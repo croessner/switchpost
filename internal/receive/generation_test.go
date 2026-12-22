@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"crypto/tls"
 	"errors"
 	"maps"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/nauthilus/nauthilustest"
+	"github.com/croessner/switchpost/internal/testpki"
 )
 
 // TestGenerationLifetime: a replaced generation closes only after its
@@ -250,4 +252,64 @@ func TestCredentialRotation(t *testing.T) {
 	}
 
 	login("235 ")
+}
+
+// TestReloadCertificates (M10.4): SIGHUP reads the certificates at once, a
+// connection opened before gets the new one at STARTTLS, and an unsound
+// renewal refuses the reload.
+func TestReloadCertificates(t *testing.T) {
+	ca, profiles := tlsProfiles(t, "none")
+	chain, key := profiles["mail"].Certificates[0].Chain.FilePath(), profiles["mail"].Certificates[0].PrivateKey.FilePath()
+	reload, reloaded := make(chan struct{}), make(chan error, 1)
+
+	addrs, _ := pipelineOpts(t, tlsListeners, func(o *RoleOptions) {
+		o.TLS = profiles
+		base := o.Config
+		o.Reload = reload
+		o.Reloaded = func(_ uint64, err error) { reloaded <- err }
+		o.Candidates = func() (Candidate, error) { return Candidate{Config: base, TLS: profiles}, nil }
+	})
+
+	install := func(l testpki.Leaf, tail []byte) error {
+		t.Helper()
+
+		if err := errors.Join(os.WriteFile(chain, append(l.ChainPEM, tail...), 0o600), os.WriteFile(key, l.KeyPEM, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+
+		reload <- struct{}{}
+
+		return <-reloaded
+	}
+
+	open := dial(t, addrs["mx"])
+	open.ehlo()
+
+	next := ca.Server(t, "mx.example.test")
+	if err := install(next, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	serial := func(c *smtpClient) string {
+		t.Helper()
+		c.startTLS(ca, nil)
+
+		return c.c.(*tls.Conn).ConnectionState().PeerCertificates[0].SerialNumber.String()
+	}
+
+	want := next.Cert.Leaf.SerialNumber.String()
+	if got := serial(open); got != want {
+		t.Error("STARTTLS on an open connection used the old certificate")
+	}
+
+	if err := install(ca.Server(t, "mx.example.test"), ca.PEM[:len(ca.PEM)/2]); err == nil {
+		t.Error("a damaged chain was activated")
+	}
+
+	c := dial(t, addrs["mx"])
+	c.ehlo()
+
+	if got := serial(c); got != want {
+		t.Error("the refused certificate is served")
+	}
 }

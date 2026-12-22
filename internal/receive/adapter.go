@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/timing"
+	"github.com/croessner/switchpost/smtp"
 )
 
 // stageBudget bounds every external call of one stage, including waits
@@ -115,6 +116,16 @@ func (r *rules) budgetOf(ctx context.Context, stage string) *budget {
 	}
 
 	return newBudget(r.limit(stage))
+}
+
+// listBound ends a lookup of a list with the list's budget; outside a list
+// the lookup keeps its own time.
+func listBound(ctx context.Context) (context.Context, context.CancelFunc) {
+	if b, ok := ctx.Value(budgetKey{}).(*budget); ok {
+		return b.within(ctx)
+	}
+
+	return ctx, func() {}
 }
 
 // limit is the time of the external calls of one stage: smtpd.stage, or
@@ -329,6 +340,16 @@ func (d *condDefer) note(action string) bool {
 	}
 
 	return true
+}
+
+// reply applies the recorded conditions to what a MAIL list answers after
+// its last permit.
+func (d *condDefer) reply(rp smtp.Reply) smtp.Reply {
+	if rp.Code == 0 && d.ifPermit || rp.Code/100 == 5 && d.ifReject {
+		return replySenderDefer
+	}
+
+	return rp
 }
 
 // final applies the recorded conditions to a terminal result. A DNS

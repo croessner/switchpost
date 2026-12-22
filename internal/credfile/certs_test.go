@@ -176,12 +176,41 @@ func TestCertificatesRotation(t *testing.T) {
 
 	expect("whole set", "two", 1)
 
+	// A chain cut off behind its leaf still matches the key.
+	cut := filepath.Join(dir, "cut")
+	if err := os.CopyFS(cut, os.DirFS(generation("four"))); err != nil {
+		t.Fatal(err)
+	}
+
+	chain := filepath.Join(cut, "def", filepath.Base(def.Chain.FilePath()))
+
+	whole, err := os.ReadFile(chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(chain, append(whole, ca.PEM[:len(ca.PEM)/2]...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	link(cut)
+
+	now = now.Add(time.Minute)
+
+	expect("chain cut off", "two", 2)
+
+	link(two)
+
+	now = now.Add(time.Minute)
+
+	expect("restored", "two", 2)
+
 	// A renewal that has expired by then.
 	link(generation("three"))
 
 	now = now.Add(48 * time.Hour)
 
-	expect("expired renewal", "two", 2)
+	expect("expired renewal", "two", 3)
 
 	if strings.Contains(logs.String(), dir) || strings.Contains(logs.String(), "PRIVATE") {
 		t.Errorf("log carries more than the finding: %s", logs.String())
