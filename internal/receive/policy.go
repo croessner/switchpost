@@ -50,10 +50,10 @@ type rules struct {
 	dns                                     dnsChecker      // smtpd.dns_profile_ref, nil without
 	dnsProfile                              string          // its name, which keys the session's DNS answers
 	served                                  map[string]bool // inbound domains, which DNS checks skip
-	// domainSources are the inbound domains given by maps (M5.3) and
-	// domainCache their answers; nil without such an entry.
-	domainSources []domainSource
-	domainCache   *domainCache
+	// routes are the static inbound domains' routes; domainEntries all
+	// inbound domain entries in order when one is a domain map (M5.3).
+	routes        map[string]string
+	domainEntries []domainEntry
 }
 
 type relayRule struct {
@@ -107,6 +107,9 @@ type sessionFacts struct {
 	heloName string
 	// dns keeps the session's DNS check results; nil asks every time.
 	dns *dnsMemo
+	// domains keeps the session's answers of the inbound domain
+	// entries (M5.3); nil keeps none.
+	domains *domainMemo
 	// certFP is the client certificate's SHA-256 fingerprint; empty
 	// without one, when it is revoked, or after XCLIENT.
 	certFP string
@@ -222,13 +225,14 @@ func (f sessionFacts) formName() string {
 func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 	r := &rules{relayHost: string(ic.RoutingDefaults.RelayHost), mailOK: ic.MailFromDefault != "reject", log: log, obs: newObserver(), dns: lk.dns, dnsProfile: string(ic.DNSCheckProfile), served: map[string]bool{}}
 
+	r.routes = map[string]string{}
+
 	for _, d := range ic.InboundDomains {
 		if d.Domain != "" {
 			r.served[config.DomainKey(d.Domain)] = true
+			r.routes[config.DomainKey(d.Domain)] = string(d.Route)
 		}
 	}
-
-	compileDomainSources(r, ic, lk)
 
 	for i, c := range ic.RelayRules {
 		rr := relayRule{
@@ -269,6 +273,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 	}
 
 	compileRcpt(r, ic, lk)
+	compileDomainEntries(r, ic, lk)
 	r.delimiters = ic.RecipientDelimiter
 	compileAliases(r, ic, lk)
 	compileCanonical(r, ic, lk)
@@ -533,7 +538,7 @@ func (r *rules) mailAction(ctx context.Context, c *mailRule, f sessionFacts, sen
 	case c.use == "access_map":
 		return r.accessCheck(ctx, f, c.id, c.mapName, c.access, accessKeys(sender))
 	case c.use == "unlisted_sender":
-		return r.unlistedSender(ctx, sender)
+		return r.unlistedSender(ctx, f, sender)
 	case c.use == "unknown_sender_domain":
 		ctx, cancel := context.WithTimeout(ctx, stageBudget)
 		defer cancel()

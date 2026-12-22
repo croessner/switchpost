@@ -385,10 +385,30 @@ func validateDomains(in Instance, ip Path, c *Config, fail func(Code, Path, stri
 
 		seen[key] = dp.Child(field)
 
+		if dom.Domain != "" && slices.ContainsFunc(in.InboundDomains[:i], func(d InboundDomain) bool { return d.DomainMap != "" }) && authoritativeDomain(in, dom, c) {
+			fail(CodeConflict, dp.Child("smtpd.domain"), "an entry before every smtpd.domain_map_ref: the postmaster domain and srsmail's return domain are never a map's to answer")
+		}
+
 		if _, ok := c.Routes[string(dom.Route)]; !ok {
 			fail(CodeUnknownReference, dp.Child("smtpd.route_ref"), "the name of a routing.routes entry")
 		}
 	}
+}
+
+// authoritativeDomain reports a static entry no domain map may shadow:
+// the domain of the effective postmaster or one on an srsmail return
+// route.
+func authoritativeDomain(in Instance, dom InboundDomain, c *Config) bool {
+	if r := c.Routes[string(dom.Route)]; r.Transport == "srsmail" && r.SRSMail.Mode == "return" {
+		return true
+	}
+
+	pm := in.Postmaster
+	if pm == "" {
+		pm = c.Postmaster
+	}
+
+	return pm != "" && DomainKey(pm[strings.LastIndexByte(pm, '@')+1:]) == DomainKey(dom.Domain)
 }
 
 // validateDomainMap checks an inbound domain given by a map (M5.3): a

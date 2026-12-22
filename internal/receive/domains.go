@@ -2,194 +2,221 @@ package receive
 
 import (
 	"context"
-	"sync"
-	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
 )
 
 // Served domains given by a map (smtpd.domain_map_ref, M5.3), like a
-// Postfix relay_domains map. A domain is resolved with a context where
-// a recipient or sender first meets it (the relay check, an alias
-// target, unlisted_sender, a DNS check); the rest of that transaction
-// reads the answer without a context. Entries with smtpd.domain win.
+// Postfix relay_domains map. With such an entry, the inbound domain
+// entries are asked in their configured order, static and mapped alike:
+// the first that serves a domain decides its route and directory
+// (ARCHITECTURE "first matching rule"). A domain is resolved with a
+// context where a recipient or sender first meets it (the relay check,
+// an alias target, unlisted_sender, a DNS check, the directory); the
+// session keeps the answer, so the rest of the transaction reads the
+// same one. Without a domain map the static domains apply as before.
 
-// domainTTL bounds how long an answer of a domain map is reused, and
-// maxCachedDomains how many answers are kept.
-const (
-	domainTTL        = time.Minute
-	maxCachedDomains = 4096
-)
+// maxSessionDomains bounds the domains one session keeps; a session that
+// meets more defers the next one.
+const maxSessionDomains = 4096
 
-// domainSource is one inbound domain entry given by a map.
-type domainSource struct {
-	name   string
+// domainEntry is one smtpd.inbound_domains entry: a static domain or a
+// domain map.
+type domainEntry struct {
+	domain string // DomainKey of a static entry
+	name   string // the domain map of a mapped entry
 	m      lookup.Map
 	route  string
 	dir    rcptDir
 	hasDir bool
 }
 
-// servedDomain is a domain map's answer: served, with its route and
+// servedDomain is the answer for one domain: served, with its route and
 // directory, or not.
 type servedDomain struct {
 	served bool
 	route  string
 	dir    rcptDir
 	hasDir bool
-	at     time.Time
 }
 
-// domainCache keeps the answers of the domain maps for all sessions.
-type domainCache struct {
-	mu sync.Mutex
-	m  map[string]servedDomain
+// domainMemo is a session's answers of the inbound domain entries.
+type domainMemo struct {
+	m map[string]servedDomain
 }
 
-// compileDomainSources builds the domain map entries of ic.
-func compileDomainSources(r *rules, ic config.Instance, lk *lookups) {
+// compileDomainEntries builds the ordered inbound domain entries of ic
+// when one of them is a domain map.
+func compileDomainEntries(r *rules, ic config.Instance, lk *lookups) {
+	if !mappedDomains(ic) {
+		return
+	}
+
 	for _, d := range ic.InboundDomains {
-		if d.DomainMap == "" {
-			continue
+		e := domainEntry{route: string(d.Route)}
+
+		if d.DomainMap != "" {
+			e.name, e.m = d.DomainMap, lk.build(ic, d.DomainMap, accessMap)
+			if d.RecipientsMap != "" {
+				e.dir, e.hasDir = rcptDir{name: d.RecipientsMap, m: lk.build(ic, d.RecipientsMap, directoryMap)}, true
+			}
+		} else {
+			e.domain = config.DomainKey(d.Domain)
+			e.dir, e.hasDir = r.dirs[e.domain]
 		}
 
-		s := domainSource{name: d.DomainMap, m: lk.build(ic, d.DomainMap, accessMap), route: string(d.Route)}
-		if d.RecipientsMap != "" {
-			s.dir, s.hasDir = rcptDir{name: d.RecipientsMap, m: lk.build(ic, d.RecipientsMap, directoryMap)}, true
-		}
-
-		r.domainSources = append(r.domainSources, s)
-	}
-
-	if len(r.domainSources) > 0 {
-		r.domainCache = &domainCache{m: map[string]servedDomain{}}
+		r.domainEntries = append(r.domainEntries, e)
 	}
 }
 
-// resolveDomain answers whether the domain map entries serve domain;
-// failed reports a lookup error, which defers. A static domain is no
-// concern of the maps and answers as not served here.
-func (r *rules) resolveDomain(ctx context.Context, domain string) (sd servedDomain, failed bool) {
-	if r == nil || r.domainCache == nil || domain == "" || r.staticDomain(domain) {
-		return servedDomain{}, false
+// mappedDomains reports an inbound domain entry with a domain map.
+func mappedDomains(ic config.Instance) bool {
+	for _, d := range ic.InboundDomains {
+		if d.DomainMap != "" {
+			return true
+		}
 	}
 
-	c := r.domainCache
-	now := time.Now()
+	return false
+}
 
-	c.mu.Lock()
-	sd, ok := c.m[domain]
-	c.mu.Unlock()
+// hasDomainMaps reports whether domains resolve through the ordered
+// entries rather than the static domains alone.
+func (r *rules) hasDomainMaps() bool { return r != nil && len(r.domainEntries) > 0 }
 
-	if ok && now.Sub(sd.at) < domainTTL {
+// resolveDomain answers whether an inbound domain entry serves domain,
+// in the configured order; failed reports a failed or empty lookup,
+// which defers. The answer is kept in the session's memo.
+func (r *rules) resolveDomain(ctx context.Context, f sessionFacts, domain string) (servedDomain, bool) {
+	if !r.hasDomainMaps() {
+		return r.staticServed(domain), false
+	}
+
+	if sd, ok := f.domains.get(domain); ok {
 		return sd, false
 	}
 
-	sd = servedDomain{at: now}
-
-	for _, s := range r.domainSources {
-		res := s.m.Lookup(ctx, domain)
-		if res.Failed() {
-			r.lookupFailed("domains", s.name, res)
-
-			return servedDomain{}, true
-		}
-
-		if res.Kind != lookup.Miss {
-			sd.served, sd.route, sd.dir, sd.hasDir = true, s.route, s.dir, s.hasDir
-
-			break
-		}
+	sd, failed := r.askEntries(ctx, domain)
+	if failed {
+		return servedDomain{}, true
 	}
 
-	c.mu.Lock()
-	if len(c.m) >= maxCachedDomains {
-		for k, v := range c.m {
-			if now.Sub(v.at) >= domainTTL {
-				delete(c.m, k)
-			}
-		}
-	}
+	if !f.domains.put(domain, sd) {
+		r.lookupFailed("domains", "", lookup.Result{Kind: lookup.Contract, Detail: "too many domains in one session"})
 
-	if len(c.m) < maxCachedDomains || ok {
-		c.m[domain] = sd
+		return servedDomain{}, true
 	}
-	c.mu.Unlock()
 
 	return sd, false
 }
 
-// knownDomain is the last answer of the domain maps for domain, without
-// a lookup: after resolveDomain within the same transaction it is that
-// answer. An expired answer still counts, so it never changes between
-// the check and the use; the next resolveDomain refreshes it. A domain
-// whose answer was not kept for want of room is resolved again here.
-func (r *rules) knownDomain(domain string) servedDomain {
-	if r == nil || r.domainCache == nil {
+// askEntries asks the entries in order for domain.
+func (r *rules) askEntries(ctx context.Context, domain string) (servedDomain, bool) {
+	for _, e := range r.domainEntries {
+		if e.m == nil {
+			if e.domain == domain {
+				return servedDomain{served: true, route: e.route, dir: e.dir, hasDir: e.hasDir}, false
+			}
+
+			continue
+		}
+
+		res := e.m.Lookup(ctx, domain)
+
+		switch {
+		case res.Failed():
+			r.lookupFailed("domains", e.name, res)
+
+			return servedDomain{}, true
+		case res.Kind == lookup.Miss:
+			continue
+		case res.Empty():
+			// An empty value grants nothing (docs/lookup.md).
+			r.lookupFailed("domains", e.name, lookup.Result{Kind: lookup.Contract, Detail: "empty value"})
+
+			return servedDomain{}, true
+		}
+
+		return servedDomain{served: true, route: e.route, dir: e.dir, hasDir: e.hasDir}, false
+	}
+
+	return servedDomain{}, false
+}
+
+// staticServed is the answer of the static entries alone.
+func (r *rules) staticServed(domain string) servedDomain {
+	if r == nil || !r.served[domain] {
 		return servedDomain{}
 	}
 
-	r.domainCache.mu.Lock()
-	sd, ok := r.domainCache.m[domain]
-	r.domainCache.mu.Unlock()
+	d, ok := r.dirs[domain]
 
-	if !ok {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		sd, _ = r.resolveDomain(ctx, domain)
-	}
-
-	return sd
+	return servedDomain{served: true, route: r.routes[domain], dir: d, hasDir: ok}
 }
 
-// staticDomain reports a domain served by an entry with smtpd.domain.
-func (r *rules) staticDomain(domain string) bool {
-	return r.served[domain]
-}
-
-// servedRoute is the route of a served domain: one in domains (static),
-// else one a domain map serves as last resolved. With nil domains no
-// domain is served (a prepared input does not expand aliases).
-func (r *rules) servedRoute(domains map[string]string, domain string) (string, bool) {
+// knownRoute is the route of domain as the session last resolved it,
+// without a lookup; with nil domains no domain is served (a prepared
+// input does not expand aliases). Without domain maps the static
+// domains answer.
+func (r *rules) knownRoute(f sessionFacts, domains map[string]string, domain string) (string, bool) {
 	if domains == nil {
 		return "", false
 	}
 
-	if route, ok := domains[domain]; ok {
-		return route, true
+	if !r.hasDomainMaps() {
+		route, ok := domains[domain]
+
+		return route, ok
 	}
 
-	if sd := r.knownDomain(domain); sd.served {
-		return sd.route, true
-	}
+	sd, _ := f.domains.get(domain)
 
-	return "", false
+	return sd.route, sd.served
 }
 
-// dirOf is the recipient directory of a served domain, static or given
-// by a domain map as last resolved.
-func (r *rules) dirOf(domain string) (rcptDir, bool) {
-	if d, ok := r.dirs[domain]; ok {
-		return d, true
-	}
-
-	if sd := r.knownDomain(domain); sd.served && sd.hasDir {
-		return sd.dir, true
-	}
-
-	return rcptDir{}, false
-}
-
-// isServed reports a served domain, resolving a domain map entry; failed
-// reports a lookup error.
-func (r *rules) isServed(ctx context.Context, domain string) (served, failed bool) {
-	if r.staticDomain(domain) {
-		return true, false
-	}
-
-	sd, failed := r.resolveDomain(ctx, domain)
+// isServed reports a served domain; failed reports a failed lookup.
+func (r *rules) isServed(ctx context.Context, f sessionFacts, domain string) (served, failed bool) {
+	sd, failed := r.resolveDomain(ctx, f, domain)
 
 	return sd.served, failed
+}
+
+// dirOf is the recipient directory of a served domain; failed reports a
+// failed domain lookup, which must defer rather than skip the directory.
+func (r *rules) dirOf(ctx context.Context, f sessionFacts, domain string) (dir rcptDir, ok, failed bool) {
+	sd, failed := r.resolveDomain(ctx, f, domain)
+
+	return sd.dir, sd.served && sd.hasDir, failed
+}
+
+// get is the kept answer for domain; a nil memo keeps nothing.
+func (m *domainMemo) get(domain string) (servedDomain, bool) {
+	if m == nil {
+		return servedDomain{}, false
+	}
+
+	sd, ok := m.m[domain]
+
+	return sd, ok
+}
+
+// put keeps an answer; false when the session holds too many. Without a
+// memo (facts built by hand) nothing is kept and every use asks again.
+func (m *domainMemo) put(domain string, sd servedDomain) bool {
+	if m == nil {
+		return true
+	}
+
+	if m.m == nil {
+		m.m = map[string]servedDomain{}
+	}
+
+	if len(m.m) >= maxSessionDomains {
+		return false
+	}
+
+	m.m[domain] = sd
+
+	return true
 }

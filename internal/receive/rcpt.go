@@ -272,9 +272,13 @@ func (r *rules) accessCheck(ctx context.Context, f sessionFacts, rule, mapName s
 // directory checks a recipient at a served domain with a recipients
 // map: a hit accepts, a genuine miss is rcpt.unknown, an error or an
 // empty value rcpt.lookup_unavailable. No rule can skip it.
-func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
-	d, ok := r.dirOf(domainOf(rcpt))
-	if !ok {
+func (r *rules) directory(ctx context.Context, f sessionFacts, rcpt string) (smtp.Reply, bool) {
+	d, ok, failed := r.dirOf(ctx, f, domainOf(rcpt))
+
+	switch {
+	case failed:
+		return replyLookup, false
+	case !ok:
 		return smtp.Reply{}, true
 	}
 
@@ -302,19 +306,16 @@ func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
 // senderDirectory answers unlisted_sender before any lookup of sender:
 // "continue" for the null sender and one at a domain without a
 // directory here, "defer" when a domain map failed, "" to look it up.
-func (r *rules) senderDirectory(ctx context.Context, sender string) string {
+func (r *rules) senderDirectory(ctx context.Context, f sessionFacts, sender string) string {
 	if sender == "" {
 		return "continue"
 	}
 
-	switch served, failed := r.isServed(ctx, domainOf(sender)); {
+	switch _, dir, failed := r.dirOf(ctx, f, domainOf(sender)); {
 	case failed:
 		return "defer"
-	case !served:
-		return "continue"
-	}
-
-	if _, dir := r.dirOf(domainOf(sender)); !dir {
+	case !dir:
+		// Another domain, or a served one without a directory.
 		return "continue"
 	}
 
@@ -327,10 +328,10 @@ func (r *rules) senderDirectory(ctx context.Context, sender string) string {
 // another domain and one at a served domain without a directory
 // continue; a genuine miss in both maps rejects; a failed lookup or
 // alias targets that are no mailboxes defer.
-func (r *rules) unlistedSender(ctx context.Context, sender string) string {
+func (r *rules) unlistedSender(ctx context.Context, f sessionFacts, sender string) string {
 	// A served domain without a directory accepts every recipient, so
 	// every sender there is listed, without a lookup.
-	if early := r.senderDirectory(ctx, sender); early != "" {
+	if early := r.senderDirectory(ctx, f, sender); early != "" {
 		return early
 	}
 
@@ -355,7 +356,7 @@ func (r *rules) unlistedSender(ctx context.Context, sender string) string {
 		}
 	}
 
-	switch rp, ok := r.directory(ctx, sender); {
+	switch rp, ok := r.directory(ctx, f, sender); {
 	case ok:
 		return "continue"
 	case rp.Code == replyUnknownRecipient.Code && rp.Enhanced == replyUnknownRecipient.Enhanced:
@@ -389,7 +390,7 @@ func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, targe
 	effective := target
 	// The role needs a received postmaster at a served domain; a relayed postmaster mapped into a served domain is an
 	// ordinary recipient.
-	_, receivedServed := r.servedRoute(domains, domainOf(rcpt))
+	_, receivedServed := r.knownRoute(f, domains, domainOf(rcpt))
 	role := final && (receivedServed || rcpt == target) && strings.EqualFold(rcpt[:strings.LastIndexByte(rcpt, '@')], "postmaster")
 
 	// An address at srsmail's return domain is never an alias: only the
@@ -426,7 +427,7 @@ func (r *rules) confirm(ctx context.Context, f sessionFacts, target string, role
 		return "", replyRcptDenied
 	}
 
-	rp, ok := r.directory(ctx, target)
+	rp, ok := r.directory(ctx, f, target)
 
 	switch {
 	case ok:
@@ -437,7 +438,7 @@ func (r *rules) confirm(ctx context.Context, f sessionFacts, target string, role
 		return "", replyLookup // like the bare <Postmaster>: a configuration gap
 	}
 
-	if rp, ok := r.directory(ctx, postmaster); !ok {
+	if rp, ok := r.directory(ctx, f, postmaster); !ok {
 		if rp.Code == replyUnknownRecipient.Code {
 			return "", replyLookup // configuration gap: the target has no mailbox
 		}
@@ -462,7 +463,7 @@ func (r *rules) resolveAdded(ctx context.Context, f sessionFacts, addr string, f
 			return nil, replyRcptDenied
 		}
 
-		rp, _ := r.directory(ctx, addr)
+		rp, _ := r.directory(ctx, f, addr)
 
 		return nil, rp
 	}
@@ -473,7 +474,7 @@ func (r *rules) resolveAdded(ctx context.Context, f sessionFacts, addr string, f
 		return leaves, rp
 	}
 
-	rp, _ = r.directory(ctx, addr)
+	rp, _ = r.directory(ctx, f, addr)
 
 	return nil, rp
 }

@@ -116,13 +116,13 @@ func (m *dnsMemo) put(c, key, v string) {
 // dnsDomainKey is the memo key of a domain check of addr, or the answer
 // without a question: "continue" for the null address, an address
 // literal and a served domain, "error" when a domain map failed.
-func (r *rules) dnsDomainKey(ctx context.Context, addr string) (key, answer string) {
+func (r *rules) dnsDomainKey(ctx context.Context, f sessionFacts, addr string) (key, answer string) {
 	d := domainOf(addr)
 	if addr == "" || strings.HasPrefix(d, "[") {
 		return "", "continue"
 	}
 
-	switch served, failed := r.isServed(ctx, d); {
+	switch served, failed := r.isServed(ctx, f, d); {
 	case failed:
 		return "", "error"
 	case served:
@@ -144,7 +144,7 @@ func (r *rules) dnsCheck(ctx context.Context, use string, f sessionFacts, addr s
 	switch use {
 	case "unknown_sender_domain", "unknown_recipient_domain":
 		var skip string
-		if key, skip = r.dnsDomainKey(ctx, addr); skip != "" {
+		if key, skip = r.dnsDomainKey(ctx, f, addr); skip != "" {
 			return skip
 		}
 	case "unknown_helo_hostname":

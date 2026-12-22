@@ -197,17 +197,26 @@ func TestDomainMapConfig(t *testing.T) {
 
 	in := "core.instances/mx.Kunde.example/smtpd.inbound_domains/2/"
 
+	// An ordinary static domain may follow a map.
+	if !strings.Contains(ok, anchor+entry) {
+		t.Fatal("fixture order")
+	}
+
+	mustCompile(t, strings.Replace(ok, anchor+entry, entry+anchor, 1))
+
 	// Two maps are two entries.
 	mustCompile(t, strings.Replace(strings.Replace(ok, entry, entry+strings.Replace(entry, "hosted", "more", 1), 1),
 		"      hosted: {", "      more: {lookup.type: static, lookup.entries: {\"other.example\": [OK]}}\n      hosted: {", 1))
 
 	for name, c := range map[string]struct{ old, new, path string }{
-		"both":         {"      - smtpd.domain_map_ref: hosted\n", "      - smtpd.domain_map_ref: hosted\n        smtpd.domain: other.example\n", in + "smtpd.domain"},
-		"neither":      {"      - smtpd.domain_map_ref: hosted\n", "      - smtpd.recipients_map_ref: hosted\n", in + "smtpd.domain"},
-		"unknown":      {"smtpd.domain_map_ref: hosted", "smtpd.domain_map_ref: nope", in + "smtpd.domain_map_ref"},
-		"srsmail":      {"smtpd.domain_map_ref: hosted", "smtpd.domain_map_ref: srsmap", in + "smtpd.domain_map_ref"},
-		"twice":        {entry, entry + entry, "core.instances/mx.Kunde.example/smtpd.inbound_domains/3/smtpd.domain_map_ref"},
-		"return route": {entry, "      - smtpd.domain_map_ref: hosted\n        smtpd.route_ref: back\n", in + "smtpd.route_ref"},
+		"both":                    {"      - smtpd.domain_map_ref: hosted\n", "      - smtpd.domain_map_ref: hosted\n        smtpd.domain: other.example\n", in + "smtpd.domain"},
+		"neither":                 {"      - smtpd.domain_map_ref: hosted\n", "      - smtpd.recipients_map_ref: hosted\n", in + "smtpd.domain"},
+		"unknown":                 {"smtpd.domain_map_ref: hosted", "smtpd.domain_map_ref: nope", in + "smtpd.domain_map_ref"},
+		"srsmail":                 {"smtpd.domain_map_ref: hosted", "smtpd.domain_map_ref: srsmap", in + "smtpd.domain_map_ref"},
+		"twice":                   {entry, entry + entry, "core.instances/mx.Kunde.example/smtpd.inbound_domains/3/smtpd.domain_map_ref"},
+		"postmaster after map":    {"    smtpd.inbound_domains:\n", "    smtpd.inbound_domains:\n" + entry, "core.instances/mx.Kunde.example/smtpd.inbound_domains/1/smtpd.domain"},
+		"return domain after map": {entry, entry + "      - smtpd.domain: srs.example.test\n        smtpd.recipients_map_ref: srsmap\n        smtpd.route_ref: back\n", "core.instances/mx.Kunde.example/smtpd.inbound_domains/3/smtpd.domain"},
+		"return route":            {entry, "      - smtpd.domain_map_ref: hosted\n        smtpd.route_ref: back\n", in + "smtpd.route_ref"},
 	} {
 		src := strings.Replace(strings.Replace(ok, c.old, c.new, 1), "\ncore.instances:", strings.ReplaceAll(returnRoute, "@TOKEN@", token)+"\ncore.instances:", 1)
 		if !strings.Contains(ok, c.old) {

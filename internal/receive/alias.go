@@ -40,6 +40,7 @@ type expansion struct {
 	r        *rules
 	a        *aliases
 	domains  map[string]string // served domain → route
+	f        sessionFacts      // the session, whose memo keeps resolved domains
 	refs     int64
 	calls    int64
 	deadline time.Time
@@ -221,7 +222,7 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 		// A final mailbox: an unknown one is a broken mapping, not an
 		// unknown recipient of this RCPT.
 		if len(path) > 0 {
-			if rp, ok := x.r.directory(ctx, addr); !ok {
+			if rp, ok := x.r.directory(ctx, x.f, addr); !ok {
 				if rp.Code == replyUnknownRecipient.Code {
 					x.r.aliasAlarm("target without mailbox", addr)
 				}
@@ -263,11 +264,17 @@ func (x *expansion) forwardLeaf(addr, domain string, path []string) error {
 // domainRoute is the route of a served domain, static or resolved by a
 // domain map; a failed domain map defers the expansion.
 func (x *expansion) domainRoute(ctx context.Context, domain string) (string, bool, error) {
-	if route, served := x.domains[domain]; served || x.domains == nil {
+	if x.domains == nil {
+		return "", false, nil
+	}
+
+	if !x.r.hasDomainMaps() {
+		route, served := x.domains[domain]
+
 		return route, served, nil
 	}
 
-	sd, failed := x.r.resolveDomain(ctx, domain)
+	sd, failed := x.r.resolveDomain(ctx, x.f, domain)
 	if failed {
 		return "", false, errAlias
 	}
@@ -280,7 +287,7 @@ func (x *expansion) domainRoute(ctx context.Context, domain string) (string, boo
 // lookup.alias_self_target: mailbox, every other target is walked.
 func (x *expansion) target(ctx context.Context, t, addr string, path []string) error {
 	if x.a.self && recipientKey(t) == recipientKey(addr) {
-		route, _ := x.r.servedRoute(x.domains, domainOf(addr))
+		route, _ := x.r.knownRoute(x.f, x.domains, domainOf(addr))
 
 		return x.selfTarget(ctx, t, route, path)
 	}
@@ -299,7 +306,7 @@ func (x *expansion) selfTarget(ctx context.Context, addr, route string, path []s
 		return errAlias
 	}
 
-	if rp, ok := x.r.directory(ctx, addr); !ok {
+	if rp, ok := x.r.directory(ctx, x.f, addr); !ok {
 		if rp.Code == replyUnknownRecipient.Code {
 			x.r.aliasAlarm("target without mailbox", addr)
 		}
@@ -319,7 +326,7 @@ func (x *expansion) selfTarget(ctx context.Context, addr, route string, path []s
 // variants of one mailbox are one leaf with the first spelling; external targets compare exactly.
 func (x *expansion) add(l leaf) {
 	key := func(a string) string {
-		if _, served := x.r.servedRoute(x.domains, domainOf(a)); served {
+		if _, served := x.r.knownRoute(x.f, x.domains, domainOf(a)); served {
 			return x.r.directoryKey(a)
 		}
 
@@ -342,7 +349,7 @@ func (r *rules) expand(ctx context.Context, f sessionFacts, rcpt string, domains
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(r.aliases.limits.Timeout))
 	defer cancel()
 
-	x := &expansion{r: r, a: r.aliases, domains: domains, deadline: time.Now().Add(time.Duration(r.aliases.limits.Timeout)), sender: !f.nullSender}
+	x := &expansion{r: r, a: r.aliases, domains: domains, f: f, deadline: time.Now().Add(time.Duration(r.aliases.limits.Timeout)), sender: !f.nullSender}
 
 	x.refs++
 

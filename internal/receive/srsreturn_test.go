@@ -82,7 +82,7 @@ func TestSRSReturnRecipients(t *testing.T) {
 		"SRS0=forged=AA=origin.test=user@srs.example.test": 550,
 		"SRS0=down=AA=origin.test=user@srs.example.test":   451,
 	} {
-		rp, _ := r.directory(context.Background(), rcpt)
+		rp, _ := r.directory(context.Background(), sessionFacts{}, rcpt)
 		if rp.Code != want {
 			t.Errorf("%s: %d, want %d", rcpt, rp.Code, want)
 		}

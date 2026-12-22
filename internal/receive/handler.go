@@ -135,6 +135,7 @@ type session struct {
 	delegated  bool // the client was named by XCLIENT
 	hideClient bool // smtpd.trace_client: hide
 	dnsMemo    *dnsMemo
+	domainMemo *domainMemo // the session's answers of the inbound domain entries (M5.3)
 	lmtp       bool
 	helo       string
 	inMail     bool // MAIL accepted in this transaction
@@ -196,7 +197,7 @@ func newSession(p *Policy, client string, lmtp bool) *session {
 
 	addr, _ := netip.ParseAddr(client)
 
-	s := &session{p: p, client: client, clientAddr: addr, lmtp: lmtp, end: time.Now().Add(d), sid: newSessionID(), lua: &luaUse{}, dnsMemo: &dnsMemo{}}
+	s := &session{p: p, client: client, clientAddr: addr, lmtp: lmtp, end: time.Now().Add(d), sid: newSessionID(), lua: &luaUse{}, dnsMemo: &dnsMemo{}, domainMemo: &domainMemo{}}
 	s.milters = newDialogues(s)
 	s.hooks = &hookSession{conn: hookConn{started: time.Now()}}
 
@@ -277,7 +278,7 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, certFP: s.certFP, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.
@@ -502,8 +503,9 @@ func (s *session) route(ctx context.Context, addr string) (string, bool, smtp.Re
 // routeBy is route; static skips external relay entries.
 func (s *session) routeBy(ctx context.Context, addr string, static bool) (string, bool, smtp.Reply) {
 	route, final := s.p.Domains[domainOf(addr)]
-	if !final {
-		sd, failed := s.p.Rules.resolveDomain(ctx, domainOf(addr))
+	if s.p.Rules.hasDomainMaps() {
+		// The entries in their order, static and mapped alike.
+		sd, failed := s.p.Rules.resolveDomain(ctx, s.facts(), domainOf(addr))
 		if failed {
 			return "", false, replyLookup
 		}
