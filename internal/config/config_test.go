@@ -381,7 +381,8 @@ func TestInvalidConfigurations(t *testing.T) {
 		{"cleartext resolver off loopback", "logging.format: json", "logging.format: json\ndns.profiles:\n  r:\n    dns.servers: [\"192.0.2.53\"]\n    dns.transport: udp", CodeConflict, "dns.profiles/r/dns.servers/0", 0},
 		{"tls resolver without a name", "logging.format: json", "logging.format: json\ndns.profiles:\n  r:\n    dns.servers: [\"192.0.2.53\"]", CodeRequired, "dns.profiles/r/dns.server_name", 0},
 		{"fewer attempts than servers", "logging.format: json", "logging.format: json\ndns.profiles:\n  r:\n    dns.servers: [\"127.0.0.1\", \"::1\", \"127.0.0.2\"]\n    dns.transport: udp", CodeConflict, "dns.profiles/r/dns.attempts", 0},
-		{"local validator later", "logging.format: json", "logging.format: json\ndns.profiles:\n  r:\n    dns.servers: [\"127.0.0.1\"]\n    dns.transport: udp\n    dns.dnssec: local_validator", CodeValueNotImplemented, "dns.profiles/r/dns.dnssec", 0},
+		{"anchors without the local validator", "logging.format: json", "logging.format: json\ndns.profiles:\n  r:\n    dns.servers: [\"127.0.0.1\"]\n    dns.transport: udp\n    dns.trust_anchor_file: /etc/switchpost/root.ds", CodeConflict, "dns.profiles/r/dns.trust_anchor_file", 0},
+		{"a distant server's word in cleartext", "logging.format: json", "logging.format: json\ndns.profiles:\n  r:\n    dns.servers: [\"192.0.2.53\"]\n    dns.transport: udp", CodeConflict, "dns.profiles/r/dns.servers/0", 0},
 		{"yaml anchor", "logging.format: json", "logging.format: &a json", "anchor_not_supported", "", 3},
 	}
 
@@ -840,6 +841,15 @@ func FuzzCompile(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestLocalValidator (M12.3): with its own validation a role may ask any
+// resolver over any transport.
+func TestLocalValidator(t *testing.T) {
+	src := validWith(t, "logging.format: json", "logging.format: json\ndns.profiles:\n  r:\n    dns.servers: [\"192.0.2.53\"]\n    dns.transport: udp\n    dns.dnssec: local_validator\n    dns.trust_anchor_file: /etc/switchpost/root.ds")
+	if g, diags := compileString(src); g == nil {
+		t.Errorf("refused: %v", diags)
+	}
 }
 
 func TestPostgreSQLEndpoint(t *testing.T) {

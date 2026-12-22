@@ -93,12 +93,16 @@ func validateDNSProfile(p DNSProfile, pp Path, tls map[string]TLSProfile, fail f
 		fail(CodeConflict, pp.Child("dns.attempts"), "at least one attempt per server")
 	}
 
+	if p.TrustAnchorFile != "" && p.DNSSEC != "local_validator" {
+		fail(CodeConflict, pp.Child("dns.trust_anchor_file"), "dns.dnssec: local_validator")
+	}
+
 	if p.Transport != "tls" {
 		// The AD bit is trusted only on loopback without TLS
 		// (RFC 4035 §4.9).
 		for i, s := range p.Servers {
-			if a, err := netip.ParseAddr(s); err == nil && !a.Unmap().IsLoopback() {
-				fail(CodeConflict, pp.Child("dns.servers").Index(i), "a loopback address with dns.transport "+p.Transport+"; use tls for any other resolver")
+			if a, err := netip.ParseAddr(s); err == nil && !a.Unmap().IsLoopback() && p.DNSSEC != "local_validator" {
+				fail(CodeConflict, pp.Child("dns.servers").Index(i), "a loopback address with dns.transport "+p.Transport+"; any other resolver needs tls, or dns.dnssec: local_validator")
 			}
 		}
 

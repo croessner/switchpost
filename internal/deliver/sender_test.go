@@ -247,7 +247,6 @@ func TestExchangers(t *testing.T) {
 	if e.hosts[linkKey{host: "d"}] == nil {
 		t.Error("ended pauses keep the table full")
 	}
-
 }
 
 // TestExchangerLateProbe: a probe that ends after another one decided says

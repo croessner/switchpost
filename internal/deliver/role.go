@@ -261,6 +261,22 @@ func unverifiedTLS(host string, required bool) *smtp.ClientTLS {
 }
 
 // mxConfig builds the resolver and the self set of mx routes.
+// shut ends the connections of the policy store.
+func (m MXConfig) shut() {
+	if m.close != nil {
+		m.close()
+	}
+}
+
+// logStore tells the operator of policies that cannot be read or kept.
+func (m MXConfig) logStore(log *slog.Logger) {
+	if m.STS != nil {
+		m.STS.StoreError = func(domain string, err error) {
+			log.Warn("mta-sts policy state not usable", "domain", domain, "error", err)
+		}
+	}
+}
+
 func mxConfig(ctx context.Context, c config.Config, instance string, ic config.Instance) (MXConfig, error) {
 	m := MXConfig{MaxAddresses: int(ic.MXLimits.MaxAddresses), MaxSessions: int(ic.MXLimits.MaxSessions), Port: 25, Outage: ic.TargetOutage}
 	m.Self = Self{Names: map[string]bool{strings.ToLower(ic.Hostname): true}, Addrs: map[netip.Addr]bool{}}
@@ -417,15 +433,9 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	if mx.close != nil {
-		defer mx.close()
-	}
+	defer mx.shut()
 
-	if mx.STS != nil {
-		mx.STS.StoreError = func(domain string, err error) {
-			o.Log.Warn("mta-sts policy state not usable", "domain", domain, "error", err)
-		}
-	}
+	mx.logStore(o.Log)
 
 	report, stopReports, err := startTLSRPT(ctx, o.Config, ic, o.Instance, o.Log)
 	if err != nil {

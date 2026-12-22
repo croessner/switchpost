@@ -47,9 +47,8 @@ func stored(id string, fetched time.Time) mtasts.Stored {
 }
 
 // TestStore (M12.3): several processes share the policies of one scope, the
-// one fetched last stands whatever order they are saved in, scopes are
-// apart, and a record that cannot be read is an error while it may be in
-// force and nothing once it has expired.
+// one fetched last stands whatever order they are saved in, and scopes are
+// apart.
 func TestStore(t *testing.T) {
 	var wg sync.WaitGroup
 
@@ -88,8 +87,17 @@ func TestStore(t *testing.T) {
 	if _, ok, err := open(t, scope+"-other").Load("a.test"); ok || err != nil {
 		t.Errorf("another scope: %v %v", ok, err)
 	}
+}
 
-	s := stores[0]
+// TestStoreRecords: a record that cannot be read is an error while it may be
+// in force and nothing once it has expired, and expired ones are removed.
+func TestStoreRecords(t *testing.T) {
+	scope, now := "r-"+time.Now().Format(time.RFC3339Nano), time.Now().UTC()
+	s := open(t, scope)
+
+	if _, err := s.Save("a.test", stored("a", now)); err != nil {
+		t.Fatal(err)
+	}
 
 	exec := func(q string) {
 		if _, err := s.pool.Exec(context.Background(), q, scope); err != nil {

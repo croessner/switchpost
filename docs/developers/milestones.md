@@ -144,7 +144,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 - [x] **M12.1** Routing: weighted route groups with failover to another member before a transaction is uncertain, sender routes including the empty sender rule, `routing.relay_transport_ref`, `routing.mailbox_transport_ref`, an explicit null relay host, `routing.allowed_networks` for internal routes, and outage keys per exchanger.
 - [x] **M12.2** Partner TLS: the policy map (`smtp.policy_map_ref`, `smtp.tls_profiles`), `tls_policy: fingerprint` with SPKI pins, and `verify` on MX routes.
-- [ ] **M12.3** DANE and MTA-STS: the durable policy cache shared through PostgreSQL, a resolver cache, the local DNSSEC validator, and TLSA and STS evidence in the attempt record.
+- [x] **M12.3** DANE and MTA-STS: the durable policy cache shared through PostgreSQL, a resolver cache, the local DNSSEC validator, and TLSA and STS evidence in the attempt record.
 - [ ] **M12.4** TLS-RPT: reports by mail, the replicated service on PostgreSQL, and receiving reports, which stays off by default.
 - [ ] **M12.5** DKIM2: propagation of received signed reports, the TLS mode passed to the daemon, and signing of other null-sender mail. Also the confidential forwarding profile.
 

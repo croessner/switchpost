@@ -1368,9 +1368,13 @@ type DNSProfile struct {
 	Transport  string   `cfg:"dns.transport,enum=udp|tcp|tls,default=tls,reload=restart"`
 	ServerName string   `cfg:"dns.server_name,format=hostname,reload=restart"`
 	TLSProfile Ref      `cfg:"dns.tls_profile_ref,ref=tls_profiles,reload=restart"`
-	DNSSEC     string   `cfg:"dns.dnssec,enum=trusted_validator,later=local_validator,default=trusted_validator,reload=restart"`
-	Attempts   int64    `cfg:"dns.attempts,min=1,max=8,default=2,reload=restart"`
-	Timeout    Duration `cfg:"dns.timeout,min=100ms,max=30s,default=5s,reload=restart"`
+	// DNSSEC says who validates: the servers, whose AD bit counts, or this
+	// process itself (local_validator, M12.3) from the root's trust anchors
+	// or those of TrustAnchorFile, DS records in zone file form.
+	DNSSEC          string   `cfg:"dns.dnssec,enum=trusted_validator|local_validator,default=trusted_validator,reload=restart"`
+	TrustAnchorFile string   `cfg:"dns.trust_anchor_file,format=abspath,reload=restart"`
+	Attempts        int64    `cfg:"dns.attempts,min=1,max=8,default=2,reload=restart"`
+	Timeout         Duration `cfg:"dns.timeout,min=100ms,max=30s,default=5s,reload=restart"`
 	// CacheEntries bounds the answers each role keeps in memory for as
 	// long as their records allow, at most CacheTTL (M12.3); 0 keeps none.
 	CacheEntries int64    `cfg:"dns.cache_entries,min=0,max=10000000,default=10000,reload=restart"`

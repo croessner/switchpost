@@ -287,7 +287,11 @@ dns.profiles:
     dns.transport: tls
     dns.server_name: "resolver.internal.example.org"
     dns.tls_profile_ref: service-client
+    # trusted_validator believes the server's AD bit; local_validator (M12.3) checks every answer itself from the
+    # root's trust anchors, or those of dns.trust_anchor_file, and then takes any recursive server and transport.
     dns.dnssec: trusted_validator
+    dns.cache_entries: 10000
+    dns.cache_max_ttl: "1h"
     dns.attempts: 2
     dns.timeout: "5s"
 

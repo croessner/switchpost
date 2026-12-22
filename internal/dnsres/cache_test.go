@@ -47,6 +47,7 @@ func TestCache(t *testing.T) {
 		"indeterminate one": {Answer{Answers: []dnsmessage.Resource{mx(300)}}, 0},
 	} {
 		start := now
+
 		c.put("Name.Test", dnsmessage.TypeMX, tc.a)
 
 		if tc.lives > 0 {

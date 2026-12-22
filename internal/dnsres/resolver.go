@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/croessner/switchpost/internal/dnssec"
 	"github.com/croessner/switchpost/internal/timing"
 )
 
@@ -73,6 +74,10 @@ type Profile struct {
 	// divided by the attempts left.
 	Attempts int
 	Timeout  time.Duration
+	// Anchors make the resolver validate every answer itself (local
+	// validator, M12.3): the servers only fetch, over any transport, and
+	// their AD bit counts for nothing. Without them the servers validate.
+	Anchors []*dnssec.Anchor
 	// CacheEntries and CacheTTL bound the answers kept in memory; without
 	// either every question is asked.
 	CacheEntries int
@@ -96,7 +101,33 @@ var ErrIndeterminate = errors.New("dnsres: no answer")
 type Resolver struct {
 	p     Profile
 	cache *cache
+	local *dnssec.Validator // nil when the servers validate
 	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// server checks one server's address and how it may be reached.
+func (p Profile) server(s string) error {
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		return fmt.Errorf("dnsres: server %q: %w", s, err)
+	}
+
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("dnsres: server %q is not an address", s)
+	}
+
+	switch p.Transport {
+	case TransportTLS:
+	case TransportUDP, TransportTCP:
+		if !ip.Unmap().IsLoopback() && len(p.Anchors) == 0 {
+			return fmt.Errorf("dnsres: %s to %s: the AD bit is trusted over TLS or on loopback only", p.Transport, s)
+		}
+	default:
+		return fmt.Errorf("dnsres: unknown transport %q", p.Transport)
+	}
+
+	return nil
 }
 
 // New checks a profile and returns its resolver.
@@ -106,24 +137,8 @@ func New(p Profile) (*Resolver, error) {
 	}
 
 	for _, s := range p.Servers {
-		host, _, err := net.SplitHostPort(s)
-		if err != nil {
-			return nil, fmt.Errorf("dnsres: server %q: %w", s, err)
-		}
-
-		ip, err := netip.ParseAddr(host)
-		if err != nil {
-			return nil, fmt.Errorf("dnsres: server %q is not an address", s)
-		}
-
-		switch p.Transport {
-		case TransportTLS:
-		case TransportUDP, TransportTCP:
-			if !ip.Unmap().IsLoopback() {
-				return nil, fmt.Errorf("dnsres: %s to %s: the AD bit is trusted over TLS or on loopback only", p.Transport, s)
-			}
-		default:
-			return nil, fmt.Errorf("dnsres: unknown transport %q", p.Transport)
+		if err := p.server(s); err != nil {
+			return nil, err
 		}
 	}
 
@@ -138,7 +153,12 @@ func New(p Profile) (*Resolver, error) {
 
 	d := &net.Dialer{}
 
-	return &Resolver{p: p, cache: newCache(p.CacheEntries, p.CacheTTL), dial: d.DialContext}, nil
+	r := &Resolver{p: p, cache: newCache(p.CacheEntries, p.CacheTTL), dial: d.DialContext}
+	if len(p.Anchors) > 0 {
+		r.local = dnssec.New(r.fetch, p.Anchors)
+	}
+
+	return r, nil
 }
 
 // Query asks one question. A response code other than NOERROR and
@@ -150,7 +170,7 @@ func (r *Resolver) Query(ctx context.Context, name string, qtype dnsmessage.Type
 	}
 
 	ctx, op := timing.Start(ctx, timing.DNS, strings.TrimPrefix(qtype.String(), "Type"))
-	a, err := r.ask(ctx, name, qtype)
+	a, err := r.validated(ctx, name, qtype)
 	op.End(a.Status.String())
 
 	if err == nil {
@@ -160,14 +180,32 @@ func (r *Resolver) Query(ctx context.Context, name string, qtype dnsmessage.Type
 	return a, err
 }
 
+// ask lets a validating server answer.
 func (r *Resolver) ask(ctx context.Context, name string, qtype dnsmessage.Type) (Answer, error) {
 	n, err := dnsmessage.NewName(fqdn(name))
 	if err != nil {
 		return Answer{}, fmt.Errorf("dnsres: name: %w", err)
 	}
 
-	q := dnsmessage.Question{Name: n, Type: qtype, Class: dnsmessage.ClassINET}
+	var a Answer
 
+	err = r.attempts(ctx, name, func(ctx context.Context, server string) error {
+		m, _, err := r.exchange(ctx, server, dnsmessage.Question{Name: n, Type: qtype, Class: dnsmessage.ClassINET})
+		if err != nil {
+			return err
+		}
+
+		a, err = answer(m)
+		a.Server = server
+
+		return err
+	})
+
+	return a, err
+}
+
+// attempts asks the servers in turn until fn succeeds or the time is over.
+func (r *Resolver) attempts(ctx context.Context, name string, fn func(ctx context.Context, server string) error) error {
 	deadline := time.Now().Add(r.p.Timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
@@ -181,19 +219,14 @@ func (r *Resolver) ask(ctx context.Context, name string, qtype dnsmessage.Type) 
 			break
 		}
 
-		server := r.p.Servers[i%len(r.p.Servers)]
 		actx, cancel := context.WithTimeout(ctx, left/time.Duration(r.p.Attempts-i))
-		a, err := r.exchange(actx, server, q)
+		last = fn(actx, r.p.Servers[i%len(r.p.Servers)])
 
 		cancel()
 
-		if err == nil {
-			a.Server = server
-
-			return a, nil
+		if last == nil {
+			return nil
 		}
-
-		last = err
 
 		if ctx.Err() != nil {
 			break
@@ -204,45 +237,31 @@ func (r *Resolver) ask(ctx context.Context, name string, qtype dnsmessage.Type) 
 		last = context.DeadlineExceeded
 	}
 
-	return Answer{Status: Indeterminate}, fmt.Errorf("%w: %s: %w", ErrIndeterminate, q.Name, last)
+	return fmt.Errorf("%w: %s: %w", ErrIndeterminate, fqdn(name), last)
 }
 
 // exchange asks one server once; a truncated UDP answer is asked again
 // over TCP within the same attempt.
-func (r *Resolver) exchange(ctx context.Context, server string, q dnsmessage.Question) (Answer, error) {
+func (r *Resolver) exchange(ctx context.Context, server string, q dnsmessage.Question) (*dnsmessage.Message, []byte, error) {
 	switch r.p.Transport {
 	case TransportUDP:
-		m, err := r.udp(ctx, server, q)
-		if err != nil {
-			return Answer{}, err
-		}
-
-		if !m.Truncated {
-			return answer(m)
+		m, raw, err := r.udp(ctx, server, q)
+		if err != nil || !m.Truncated {
+			return m, raw, err
 		}
 
 		fallthrough
 	case TransportTCP:
-		m, err := r.stream(ctx, server, q, false)
-		if err != nil {
-			return Answer{}, err
-		}
-
-		return answer(m)
+		return r.stream(ctx, server, q, false)
 	default:
-		m, err := r.stream(ctx, server, q, true)
-		if err != nil {
-			return Answer{}, err
-		}
-
-		return answer(m)
+		return r.stream(ctx, server, q, true)
 	}
 }
 
-func (r *Resolver) udp(ctx context.Context, server string, q dnsmessage.Question) (*dnsmessage.Message, error) {
+func (r *Resolver) udp(ctx context.Context, server string, q dnsmessage.Question) (*dnsmessage.Message, []byte, error) {
 	conn, err := r.dial(ctx, "udp", server)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer conn.Close()
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
@@ -251,13 +270,13 @@ func (r *Resolver) udp(ctx context.Context, server string, q dnsmessage.Question
 		_ = conn.SetDeadline(d)
 	}
 
-	id, pkt, err := query(q)
+	id, pkt, err := query(q, r.local != nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if _, err := conn.Write(pkt); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	buf := make([]byte, 65535)
@@ -267,19 +286,19 @@ func (r *Resolver) udp(ctx context.Context, server string, q dnsmessage.Question
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		if m, ok := reply(buf[:n], id, q); ok {
-			return m, nil
+			return m, buf[:n], nil
 		}
 	}
 }
 
-func (r *Resolver) stream(ctx context.Context, server string, q dnsmessage.Question, secure bool) (*dnsmessage.Message, error) {
+func (r *Resolver) stream(ctx context.Context, server string, q dnsmessage.Question, secure bool) (*dnsmessage.Message, []byte, error) {
 	conn, err := r.dial(ctx, "tcp", server)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if secure {
@@ -292,7 +311,7 @@ func (r *Resolver) stream(ctx context.Context, server string, q dnsmessage.Quest
 		if err := tc.HandshakeContext(ctx); err != nil {
 			_ = conn.Close()
 
-			return nil, err
+			return nil, nil, err
 		}
 
 		conn = tc
@@ -305,45 +324,46 @@ func (r *Resolver) stream(ctx context.Context, server string, q dnsmessage.Quest
 		_ = conn.SetDeadline(d)
 	}
 
-	id, pkt, err := query(q)
+	id, pkt, err := query(q, r.local != nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	framed := binary.BigEndian.AppendUint16(make([]byte, 0, len(pkt)+2), uint16(len(pkt))) //nolint:gosec // a query is far below 64 KiB
 	if _, err := conn.Write(append(framed, pkt...)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var size [2]byte
 	if _, err := io.ReadFull(conn, size[:]); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	buf := make([]byte, binary.BigEndian.Uint16(size[:]))
 	if _, err := io.ReadFull(conn, buf); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	m, ok := reply(buf, id, q)
 	if !ok {
-		return nil, errors.New("dnsres: the reply does not answer the question")
+		return nil, nil, errors.New("dnsres: the reply does not answer the question")
 	}
 
-	return m, nil
+	return m, buf, nil
 }
 
 // query builds a recursive question with the AD bit set, which asks a
 // validating resolver to report its finding (RFC 6840 §5.7), and an
-// EDNS(0) buffer of 1232 octets.
-func query(q dnsmessage.Question) (uint16, []byte, error) {
+// EDNS(0) buffer of 1232 octets. A local validator asks for the signatures
+// instead (DO) and for data whatever the server thinks of it (CD).
+func query(q dnsmessage.Question, local bool) (uint16, []byte, error) {
 	var idb [2]byte
 	if _, err := rand.Read(idb[:]); err != nil {
 		return 0, nil, err
 	}
 
 	id := binary.BigEndian.Uint16(idb[:])
-	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, RecursionDesired: true, AuthenticData: true})
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, RecursionDesired: true, AuthenticData: !local, CheckingDisabled: local})
 	b.EnableCompression()
 
 	if err := b.StartQuestions(); err != nil {
@@ -359,7 +379,7 @@ func query(q dnsmessage.Question) (uint16, []byte, error) {
 	}
 
 	var rh dnsmessage.ResourceHeader
-	if err := rh.SetEDNS0(1232, dnsmessage.RCodeSuccess, false); err != nil {
+	if err := rh.SetEDNS0(1232, dnsmessage.RCodeSuccess, local); err != nil {
 		return 0, nil, err
 	}
 
