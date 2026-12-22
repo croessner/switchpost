@@ -149,3 +149,17 @@ func TestDiscardRouteConfig(t *testing.T) {
 		}
 	}
 }
+
+// TestAliasForwardAnyConfig: lookup.alias_forward_any needs an alias map
+// and a relay host and excludes a domain list.
+func TestAliasForwardAnyConfig(t *testing.T) {
+	const anchor = `    core.hostname: "mx.example.test"`
+
+	if _, diags := compileString(validWith(t, anchor, anchor+"\n    lookup.alias_forward_any: true")); !hasDiag(diags, CodeConflict, "lookup.alias_forward_any") {
+		t.Errorf("forward_any without alias map: %v", diags)
+	}
+
+	if _, diags := compileString(validWith(t, anchor, anchor+"\n    lookup.alias_forward_any: true\n    lookup.alias_forward_domains: [partner.test]")); !hasDiag(diags, CodeConflict, "lookup.alias_forward_domains") {
+		t.Errorf("forward_any with domains: %v", diags)
+	}
+}

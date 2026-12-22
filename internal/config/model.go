@@ -437,6 +437,9 @@ type Instance struct {
 	// AliasForwardDomains are the external domains an alias may forward
 	// to (proposal); an external target elsewhere is a broken mapping.
 	AliasForwardDomains []string `cfg:"lookup.alias_forward_domains,draft,format=hostname,max=1024,reload=next_transaction,view=receive"`
+	// AliasForwardAny (M5.3) lets an alias forward to any external
+	// domain through the relay host, like a Postfix virtual alias.
+	AliasForwardAny bool `cfg:"lookup.alias_forward_any,default=false,reload=next_transaction,view=receive"`
 	// AliasSelfTarget (M5.3) decides an alias that names itself among its
 	// targets (anna → anna, ben): loop (default) defers the RCPT like any
 	// loop; mailbox delivers to the address's own mailbox and expands the

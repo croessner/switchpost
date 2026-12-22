@@ -17,11 +17,12 @@ import (
 // "Aliases and forwarding"): recursively, with finite limits, detecting
 // loops along each path, never truncating.
 type aliases struct {
-	name    string
-	m       lookup.Map
-	limits  config.AliasLimits
-	forward []string // external domains an alias may forward to
-	self    bool     // lookup.alias_self_target: mailbox
+	name       string
+	m          lookup.Map
+	limits     config.AliasLimits
+	forward    []string // external domains an alias may forward to
+	forwardAny bool     // lookup.alias_forward_any: every external domain
+	self       bool     // lookup.alias_self_target: mailbox
 }
 
 // leaf is one final target of an expansion and the path to it.
@@ -58,7 +59,7 @@ func compileAliases(r *rules, ic config.Instance, lk *lookups) {
 	}
 
 	r.aliases = &aliases{
-		name: ic.AliasMap, m: lk.build(ic, ic.AliasMap, directoryMap), limits: ic.AliasLimits, forward: lower(ic.AliasForwardDomains),
+		name: ic.AliasMap, m: lk.build(ic, ic.AliasMap, directoryMap), limits: ic.AliasLimits, forward: lower(ic.AliasForwardDomains), forwardAny: ic.AliasForwardAny,
 		self: ic.AliasSelfTarget == "mailbox",
 	}
 }
@@ -202,7 +203,7 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 
 	route, served := x.domains[domain]
 	if !served {
-		if !slices.Contains(x.a.forward, domain) || x.r.relayHost == "" {
+		if !x.a.forwardAny && !slices.Contains(x.a.forward, domain) || x.r.relayHost == "" {
 			// A broken operator mapping: defer and alert.
 			x.r.aliasAlarm("external target outside lookup.alias_forward_domains", addr)
 

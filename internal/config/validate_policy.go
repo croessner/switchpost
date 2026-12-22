@@ -61,6 +61,8 @@ func validatePolicy(in Instance, ip Path, c *Config, fail func(Code, Path, strin
 		validateAliasRef(in, ip, fail)
 	}
 
+	validateForwardAny(in, ip, fail)
+
 	// Characters of a dot-atom other than letters, digits and the dot,
 	// so that a delimiter never splits a domain or a quoted local part.
 	if strings.Trim(in.RecipientDelimiter, "!#$%&'*+-/=?^_`{|}~") != "" {
@@ -1043,6 +1045,19 @@ func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail f
 		validateAccessRef(in, mapRef, p, ip, fail)
 	case use == "account_access":
 		validateAccountAccessRef(in, mapRef, p, ip, fail)
+	}
+}
+
+// validateForwardAny checks lookup.alias_forward_any: it excludes a
+// domain list and needs an alias map and the relay host that carries
+// the forwarded mail.
+func validateForwardAny(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case !in.AliasForwardAny:
+	case len(in.AliasForwardDomains) > 0:
+		fail(CodeConflict, ip.Child("lookup.alias_forward_domains"), "either lookup.alias_forward_any or lookup.alias_forward_domains")
+	case in.AliasMap == "" || in.RoutingDefaults.RelayHost == "":
+		fail(CodeConflict, ip.Child("lookup.alias_forward_any"), "lookup.alias_map_ref and routing.defaults routing.relayhost_ref, which carries the forwarded mail")
 	}
 }
 

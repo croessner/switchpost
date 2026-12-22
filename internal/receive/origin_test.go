@@ -189,6 +189,20 @@ func TestAliasExpansion(t *testing.T) {
 	}
 }
 
+// TestAliasForwardAny: lookup.alias_forward_any forwards a target at
+// any external domain through the relay host.
+func TestAliasForwardAny(t *testing.T) {
+	addr, _ := aliasPipeline(t, map[string][]string{"out@example.test": {"someone@elsewhere.test"}}, func(ic *config.Instance) {
+		ic.AliasForwardAny = true
+		ic.RoutingDefaults.RelayHost = "smarthost"
+	})
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<out@example.test>"), "250 ")
+}
+
 // TestAliasFailures: a loop, an exceeded limit, an external target
 // outside the forwarding domains and a target without a mailbox defer
 // the RCPT with 451 4.3.0; nothing is truncated or bounced.
