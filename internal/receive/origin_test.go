@@ -583,3 +583,47 @@ func TestExtensionTargets(t *testing.T) {
 		}
 	}
 }
+
+// TestListMaps: list maps (M5.3) serve as recipients, alias and access
+// maps; members answer in order, a miss asks the next member, and every
+// member is normalized for its consumer.
+func TestListMaps(t *testing.T) {
+	addr, st := aliasPipeline(t, map[string][]string{"team@example.test": {"user@example.test"}}, func(ic *config.Instance) {
+		ic.Maps["relay"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^dsn-relay(\+[^@]*)?@example\.test$`, Values: []string{"relay"}}}}
+		ic.Maps["rcpts"] = config.LookupMap{Type: "list", MapsRef: []string{"dir", "relay"}}
+		ic.Maps["trap"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^ghost@example\.test$`, Values: []string{"anna@example.test"}}}}
+		ic.Maps["allaliases"] = config.LookupMap{Type: "list", MapsRef: []string{"aliases", "trap"}}
+		ic.Maps["blocked"] = config.LookupMap{Type: "static", Entries: map[string][]string{"user@EXAMPLE.test": {"REJECT"}}}
+		ic.Maps["roles"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^(?i)admin@`, Values: []string{"REJECT"}}}}
+		ic.Maps["access"] = config.LookupMap{Type: "list", MapsRef: []string{"blocked", "roles"}}
+		ic.InboundDomains[0].RecipientsMap = "rcpts"
+		ic.AliasMap = "allaliases"
+		ic.RcptRules = []config.RcptRule{{ID: "access", Mode: "enforce", Use: "access_map", MapRef: "access"}}
+	})
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "550 5.7.1")   // first access member
+	expect(t, c.cmd("RCPT TO:<Admin@example.test>"), "550 5.7.1")  // second access member
+	expect(t, c.cmd("RCPT TO:<dsn-relay+x@example.test>"), "250 ") // second recipients member
+	expect(t, c.cmd("RCPT TO:<team@example.test>"), "250 ")        // first alias member
+	expect(t, c.cmd("RCPT TO:<ghost@example.test>"), "250 ")       // second alias member
+	expect(t, c.cmd("DATA"), "354")
+
+	got := c.cmd(content + ".")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+
+	want := map[string]bool{"dsn-relay+x@example.test": true, "user@example.test": true, "anna@example.test": true}
+	if len(j.Env.Recipients) != len(want) {
+		t.Fatalf("recipients: %+v", j.Env.Recipients)
+	}
+
+	for _, r := range j.Env.Recipients {
+		if !want[r.Effective] {
+			t.Fatalf("recipient %+v", r)
+		}
+	}
+}

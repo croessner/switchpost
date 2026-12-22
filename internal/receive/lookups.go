@@ -12,6 +12,26 @@ import (
 
 // lookups are the instance's external lookup clients and the maps that
 // name their data sets, all behind one limiter (lookup.max_parallel).
+// member builds a consumer's view of one map: static keys normalized for
+// it, a connection map as it is.
+type member func(config.LookupMap, lookup.Map) lookup.Map
+
+// build returns the consumer's view of the named map; a list map (M5.3)
+// becomes its members, each built the same way, asked in order.
+func (lk *lookups) build(ic config.Instance, name string, b member) lookup.Map {
+	m := ic.Maps[name]
+	if !m.List() {
+		return b(m, lk.maps[name])
+	}
+
+	out := make(lookup.First, 0, len(m.MapsRef))
+	for _, ref := range m.MapsRef {
+		out = append(out, b(ic.Maps[ref], lk.maps[ref]))
+	}
+
+	return out
+}
+
 type lookups struct {
 	maps    map[string]lookup.Map           // maps with a connection
 	senders map[string]lookup.SenderChecker // maps with lookup.service: sender

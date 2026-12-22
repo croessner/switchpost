@@ -74,6 +74,22 @@ type Map interface {
 	Lookup(ctx context.Context, key string) Result
 }
 
+// First asks its maps in order, like a Postfix map list (M5.3): the first
+// hit answers, a genuine miss asks the next map, and an error answers at
+// once, so a failed member never lets a later one decide.
+type First []Map
+
+// Lookup returns the first hit, the first error, or a miss.
+func (f First) Lookup(ctx context.Context, key string) Result {
+	for _, m := range f {
+		if r := m.Lookup(ctx, key); r.Kind != Miss {
+			return r
+		}
+	}
+
+	return Result{Kind: Miss}
+}
+
 // Static is a map held in the configuration.
 type Static map[string][]string
 

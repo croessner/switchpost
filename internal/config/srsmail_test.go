@@ -192,6 +192,7 @@ func TestSRSMailConnection(t *testing.T) {
 		{"private network", srsmailConnection(t, sock+tok+"        lookup.network: private\n", "srs_return"), CodeConflict, "lookup.connections/srs"},
 		{"other map", srsmailConnection(t, sock+tok, "transport"), CodeConflict, "lookup.maps/returns/lookup.name"},
 		{"token on socketmap", strings.Replace(srsmailConnection(t, sock+tok, "srs_return"), "lookup.type: srsmail", "lookup.type: socketmap", 1), CodeConflict, "lookup.connections/srs/lookup.token"},
+		{"list member", strings.Replace(srsmailConnection(t, sock+tok, "srs_return"), "lookup.name: srs_return\n", "lookup.name: srs_return\n      both: {lookup.type: list, lookup.maps_ref: [returns]}\n", 1), CodeConflict, "lookup.maps/both/lookup.maps_ref/0"},
 		{"token on grpc", strings.Replace(srsmailConnection(t, "        lookup.endpoint: \"directory.example.test:8443\"\n"+tok, "srs_return"), "lookup.type: srsmail", "lookup.type: grpc", 1), CodeConflict, "lookup.connections/srs/lookup.token"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -840,6 +840,11 @@ core.instances:
             lookup.values: ["REJECT no-reply addresses accept no mail"]
           - lookup.pattern: '^(?i)(postmaster|abuse)@'
             lookup.values: ["DUNNO"]
+      # M5.3: a list map asks its members in order, like a Postfix map list: the first hit answers, a
+      # miss asks the next, an error defers. It serves as recipients, alias, access or canonical map.
+      # all_access:
+      #   lookup.type: list
+      #   lookup.maps_ref: [role_access, access]
       # M5: a MIME header map for cleanup.mime_header_map_ref sees each Content-* field, unfolded, as
       # "Name: value"; one value per pattern: REJECT, DEFER, INFO (logged without the field), OK or DUNNO.
       attachment_types:

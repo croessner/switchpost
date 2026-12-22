@@ -58,7 +58,7 @@ func compileAliases(r *rules, ic config.Instance, lk *lookups) {
 	}
 
 	r.aliases = &aliases{
-		name: ic.AliasMap, m: directoryMap(ic.Maps[ic.AliasMap], lk.maps[ic.AliasMap]), limits: ic.AliasLimits, forward: lower(ic.AliasForwardDomains),
+		name: ic.AliasMap, m: lk.build(ic, ic.AliasMap, directoryMap), limits: ic.AliasLimits, forward: lower(ic.AliasForwardDomains),
 		self: ic.AliasSelfTarget == "mailbox",
 	}
 }

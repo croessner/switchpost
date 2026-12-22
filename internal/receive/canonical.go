@@ -36,7 +36,7 @@ func compileCanonical(r *rules, ic config.Instance, lk *lookups) {
 
 		for _, n := range names {
 			if n != "" {
-				out = append(out, namedMap{n, canonicalMap(ic.Maps[n], lk.maps[n])})
+				out = append(out, namedMap{n, lk.build(ic, n, canonicalMap)})
 			}
 		}
 

@@ -43,7 +43,7 @@ func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
 // validateDestinationMap requires a static map whose every hit names a
 // rate profile; dynamic sources are not implemented yet.
 func validateDestinationMap(c *Config, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
-	if refuseRegexp(m, mp, "destination limits", fail) {
+	if refuseRegexp(m, mp, "destination limits", fail) || refuseList(m, mp, "destination limits", fail) {
 		return
 	}
 

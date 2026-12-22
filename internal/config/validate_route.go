@@ -234,6 +234,10 @@ func validateTransportMap(c *Config, in Instance, e RouteChoice, ep, ip Path, fa
 
 	mp := ip.Child("lookup.maps").Child(e.MapRef)
 
+	if refuseList(m, mp, "transport maps; list the maps as entries of smtp.route_selection", fail) {
+		return
+	}
+
 	if m.Regexp() {
 		validateRegexpTransport(c, m, e, ep, mp, fail)
 

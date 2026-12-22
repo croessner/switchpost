@@ -1,0 +1,69 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestListMaps: a list map (M5.3) names 1 to 8 existing members that are
+// no lists and no srsmail map; recipients, alias, access and canonical
+// consumers check each member as their own map, the other consumers
+// refuse a list.
+func TestListMaps(t *testing.T) {
+	const anchor = `    core.hostname: "mx.example.test"`
+
+	maps := `
+    lookup.maps:
+      dir: {lookup.type: static, lookup.entries: {"anna@example.test": [u1]}}
+      relay:
+        lookup.type: regexp
+        lookup.patterns:
+          - {lookup.pattern: '^dsn-relay@example\.test$', lookup.values: [relay]}
+      acc: {lookup.type: static, lookup.entries: {"anna@example.test": [REJECT]}}
+      both: {lookup.type: list, lookup.maps_ref: [dir, relay]}
+      accs: {lookup.type: list, lookup.maps_ref: [acc]}`
+	use := `
+    smtpd.rcpt_rules:
+      - {smtpd.use: access_map, smtpd.map_ref: accs}`
+	src := validWith(t, anchor, anchor+maps+use)
+	src = strings.Replace(src, `      - smtpd.domain: "example.test"
+        smtpd.route_ref: mailbox`, `      - smtpd.domain: "example.test"
+        smtpd.route_ref: mailbox
+        smtpd.recipients_map_ref: both`, 1)
+
+	g := mustCompile(t, src)
+	if m := g.model.Instances["mx.Kunde.example"].Maps["both"]; !m.List() || len(m.MapsRef) != 2 {
+		t.Fatalf("list map %+v", m)
+	}
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+	}{
+		"unknown member":  {"[dir, relay]", "[dir, nope]", CodeUnknownReference},
+		"nested list":     {"lookup.maps_ref: [acc]}", "lookup.maps_ref: [both]}", CodeConflict},
+		"twice":           {"[dir, relay]", "[dir, dir]", CodeConflict},
+		"empty":           {"[dir, relay]", "[]", CodeRequired},
+		"entries too":     {"lookup.maps_ref: [acc]}", "lookup.maps_ref: [acc], lookup.entries: {a: [b]}}", CodeConflict},
+		"refs on static":  {`acc: {lookup.type: static,`, `acc: {lookup.type: static, lookup.maps_ref: [dir],`, CodeConflict},
+		"member value":    {"[REJECT]", "[MAYBE]", CodeInvalidValue},
+		"account access":  {"smtpd.use: access_map", "smtpd.use: account_access", CodeValueNotImplemented},
+		"recipient value": {`{"anna@example.test": [u1]}`, `{"anna": [u1]}`, CodeInvalidValue},
+	} {
+		bad := strings.Replace(src, tc.old, tc.new, 1)
+		if bad == src {
+			t.Fatalf("%s: pattern %q not found", name, tc.old)
+		}
+
+		_, diags := compileString(bad)
+
+		found := false
+		for _, d := range diags {
+			found = found || d.Code == tc.code
+		}
+
+		if !found {
+			t.Errorf("%s: %v, want %s", name, diags, tc.code)
+		}
+	}
+}

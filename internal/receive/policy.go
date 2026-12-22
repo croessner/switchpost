@@ -241,7 +241,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 		}
 
 		if c.Use == "access_map" {
-			m.mapName, m.access = c.MapRef, accessMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+			m.mapName, m.access = c.MapRef, lk.build(ic, c.MapRef, accessMap)
 		}
 
 		if c.Use == "sender_login" {

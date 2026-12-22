@@ -276,7 +276,7 @@ func validateBccMap(in Instance, ip, rp Path, r BccRule, allowed func(Path, stri
 		fail(CodeUnknownReference, rp.Child("bcc.map_ref"), "the name of a lookup.maps entry of this instance")
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a bcc map")
-	case refuseRegexp(m, mp, "bcc maps", fail):
+	case refuseRegexp(m, mp, "bcc maps", fail), refuseList(m, mp, "bcc maps", fail):
 	case m.ConnectionRef == "":
 		seen := map[string]string{}
 
@@ -344,6 +344,10 @@ func validateCanonicalMap(in Instance, ip Path, key, name string, fail func(Code
 	switch {
 	case !ok:
 		fail(CodeUnknownReference, ip.Child(key), "the name of a lookup.maps entry of this instance")
+	case m.List():
+		for _, ref := range knownMembers(in, m) {
+			validateCanonicalMap(in, ip, key, ref, fail)
+		}
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a canonical map")
 	case m.Regexp():
@@ -406,6 +410,12 @@ func validateAliasRef(in Instance, ip Path, fail func(Code, Path, string, ...Sou
 	switch {
 	case !ok:
 		fail(CodeUnknownReference, ip.Child("lookup.alias_map_ref"), "the name of a lookup.maps entry of this instance")
+	case m.List():
+		for _, ref := range knownMembers(in, m) {
+			sub := in
+			sub.AliasMap = ref
+			validateAliasRef(sub, ip, fail)
+		}
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for an alias map")
 	case m.Regexp():
@@ -475,6 +485,17 @@ func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, 
 		return
 	}
 
+	if m.List() || len(m.MapsRef) > 0 {
+		validateListMap(in, m, mp, fail)
+
+		return
+	}
+
+	validateKeyedMap(in, m, mp, fail)
+}
+
+// validateKeyedMap checks a static map or a data set of a connection.
+func validateKeyedMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
 	switch {
 	case m.ConnectionRef == "" && m.Name != "":
 		fail(CodeConflict, mp.Child("lookup.name"), "lookup.name only with lookup.connection_ref")
@@ -554,6 +575,57 @@ func validatePatternValues(m LookupMap, mp Path, one bool, valid func(string) bo
 			}
 		}
 	}
+}
+
+// validateListMap checks a list map: local, with 1 to 8 members that
+// exist and are no list maps themselves.
+func validateListMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case !m.List():
+		fail(CodeConflict, mp.Child("lookup.maps_ref"), "lookup.maps_ref only with lookup.type list")
+	case m.ConnectionRef != "" || m.Name != "" || m.Service != "map" || len(m.Entries) > 0:
+		fail(CodeConflict, mp.Child("lookup.type"), "a list map has only lookup.maps_ref")
+	case len(m.MapsRef) == 0:
+		fail(CodeRequired, mp.Child("lookup.maps_ref"), "the member maps of this list map")
+	}
+
+	for i, ref := range m.MapsRef {
+		member, ok := in.Maps[ref]
+
+		switch {
+		case !ok:
+			fail(CodeUnknownReference, mp.Child("lookup.maps_ref").Index(i), "the name of a lookup.maps entry of this instance")
+		case member.List():
+			fail(CodeConflict, mp.Child("lookup.maps_ref").Index(i), "a map that is not a list map")
+		case member.ConnectionRef != "" && in.Connections[member.ConnectionRef].Type == "srsmail":
+			fail(CodeConflict, mp.Child("lookup.maps_ref").Index(i), "a map that is not srsmail's return map, which stands alone")
+		case slices.Index(m.MapsRef, ref) != i:
+			fail(CodeConflict, mp.Child("lookup.maps_ref").Index(i), "each member once")
+		}
+	}
+}
+
+// refuseList refuses a list map for a consumer that takes one map only.
+func refuseList(m LookupMap, mp Path, use string, fail func(Code, Path, string, ...Source)) bool {
+	if m.List() {
+		fail(CodeValueNotImplemented, mp.Child("lookup.type"), "a single map; list maps serve recipients, alias, access and canonical maps, not "+use)
+	}
+
+	return m.List()
+}
+
+// knownMembers returns the members of a list map that exist and are no
+// list maps; validateListMap reports the others once.
+func knownMembers(in Instance, m LookupMap) []string {
+	var out []string
+
+	for _, ref := range m.MapsRef {
+		if member, ok := in.Maps[ref]; ok && !member.List() {
+			out = append(out, ref)
+		}
+	}
+
+	return out
 }
 
 // refuseRegexp refuses a regexp map where a consumer needs exact keys.
@@ -734,7 +806,7 @@ func validateSenderLoginRef(in Instance, ref string, p, ip Path, fail func(Code,
 		fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry with the sender logins")
 	case !ok:
 		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
-	case refuseRegexp(m, mp, "sender_login maps", fail):
+	case refuseRegexp(m, mp, "sender_login maps", fail), refuseList(m, mp, "sender_login maps", fail):
 	case m.ConnectionRef == "":
 		validateSenderLogins(m, mp, fail)
 	case m.Service == "access":
@@ -981,6 +1053,10 @@ func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, P
 		fail(CodeRequired, p.Child("smtpd.map_ref"), "the lookup.maps entry of the access map")
 	case !ok:
 		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
+	case m.List():
+		for _, ref := range knownMembers(in, m) {
+			validateAccessRef(in, ref, p, ip, fail)
+		}
 	case m.Regexp():
 		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code, optionally followed by a space and text, or PREPEND followed by a header field", fail)
 	case m.ConnectionRef == "":
@@ -994,13 +1070,17 @@ func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, P
 // as an access map, but static keys are account IDs, matched exactly.
 func validateAccountAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, Path, string, ...Source)) {
 	m, ok := in.Maps[mapRef]
+	mp := ip.Child("lookup.maps").Child(mapRef)
+
+	if refuseList(m, mp, "account_access maps", fail) {
+		return
+	}
+
 	if !ok || m.ConnectionRef != "" || m.Regexp() {
 		validateAccessRef(in, mapRef, p, ip, fail)
 
 		return
 	}
-
-	mp := ip.Child("lookup.maps").Child(mapRef)
 
 	for _, k := range sortedKeys(m.Entries) {
 		ep := mp.Child("lookup.entries").Child(k)
@@ -1028,6 +1108,12 @@ func validateRecipientsRef(in Instance, d InboundDomain, p, ip Path, fail func(C
 	switch {
 	case !ok:
 		fail(CodeUnknownReference, p, "the name of a lookup.maps entry of this instance")
+	case m.List():
+		for _, ref := range knownMembers(in, m) {
+			sub := d
+			sub.RecipientsMap = ref
+			validateRecipientsRef(in, sub, p, ip, fail)
+		}
 	case m.ConnectionRef != "" && m.Service != "map":
 		fail(CodeConflict, mp.Child("lookup.service"), "map for a recipients map")
 	case m.ConnectionRef == "":

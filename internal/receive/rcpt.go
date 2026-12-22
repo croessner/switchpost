@@ -52,7 +52,7 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 	for _, d := range ic.InboundDomains {
 		if d.RecipientsMap != "" {
 			m := ic.Maps[d.RecipientsMap]
-			r.dirs[config.DomainKey(d.Domain)] = rcptDir{name: d.RecipientsMap, m: directoryMap(m, lk.maps[d.RecipientsMap]),
+			r.dirs[config.DomainKey(d.Domain)] = rcptDir{name: d.RecipientsMap, m: lk.build(ic, d.RecipientsMap, directoryMap),
 				returns: m.ConnectionRef != "" && ic.Connections[m.ConnectionRef].Type == "srsmail"}
 		}
 	}
@@ -67,7 +67,7 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 
 		switch c.Use {
 		case "access_map":
-			rr.access = accessMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
+			rr.access = lk.build(ic, c.MapRef, accessMap)
 		case "account_access":
 			rr.access = accountMap(ic.Maps[c.MapRef], lk.maps[c.MapRef])
 		}
