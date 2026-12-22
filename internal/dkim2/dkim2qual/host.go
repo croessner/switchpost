@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -31,8 +32,9 @@ import (
 	"github.com/croessner/switchpost/internal/dkim2"
 )
 
-// Generation names every host's protected generation directory.
-const Generation = "5a17c0de5a17c0de5a17c0de5a17c0de"
+// generation names a host's protected generation directory; each
+// rotation has its own.
+func generation(rotation int) string { return fmt.Sprintf("5a17c0de5a17c0de5a17c0de%08x", rotation) }
 
 // Host is one simulated MTA: a domain, its tenant and its daemon.
 type Host struct {
@@ -42,6 +44,9 @@ type Host struct {
 	Client               *dkim2.Client
 	// Dir is the host's directory below the root, set by Prepare.
 	Dir string
+
+	rotation int
+	stop     func()
 }
 
 var capFiles = map[dkim2.Route]string{
@@ -52,15 +57,16 @@ var capFiles = map[dkim2.Route]string{
 	dkim2.RouteReport:  "switchpost-dsn-sign-capability",
 }
 
-// uses are the signing uses of every host's own domain.
-var uses = []struct{ use, selector string }{
-	{"originator", "o1"}, {"ordinary_transit", "t1"}, {"delivery_status", "d1"},
+// uses are the signing uses of every host's own domain with the letter of
+// their selectors; the digit counts the key generations from 1.
+var uses = []struct{ use, letter string }{
+	{"originator", "o"}, {"ordinary_transit", "t"}, {"delivery_status", "d"},
 }
 
 // CapFile is the path of a route's capability in the host's generation,
 // for a SwitchPost configuration that reads it.
 func (h *Host) CapFile(r dkim2.Route) string {
-	return filepath.Join(h.Dir, Generation, capFiles[r])
+	return filepath.Join(h.Dir, generation(h.rotation), capFiles[r])
 }
 
 // Endpoint is the daemon's loopback URL.
@@ -72,7 +78,7 @@ func (h *Host) Prepare(t testing.TB, root string) map[string]string {
 	t.Helper()
 
 	dir := filepath.Join(root, h.Name)
-	gen := filepath.Join(dir, Generation)
+	gen := filepath.Join(dir, generation(h.rotation))
 	h.Dir = dir
 
 	if err := os.MkdirAll(gen, 0o700); err != nil {
@@ -92,6 +98,8 @@ func (h *Host) Prepare(t testing.TB, root string) map[string]string {
 	var handles, profiles, policies, entries []any
 
 	for _, u := range uses {
+		selector := fmt.Sprintf("%s%d", u.letter, h.rotation+1)
+
 		key, err := rsa.GenerateKey(rand.Reader, 3072)
 		if err != nil {
 			t.Fatal(err)
@@ -100,7 +108,7 @@ func (h *Host) Prepare(t testing.TB, root string) map[string]string {
 		spki, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
 		sum := sha256.Sum256(spki)
 		pkcs8, _ := x509.MarshalPKCS8PrivateKey(key)
-		profile, handle, file := h.Name+"-"+u.selector, h.Name+"-"+u.selector+"-key", u.selector+".pem"
+		profile, handle, file := h.Name+"-"+selector, h.Name+"-"+selector+"-key", selector+".pem"
 
 		write(t, filepath.Join(gen, file), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
 
@@ -108,7 +116,7 @@ func (h *Host) Prepare(t testing.TB, root string) map[string]string {
 		profiles = append(profiles, map[string]any{
 			"id": profile, "domain": h.Domain, "status": "active",
 			"credentials": []any{map[string]any{
-				"algorithm": "rsa-sha256", "selector": u.selector,
+				"algorithm": "rsa-sha256", "selector": selector,
 				"public_key_spki": base64.StdEncoding.EncodeToString(spki), "handle_id": handle,
 			}},
 		})
@@ -120,7 +128,7 @@ func (h *Host) Prepare(t testing.TB, root string) map[string]string {
 			"tenant_id": h.Tenant, "domain": h.Domain, "use": u.use, "handle_id": handle,
 			"algorithm": "rsa-sha256", "public_spki_sha256": base64.StdEncoding.EncodeToString(sum[:]), "private_key_file": file,
 		})
-		records[u.selector+"._domainkey."+h.Domain+"."] = "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PublicKey(&key.PublicKey))
+		records[selector+"._domainkey."+h.Domain+"."] = "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PublicKey(&key.PublicKey))
 	}
 
 	writeJSON(t, filepath.Join(gen, "datasource"), map[string]any{"version": "dkim2-datasource-v1", "handles": handles, "profiles": profiles, "policies": policies})
@@ -157,7 +165,7 @@ signing:
   backend: flat_file
   datasource_file: %[2]s/datasource
   private_manifest_file: %[2]s/private-manifest
-`, Generation, gen, h.Port, h.Tenant)
+`, generation(h.rotation), gen, h.Port, h.Tenant)
 	write(t, filepath.Join(dir, "dkim2d.yaml"), []byte(config))
 
 	return records
@@ -177,9 +185,13 @@ func (h *Host) Start(t testing.TB, bin, root string) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() {
+	h.stop = sync.OnceFunc(func() {
 		_ = cmd.Process.Signal(os.Interrupt)
 		_ = cmd.Wait()
+	})
+
+	t.Cleanup(func() {
+		h.stop()
 
 		if t.Failed() {
 			t.Logf("%s daemon log:\n%s", h.Name, tail(logs.String(), 40))
@@ -209,6 +221,62 @@ func (h *Host) Start(t testing.TB, bin, root string) {
 	}
 
 	h.Client = c
+}
+
+// Restart stops the daemon and starts it again, which empties its caches.
+func (h *Host) Restart(t testing.TB, bin, root string) {
+	t.Helper()
+	h.stop()
+	h.Start(t, bin, root)
+}
+
+// Rotate gives the host a new generation, new keys under new selectors
+// and new capabilities, restarts its daemon on it and returns the new
+// keys' TXT records.
+func (h *Host) Rotate(t testing.TB, bin, root string) map[string]string {
+	t.Helper()
+	h.stop()
+	h.rotation++
+
+	records := h.Prepare(t, root)
+	h.Start(t, bin, root)
+
+	return records
+}
+
+// Zone holds the TXT records the authority serves.
+type Zone struct {
+	mu  sync.Mutex
+	txt map[string]string
+}
+
+// Publish adds records.
+func (z *Zone) Publish(records map[string]string) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+
+	if z.txt == nil {
+		z.txt = map[string]string{}
+	}
+
+	maps.Copy(z.txt, records)
+}
+
+// Withdraw removes the record name.
+func (z *Zone) Withdraw(name string) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+
+	delete(z.txt, name)
+}
+
+func (z *Zone) lookup(name string) (string, bool) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+
+	txt, ok := z.txt[name]
+
+	return txt, ok
 }
 
 func tail(s string, n int) string {
@@ -250,10 +318,10 @@ func writeJSON(t testing.TB, path string, v any) {
 	write(t, path, b)
 }
 
-// ServeDNS answers TXT queries for records on 127.0.0.1:53 over UDP;
+// ServeDNS answers TXT queries for the zone's records on 127.0.0.1:53 over UDP;
 // every other name is NXDOMAIN. An RSA-3072 key record fits one UDP
 // reply, so no TCP fallback is served.
-func ServeDNS(t testing.TB, records map[string]string) func() {
+func ServeDNS(t testing.TB, zone *Zone) func() {
 	t.Helper()
 
 	pc, err := net.ListenPacket("udp4", "127.0.0.1:53")
@@ -272,7 +340,7 @@ func ServeDNS(t testing.TB, records map[string]string) func() {
 				return
 			}
 
-			if out := answer(buf[:n], records); out != nil {
+			if out := answer(buf[:n], zone); out != nil {
 				_, _ = pc.WriteTo(out, addr)
 			}
 		}
@@ -286,7 +354,7 @@ func ServeDNS(t testing.TB, records map[string]string) func() {
 }
 
 // answer builds the authority's reply.
-func answer(query []byte, records map[string]string) []byte {
+func answer(query []byte, zone *Zone) []byte {
 	var p dnsmessage.Parser
 
 	h, err := p.Start(query)
@@ -300,7 +368,7 @@ func answer(query []byte, records map[string]string) []byte {
 	}
 
 	rh := dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true, RecursionDesired: h.RecursionDesired}
-	txt, ok := records[strings.ToLower(q.Name.String())]
+	txt, ok := zone.lookup(strings.ToLower(q.Name.String()))
 
 	switch {
 	case !ok:

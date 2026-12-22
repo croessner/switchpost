@@ -146,15 +146,13 @@ func TestDKIM2RoleChain(t *testing.T) {
 	dest := &dkim2qual.Host{Name: "dest", Domain: "dest.test", Tenant: "t-dest", Port: 8415}
 	daemons := []*dkim2qual.Host{origin, idn, f1, f2, dest}
 
-	records := map[string]string{}
+	zone := &dkim2qual.Zone{}
 
 	for _, h := range daemons {
-		for name, txt := range h.Prepare(t, root) {
-			records[name] = txt
-		}
+		zone.Publish(h.Prepare(t, root))
 	}
 
-	defer dkim2qual.ServeDNS(t, records)()
+	defer dkim2qual.ServeDNS(t, zone)()
 
 	for _, h := range daemons {
 		h.Start(t, bin, root)

@@ -42,15 +42,13 @@ func TestDKIM2Qualification(t *testing.T) {
 		{Name: "dest", Domain: "dest.test", Tenant: "t-dest", Port: 8404},
 	}
 
-	records := map[string]string{}
+	zone := &dkim2qual.Zone{}
 
 	for _, h := range hosts {
-		for name, txt := range h.Prepare(t, root) {
-			records[name] = txt
-		}
+		zone.Publish(h.Prepare(t, root))
 	}
 
-	stopDNS := dkim2qual.ServeDNS(t, records)
+	stopDNS := dkim2qual.ServeDNS(t, zone)
 	defer stopDNS()
 
 	for _, h := range hosts {
@@ -64,6 +62,48 @@ func TestDKIM2Qualification(t *testing.T) {
 	t.Run("refusals", q.refusals)
 	t.Run("retry", q.retry)
 	t.Run("utf8", q.utf8)
+	t.Run("key rotation", func(t *testing.T) { q.keyRotation(t, zone, bin, root) })
+}
+
+// keyRotation (release gate 8): the originator changes its keys, their
+// selectors and its capabilities. A message signed before verifies as
+// long as the old record is published and no longer afterwards, one
+// signed after it verifies throughout, and a capability of the old
+// generation signs nothing.
+func (q qual) keyRotation(t *testing.T, zone *dkim2qual.Zone, bin, root string) {
+	path := env("a@origin.test", "rotate@dest.test")
+	accepted := func(m []byte) bool {
+		v := verify(t, q.dest, m, path)
+
+		return v.Disposition == "accept" && arPass(v)
+	}
+
+	before := q.sign(t, qualMessage("rotate@dest.test"), path)
+	old := *q.origin
+
+	zone.Publish(q.origin.Rotate(t, bin, root))
+
+	after := q.sign(t, qualMessage("rotate@dest.test"), path)
+
+	if !bytes.Contains(before, []byte("o1")) || bytes.Contains(before, []byte("o2")) || !bytes.Contains(after, []byte("o2")) || bytes.Contains(after, []byte("o1")) {
+		t.Fatalf("selectors before and after:\n%s\n%s", before, after)
+	}
+
+	if !accepted(before) || !accepted(after) {
+		t.Fatal("both keys are published: both messages must verify")
+	}
+
+	if res, err := old.Client.Sign(context.Background(), qualMessage("rotate@dest.test"), path, old.Tenant, old.Domain); err == nil && res.Accepted() {
+		t.Fatalf("a capability of the old generation signed: %+v", res)
+	}
+
+	zone.Withdraw("o1._domainkey.origin.test.")
+	// Without its cache of the old record.
+	q.dest.Restart(t, bin, root)
+
+	if accepted(before) || !accepted(after) {
+		t.Fatalf("after the old key's withdrawal: before %t, after %t", accepted(before), accepted(after))
+	}
 }
 
 // utf8 (M3.6 WP-3b): an SMTPUTF8 envelope with a UTF-8
