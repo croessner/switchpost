@@ -810,7 +810,18 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 	}
 
 	reply, err = s.call(ctx, "/v1/deliver", map[string]string{"context_id": c.ID, "branch_id": srsBranch})
-	if srsLost(err, res) || a.srsFailed(err, reply, res) {
+	if srsLost(err, res) {
+		return
+	}
+
+	if a.srsFailed(err, reply, res) {
+		if reply.Kind == "permanent" && reply.Code == "egress_rejected" {
+			// The only branch is final: retiring releases srsmail's copy, and
+			// a replay of the plan then answers context_retired, never
+			// context_completed.
+			a.srsComplete(ctx, s, ref)
+		}
+
 		return
 	}
 
@@ -826,9 +837,14 @@ func (a *run) srsDeliver(ctx context.Context, s *SRSMail, plan srsPlan, k int, r
 	// its egress path's to give (RFC 3461 §5.2.2, §6.2.1).
 	res.Outcome, res.Code, res.Enhanced, res.DSN = queuewire.OutcomeRelayed, 250, "2.0.0", true
 
-	// Completion only releases srsmail's copy; a failure leaves it to
-	// srsmail's own reconciliation.
-	if reply, err = s.call(ctx, "/v1/contexts/complete", ref); err != nil || reply.Kind != "" {
+	a.srsComplete(ctx, s, ref)
+}
+
+// srsComplete retires a context whose branch is final. Completion only
+// releases srsmail's copy; a failure leaves it to srsmail's own
+// reconciliation.
+func (a *run) srsComplete(ctx context.Context, s *SRSMail, ref map[string]string) {
+	if reply, err := s.call(ctx, "/v1/contexts/complete", ref); err != nil || reply.Kind != "" {
 		a.s.cfg.Log.Debug("srsmail completion not confirmed", "queue_id", a.l.QueueID)
 	}
 }

@@ -307,8 +307,8 @@ func TestSRSMailRetrySameContext(t *testing.T) {
 }
 
 // TestSRSMailOutcomes maps srsmail's answers: a completed plan was
-// relayed before, egress' refusal fails, a retired context is
-// uncertain, and the operator's grants defer.
+// relayed before, egress' refusal fails and retires the context, a
+// retired context is uncertain, and the operator's grants defer.
 func TestSRSMailOutcomes(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -368,6 +368,16 @@ func TestSRSMailOutcomes(t *testing.T) {
 
 			if n := strings.Count(strings.Join(srs.calls, " "), "/v1/deliver"); n != c.delivers {
 				t.Fatalf("deliver calls %d: %v", n, srs.calls)
+			}
+
+			// A final branch retires the context; an open one leaves it.
+			completes := 0
+			if c.want == queue.StateFailed && c.delivers > 0 {
+				completes = 1
+			}
+
+			if n := strings.Count(strings.Join(srs.calls, " "), "/v1/contexts/complete"); n != completes {
+				t.Fatalf("complete calls %d: %v", n, srs.calls)
 			}
 		})
 	}
