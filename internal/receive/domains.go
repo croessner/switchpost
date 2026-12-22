@@ -9,9 +9,10 @@ import (
 
 // Served domains given by a map (smtpd.domain_map_ref, M5.3), like a
 // Postfix relay_domains map. With such an entry, the inbound domain
-// entries are asked in their configured order, static and mapped alike:
-// the first that serves a domain decides its route and directory
-// (ARCHITECTURE "first matching rule"). A domain is resolved with a
+// entries are asked in their configured order: the static domains, which
+// configuration keeps before every map, then the maps; the first that
+// serves a domain decides its route and directory (ARCHITECTURE "first
+// matching rule"). A domain is resolved with a
 // context where a recipient or sender first meets it (the relay check,
 // an alias target, unlisted_sender, a DNS check, the directory); the
 // session keeps the answer, so the rest of the transaction reads the
@@ -41,9 +42,11 @@ type servedDomain struct {
 	hasDir bool
 }
 
-// domainMemo is a session's answers of the inbound domain entries.
+// domainMemo is a session's answers of the inbound domain entries of
+// one policy generation.
 type domainMemo struct {
-	m map[string]servedDomain
+	gen *rules // the generation that gave the answers
+	m   map[string]servedDomain
 }
 
 // compileDomainEntries builds the ordered inbound domain entries of ic
@@ -92,6 +95,8 @@ func (r *rules) resolveDomain(ctx context.Context, f sessionFacts, domain string
 	if !r.hasDomainMaps() {
 		return r.staticServed(domain), false
 	}
+
+	f.domains.scope(r)
 
 	if sd, ok := f.domains.get(domain); ok {
 		return sd, false
@@ -170,6 +175,7 @@ func (r *rules) knownRoute(f sessionFacts, domains map[string]string, domain str
 		return route, ok
 	}
 
+	f.domains.scope(r)
 	sd, _ := f.domains.get(domain)
 
 	return sd.route, sd.served
@@ -188,6 +194,14 @@ func (r *rules) dirOf(ctx context.Context, f sessionFacts, domain string) (dir r
 	sd, failed := r.resolveDomain(ctx, f, domain)
 
 	return sd.dir, sd.served && sd.hasDir, failed
+}
+
+// scope drops the answers of an earlier policy generation: a reload
+// between two transactions of a session takes effect at the next one.
+func (m *domainMemo) scope(r *rules) {
+	if m != nil && m.gen != r {
+		m.gen, m.m = r, nil
+	}
 }
 
 // get is the kept answer for domain; a nil memo keeps nothing.

@@ -886,8 +886,8 @@ core.instances:
       - smtpd.domain: "example.org"
         smtpd.recipients_map_ref: mailboxes
         smtpd.route_ref: mailbox
-      # M5.3: every domain the map answers, like Postfix relay_domains; entries apply in this order, and the
-      # postmaster domain and srsmail's return domain come before every domain map.
+      # M5.3: every domain the map answers, like Postfix relay_domains; entries apply in this order, and every
+      # smtpd.domain entry comes before the first domain map.
       - smtpd.domain_map_ref: relay_domains
         smtpd.recipients_map_ref: relay_recipients
         smtpd.route_ref: customer-server

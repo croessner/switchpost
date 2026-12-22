@@ -21,20 +21,16 @@ func (c *countingMap) Lookup(context.Context, string) lookup.Result {
 	return c.res
 }
 
-// domainRules are rules with a static entry and a domain map entry in
-// the given order; the map's lookups are counted.
-func domainRules(t *testing.T, mapFirst bool, res lookup.Result) (*rules, *countingMap) {
+// domainRules are rules with a static entry before a domain map entry;
+// the map's lookups are counted.
+func domainRules(t *testing.T, res lookup.Result) (*rules, *countingMap) {
 	t.Helper()
 
 	r, _ := testRules(t, func(ic *config.Instance) {
-		static := config.InboundDomain{Domain: "example.test", Route: "mailbox"}
-		mapped := config.InboundDomain{DomainMap: "domains", Route: "lmtp-b"}
-
-		ic.InboundDomains = []config.InboundDomain{static, mapped}
-		if mapFirst {
-			ic.InboundDomains = []config.InboundDomain{mapped, static}
+		ic.InboundDomains = []config.InboundDomain{
+			{Domain: "example.test", Route: "mailbox"},
+			{DomainMap: "domains", Route: "lmtp-b"},
 		}
-
 		ic.Maps = map[string]config.LookupMap{"domains": {Type: "static", Entries: map[string][]string{"x.test": {"OK"}}}}
 	})
 
@@ -49,25 +45,30 @@ func domainRules(t *testing.T, mapFirst bool, res lookup.Result) (*rules, *count
 	return r, m
 }
 
-// TestDomainOrder: the entries apply in their configured order, static
-// and mapped alike; an earlier failed map defers a later static domain.
+// TestDomainOrder: a static entry answers without asking the map; a map
+// hit serves with the map entry's route; a failed lookup or an empty
+// value defers, also in the directory.
 func TestDomainOrder(t *testing.T) {
 	hit := lookup.Result{Kind: lookup.Hit, Value: []byte("OK")}
 	ctx := context.Background()
 
-	r, m := domainRules(t, false, hit)
+	r, m := domainRules(t, hit)
 	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "example.test"); failed || sd.route != "mailbox" || m.n != 0 {
-		t.Fatalf("static first: %+v failed=%v lookups=%d", sd, failed, m.n)
+		t.Fatalf("static: %+v failed=%v lookups=%d", sd, failed, m.n)
 	}
 
-	r, m = domainRules(t, true, hit)
-	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "example.test"); failed || sd.route != "lmtp-b" || m.n != 1 {
-		t.Fatalf("map first: %+v failed=%v lookups=%d", sd, failed, m.n)
+	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "dyn.test"); failed || sd.route != "lmtp-b" || m.n != 1 {
+		t.Fatalf("map: %+v failed=%v lookups=%d", sd, failed, m.n)
 	}
 
-	r, _ = domainRules(t, true, lookup.Result{Kind: lookup.Unavailable})
-	if _, failed := r.resolveDomain(ctx, sessionFacts{}, "example.test"); !failed {
-		t.Fatal("a failed earlier map did not defer")
+	r, _ = domainRules(t, lookup.Result{Kind: lookup.Miss})
+	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "dyn.test"); failed || sd.served {
+		t.Fatalf("miss: %+v failed=%v", sd, failed)
+	}
+
+	r, _ = domainRules(t, lookup.Result{Kind: lookup.Unavailable})
+	if _, failed := r.resolveDomain(ctx, sessionFacts{}, "dyn.test"); !failed {
+		t.Fatal("a failed map did not defer")
 	}
 
 	// The directory defers on it instead of skipping the check.
@@ -75,13 +76,8 @@ func TestDomainOrder(t *testing.T) {
 		t.Fatalf("directory: %v %v", rp, ok)
 	}
 
-	r, _ = domainRules(t, true, lookup.Result{Kind: lookup.Miss})
-	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "example.test"); failed || sd.route != "mailbox" {
-		t.Fatalf("miss then static: %+v failed=%v", sd, failed)
-	}
-
 	// An empty hit grants nothing.
-	r, _ = domainRules(t, false, lookup.Result{Kind: lookup.Hit})
+	r, _ = domainRules(t, lookup.Result{Kind: lookup.Hit})
 	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "dyn.test"); !failed || sd.served {
 		t.Fatalf("empty hit: %+v failed=%v", sd, failed)
 	}
@@ -90,7 +86,7 @@ func TestDomainOrder(t *testing.T) {
 // TestDomainMemo: a session asks the map once per domain, reads the same
 // answer without a lookup afterwards, and defers past its limit.
 func TestDomainMemo(t *testing.T) {
-	r, m := domainRules(t, false, lookup.Result{Kind: lookup.Hit, Value: []byte("OK")})
+	r, m := domainRules(t, lookup.Result{Kind: lookup.Hit, Value: []byte("OK")})
 	f := sessionFacts{domains: &domainMemo{}}
 	ctx := context.Background()
 
@@ -106,6 +102,16 @@ func TestDomainMemo(t *testing.T) {
 
 	if _, ok := r.knownRoute(f, nil, "dyn.test"); ok {
 		t.Fatal("a prepared input served an alias domain")
+	}
+
+	// A new policy generation drops the answers of the last one.
+	r2, m2 := domainRules(t, lookup.Result{Kind: lookup.Miss})
+	if _, ok := r2.knownRoute(f, map[string]string{}, "dyn.test"); ok {
+		t.Fatal("knownRoute read the old generation")
+	}
+
+	if served, _ := r2.isServed(ctx, f, "dyn.test"); served || m2.n != 1 {
+		t.Fatalf("a reload kept the old answer: served=%v lookups=%d", served, m2.n)
 	}
 
 	for i := range maxSessionDomains {
