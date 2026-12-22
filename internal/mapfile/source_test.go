@@ -55,6 +55,15 @@ func TestRead(t *testing.T) {
 	}
 }
 
+// TestWriteRefuses: what would read back as another entry is an error.
+func TestWriteRefuses(t *testing.T) {
+	for _, v := range []string{"", " OK", "OK ", "OK\t", "OK\r", "a\nb"} {
+		if err := Write(&bytes.Buffer{}, []byte("k"), []byte(v)); err == nil {
+			t.Errorf("%q written", v)
+		}
+	}
+}
+
 func equal(a, b lmdb.Entry) bool {
 	return bytes.Equal(a.Key, b.Key) && bytes.Equal(a.Value, b.Value)
 }

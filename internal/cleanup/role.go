@@ -101,7 +101,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		peers = append(peers, uint32(u))
 	}
 
-	rt, err := luahost.Open(o.Instance, ic, luareg.RoleCleanup)
+	rt, err := luahost.Open(o.Instance, ic, nil, luareg.RoleCleanup)
 	if err != nil {
 		return fmt.Errorf("cleanup: %w", err)
 	}
@@ -261,7 +261,7 @@ func (r *reloader) reload(ctx context.Context) error {
 		return err
 	}
 
-	rt, err := luahost.Open(r.o.Instance, c.Config, luareg.RoleCleanup)
+	rt, err := luahost.Open(r.o.Instance, c.Config, nil, luareg.RoleCleanup)
 	if err != nil {
 		review.Close()
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lmdb"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luareg"
 )
@@ -104,11 +105,11 @@ func TestOpenRole(t *testing.T) {
 		"rcpt": {Stage: "inbound.rcpt", Mode: "enforce"},
 	}}
 
-	if rt, err := Open("mx1", receiveOnly, luareg.RoleCleanup); rt != nil || err != nil {
+	if rt, err := Open("mx1", receiveOnly, nil, luareg.RoleCleanup); rt != nil || err != nil {
 		t.Fatalf("cleanup opened a receive binding: %v %v", rt, err)
 	}
 
-	if _, err := Open("mx1", receiveOnly, luareg.RoleReceive); !errors.Is(err, errProgram) {
+	if _, err := Open("mx1", receiveOnly, nil, luareg.RoleReceive); !errors.Is(err, errProgram) {
 		t.Fatalf("receive skipped its own binding: %v", err)
 	}
 }
@@ -134,7 +135,7 @@ func TestLookupPatterns(t *testing.T) {
 	maps["closed"] = maps["file"] // in no binding's allowlist
 
 	rt := &Runtime{maps: maps, patterns: regexpMaps(maps)}
-	if err := rt.openFiles(map[string]config.LuaBinding{"b": {Maps: []string{"file"}}}); err != nil {
+	if err := rt.openFiles(&lookup.Files{}, map[string]config.LuaBinding{"b": {Maps: []string{"file"}}}); err != nil {
 		t.Fatal(err)
 	}
 

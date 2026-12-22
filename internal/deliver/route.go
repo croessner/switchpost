@@ -791,7 +791,7 @@ func routeSelection(ic config.Instance) []Choice {
 
 // openSelection is routeSelection with the clients of its transport maps
 // behind a lookup connection (M5); the set closes with the generation.
-func openSelection(instance string, ic config.Instance) ([]Choice, *lookupconn.Set, error) {
+func openSelection(files *lookup.Files, instance string, ic config.Instance) ([]Choice, *lookupconn.Set, error) {
 	sel := routeSelection(ic)
 	want := map[string]bool{}
 
@@ -805,7 +805,7 @@ func openSelection(instance string, ic config.Instance) ([]Choice, *lookupconn.S
 		return sel, nil, nil
 	}
 
-	set, err := lookupconn.Open(instance, ic, func(name string) bool { return want[name] })
+	set, err := lookupconn.Open(instance, ic, files, func(name string) bool { return want[name] })
 	if err != nil {
 		return nil, nil, err
 	}
@@ -822,12 +822,14 @@ func openSelection(instance string, ic config.Instance) ([]Choice, *lookupconn.S
 // openPlans opens the outbound Lua call sites and the route selection
 // with its lookup clients; a failure closes what was opened.
 func openPlans(instance string, ic config.Instance, log *slog.Logger) (*luaStages, []Choice, *lookupconn.Set, error) {
-	lua, err := openLua(instance, ic, log)
+	files := &lookup.Files{}
+
+	lua, err := openLua(files, instance, ic, log)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	sel, maps, err := openSelection(instance, ic)
+	sel, maps, err := openSelection(files, instance, ic)
 	if err != nil {
 		lua.close()
 

@@ -213,7 +213,7 @@ type Route struct {
 	GRPCKeepalive   GRPCKeepalive `cfg:"grpc.keepalive,reload=next_attempt,view=deliver"`
 	// GRPCWindow and GRPCMaxCalls bound the RPCs a deliver process starts to
 	// the host in any sliding window, every attempt included.
-	GRPCWindow   Duration `cfg:"grpc.window,min=1s,max=1h,default=1m,reload=next_attempt,view=deliver"`
+	GRPCWindow   Duration `cfg:"grpc.window,min=1s,max=1h,default=1m,reload=restart,view=deliver"`
 	GRPCMaxCalls int64    `cfg:"grpc.max_rpc_attempts,min=1,max=1000000,default=300,reload=next_attempt,view=deliver"`
 }
 

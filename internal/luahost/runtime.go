@@ -64,8 +64,8 @@ type Runtime struct {
 
 // Open loads every script bound at a stage of one of roles below
 // lua.root and starts the pools; a missing, unsafe or changed script
-// fails the generation. Without such a binding it returns nil.
-func Open(instance string, ic config.Instance, roles ...string) (*Runtime, error) {
+// fails the generation. files are the generation's open map files. Without such a binding it returns nil.
+func Open(instance string, ic config.Instance, files *lookup.Files, roles ...string) (*Runtime, error) {
 	own := map[string]config.LuaBinding{}
 
 	for name, b := range ic.LuaBindings {
@@ -93,7 +93,7 @@ func Open(instance string, ic config.Instance, roles ...string) (*Runtime, error
 		return nil, err
 	}
 
-	if err := rt.openFiles(own); err != nil {
+	if err := rt.openFiles(files, own); err != nil {
 		rt.Close()
 
 		return nil, err
@@ -176,7 +176,11 @@ func (rt *Runtime) Close() {
 }
 
 // openFiles opens the lmdb maps the bindings are allowed to ask.
-func (rt *Runtime) openFiles(own map[string]config.LuaBinding) error {
+func (rt *Runtime) openFiles(files *lookup.Files, own map[string]config.LuaBinding) error {
+	if files == nil {
+		files = &lookup.Files{} // the runtime is the only consumer
+	}
+
 	rt.files = map[string]*lookup.LMDB{}
 
 	for _, b := range own {
@@ -185,7 +189,7 @@ func (rt *Runtime) openFiles(own map[string]config.LuaBinding) error {
 				continue
 			}
 
-			f, err := lookup.OpenLMDB(rt.maps[name].Path)
+			f, err := files.Open(rt.maps[name].Path)
 			if err != nil {
 				return fmt.Errorf("lookup map %s: %w", name, err)
 			}

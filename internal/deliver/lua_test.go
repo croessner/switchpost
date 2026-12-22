@@ -189,7 +189,7 @@ var allOutbound = []string{"outbound.connect", "outbound.greeting", "outbound.ca
 func (f *fixture) luaDeliverer(routes map[string]Route, ic config.Instance, log *slog.Logger) {
 	f.t.Helper()
 
-	lua, err := openLua("mx1", ic, log)
+	lua, err := openLua(nil, "mx1", ic, log)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestOutboundLuaMX(t *testing.T) {
 		addrs: map[string][]string{"good.mx": {"198.51.100.2"}, "busy.mx": {"198.51.100.3"}, "other.mx": {"198.51.100.3"}},
 	}
 
-	lua, err := openLua("mx1", luaInstance(t, "mx.lua", mxPolicy, false, "outbound.connect"), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", luaInstance(t, "mx.lua", mxPolicy, false, "outbound.connect"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +596,7 @@ func TestOutboundLuaMXGreeting(t *testing.T) {
 		addrs: map[string][]string{"first.mx": {"198.51.100.2"}, "second.mx": {"198.51.100.3"}},
 	}
 
-	lua, err := openLua("mx1", luaInstance(t, "greet.lua", greetPolicy, false, "outbound.greeting"), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", luaInstance(t, "greet.lua", greetPolicy, false, "outbound.greeting"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

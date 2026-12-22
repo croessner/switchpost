@@ -56,7 +56,7 @@ func TestOutboundLuaResolve(t *testing.T) {
 			addrs: map[string][]string{"first.mx": {"198.51.100.2"}, "second.mx": {"198.51.100.3"}},
 		}
 
-		lua, err := openLua("mx1", luaInstance(t, "resolve.lua", resolvePolicy, false, "outbound.resolve"), slog.New(slog.DiscardHandler))
+		lua, err := openLua(nil, "mx1", luaInstance(t, "resolve.lua", resolvePolicy, false, "outbound.resolve"), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}

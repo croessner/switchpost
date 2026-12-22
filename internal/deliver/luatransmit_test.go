@@ -119,7 +119,7 @@ func TestOutboundLuaTransmitSigned(t *testing.T) {
 	p := &peer{size: true, rcpt: func(string) string { return "250 2.1.5 ok" }, final: all("250 2.0.0 queued")}
 	addr := p.listen(t, "tcp", "127.0.0.1:0")
 
-	lua, err := openLua("mx1", luaInstance(t, "transmit.lua", transmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", luaInstance(t, "transmit.lua", transmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

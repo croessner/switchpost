@@ -225,7 +225,7 @@ func NewReviewer(instance string, ic config.Instance, gen *config.Generation, lo
 	one := ic
 	one.LuaWorker.Processes = 1
 
-	rt, err := Open(instance, one, luareg.RoleConfig)
+	rt, err := Open(instance, one, nil, luareg.RoleConfig)
 	if err != nil || rt == nil {
 		return r, err
 	}

@@ -350,7 +350,7 @@ func TestOpenLuaRefusals(t *testing.T) {
 			ic := base(t)
 			tc(t, &ic)
 
-			if rt, err := luahost.Open("mx1", ic, luareg.RoleReceive); err == nil {
+			if rt, err := luahost.Open("mx1", ic, nil, luareg.RoleReceive); err == nil {
 				rt.Close()
 				t.Fatal("generation accepted")
 			}

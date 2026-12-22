@@ -150,7 +150,7 @@ func luaCleanup(t *testing.T, dir, qs string, stagingMax int64, opts ...func(*co
 		o(&ic, nil)
 	}
 
-	rt, err := luahost.Open("mx1", ic, luareg.RoleCleanup)
+	rt, err := luahost.Open("mx1", ic, nil, luareg.RoleCleanup)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -145,7 +145,7 @@ func TestOutboundLuaTLSMX(t *testing.T) {
 		},
 	}
 
-	lua, err := openLua("mx1", luaInstance(t, "tls.lua", mxTLSPolicy, false, "outbound.tls"), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", luaInstance(t, "tls.lua", mxTLSPolicy, false, "outbound.tls"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestOutboundLuaTLSBudgetWaits(t *testing.T) {
 
 	t.Cleanup(func() { _ = b.Close() })
 
-	lua, err := openLua("mx1", luaInstance(t, "tls.lua", mxTLSPolicy, false, "outbound.tls"), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", luaInstance(t, "tls.lua", mxTLSPolicy, false, "outbound.tls"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

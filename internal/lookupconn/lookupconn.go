@@ -43,7 +43,7 @@ func (s *Set) Close() {
 // Open opens the connections that the maps for which want reports true
 // use, with the instance's shared lookup limiter. Without want it opens
 // every connection and every map behind one.
-func Open(instance string, ic config.Instance, want func(name string) bool) (*Set, error) {
+func Open(instance string, ic config.Instance, files *lookup.Files, want func(name string) bool) (*Set, error) {
 	s := &Set{Maps: map[string]lookup.Map{}, Senders: map[string]lookup.SenderChecker{}}
 
 	// Without want every connection opens, also one no map uses yet.
@@ -67,7 +67,7 @@ func Open(instance string, ic config.Instance, want func(name string) bool) (*Se
 		return nil, err
 	}
 
-	if err := s.files(ic, want); err != nil {
+	if err := s.local(ic, files, want); err != nil {
 		s.Close()
 
 		return nil, err
@@ -82,15 +82,15 @@ func Open(instance string, ic config.Instance, want func(name string) bool) (*Se
 	return s, nil
 }
 
-// files opens the LMDB maps; a file that is missing or damaged fails the
+// local opens the LMDB maps; a file that is missing or damaged fails the
 // generation. A local read takes no slot of the limiter.
-func (s *Set) files(ic config.Instance, want func(string) bool) error {
+func (s *Set) local(ic config.Instance, files *lookup.Files, want func(string) bool) error {
 	for name, m := range ic.Maps {
 		if !m.LMDB() || !want(name) {
 			continue
 		}
 
-		f, err := lookup.OpenLMDB(m.Path)
+		f, err := files.Open(m.Path)
 		if err != nil {
 			return fmt.Errorf("lookup map %s: %w", name, err)
 		}

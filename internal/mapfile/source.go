@@ -132,8 +132,13 @@ func split(line string) (key, value string, err error) {
 	return "", "", errors.New("a quoted key without its closing quote")
 }
 
-// Write writes an entry in the form Read reads.
+// Write writes an entry in the form Read reads. An entry the form cannot
+// carry, one with an empty value for example, is an error.
 func Write(w io.Writer, key, value []byte) error {
+	if v := string(value); v == "" || strings.Trim(v, " \t\r") != v || strings.Contains(v, "\n") || bytes.IndexByte(key, '\n') >= 0 {
+		return fmt.Errorf("the entry of key %q has no text form: an empty value, blanks around it or a line break", key)
+	}
+
 	k := string(key)
 	if strings.ContainsAny(k, " \t\"\\") || k[0] == '#' {
 		k = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(k) + `"`

@@ -41,7 +41,7 @@ type luaGen struct {
 // configuration, operations and queue rows; nil without such a binding. A missing or unsafe script
 // fails the generation, as in every other role.
 func openLuaGen(instance string, ic config.Instance) (*luaGen, error) {
-	rt, err := luahost.Open(instance, ic, luareg.RoleConfig, luareg.RoleOps, luareg.RoleQueue)
+	rt, err := luahost.Open(instance, ic, nil, luareg.RoleConfig, luareg.RoleOps, luareg.RoleQueue)
 	if err != nil || rt == nil {
 		return nil, err
 	}

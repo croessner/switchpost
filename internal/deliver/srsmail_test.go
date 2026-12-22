@@ -1966,7 +1966,7 @@ func TestLogAddress(t *testing.T) {
 // TestLuaContentReserve: an edited copy's size reaches the reservation
 // before the copy is built, and a refused reservation builds none.
 func TestLuaContentReserve(t *testing.T) {
-	lua, err := openLua("mx1", luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2033,7 +2033,7 @@ func TestSRSGrowthNoWait(t *testing.T) {
 // that copy beside the queued original, and its working set counts it
 // as well as the growth.
 func TestLuaReservedReturnCopy(t *testing.T) {
-	lua, err := openLua("mx1", luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", luaInstance(t, "transmit.lua", srsTransmitPolicy, false, "outbound.transmit"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

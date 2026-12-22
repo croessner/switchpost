@@ -14,6 +14,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/luareg"
@@ -49,8 +50,8 @@ const luaNoticeQueue = 256
 
 // openLua starts the Lua runtime of the deliver role; nil without an
 // outbound binding.
-func openLua(instance string, ic config.Instance, log *slog.Logger) (*luaStages, error) {
-	rt, err := luahost.Open(instance, ic, luareg.RoleDeliver)
+func openLua(files *lookup.Files, instance string, ic config.Instance, log *slog.Logger) (*luaStages, error) {
+	rt, err := luahost.Open(instance, ic, files, luareg.RoleDeliver)
 	if err != nil || rt == nil {
 		return nil, err
 	}

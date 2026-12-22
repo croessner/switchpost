@@ -351,3 +351,23 @@ func TestReplaceUnderLoad(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// TestPublishedButNotSynced: a failure after the rename says that the new
+// map is there.
+func TestPublishedButNotSynced(t *testing.T) {
+	p := build(t, []Entry{{[]byte("a"), []byte("old")}})
+
+	saved := syncDir
+
+	defer func() { syncDir = saved }()
+
+	syncDir = func(*os.File) error { return errors.New("no sync") }
+
+	if err := Build(p, []Entry{{[]byte("a"), []byte("new")}}, 0o600); !errors.Is(err, ErrPublished) {
+		t.Fatalf("error %v", err)
+	}
+
+	if v, _, err := open(t, p).Get([]byte("a")); err != nil || string(v) != "new" {
+		t.Errorf("%q %v", v, err)
+	}
+}

@@ -266,7 +266,7 @@ func (w *writer) branches(refs []ref) ([]ref, error) {
 
 // Build writes the entries to a new file, reads it back in full and
 // publishes it under path in one step: a reader sees the old file or the
-// complete new one. A failure leaves path as it was. The new file has the
+// complete new one. A failure other than ErrPublished leaves path as it was. The new file has the
 // old one's permissions, or mode without one.
 func Build(path string, entries []Entry, mode os.FileMode) (err error) {
 	if st, serr := os.Stat(path); serr == nil {
@@ -301,21 +301,31 @@ func Build(path string, entries []Entry, mode os.FileMode) (err error) {
 		return fmt.Errorf("the new file does not read back: %w", err)
 	}
 
-	if err = os.Rename(tmp, path); err != nil {
-		return err
-	}
-
-	return syncDir(dir)
-}
-
-func syncDir(dir string) error {
+	// Everything that can fail before the rename does.
 	d, err := os.Open(dir) //nolint:gosec // the operator's path
 	if err != nil {
 		return err
 	}
 
-	return errors.Join(d.Sync(), d.Close())
+	if err = os.Rename(tmp, path); err != nil {
+		_ = d.Close()
+
+		return err
+	}
+
+	if serr := errors.Join(syncDir(d), d.Close()); serr != nil {
+		return fmt.Errorf("%w: %w", ErrPublished, serr)
+	}
+
+	return nil
 }
+
+// ErrPublished reports a map that is published although Build failed: only
+// its survival of a crash is not certain.
+var ErrPublished = errors.New("the new map is published, but a crash of the system may bring back the old one")
+
+// syncDir makes the rename durable; tests replace it.
+var syncDir = (*os.File).Sync
 
 // verify compares the file with the sorted entries.
 func verify(path string, entries []Entry) error {

@@ -70,7 +70,7 @@ func TestOutboundLuaRoute(t *testing.T) {
 	_, a, sentA := countingPeer(t)
 	_, b, sentB := countingPeer(t)
 
-	lua, err := openLua("mx1", routeLuaInstance(t, false), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", routeLuaInstance(t, false), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestOutboundLuaRouteObserved(t *testing.T) {
 	_, a, sentA := countingPeer(t)
 	_, b, sentB := countingPeer(t)
 
-	lua, err := openLua("mx1", routeLuaInstance(t, true), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", routeLuaInstance(t, true), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestOutboundLuaRouteRules(t *testing.T) {
 
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 
-	lua, err := openLua("mx1", routeLuaInstance(t, false), log)
+	lua, err := openLua(nil, "mx1", routeLuaInstance(t, false), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestOutboundLuaRouteBudget(t *testing.T) {
 	ic := routeLuaInstance(t, false)
 	ic.LuaPlatform.MaxMessageCalls = 2
 
-	lua, err := openLua("mx1", ic, slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", ic, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestOutboundLuaRouteHeld(t *testing.T) {
 	_, a, sentA := countingPeer(t)
 	_, b, _ := countingPeer(t)
 
-	lua, err := openLua("mx1", routeLuaInstance(t, false), slog.New(slog.DiscardHandler))
+	lua, err := openLua(nil, "mx1", routeLuaInstance(t, false), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

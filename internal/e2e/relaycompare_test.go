@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,9 +14,6 @@ import (
 
 	"github.com/croessner/switchpost/internal/testpki"
 )
-
-// compareOut names the file TestRelayComparison writes; empty skips it.
-const compareOut = "SWITCHPOST_RELAY_COMPARE"
 
 type relayRun struct {
 	Transport  string  `json:"transport"`
@@ -37,15 +33,12 @@ type relayRun struct {
 // message, as deliver does today; gRPC shares one channel and proves its
 // service with each call, which the SMTP side leaves out.
 func TestRelayComparison(t *testing.T) {
-	out := os.Getenv(compareOut)
-	if out == "" {
-		t.Skip(compareOut + " is not set")
+	out := loadOut()
+	if out == "" || os.Getenv("SWITCHPOST_SUSTAIN") != "relay" {
+		t.Skip("runs with SWITCHPOST_LOAD_OUT and SWITCHPOST_SUSTAIN=relay")
 	}
 
-	n := 1000
-	if v, err := strconv.Atoi(os.Getenv("SWITCHPOST_RELAY_MESSAGES")); err == nil {
-		n = v
-	}
+	const n = 2000
 
 	var runs []relayRun
 

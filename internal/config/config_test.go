@@ -1033,6 +1033,7 @@ func TestRelayAndSenderRules(t *testing.T) {
 		"not an address":                     {`"anna@example.test": ["u-anna"]`, `"anna": ["u-anna"]`, CodeInvalidValue, in + "lookup.maps/logins/lookup.entries/anna"},
 		"no accounts":                        {`"anna@example.test": ["u-anna"]`, `"anna@example.test": []`, CodeRequired, in + "lookup.maps/logins/lookup.entries/anna@example.test"},
 		"lmdb map with entries":              {"      logins:\n        lookup.entries:", "      logins:\n        lookup.type: lmdb\n        lookup.path: /maps/l\n        lookup.entries:", CodeConflict, in + "lookup.maps/logins/lookup.type"},
+		"path of a regexp map":               {"      logins:\n        lookup.entries:", "      other:\n        lookup.type: regexp\n        lookup.path: /maps/l\n        lookup.patterns: [{lookup.pattern: a, lookup.values: [b]}]\n      logins:\n        lookup.entries:", CodeConflict, in + "lookup.maps/other/lookup.path"},
 		"path of a static map":               {"      logins:\n        lookup.entries:", "      logins:\n        lookup.path: /maps/l\n        lookup.entries:", CodeConflict, in + "lookup.maps/logins/lookup.path"},
 		"cdb map":                            {"      logins:\n        lookup.entries:", "      logins:\n        lookup.type: cdb\n        lookup.entries:", CodeValueNotImplemented, in + "lookup.maps/logins/lookup.type"},
 		"unconditioned external permit": {"      - smtpd.when:\n          smtpd.authenticated: true\n        smtpd.action: permit", "      - smtpd.action: permit",

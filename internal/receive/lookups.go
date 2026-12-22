@@ -56,7 +56,9 @@ type lookups struct {
 func openLookups(instance string, ic config.Instance, tlsProfiles map[string]config.TLSProfile) (*lookups, error) {
 	l := &lookups{milters: compileMilters(ic)}
 
-	set, err := lookupconn.Open(instance, ic, nil)
+	files := &lookup.Files{}
+
+	set, err := lookupconn.Open(instance, ic, files, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +83,7 @@ func openLookups(instance string, ic config.Instance, tlsProfiles map[string]con
 	l.nauthilus = np
 	l.closers = append(l.closers, closers...)
 
-	if err := l.openScripts(instance, ic, tlsProfiles); err != nil {
+	if err := l.openScripts(instance, ic, files, tlsProfiles); err != nil {
 		l.close()
 
 		return nil, err
@@ -92,7 +94,7 @@ func openLookups(instance string, ic config.Instance, tlsProfiles map[string]con
 
 // openScripts registers the MTA hooks and starts the Lua workers; both
 // close with the generation.
-func (l *lookups) openScripts(instance string, ic config.Instance, tlsProfiles map[string]config.TLSProfile) error {
+func (l *lookups) openScripts(instance string, ic config.Instance, files *lookup.Files, tlsProfiles map[string]config.TLSProfile) error {
 	hk, closers, err := openHooks(instance, ic, tlsProfiles)
 	if err != nil {
 		return err
@@ -101,7 +103,7 @@ func (l *lookups) openScripts(instance string, ic config.Instance, tlsProfiles m
 	l.hooks = hk
 	l.closers = append(l.closers, closers...)
 
-	rt, err := luahost.Open(instance, ic, luareg.RoleReceive)
+	rt, err := luahost.Open(instance, ic, files, luareg.RoleReceive)
 	if err != nil {
 		return err
 	}
