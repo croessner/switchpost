@@ -1494,8 +1494,12 @@ type RcptCondition struct {
 type MailCondition struct {
 	Listeners []string `cfg:"smtpd.listener_in_ref,max=64,reload=next_transaction"`
 	// Ingress is the listener's protocol: smtp, submission or lmtp.
-	Ingress         []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
-	SenderIsNull    bool     `cfg:"smtpd.sender_is_null,default=false,reload=next_transaction"`
+	Ingress      []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
+	SenderIsNull bool     `cfg:"smtpd.sender_is_null,default=false,reload=next_transaction"`
+	// SenderIsNotNull (M5.3) keeps a rule to a transaction with a sender,
+	// like Postfix, which skips its sender login checks for the null
+	// reverse-path.
+	SenderIsNotNull bool     `cfg:"smtpd.sender_is_not_null,default=false,reload=next_transaction"`
 	SenderAddresses []string `cfg:"smtpd.sender_address_in,format=address,max=1024,reload=next_transaction"`
 	// SenderAddressesNot (M5) excludes these senders, so a later
 	// sender_login map need not know an address an earlier one serves.

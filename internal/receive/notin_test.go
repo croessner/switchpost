@@ -78,6 +78,42 @@ func TestSenderNotIn(t *testing.T) {
 	}
 }
 
+// TestMailSenderNotNull (M5.3, like Postfix
+// reject_authenticated_sender_login_mismatch): with
+// smtpd.sender_is_not_null and smtpd.authenticated a sender_login rule
+// skips the null reverse-path and a session without a login, also behind
+// a permit; without them both are refused or deferred.
+func TestMailSenderNotNull(t *testing.T) {
+	for _, guarded := range []bool{true, false} {
+		r, _ := testRules(t, func(ic *config.Instance) {
+			ic.Maps["dir"] = config.LookupMap{Type: "static", Entries: map[string][]string{"anna@example.org": {"a1"}}}
+			ic.MailFromRules = []config.MailFromRule{
+				{ID: "first", Mode: "enforce", Action: "permit", When: config.MailCondition{SenderDomains: []string{"example.net"}}},
+				{ID: "dir", Mode: "enforce", Use: "sender_login", MapRef: "dir", When: config.MailCondition{SenderIsNotNull: guarded, Authenticated: guarded}},
+			}
+		})
+
+		for _, c := range []struct{ account, sender, want, unguarded string }{
+			{"a1", "", "", "553 5.7.1"},
+			{"", "", "", "451 4.7.1"},
+			{"", "anna@example.org", "", "451 4.7.1"},
+			{"a1", "anna@example.org", "", ""},
+			{"a2", "anna@example.org", "553 5.7.1", "553 5.7.1"},
+			{"a2", "x@example.net", "553 5.7.1", "553 5.7.1"},
+		} {
+			want := c.want
+			if !guarded {
+				want = c.unguarded
+			}
+
+			f := sessionFacts{listener: "mx", ingress: "smtp", account: c.account, nullSender: c.sender == ""}
+			if got := replyText(r.mail(context.Background(), f, c.sender, nil)); got != want {
+				t.Errorf("guarded %v, %q as <%s>: %q, want %q", guarded, c.account, c.sender, got, want)
+			}
+		}
+	}
+}
+
 // TestRcptSenderNull (M5, like the Postfix restriction class of a
 // delivery status notification address): smtpd.sender_is_not_null
 // applies a RCPT rule only to a transaction with a sender, and

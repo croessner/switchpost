@@ -764,6 +764,10 @@ func validHostLabel(l string) bool {
 func validateMailRule(in Instance, r MailFromRule, p, ip Path, fail func(Code, Path, string, ...Source)) {
 	checkListenerRefs(in, r.When.Listeners, p.Child("smtpd.when").Child("smtpd.listener_in_ref"), fail)
 
+	if r.When.SenderIsNull && r.When.SenderIsNotNull {
+		fail(CodeConflict, p.Child("smtpd.when").Child("smtpd.sender_is_not_null"), "at most one of smtpd.sender_is_null and smtpd.sender_is_not_null")
+	}
+
 	if r.LuaRef != "" {
 		if r.Action != "" || r.Use != "" || r.MapRef != "" {
 			fail(CodeConflict, p.Child("smtpd.lua_ref"), "no action, smtpd.use or smtpd.map_ref with smtpd.lua_ref")

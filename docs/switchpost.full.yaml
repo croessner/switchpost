@@ -1633,6 +1633,8 @@ core.instances:
           smtpd.sender_domain_in: ["blocked.example"]
           smtpd.sender_address_in: ["noreply@blocked.example"]
         smtpd.action: reject
+      # M5.3: like Postfix reject_authenticated_sender_login_mismatch, check only logged-in senders with an address:
+      #   smtpd.when: {smtpd.authenticated: true, smtpd.sender_is_not_null: true}
       - smtpd.use: sender_login
         smtpd.map_ref: sender_logins
       # Alternative: ask an MTA Hooks scanner at the mail stage (a registration with a mail subscription). It decides the

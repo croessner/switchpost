@@ -68,18 +68,18 @@ type relayRule struct {
 }
 
 type mailRule struct {
-	id, mode, action, use string
-	logins                lookup.Map           // sender_login: static by normalized key, or a connection map
-	access                lookup.Map           // access_map
-	checker               lookup.SenderChecker // sender_login through SenderService
-	ext                   *extEntry            // a Lua rule's binding or an MTA hook entry
-	lua, hook             bool                 // which kind ext is
-	mapName               string
-	listeners, ingress    []string
-	null, authenticated   bool
-	addresses, domains    []string // lower case
-	notAddresses          []string // smtpd.sender_address_not_in, domain lower case
-	clients, notClients   []netip.Prefix
+	id, mode, action, use        string
+	logins                       lookup.Map           // sender_login: static by normalized key, or a connection map
+	access                       lookup.Map           // access_map
+	checker                      lookup.SenderChecker // sender_login through SenderService
+	ext                          *extEntry            // a Lua rule's binding or an MTA hook entry
+	lua, hook                    bool                 // which kind ext is
+	mapName                      string
+	listeners, ingress           []string
+	null, notNull, authenticated bool
+	addresses, domains           []string // lower case
+	notAddresses                 []string // smtpd.sender_address_not_in, domain lower case
+	clients, notClients          []netip.Prefix
 }
 
 // sessionFacts are what a rule can see of the session.
@@ -247,7 +247,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 	for _, c := range ic.MailFromRules {
 		m := mailRule{
 			id: c.ID, mode: c.Mode, action: c.Action, use: c.Use,
-			listeners: c.When.Listeners, ingress: c.When.Ingress, null: c.When.SenderIsNull, authenticated: c.When.Authenticated,
+			listeners: c.When.Listeners, ingress: c.When.Ingress, null: c.When.SenderIsNull, notNull: c.When.SenderIsNotNull, authenticated: c.When.Authenticated,
 			addresses: foldDomains(c.When.SenderAddresses), domains: lower(c.When.SenderDomains), clients: prefixes(c.When.ClientIPs),
 			notClients: prefixes(c.When.ClientIPsNot), notAddresses: foldDomains(c.When.SenderAddressesNot),
 		}
@@ -613,7 +613,7 @@ func (c *mailRule) matches(f sessionFacts, sender string) bool {
 // matches no address or domain condition.
 func (c *mailRule) senderMatches(sender string) bool {
 	switch {
-	case c.null && sender != "",
+	case c.null && sender != "", c.notNull && sender == "",
 		len(c.addresses) > 0 && (sender == "" || !slices.Contains(c.addresses, foldDomain(sender))),
 		sender != "" && slices.Contains(c.notAddresses, foldDomain(sender)):
 		return false
