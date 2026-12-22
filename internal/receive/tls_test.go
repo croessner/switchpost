@@ -675,6 +675,17 @@ func TestClientCertificateWaiverReload(t *testing.T) {
 		t.Error("the reloaded permit is not seen")
 	}
 
+	// A reload that drops the permit after the waiver, while the session
+	// is still pinned to the permitting generation by an earlier
+	// transaction: MAIL pins the new generation and refuses.
+	s.pinTransaction()
+	g.swap(mk(3, false))
+
+	if got := s.Mail(context.Background(), smtp.MailFrom{Path: smtp.Path{Local: "a", Domain: "example.org"}}); got.Code != 530 {
+		t.Errorf("MAIL after the permit was dropped: %+v", got)
+	}
+
+	s.releaseTransaction()
 	g.stop()
 }
 
