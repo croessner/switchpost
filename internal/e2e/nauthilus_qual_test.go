@@ -55,10 +55,16 @@ func qualTarget(t *testing.T) authTarget {
 func qualClient(t *testing.T, tgt authTarget, servicePass string, pool *x509.CertPool) *nauthilus.Password {
 	t.Helper()
 
+	return qualTenantClient(t, tgt, servicePass, pool, "")
+}
+
+func qualTenantClient(t *testing.T, tgt authTarget, servicePass string, pool *x509.CertPool, tenant string) *nauthilus.Password {
+	t.Helper()
+
 	host := tgt.endpoint[:strings.LastIndexByte(tgt.endpoint, ':')]
 
 	p, err := nauthilus.NewPassword(nauthilus.PasswordConfig{
-		Endpoint: tgt.endpoint, BasicUser: tgt.serviceUser, BasicPassword: servicePass,
+		Endpoint: tgt.endpoint, BasicUser: tgt.serviceUser, BasicPassword: servicePass, Tenant: tenant,
 		TLS: &tls.Config{RootCAs: pool, ServerName: host, MinVersion: tls.VersionTLS12},
 	})
 	if err != nil {
@@ -124,6 +130,66 @@ func TestRealNauthilusDecisions(t *testing.T) {
 
 	if got := check(qualClient(t, tgt, tgt.servicePass, x509.NewCertPool()), qualLogin, tgt.password); got.Result != nauthilus.Unavailable {
 		t.Errorf("foreign CA: %+v", got)
+	}
+}
+
+// TestRealNauthilusTenants (M10.4): nauthilus.tenant selects the tenant of a
+// password check and a lookup; another tenant's user is unknown there, and a
+// tenant Nauthilus does not have is an outage, never the default tenant.
+func TestRealNauthilusTenants(t *testing.T) {
+	tgt := qualTarget(t)
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM([]byte(tgt.caPEM))
+
+	for tenant, want := range map[string]map[string]nauthilus.Result{
+		"second": {"qual-two@example.test": nauthilus.OK, qualLogin: nauthilus.Invalid},
+		"":       {qualLogin: nauthilus.OK},
+		"absent": {qualLogin: nauthilus.Unavailable, "qual-two@example.test": nauthilus.Unavailable},
+	} {
+		p := qualTenantClient(t, tgt, tgt.servicePass, pool, tenant)
+
+		for user, res := range want {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			facts := nauthilus.Facts{ClientIP: "192.0.2.7", Method: "plain", TLSProtocol: "TLSv1.3"}
+
+			if got := p.Check(ctx, user, tgt.password, facts); got.Result != res {
+				t.Errorf("tenant %q, %s: %+v, want %v", tenant, user, got, res)
+			}
+
+			if got := p.Lookup(ctx, user, facts); got.Result != res {
+				t.Errorf("tenant %q, lookup %s: %+v, want %v", tenant, user, got, res)
+			}
+
+			cancel()
+		}
+	}
+}
+
+// TestRealNauthilusNoCertificateLogin records why AUTH EXTERNAL stays off
+// (ARCHITECTURE "Deferred option for SASL EXTERNAL"): a verified client
+// certificate without a password logs nobody in, and the lookup without a
+// password answers for any name whether a certificate verified or not, so
+// nothing ties the certificate to the account. If either half fails,
+// Nauthilus has gained a rule for it and the option can be taken up.
+func TestRealNauthilusNoCertificateLogin(t *testing.T) {
+	tgt := qualTarget(t)
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM([]byte(tgt.caPEM))
+	p := qualClient(t, tgt, tgt.servicePass, pool)
+
+	for _, verify := range []string{"SUCCESS", "NONE"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		facts := nauthilus.Facts{ClientIP: "192.0.2.7", Method: "external", TLSProtocol: "TLSv1.3", ClientVerify: verify}
+
+		if got := p.Check(ctx, qualLogin, "", facts); got.Result == nauthilus.OK {
+			t.Errorf("%s: login without a password: %+v", verify, got)
+		}
+
+		if got := p.Lookup(ctx, qualLogin, facts); got.Result != nauthilus.OK {
+			t.Errorf("%s: lookup depends on the certificate: %+v", verify, got)
+		}
+
+		cancel()
 	}
 }
 

@@ -393,6 +393,14 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 
 	effective := sender
 
+	s.size = 0
+
+	if p, ok := smtp.Lookup(from.Params, "SIZE"); ok {
+		if n, err := smtp.ParseSize(p.Value); err == nil && n <= math.MaxInt64 {
+			s.size = int64(n)
+		}
+	}
+
 	if s.p.Rules != nil {
 		if rp := s.p.Rules.mail(ctx, s.facts(), sender, mailOptions(from.Params)); rp.Code != 0 {
 			return rp
@@ -421,14 +429,6 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	s.from, s.sender, s.inMail = sender, "", true
 	if !sameAddress(effective, sender) {
 		s.sender = effective
-	}
-
-	s.size = 0
-
-	if p, ok := smtp.Lookup(from.Params, "SIZE"); ok {
-		if n, err := smtp.ParseSize(p.Value); err == nil && n <= math.MaxInt64 {
-			s.size = int64(n)
-		}
 	}
 
 	s.eightBit = false

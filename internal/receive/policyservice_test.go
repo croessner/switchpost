@@ -17,6 +17,7 @@ type policyServer struct {
 	mu      sync.Mutex
 	answers map[string]string
 	got     []map[string]string
+	key     func(map[string]string) string // the answer by request, instead of answers
 }
 
 func startPolicyServer(t *testing.T, answers map[string]string) (*policyServer, string) {
@@ -80,6 +81,11 @@ func (ps *policyServer) handle(c net.Conn) {
 		answer, ok := ps.answers[key]
 		if !ok {
 			answer, ok = ps.answers[req["protocol_state"]]
+		}
+
+		if ps.key != nil {
+			answer = ps.key(req)
+			ok = answer != ""
 		}
 		ps.mu.Unlock()
 
@@ -300,5 +306,61 @@ func TestPolicyServiceFacts(t *testing.T) {
 
 	if eom == nil || eom["size"] == "99999" || eom["size"] == "0" || eom["recipient_count"] != "1" {
 		t.Errorf("END-OF-MESSAGE request: %v", eom)
+	}
+}
+
+// TestPolicyServiceMail (M10.4): a policy service decides the sender at MAIL
+// with protocol_state MAIL, the declared size and no recipient; it is asked
+// once, about the sender as received; the sender_login check behind its OK
+// still runs; conditional answers turn the end of the list into a deferral.
+func TestPolicyServiceMail(t *testing.T) {
+	answers := map[string]string{
+		"ok@example.org": "OK", "no@example.org": "REJECT", "later@example.org": "DEFER", "if@example.org": "DEFER_IF_PERMIT",
+		"ifno@example.org": "DEFER_IF_REJECT", "gone@example.org": "close", "dunno@example.org": "DUNNO", "login@example.org": "OK",
+	}
+
+	ps, ep := startPolicyServer(t, map[string]string{})
+	ps.key = func(req map[string]string) string { return answers[req["sender"]] }
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.PolicyServices = map[string]config.PolicyService{"rate": {Endpoint: ep, Timeout: config.Duration(2e9), ConnectTimeout: config.Duration(1e9), IdleTimeout: config.Duration(1e10), MaxAge: config.Duration(1e11), MaxReplyBytes: 4096}}
+		ic.MailFromRules = []config.MailFromRule{
+			{ID: "rate", Mode: "enforce", PolicyServiceRef: "rate"},
+			{ID: "bad", Mode: "enforce", When: config.MailCondition{SenderAddresses: []string{"ifno@example.org"}}, Action: "reject"},
+			{ID: "login", Mode: "enforce", When: config.MailCondition{SenderAddresses: []string{"login@example.org"}}, Use: "sender_login", MapRef: "logins"},
+		}
+		ic.Maps = map[string]config.LookupMap{
+			"logins":    {Type: "static"},
+			"canonical": {Type: "static", Entries: map[string][]string{"ok@example.org": {"canonical@example.org"}}},
+		}
+		ic.CanonicalMap, ic.CanonicalClasses = "canonical", []string{"envelope_sender"}
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	c.ehlo()
+
+	for sender, want := range map[string]string{
+		"ok@example.org": "250 ", "dunno@example.org": "250 ", "no@example.org": "553 5.7.1", "later@example.org": "451 4.7.1",
+		"if@example.org": "451 4.7.1", "ifno@example.org": "451 4.7.1", "gone@example.org": "451 4.7.1", "login@example.org": "451 4.7.1",
+	} {
+		if got := c.cmd("MAIL FROM:<" + sender + "> SIZE=700"); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: %q, want %s", sender, got, want)
+		}
+
+		expect(t, c.cmd("RSET"), "250 ")
+	}
+
+	seen := map[string]int{}
+
+	for _, r := range ps.requests() {
+		seen[r["sender"]]++
+
+		if r["protocol_state"] != "MAIL" || r["recipient"] != "" || r["recipient_count"] != "0" || r["size"] != "700" {
+			t.Errorf("attributes: %v", r)
+		}
+	}
+
+	if seen["ok@example.org"] != 1 || seen["canonical@example.org"] != 0 {
+		t.Errorf("asked: %v", seen)
 	}
 }

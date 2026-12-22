@@ -113,7 +113,7 @@ func (s *authService) buildPassword(p config.NauthilusPassword, tlsProfiles map[
 		return err
 	}
 
-	c := nauthilus.PasswordConfig{Endpoint: p.Endpoint, TLS: tc, UniqueUserID: p.AccountIDSource == "unique_user_id_field"}
+	c := nauthilus.PasswordConfig{Endpoint: p.Endpoint, TLS: tc, UniqueUserID: p.AccountIDSource == "unique_user_id_field", Tenant: p.Tenant}
 
 	switch p.ServiceAuth.Method {
 	case "basic":

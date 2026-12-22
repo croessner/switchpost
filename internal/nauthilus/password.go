@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/croessner/switchpost/internal/nauthilus/authv1"
@@ -35,7 +36,13 @@ type PasswordConfig struct {
 	// UniqueUserID selects unique_user_id_field instead of account_field
 	// as the name of the attribute that holds the account ID.
 	UniqueUserID bool
+	// Tenant is the Nauthilus tenant of every call; empty sends none.
+	Tenant string
 }
+
+// tenantMetadata names the tenant of a call at Nauthilus' gRPC authority; an
+// unknown or repeated one fails the call.
+const tenantMetadata = "x-nauthilus-tenant"
 
 // Facts are the session facts Nauthilus receives with a password check.
 type Facts struct {
@@ -54,6 +61,7 @@ type Password struct {
 	conn   *grpc.ClientConn
 	client authv1.AuthServiceClient
 	unique bool
+	tenant string
 	// tokens is set with client credentials only.
 	tokens *clientcreds.Source
 }
@@ -90,7 +98,7 @@ func NewPassword(c PasswordConfig) (*Password, error) {
 		return nil, errors.New("nauthilus: invalid gRPC endpoint")
 	}
 
-	return &Password{conn: conn, client: authv1.NewAuthServiceClient(conn), unique: c.UniqueUserID, tokens: tokens}, nil
+	return &Password{conn: conn, client: authv1.NewAuthServiceClient(conn), unique: c.UniqueUserID, tenant: c.Tenant, tokens: tokens}, nil
 }
 
 // serviceCredential is SwitchPost's own credential; the token source is
@@ -140,7 +148,7 @@ func (p *Password) Check(ctx context.Context, username, password string, f Facts
 		req.Ssl = "on"
 	}
 
-	ctx, used := withUsedToken(ctx)
+	ctx, used := p.outgoing(ctx)
 
 	resp, err := p.client.Authenticate(ctx, req)
 	if err != nil {
@@ -165,7 +173,7 @@ func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict
 		req.Ssl = "on"
 	}
 
-	ctx, used := withUsedToken(ctx)
+	ctx, used := p.outgoing(ctx)
 
 	resp, err := p.client.LookupIdentity(ctx, req)
 	if err != nil {
@@ -173,6 +181,15 @@ func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict
 	}
 
 	return p.decide(resp)
+}
+
+// outgoing names the tenant and tracks the token of a call.
+func (p *Password) outgoing(ctx context.Context) (context.Context, *atomic.Pointer[string]) {
+	if p.tenant != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, tenantMetadata, p.tenant)
+	}
+
+	return withUsedToken(ctx)
 }
 
 // withUsedToken lets the token source name the token it gives a call.

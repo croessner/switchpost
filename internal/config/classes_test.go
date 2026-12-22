@@ -146,3 +146,35 @@ func TestPartnerConfig(t *testing.T) {
 		}
 	}
 }
+
+// TestMailPolicyConfig (M10.4): a MAIL rule takes a policy entry like the
+// other stages, alone and with its own extras only, and a tenant is a
+// Nauthilus tenant name of a configured password path.
+func TestMailPolicyConfig(t *testing.T) {
+	src := func(rule string) string {
+		return validWith(t, "    core.hostname:", "    policy.services: {rate: {policy.endpoint: \"unix:/run/p.sock\"}}\n    smtpd.mail_from_rules: [{"+rule+"}]\n    core.hostname:")
+	}
+	tenant := func(v string) string {
+		return readFixture(t, "valid.yaml") + "\nnauthilus.profiles: {a: {nauthilus.password: {" + v + "}}}\n"
+	}
+
+	for name, tc := range map[string]struct {
+		src  string
+		code Code
+		path string
+	}{
+		"policy":        {src("smtpd.policy_service_ref: rate, smtpd.on_error: continue, smtpd.overrides: {smtpd.reject: defer}"), "", ""},
+		"unknown":       {src("smtpd.policy_service_ref: other"), CodeUnknownReference, "smtpd.policy_service_ref"},
+		"unknown https": {src("smtpd.nauthilus_ref: other"), CodeUnknownReference, "smtpd.nauthilus_ref"},
+		"with action":   {src("smtpd.policy_service_ref: rate, smtpd.action: permit"), CodeConflict, "smtpd.action"},
+		"with use":      {src("smtpd.policy_service_ref: rate, smtpd.use: unlisted_sender"), CodeConflict, "smtpd.use"},
+		"extras alone":  {src("smtpd.action: permit, smtpd.on_error: continue"), CodeConflict, "smtpd.policy_service_ref"},
+		"tenant alone":  {tenant("nauthilus.tenant: acme"), CodeRequired, "nauthilus.endpoint"},
+		"tenant name":   {tenant("nauthilus.tenant: Acme, nauthilus.endpoint: \"auth.test:9444\""), CodeInvalidValue, "nauthilus.tenant"},
+	} {
+		_, diags := compileBytes("test.yaml", []byte(tc.src), Options{Getenv: noEnv})
+		if ok := tc.code == "" && !diags.HasErrors() || tc.code != "" && hasDiag(diags, tc.code, tc.path); !ok {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}

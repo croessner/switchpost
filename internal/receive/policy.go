@@ -85,7 +85,7 @@ type mailRule struct {
 	access                       lookup.Map           // access_map
 	checker                      lookup.SenderChecker // sender_login through SenderService
 	ext                          *extEntry            // a Lua rule's binding or an MTA hook entry
-	lua, hook                    bool                 // which kind ext is
+	lua, once                    bool                 // a Lua ext; one asked about the sender as received only
 	mapName                      string
 	listeners, ingress           []string
 	null, notNull, authenticated bool
@@ -288,8 +288,8 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 		m.ext, m.mode = luaExtMode(c.LuaRef, c.Mode, lk)
 		m.lua = c.LuaRef != ""
 
-		if c.HookRef != "" {
-			m.ext, m.hook = hookExt(c.HookRef, lk), true
+		if c.HookRef != "" || c.PolicyServiceRef != "" || c.NauthilusRef != "" {
+			m.ext, m.once = ruleExt(config.StageRule{HookRef: c.HookRef, PolicyServiceRef: c.PolicyServiceRef, NauthilusRef: c.NauthilusRef, Overrides: c.Overrides, OnError: c.OnError}, ic, lk), true
 		}
 
 		r.mailRules = append(r.mailRules, m)
@@ -509,6 +509,17 @@ func (r *rules) mailList(ctx context.Context, f sessionFacts, sender string, opt
 	// submission checks or empty reverse-path rules (ARCHITECTURE "inbound.mail_from").
 	luaPermitted := false
 
+	// defer_if_permit and defer_if_reject of a policy service.
+	var cond condDefer
+
+	permitted := func(rp smtp.Reply) smtp.Reply {
+		if rp.Code == 0 && cond.ifPermit {
+			return replySenderDefer
+		}
+
+		return rp
+	}
+
 	for i := range r.mailRules {
 		c := &r.mailRules[i]
 		if !c.applies(f, sender, luaPermitted) {
@@ -516,7 +527,7 @@ func (r *rules) mailList(ctx context.Context, f sessionFacts, sender string, opt
 		}
 
 		action := r.mailAction(ctx, c, f, sender, options)
-		if r.prepended(c.id, c.mode, action, added) || action == "continue" {
+		if r.prepended(c.id, c.mode, action, added) || action == "continue" || cond.note(action) {
 			continue
 		}
 
@@ -530,17 +541,17 @@ func (r *rules) mailList(ctx context.Context, f sessionFacts, sender string, opt
 		case action == "permit" && c.lua:
 			luaPermitted = true
 		case action == "permit":
-			return r.requiredAfter(ctx, i+1, f, sender)
+			return permitted(r.requiredAfter(ctx, i+1, f, sender))
 		default:
-			return mailReply(action)
+			return mailReply(cond.final(action))
 		}
 	}
 
 	if r.mailOK || luaPermitted {
-		return smtp.Reply{}
+		return permitted(smtp.Reply{})
 	}
 
-	return replySenderDenied
+	return mailReply(cond.final("reject"))
 }
 
 // mailStatic decides a sender an envelope change set with the static
@@ -588,11 +599,11 @@ func mailReply(action string) smtp.Reply {
 }
 
 // applies reports whether a MAIL rule runs: its condition matches, a
-// Lua rule after a Lua permit is skipped, and a hook scanner decides the
-// sender the client sent; the canonical form is checked by the rules
+// Lua rule after a Lua permit is skipped, and a hook scanner or a policy
+// decides the sender the client sent; the canonical form is checked by the rules
 // again, not sent to the scanner a second time.
 func (c *mailRule) applies(f sessionFacts, sender string, luaPermitted bool) bool {
-	return c.matches(f, sender) && (!c.lua || !luaPermitted) && (!c.hook || f.form == "")
+	return c.matches(f, sender) && (!c.lua || !luaPermitted) && (!c.once || f.form == "")
 }
 
 // mailAction is one MAIL rule's result.
@@ -826,8 +837,10 @@ func (r *rules) requestFacts(f sessionFacts, req extRequest) extRequest {
 	}
 
 	if req.stage == "mail_from" {
-		// MAIL rules see the sender they decide, in the form they check.
+		// MAIL rules see the sender they decide, in the form they check, and
+		// nothing of the transaction before.
 		req.facts.inMail, req.facts.sender, req.facts.effSender = true, req.sender, ""
+		req.facts.rcpts, req.facts.recipients = 0, nil
 	}
 
 	if req.authAccount != "" {

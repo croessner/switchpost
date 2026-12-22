@@ -872,6 +872,9 @@ type NauthilusProfile struct {
 // NauthilusPassword checks PLAIN and LOGIN credentials with
 // nauthilus.auth.v1.AuthService/Authenticate over TLS.
 type NauthilusPassword struct {
+	// Tenant (M10.4) names the Nauthilus tenant of every password check and
+	// identity lookup; empty is the listener's default tenant.
+	Tenant   string `cfg:"nauthilus.tenant,maxlen=63,reload=restart"`
 	Protocol string `cfg:"nauthilus.protocol,enum=grpc,default=grpc,reload=restart"`
 	Endpoint string `cfg:"nauthilus.endpoint,format=hostport,reload=restart"`
 	// ServerName is the name the server's certificate must carry; the
@@ -1432,6 +1435,13 @@ type MailFromRule struct {
 	LuaRef string `cfg:"smtpd.lua_ref,maxlen=255,reload=next_transaction"`
 	// HookRef names an MTA Hooks registration for the mail stage (M3.3).
 	HookRef string `cfg:"smtpd.mta_hook_ref,maxlen=255,reload=next_transaction"`
+	// PolicyServiceRef and NauthilusRef ask a policy about the sender the
+	// client named (M10.4), with the overrides and the error policy of the
+	// other stages.
+	PolicyServiceRef string          `cfg:"smtpd.policy_service_ref,maxlen=255,reload=next_transaction"`
+	NauthilusRef     string          `cfg:"smtpd.nauthilus_ref,maxlen=255,reload=next_transaction"`
+	Overrides        PolicyOverrides `cfg:"smtpd.overrides,reload=next_transaction"`
+	OnError          string          `cfg:"smtpd.on_error,enum=defer|continue,reload=next_transaction"`
 }
 
 // BccRule is one automatic copy rule: a fixed target (source always) or a

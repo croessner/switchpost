@@ -115,7 +115,7 @@ func preparedRules(in Instance, ip Path, prepared []string, option string, fail 
 	}
 
 	for i, r := range in.MailFromRules {
-		rules = append(rules, rule{ip.Child("smtpd.mail_from_rules").Index(i), external(r.LuaRef, r.HookRef), r.When.Listeners})
+		rules = append(rules, rule{ip.Child("smtpd.mail_from_rules").Index(i), external(r.LuaRef, r.HookRef, r.PolicyServiceRef, r.NauthilusRef), r.When.Listeners})
 	}
 
 	for i, r := range in.RcptRules {

@@ -23,7 +23,7 @@ func (p *policyEntry) needsContent() bool { return false }
 
 // protocolStates name the stages as the protocol does.
 var protocolStates = map[string]string{
-	"connect": "CONNECT", "helo": "EHLO", "rcpt": "RCPT", "before_data": "DATA", "end_of_message": "END-OF-MESSAGE",
+	"connect": "CONNECT", "helo": "EHLO", "mail_from": "MAIL", "rcpt": "RCPT", "before_data": "DATA", "end_of_message": "END-OF-MESSAGE",
 }
 
 func (p *policyEntry) call(ctx context.Context, req extRequest) (extResult, error) {

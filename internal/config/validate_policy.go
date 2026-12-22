@@ -781,6 +781,38 @@ func validHostLabel(l string) bool {
 	}) < 0
 }
 
+// validateMailPolicy checks a MAIL rule that asks a policy, and reports
+// whether it is one.
+func validateMailPolicy(in Instance, r MailFromRule, p Path, fail func(Code, Path, string, ...Source)) bool {
+	if r.PolicyServiceRef == "" && r.NauthilusRef == "" {
+		if r.OnError != "" || r.Overrides.IsSet() {
+			fail(CodeConflict, p.Child("smtpd.policy_service_ref"), "smtpd.policy_service_ref or smtpd.nauthilus_ref with smtpd.on_error and smtpd.overrides")
+		}
+
+		return false
+	}
+
+	if r.Use != "" || r.MapRef != "" {
+		fail(CodeConflict, p.Child("smtpd.use"), "no smtpd.use or smtpd.map_ref beside an external entry")
+	}
+
+	validateEntry(in, entryRefs{r.Action, r.PolicyServiceRef, r.NauthilusRef, "", r.HookRef, r.OnError, r.Overrides, r.LuaRef, r.Mode}, p, "smtpd.action", fail)
+
+	return true
+}
+
+func validateMailLua(in Instance, r MailFromRule, p Path, fail func(Code, Path, string, ...Source)) {
+	if r.Action != "" || r.Use != "" || r.MapRef != "" {
+		fail(CodeConflict, p.Child("smtpd.lua_ref"), "no action, smtpd.use or smtpd.map_ref with smtpd.lua_ref")
+	}
+
+	if b, ok := in.LuaBindings[r.LuaRef]; ok && r.Mode == "observe" && b.Mode != "observe" {
+		fail(CodeConflict, p.Child("smtpd.mode"), "an observed rule needs an observed binding")
+	}
+
+	validateLuaEntry(in, r.LuaRef, "mail_from", p, fail)
+}
+
 func validateMailRule(in Instance, r MailFromRule, p, ip Path, fail func(Code, Path, string, ...Source)) {
 	checkListenerRefs(in, r.When.Listeners, p.Child("smtpd.when").Child("smtpd.listener_in_ref"), fail)
 
@@ -788,16 +820,12 @@ func validateMailRule(in Instance, r MailFromRule, p, ip Path, fail func(Code, P
 		fail(CodeConflict, p.Child("smtpd.when").Child("smtpd.sender_is_not_null"), "at most one of smtpd.sender_is_null and smtpd.sender_is_not_null")
 	}
 
+	if validateMailPolicy(in, r, p, fail) {
+		return
+	}
+
 	if r.LuaRef != "" {
-		if r.Action != "" || r.Use != "" || r.MapRef != "" {
-			fail(CodeConflict, p.Child("smtpd.lua_ref"), "no action, smtpd.use or smtpd.map_ref with smtpd.lua_ref")
-		}
-
-		if b, ok := in.LuaBindings[r.LuaRef]; ok && r.Mode == "observe" && b.Mode != "observe" {
-			fail(CodeConflict, p.Child("smtpd.mode"), "an observed rule needs an observed binding")
-		}
-
-		validateLuaEntry(in, r.LuaRef, "mail_from", p, fail)
+		validateMailLua(in, r, p, fail)
 
 		return
 	}

@@ -32,6 +32,7 @@ type fakeAuth struct {
 	auth  []string
 
 	lookups []*authv1.LookupIdentityRequest
+	tenants [][]string // the tenant metadata of each call
 }
 
 func (f *fakeAuth) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*authv1.AuthResponse, error) {
@@ -40,6 +41,7 @@ func (f *fakeAuth) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*au
 	f.mu.Lock()
 	f.reqs = append(f.reqs, r)
 	f.auth = append(f.auth, md.Get("authorization")...)
+	f.tenants = append(f.tenants, md.Get("x-nauthilus-tenant"))
 	resp, err, delay := f.resp, f.err, f.delay
 	f.mu.Unlock()
 
@@ -62,6 +64,7 @@ func (f *fakeAuth) LookupIdentity(ctx context.Context, r *authv1.LookupIdentityR
 
 	f.lookups = append(f.lookups, r)
 	f.auth = append(f.auth, md.Get("authorization")...)
+	f.tenants = append(f.tenants, md.Get("x-nauthilus-tenant"))
 
 	return f.resp, f.err
 }
@@ -280,5 +283,30 @@ func TestPasswordConfig(t *testing.T) {
 		if _, err := NewPassword(c); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// TestPasswordTenant (M10.4): every call names the configured tenant exactly
+// once, and without one none, so Nauthilus uses its default.
+func TestPasswordTenant(t *testing.T) {
+	for tenant, want := range map[string]int{"acme": 1, "": 0} {
+		f := &fakeAuth{resp: &authv1.AuthResponse{Decision: authv1.AuthDecision_AUTH_DECISION_FAIL}}
+		addr, ca := startAuth(t, f)
+		p := newPassword(t, addr, ca, func(c *PasswordConfig) { c.Tenant = tenant })
+
+		check(p, 5*time.Second)
+		p.Lookup(t.Context(), "anna@example.test", Facts{})
+
+		f.mu.Lock()
+		if len(f.tenants) != 2 {
+			t.Errorf("tenant %q: %d calls", tenant, len(f.tenants))
+		}
+
+		for _, got := range f.tenants {
+			if len(got) != want || want == 1 && got[0] != tenant {
+				t.Errorf("tenant %q: metadata %q", tenant, got)
+			}
+		}
+		f.mu.Unlock()
 	}
 }

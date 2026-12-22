@@ -3,10 +3,14 @@ package receive
 import (
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/nauthilus/nauthilustest"
 )
 
 // TestGenerationLifetime: a replaced generation closes only after its
@@ -176,4 +180,74 @@ func TestReload(t *testing.T) {
 	if id := <-closed; id != 1 {
 		t.Fatalf("closed %d, want 1", id)
 	}
+}
+
+// TestCredentialRotation (M10.4): a reload reads SwitchPost's own login at
+// Nauthilus again from the same path and the next session uses it; a file
+// without a credential refuses the reload and keeps the working one.
+func TestCredentialRotation(t *testing.T) {
+	srv := nauthilustest.Start(t, "switchpost", "new-secret", map[string]nauthilustest.Identity{"anna@example.test": {Password: "p", Account: "a1"}})
+	dir := t.TempDir()
+
+	write := func(name, v string) {
+		t.Helper()
+
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("user", "switchpost\n")
+	write("pass", "old-secret\n")
+	write("ca.pem", string(srv.CA.PEM))
+
+	ca, profiles := tlsProfiles(t, "none")
+	profiles["client"] = config.TLSProfile{CAFile: filepath.Join(dir, "ca.pem")}
+	auth := map[string]config.NauthilusProfile{"auth": {Password: config.NauthilusPassword{
+		Endpoint: srv.Addr, TLSProfile: "client",
+		ServiceAuth: config.NauthilusServiceAuth{Method: "basic", Username: config.SecretFile(filepath.Join(dir, "user")), Password: config.SecretFile(filepath.Join(dir, "pass"))},
+	}}}
+
+	reload, reloaded := make(chan struct{}), make(chan error, 1)
+
+	addrs, _ := pipelineOpts(t, func(ic *config.Instance) {
+		ic.Listeners = map[string]config.Listener{"s465": {Protocol: "submission", Addresses: []string{"127.0.0.1"}, Port: 465, MaxConnections: 10, TLSMode: "implicit", TLSProfile: "mail", AuthMechanisms: []string{"PLAIN"}}}
+		ic.Authentication = config.Authentication{Provider: "nauthilus", ProfileRef: "auth", Timeout: config.Duration(5 * time.Second), MaxAttempts: 3}
+	}, func(o *RoleOptions) {
+		o.TLS, o.Nauthilus = profiles, auth
+		base := o.Config
+		o.Reload = reload
+		o.Reloaded = func(_ uint64, err error) { reloaded <- err }
+		o.Candidates = func() (Candidate, error) { return Candidate{Config: base, TLS: profiles, Nauthilus: auth}, nil }
+	})
+
+	login := func(want string) {
+		t.Helper()
+
+		c := dialTLS(t, addrs["s465"], ca)
+		c.ehlo()
+		expect(t, c.cmd("AUTH PLAIN "+plain("anna@example.test", "p")), want)
+	}
+
+	login("454 4.7.0")
+
+	write("pass", "new-secret\n")
+	login("454 4.7.0") // not before the reload
+
+	reload <- struct{}{}
+
+	if err := <-reloaded; err != nil {
+		t.Fatal(err)
+	}
+
+	login("235 ")
+
+	write("pass", "\n")
+
+	reload <- struct{}{}
+
+	if err := <-reloaded; err == nil {
+		t.Fatal("a reload without a credential was accepted")
+	}
+
+	login("235 ")
 }

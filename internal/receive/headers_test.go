@@ -333,7 +333,7 @@ func TestMailLuaPermitKeepsHooks(t *testing.T) {
 	hook := &fakeExternal{action: "reject"}
 	r.mailRules = []mailRule{
 		{id: "lua", mode: "enforce", lua: true, ext: &extEntry{ext: &fakeExternal{action: "permit"}, onError: "defer"}},
-		{id: "hook", mode: "enforce", hook: true, ext: &extEntry{ext: hook, onError: "defer"}},
+		{id: "hook", mode: "enforce", once: true, ext: &extEntry{ext: hook, onError: "defer"}},
 	}
 
 	if got := r.mail(context.Background(), sessionFacts{listener: "mx"}, "a@example.org", nil); got.Code != 553 || hook.calls.Load() != 1 {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -172,5 +173,48 @@ func TestNauthilusOutage(t *testing.T) {
 	if lk, err := openLookups("mx", ic, tlsp); err == nil {
 		lk.close()
 		t.Fatal("a target without its secret was built")
+	}
+}
+
+// TestNauthilusMail (M10.4): a Generic Policy target decides the sender at
+// MAIL with the overrides of the other stages and no resource.
+func TestNauthilusMail(t *testing.T) {
+	s := nauthilustest.StartPolicy(t, "switchpost", "policy-secret", func(p nauthilustest.PolicySeen) nauthilustest.PolicyAnswer {
+		switch p.Attributes["sender"] {
+		case "s:no@example.org":
+			return nauthilustest.PolicyAnswer{Effect: "deny"}
+		case "s:odd@example.org":
+			return nauthilustest.PolicyAnswer{Effect: "indeterminate"}
+		case "s:na@example.org":
+			return nauthilustest.PolicyAnswer{Effect: "not_applicable"}
+		}
+
+		return nauthilustest.PolicyAnswer{Effect: "permit"}
+	})
+	np, tlsp := nauthilusPolicyConfig(t, s, "grpc")
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.NauthilusPolicies = map[string]config.NauthilusPolicy{"send_as": np}
+		ic.MailFromRules = []config.MailFromRule{
+			{ID: "ask", Mode: "enforce", NauthilusRef: "send_as", Overrides: config.PolicyOverrides{Permit: "permit"}},
+			{ID: "rest", Mode: "enforce", Action: "reject"},
+		}
+	}, tlsp)
+
+	c := dial(t, addrs["mx"])
+	c.ehlo()
+
+	for sender, want := range map[string]string{"yes@example.org": "250 ", "no@example.org": "553 5.7.1", "na@example.org": "553 5.7.1", "odd@example.org": "451 4.7.1"} {
+		if got := c.cmd("MAIL FROM:<" + sender + ">"); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: %q, want %s", sender, got, want)
+		}
+
+		expect(t, c.cmd("RSET"), "250 ")
+	}
+
+	for _, p := range s.Seen() {
+		if p.ResourceID != "" || p.Attributes["stage"] != "s:mail_from" || p.Attributes["recipient_count"] != "i:0" {
+			t.Errorf("request: %+v", p)
+		}
 	}
 }

@@ -71,7 +71,7 @@ func qualPolicy(t *testing.T, protocol, password string, attrs bool) func(rcpt, 
 				r.Attributes["account"] = String(account)
 			}
 		} else {
-			r.Attributes = map[string]Value{"recipient": String(rcpt), "client_ip": String("192.0.2.1")}
+			r.Attributes = map[string]Value{"recipient": String(rcpt), "unlisted": String("x")}
 		}
 
 		return p.Evaluate(ctx, r)

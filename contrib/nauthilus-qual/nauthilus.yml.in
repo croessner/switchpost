@@ -48,16 +48,24 @@ auth:
     oidc_bearer:
       enabled: true
   backends:
-    order: [lua]
+    order: [lua, "lua(second)"]
     lua:
       backend:
         default:
           backend_script_path: "/q/backend.lua"
           backend_number_of_workers: 2
           action_number_of_workers: 2
+        named_backends:
+          second:
+            backend_script_path: "/q/backend-second.lua"
+            backend_number_of_workers: 1
+            action_number_of_workers: 1
         search:
           - protocol: [smtp, submission, oidc, idp]
             cache_name: qual
+          - protocol: [smtp, submission, oidc, idp]
+            cache_name: qual-second
+            backend_name: second
 
 # M3.1 deviation closed on 2026-12-19: Nauthilus is the identity provider
 # of the run. A mail client logs Anna in through the authorization code
@@ -207,12 +215,12 @@ policy:
             password: "@POLICY_PASSWORD@"
         targets:
           - namespace: mail
-            actions: [rcpt]
-        allowed_schemas: [mail/rcpt/v1]
+            actions: [rcpt, stage]
+        allowed_schemas: [mail/rcpt/v1, mail/stage/v1]
         allowed_subject_attributes: []
         allowed_resource_attributes: []
         allowed_environment_attributes: []
-        allowed_input_attributes: [stage, sender, recipient, authenticated, account, size]
+        allowed_input_attributes: [stage, listener, client_ip, helo_name, sender, recipient, recipient_count, authenticated, account, tls_version, size]
         max_request_bytes: 65536
         max_facts: 16
         max_concurrency: 16
@@ -226,7 +234,7 @@ policy:
           rcpt:
             versions:
               v1:
-                facts:
+                facts: &facts
                   - attribute: input.stage
                     category: environment
                     type: string
@@ -261,6 +269,42 @@ policy:
                     type: integer
                     required: false
                     allowed_sources: [caller]
+                  - attribute: input.listener
+                    category: environment
+                    type: string
+                    max_length: 64
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.client_ip
+                    category: environment
+                    type: string
+                    max_length: 64
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.helo_name
+                    category: environment
+                    type: string
+                    max_length: 255
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.recipient_count
+                    category: environment
+                    type: integer
+                    required: false
+                    allowed_sources: [caller]
+                  - attribute: input.tls_version
+                    category: environment
+                    type: string
+                    max_length: 16
+                    required: false
+                    allowed_sources: [caller]
+          # M10.4: one target for the other stages. Its rules read one
+          # attribute of each stage, so a mapping that does not arrive
+          # as the stage's own fails the run.
+          stage:
+            versions:
+              v1:
+                facts: *facts
       policy_sets:
         rcpt:
           rules:
@@ -288,7 +332,109 @@ policy:
               then:
                 decision: permit
                 reason: mail_permit_allowed
+        stage:
+          rules:
+            - name: connect_deny
+              checkpoint: final_decision
+              if:
+                all:
+                  - attribute: input.stage
+                    eq: "connect"
+                  - attribute: input.client_ip
+                    eq: "192.0.2.66"
+              then:
+                decision: deny
+                reason: mail_connect_deny
+            - name: connect_permit
+              checkpoint: final_decision
+              if:
+                all:
+                  - attribute: input.stage
+                    eq: "connect"
+                  - attribute: input.listener
+                    eq: "mx"
+              then:
+                decision: permit
+                reason: mail_connect_permit
+            - name: helo_deny
+              checkpoint: final_decision
+              if:
+                all:
+                  - attribute: input.stage
+                    eq: "helo"
+                  - attribute: input.helo_name
+                    eq: "bad.example.test"
+              then:
+                decision: deny
+                reason: mail_helo_deny
+            - name: mail_deny
+              checkpoint: final_decision
+              if:
+                all:
+                  - attribute: input.stage
+                    eq: "mail_from"
+                  - attribute: input.sender
+                    eq: "bad@example.org"
+              then:
+                decision: deny
+                reason: mail_mail_deny
+            - name: mail_permit
+              checkpoint: final_decision
+              if:
+                all:
+                  - attribute: input.stage
+                    eq: "mail_from"
+                  - attribute: input.tls_version
+                    eq: "TLSv1.3"
+              then:
+                decision: permit
+                reason: mail_mail_permit
+            - name: data_deny
+              checkpoint: final_decision
+              if:
+                all:
+                  - attribute: input.stage
+                    eq: "before_data"
+                  - attribute: input.recipient_count
+                    eq: 7
+              then:
+                decision: deny
+                reason: mail_data_deny
+            - name: message_deny
+              checkpoint: final_decision
+              if:
+                all:
+                  - attribute: input.stage
+                    eq: "end_of_message"
+                  - attribute: input.size
+                    eq: 7777
+              then:
+                decision: deny
+                reason: mail_message_deny
+            - name: message_permit
+              checkpoint: final_decision
+              if:
+                all:
+                  - attribute: input.stage
+                    eq: "end_of_message"
+                  - attribute: input.account
+                    eq: "u-anna"
+              then:
+                decision: permit
+                reason: mail_message_permit
   targets:
+    - namespace: mail
+      action: stage
+      schema: mail/stage/v1
+      mode: enforce
+      default_policy: mail/stage
+      no_match: not_applicable
+      plans:
+        final_decision:
+          policy_sets: [mail/stage]
+      timeouts:
+        evaluation: 2s
+        provider_default: 500ms
     - namespace: mail
       action: rcpt
       schema: mail/rcpt/v1
@@ -301,3 +447,15 @@ policy:
       timeouts:
         evaluation: 2s
         provider_default: 500ms
+
+# M10.4: a second tenant that asks its own backend only. The gRPC metadata
+# x-nauthilus-tenant (nauthilus.tenant) selects it.
+tenants:
+  second:
+    domains: ["second.example.test"]
+    identity:
+      oidc:
+        enabled: false
+    auth:
+      backends:
+        order: ["lua(second)"]

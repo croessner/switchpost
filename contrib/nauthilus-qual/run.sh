@@ -67,6 +67,8 @@ done
 mv "$run/q/nauthilus.yml.tmp" "$run/q/nauthilus.yml"
 rm -f "$run/q/nauthilus.yml.tmp.bak"
 sed -e "s/@ANNA_PASSWORD@/$anna/" contrib/nauthilus-qual/backend.lua.in >"$run/q/backend.lua"
+# The second tenant's backend knows another synthetic user only.
+sed -e 's/qual-anna@/qual-two@/' -e 's/qual-annika@/qual-twice@/' -e 's/u-qual-anna/u-qual-two/g' "$run/q/backend.lua" >"$run/q/backend-second.lua"
 printf %s "$service" >"$run/q/service-pass"
 printf %s "$anna" >"$run/q/anna-pass"
 printf %s "$policy" >"$run/q/policy-pass"
@@ -99,7 +101,7 @@ echo "qual: tests (uid 1000, internal network)"
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local \
 	-e SWITCHPOST_QUAL_ENDPOINT=nauthilus:9444 -e SWITCHPOST_QUAL_DIR=/qdir \
 	-e SWITCHPOST_QUAL_ISSUER=https://nauthilus:9443 -e SWITCHPOST_QUAL_POLICY_GRPC=nauthilus:9444 -e SWITCHPOST_QUAL_POLICY_URL=https://nauthilus:9443/api/v1/policy/decisions \
-	-w /src "$GO_IMAGE" go test -count=1 -tags e2e,nauthilusqual -run 'TestRealNauthilus' -v ./internal/e2e/ ./internal/nauthilus/ >"$run/test.out" 2>&1 &&
+	-w /src "$GO_IMAGE" go test -count=1 -tags e2e,nauthilusqual -run 'TestRealNauthilus' -v ./internal/e2e/ ./internal/nauthilus/ ./internal/receive/ >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
 grep -E '^(=== RUN|--- |PASS|FAIL|ok|[[:space:]]+[^[:space:]]+_test\.go)' "$run/test.out" || true
 

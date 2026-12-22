@@ -32,11 +32,15 @@ func validatePasswordPath(p NauthilusPassword, pp Path, tls map[string]TLSProfil
 	sa, sp := p.ServiceAuth, pp.Child("nauthilus.service_auth")
 
 	if p.Endpoint == "" {
-		if p.ServerName != "" || p.TLSProfile != "" || sa.clientSet() || sa.Method != "" || sa.Username.IsSet() || sa.Password.IsSet() || sa.Token.IsSet() {
+		if p.Tenant != "" || p.ServerName != "" || p.TLSProfile != "" || sa.clientSet() || sa.Method != "" || sa.Username.IsSet() || sa.Password.IsSet() || sa.Token.IsSet() {
 			fail(CodeRequired, pp.Child("nauthilus.endpoint"), "the gRPC endpoint of this password path")
 		}
 
 		return
+	}
+
+	if p.Tenant != "" && !validTenant(p.Tenant) {
+		fail(CodeInvalidValue, pp.Child("nauthilus.tenant"), "a Nauthilus tenant: 1 to 63 lower-case letters, digits or '-', not starting with '-'")
 	}
 
 	// The submitted password travels on this connection: never plaintext.
@@ -53,6 +57,11 @@ func validatePasswordPath(p NauthilusPassword, pp Path, tls map[string]TLSProfil
 	}
 
 	checkServiceAuth(sa, sp, fail)
+}
+
+// validTenant is the name form Nauthilus accepts.
+func validTenant(s string) bool {
+	return s[0] != '-' && !strings.ContainsFunc(s, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' })
 }
 
 // checkClientCredentials checks the grant's fields; the scopes are space

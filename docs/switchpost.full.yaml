@@ -221,6 +221,8 @@ nauthilus.profiles:
       #   nauthilus.scopes: ["nauthilus:authenticate", "nauthilus:lookup_identity"]
       # nauthilus.server_name: "auth.example.org"  # certificate name, when the endpoint is an address
       nauthilus.account_id_source: unique_user_id_field
+      # The Nauthilus tenant of password checks and lookups; for tokens the host of the introspection URL selects it.
+      nauthilus.tenant: "example-org"
     # Qualified against Nauthilus 9a100b26 as the identity provider (make nauthilus-qual): introspect as a
     # resource server client whose token_introspection.clients lists the mail clients. XOAUTH2 user= and
     # OAUTHBEARER a= must match the account claim or the RFC 7662 username member: map the login name into
@@ -237,7 +239,6 @@ nauthilus.profiles:
       nauthilus.audience: submission
       nauthilus.scope: "mail.submit"
       nauthilus.account_claim: sub
-      nauthilus.tenant: "example.org"
 
 # 03 | Preferred server store. Size pools per process. HA requires synchronous standbys, verified history and fencing.
 # M2.1 implements a local Unix socket endpoint only, without password or TLS, with durability local:
@@ -1517,7 +1518,7 @@ core.instances:
     # Implemented (M3.3): Postfix SMTP access policy delegation on a Unix socket or loopback TCP (the protocol does not
     # authenticate the peer); policy.network: private (M5) also allows a private address or a host name, as lookup.network. Defaults: policy.timeout 2s (at most 30s, the stage budget), policy.connect_timeout 1s,
     # policy.idle_timeout 10s, policy.max_connection_age 100s, policy.max_reply_bytes 4096; policy.context is sent as
-    # policy_context. Entries in smtpd.rcpt_rules and the stage lists name a service with smtpd.policy_service_ref.
+    # policy_context. Entries in smtpd.mail_from_rules, smtpd.rcpt_rules and the stage lists name a service with smtpd.policy_service_ref.
     # Default mapping: OK permit, DUNNO continue, REJECT and 5NN reject, DEFER and 4NN defer, DEFER_IF_PERMIT and
     # DEFER_IF_REJECT defer a later permit or reject, INFO and WARN continue, PREPEND defers unless smtpd.prepend maps
     # it (the header is dropped; postgrey and policyd-spf answer PREPEND); any other action, an error or a timeout
