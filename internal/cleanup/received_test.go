@@ -52,6 +52,9 @@ func TestHeaderScannerHops(t *testing.T) {
 		{"attached", received(100) + attached, false},
 		{"body", received(100) + "\r\n" + received(10), false},
 		{"other name", received(100) + "Received-SPF: pass\r\nX-Received: x\r\n\r\nbody\r\n", false},
+		{"obsolete space", "Received : from c\r\n" + received(100) + "\r\nbody\r\n", true},
+		{"obsolete tab", received(100) + "Received\t: from c\r\n\r\nbody\r\n", true},
+		{"space in name", "Rece ived: x\r\n" + received(101) + "\r\nbody\r\n", false},
 	} {
 		for _, split := range []int{1, 7, len(tc.in) / 2} {
 			h := newHeaderScanner(100)

@@ -634,9 +634,7 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 		return 0, "", streamConnLost
 	case !errors.Is(err, io.EOF):
 		return 0, "", streamConnLost
-	case hops:
-		return 0, "", streamHops
-	case !headerOK:
+	case !headerOK && !hops:
 		return 0, "", streamHeader
 	}
 
@@ -645,6 +643,11 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 	var end cleanupwire.End
 	if ipc.DecodeBody(last, &end) != nil || end.Length != rawLen || end.SHA256 != hex.EncodeToString(raw.Sum(nil)) {
 		return 0, "", streamMismatch
+	}
+
+	// A permanent refusal only for content that arrived as receive sent it.
+	if hops {
+		return 0, "", streamHops
 	}
 
 	m.dkim2 = end.DKIM2 || m.scanDKIM2

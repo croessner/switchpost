@@ -495,6 +495,30 @@ func TestReceivedBound(t *testing.T) {
 	}
 }
 
+// TestReceivedBoundMismatch aborts a transfer whose end frame does not
+// match instead of refusing it permanently for its hops.
+func TestReceivedBoundMismatch(t *testing.T) {
+	dir := shortDir(t)
+	qs, st := realQueue(t, dir)
+	f := newCleanup(t, dir, qs, nil)
+	r := f.dial()
+
+	b := begin("a@example.test")
+	b.MaxReceived = 3
+	r.send(cleanupwire.OpBegin, b)
+	_ = r.read()
+
+	r.content(strings.Repeat("Received: from a by b\r\n", 4)+"\r\nbody\r\n", 1)
+
+	if m := r.read(); m.Op != cleanupwire.OpAborted {
+		t.Fatalf("op %q", m.Op)
+	}
+
+	if len(st.Candidates(10)) != 0 {
+		t.Fatal("published")
+	}
+}
+
 // TestReceivedBoundRange refuses a Received bound beyond the configurable
 // range as a protocol error.
 func TestReceivedBoundRange(t *testing.T) {

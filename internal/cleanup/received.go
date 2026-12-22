@@ -139,6 +139,7 @@ type headerScanner struct {
 	done    bool
 	lineLen int
 	name    bool // still in the field name of the current line
+	gap     bool // white space after the field name, before its colon
 	valid   bool // the current line is a field or a continuation
 	started bool // at least one field seen
 	eight   bool // a non-ASCII octet in a header line
@@ -204,7 +205,7 @@ func (h *headerScanner) step(c byte) {
 		case (c == ' ' || c == '\t') && h.started:
 			h.name, h.valid = false, true
 		default:
-			h.name, h.valid, h.field = true, false, h.field[:0]
+			h.name, h.valid, h.field, h.gap = true, false, h.field[:0], false
 		}
 	}
 
@@ -227,19 +228,23 @@ func (h *headerScanner) step(c byte) {
 
 // nameOctet consumes an octet of the current line's field name: a colon
 // after at least one name octet ends a field name, an octet outside it
-// ends the name without a field.
+// ends the name without a field. White space may stand between the name
+// and the colon (obsolete syntax, RFC 5322 §4.5.3), as the MIME scanner
+// reads it.
 func (h *headerScanner) nameOctet(c byte) {
 	switch {
 	case c == ':' && h.lineLen > 1:
-		h.name, h.valid, h.started = false, true, true
+		h.name, h.valid, h.started, h.gap = false, true, true, false
 		h.dkim2 = h.dkim2 || dkim2Name(h.field)
 
 		if bytes.EqualFold(h.field, []byte("Received")) {
 			h.received++
 			h.hops = h.maxReceived > 0 && h.received > h.maxReceived
 		}
-	case c < 33 || c > 126:
-		h.name = false
+	case (c == ' ' || c == '\t') && h.lineLen > 1:
+		h.gap = true
+	case c < 33 || c > 126 || h.gap:
+		h.name, h.gap = false, false
 	case len(h.field) <= len("Message-Instance"):
 		h.field = append(h.field, c)
 	}
