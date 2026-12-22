@@ -260,7 +260,7 @@ func elemSpec(parent *spec, t reflect.Type) *spec {
 	return e
 }
 
-func parseTag(tag string, inherited []string) *spec {
+func parseTag(tag string, inherited []string) *spec { //nolint:gocyclo // one case per option
 	parts := strings.Split(tag, ",")
 	sp := &spec{key: parts[0], maxLen: 1024, views: inherited}
 

@@ -216,7 +216,7 @@ func TestHeaderLuaPermit(t *testing.T) {
 	logins := lookup.Static{"anna@x.test": {"u-anna"}}
 	r, _ := testRules(t, nil)
 	permit, reject := &fakeExternal{action: "permit"}, &fakeExternal{action: "reject"}
-	r.headerLua = true
+	r.headerAll = true
 	r.headerRules = []headerRule{
 		{check: mailRule{id: "lua-permit", mode: "enforce"}, ext: &extEntry{ext: permit, onError: "defer"}},
 		{check: mailRule{id: "lua-reject", mode: "enforce"}, ext: &extEntry{ext: reject, onError: "defer"}},
@@ -273,7 +273,7 @@ func (r *recordingExternal) call(_ context.Context, req extRequest) (extResult, 
 func TestHeaderLuaObservedAndOversized(t *testing.T) {
 	r, logs := testRules(t, nil)
 	rec := &recordingExternal{}
-	r.headerLua = true
+	r.headerAll = true
 	r.headerRules = []headerRule{{check: mailRule{id: "watch", mode: "observe"}, ext: &extEntry{ext: rec, onError: "continue"}}}
 
 	var s headerScan

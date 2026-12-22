@@ -498,7 +498,7 @@ type Instance struct {
 	// EndOfHeadersRules run once the header section is complete
 	// (ARCHITECTURE "Confirmed visible sender check"); only
 	// header_sender_login is implemented, and permit is the only default.
-	EndOfHeadersDefault string       `cfg:"smtpd.end_of_headers_default,enum=permit,later=reject,default=permit,reload=next_transaction,view=receive"`
+	EndOfHeadersDefault string       `cfg:"smtpd.end_of_headers_default,enum=permit|reject,default=permit,reload=next_transaction,view=receive"`
 	EndOfHeadersRules   []HeaderRule `cfg:"smtpd.end_of_headers_rules,max=256,reload=next_transaction,view=receive"`
 	// Maps are the instance's lookup maps: static entries or a named
 	// data set of a connection.
@@ -1610,15 +1610,52 @@ type StageCondition struct {
 	AcceptedRcptGT int64 `cfg:"smtpd.accepted_rcpt_count_gt,min=-1,max=100000,default=-1,reload=parent"`
 }
 
-// HeaderRule is an end_of_headers rule: header_sender_login checks each
-// From mailbox and the Sender mailbox against the session's account.
+// HeaderRule is an end_of_headers rule: a static condition with an action,
+// header_sender_login, which checks each From mailbox and the Sender
+// mailbox against the session's account, or an access map asked with one of
+// them.
 type HeaderRule struct {
-	ID     string   `cfg:"smtpd.id,maxlen=64,reload=next_transaction"`
-	Mode   string   `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
-	Use    string   `cfg:"smtpd.use,enum=header_sender_login,later=access_map,reload=next_transaction"`
-	MapRef string   `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
+	ID     string          `cfg:"smtpd.id,maxlen=64,reload=next_transaction"`
+	Mode   string          `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
+	When   HeaderCondition `cfg:"smtpd.when,reload=next_transaction"`
+	Action string          `cfg:"smtpd.action,enum=permit|reject|defer,reload=next_transaction"`
+	Use    string          `cfg:"smtpd.use,enum=header_sender_login|access_map,reload=next_transaction"`
+	MapRef string          `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
+	// Key is what an access map is asked with.
+	Key    string   `cfg:"smtpd.key,enum=header.from.address|header.sender.address,reload=next_transaction"`
 	Fields []string `cfg:"smtpd.fields,enum=from|sender,max=2,reload=next_transaction"`
 	LuaRef string   `cfg:"smtpd.lua_ref,maxlen=255,reload=next_transaction"`
+}
+
+// HeaderCondition is a conjunction over the session and the header section
+// (M10.2); an absent field does not constrain.
+type HeaderCondition struct {
+	Listeners     []string `cfg:"smtpd.listener_in_ref,set=string,max=64,reload=next_transaction"`
+	ClientIPs     []string `cfg:"smtpd.client_ip_in,set=network,format=cidr,max=256,reload=next_transaction"`
+	ClientIPsNot  []string `cfg:"smtpd.client_ip_not_in,set=network,format=cidr,max=256,reload=next_transaction"`
+	Authenticated bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
+	SenderIsNull  bool     `cfg:"smtpd.sender_is_null,default=false,reload=next_transaction"`
+	// Matches holds when one field of the name fits the pattern and not
+	// the exception, Count when their number does.
+	Matches HeaderMatch `cfg:"smtpd.header_matches,reload=next_transaction"`
+	Count   HeaderCount `cfg:"smtpd.header_count,reload=next_transaction"`
+}
+
+// HeaderMatch looks at each field of a name by itself, in one view of its
+// value: as received, without folding, or with encoded words decoded too.
+type HeaderMatch struct {
+	Name    string `cfg:"smtpd.name,maxlen=76,reload=next_transaction"`
+	View    string `cfg:"smtpd.view,enum=raw|unfolded|decoded,default=decoded,reload=next_transaction"`
+	Pattern string `cfg:"smtpd.pattern,maxlen=1024,reload=next_transaction"`
+	Unless  string `cfg:"smtpd.unless_pattern,maxlen=1024,reload=next_transaction"`
+}
+
+// HeaderCount compares the number of fields of a name; -1 is unset.
+type HeaderCount struct {
+	Name        string `cfg:"smtpd.name,maxlen=76,reload=next_transaction"`
+	Equal       int64  `cfg:"smtpd.equal,min=-1,max=100000,default=-1,reload=next_transaction"`
+	NotEqual    int64  `cfg:"smtpd.not_equal,min=-1,max=100000,default=-1,reload=next_transaction"`
+	GreaterThan int64  `cfg:"smtpd.greater_than,min=-1,max=100000,default=-1,reload=next_transaction"`
 }
 
 // RcptRule is a static rule with an action, an access map, or an

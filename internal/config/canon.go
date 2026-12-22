@@ -132,18 +132,12 @@ func (c *canonicalizer) structNode(sp *spec, n *yamlsrc.Node, path Path, root bo
 			return
 		}
 
-		fs, ok := sp.byKey[key]
-
-		if rs := sp.refKey[key]; rs != nil {
-			if v == nil || v.Kind != yamlsrc.Scalar || !strings.HasPrefix(v.Value, "@") {
-				c.report(CodeInvalidValue, path.Child(key), k, `the reference "@`+rs.set+`.NAME" of a set in core.condition_sets; `+rs.key+" takes a list")
-
-				return
-			}
-
-			fs, ok, key = rs, true, rs.key
+		key, valid := c.setKey(sp, path, key, k, v)
+		if !valid {
+			return
 		}
 
+		fs, ok := sp.byKey[key]
 		if !ok {
 			c.unknownKey(path, key, k)
 
@@ -202,6 +196,23 @@ func (c *canonicalizer) structNode(sp *spec, n *yamlsrc.Node, path Path, root bo
 	}
 
 	return out
+}
+
+// setKey is the key of the selector list a "_ref" key stands for, or key
+// itself; false after a diagnostic for a value that is no set reference.
+func (c *canonicalizer) setKey(sp *spec, path Path, key string, k, v *yamlsrc.Node) (string, bool) {
+	rs := sp.refKey[key]
+	if rs == nil {
+		return key, true
+	}
+
+	if v == nil || v.Kind != yamlsrc.Scalar || !strings.HasPrefix(v.Value, "@") {
+		c.report(CodeInvalidValue, path.Child(key), k, `the reference "@`+rs.set+`.NAME" of a set in core.condition_sets; `+rs.key+" takes a list")
+
+		return "", false
+	}
+
+	return rs.key, true
 }
 
 // eachNested passes the fields of a nested module mapping "mod: {f: v}"

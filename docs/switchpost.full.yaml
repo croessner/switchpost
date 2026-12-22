@@ -1692,7 +1692,8 @@ core.instances:
     smtpd.end_of_headers_default: permit
 
     # Validate every From mailbox and Sender independently. Recheck authorization after mutation. No early DATA reply.
-    # Implemented (M3.2): header_sender_login with smtpd.fields; the other rules of this list follow in M3.3.
+    # Implemented: header_sender_login with smtpd.fields (M3.2), the static conditions and access maps on a visible
+    # sender (M10.2).
     # Implemented (M3.3): static rules in smtpd.connect_rules, smtpd.helo_rules, smtpd.before_data_rules and
     # smtpd.end_of_message_rules (listener, peer or client IP, hello name kind or list, authenticated, null sender,
     # accepted RCPT count). External entries, origin and message kind conditions and _ref sets follow.

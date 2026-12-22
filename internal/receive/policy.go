@@ -45,7 +45,7 @@ type rules struct {
 	canonical                               *canonical         // nil without canonical.classes
 	bcc                                     []bccRule
 	headerRules                             []headerRule         // smtpd.end_of_headers_rules
-	headerLua                               bool                 // a Lua rule among them: scan every session
+	headerAll, headerDeny                   bool                 // a rule for every session among them; the default is reject
 	calls                                   map[string][]luaCall // lua.calls by stage
 	connect, helo, beforeData, endOfMessage stage
 	obs                                     *observer // observed external calls

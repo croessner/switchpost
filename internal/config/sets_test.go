@@ -27,6 +27,7 @@ func TestConditionSets(t *testing.T) {
   core.strings:
     internal_listeners: [test]
 `
+
 	const local = `    core.condition_sets:
       core.networks:
         internal_clients: ["10.20.4.0/24"]

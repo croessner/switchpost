@@ -34,14 +34,33 @@ type headerRule struct {
 	check        mailRule // the sender_login check, reused per address; id and mode of a Lua rule
 	from, sender bool
 	ext          *extEntry // a Lua rule's inbound.end_of_headers binding
+	action       string    // a static rule's action under cond
+	cond         headerCond
+	access       *headerAccess // an access map rule
 }
 
 func compileHeaders(r *rules, ic config.Instance, lk *lookups) {
+	r.headerDeny = ic.EndOfHeadersDefault == "reject"
+	r.headerAll = r.headerDeny
+
 	for _, c := range ic.EndOfHeadersRules {
-		if c.LuaRef != "" {
+		r.headerAll = r.headerAll || c.Use != "header_sender_login"
+
+		switch {
+		case c.LuaRef != "":
 			ext, mode := luaExtMode(c.LuaRef, c.Mode, lk)
 			r.headerRules = append(r.headerRules, headerRule{check: mailRule{id: c.ID, mode: mode}, ext: ext})
-			r.headerLua = true
+
+			continue
+		case c.Action != "":
+			r.headerRules = append(r.headerRules, headerRule{check: mailRule{id: c.ID, mode: c.Mode}, action: c.Action, cond: compileHeaderCond(c.When)})
+
+			continue
+		case c.Use == "access_map":
+			r.headerRules = append(r.headerRules, headerRule{
+				check:  mailRule{id: c.ID, mode: c.Mode, mapName: c.MapRef},
+				access: &headerAccess{m: lk.build(ic, c.MapRef, accessMap), name: c.MapRef, key: c.Key},
+			})
 
 			continue
 		}
@@ -67,10 +86,10 @@ type headerScan struct {
 }
 
 // headerScan keeps the header section only where an end_of_headers rule
-// applies: a Lua rule, or an authenticated session with sender rules;
-// nil otherwise.
+// applies: the sender checks need an authenticated session, every other
+// rule and the default reject run in all; nil otherwise.
 func (s *session) headerScan() *headerScan {
-	if s.p.Rules == nil || len(s.p.Rules.headerRules) == 0 || (s.account() == "" && !s.p.Rules.headerLua) {
+	if s.p.Rules == nil || !s.p.Rules.headerStage(s.account()) {
 		return nil
 	}
 
@@ -164,52 +183,49 @@ func visibleSenders(section []byte) (from, sender []string, ok bool) {
 	return from, sender, len(from) > 0
 }
 
-// headers runs the end_of_headers rules on the header section: Lua rules
-// in every session, sender rules after AUTH; a zero reply continues. Every checked mailbox
+// headerStage reports whether the end_of_headers stage runs in a session.
+func (r *rules) headerStage(account string) bool {
+	return r.headerAll || (len(r.headerRules) > 0 && account != "")
+}
+
+// headers runs the end_of_headers rules on the header section, sender rules
+// after AUTH only; a zero reply continues. Every checked mailbox
 // needs its own permission; reject wins over defer. Anonymous sessions
-// skip the account comparison.
+// skip the account comparison. The first permit of an enforced rule ends
+// the list for the rules after it, except the sender checks, which stay
+// required, as at MAIL FROM; without one the default decides.
 func (r *rules) headers(ctx context.Context, f sessionFacts, scan *headerScan) (smtp.Reply, string) {
-	if len(r.headerRules) == 0 || (f.account == "" && !r.headerLua) {
+	if !r.headerStage(f.account) {
 		return smtp.Reply{}, ""
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, headerStageTimeout)
 	defer cancel()
 
-	// Cleanup refuses a section beyond the same bound permanently, so a
-	// Lua rule must not turn it into a deferral.
-	if scan.over && r.headerLua {
+	// Cleanup refuses a section beyond the same bound permanently, so no
+	// rule may turn it into a deferral.
+	if scan.over && r.headerAll {
 		return replyHeaderTooBig, ""
 	}
 
-	from, sender, parsed := headerSenders(f, scan)
+	h := r.newHeaderRun(f, scan)
 
-	// A Lua permit ends the list for the later Lua rules only: the
-	// sender-login checks behind it stay required, as at MAIL FROM.
 	permitted := false
 
 	for i := range r.headerRules {
-		h := &r.headerRules[i]
-
-		var action string
-
-		switch {
-		case h.ext != nil && permitted:
+		rule := &r.headerRules[i]
+		if skip := permitted; rule.login() && f.account == "" || !rule.login() && skip {
 			continue
-		case h.ext != nil:
-			action = r.headerLuaAction(ctx, h, f, scan)
-		case f.account == "":
-			continue // anonymous sessions skip the account comparison
-		default:
-			action = r.headerAction(ctx, h, f, from, sender, parsed)
 		}
 
-		attrs := []any{"rule", h.check.id, "index", i, "listener", f.listener, "from_count", len(from), "sender_count", len(sender), "result", action}
+		action := h.decide(ctx, rule)
+
+		attrs := []any{"rule", rule.check.id, "index", i, "listener", f.listener, "from_count", len(h.from), "sender_count", len(h.sender), "result", action}
 
 		switch {
 		case action == "continue":
 			r.log.Debug("header rule", attrs...)
-		case h.check.mode == "observe":
+		case rule.check.mode == "observe":
 			r.log.Info("header rule observed", attrs...)
 		case action == "permit":
 			r.log.Info("header rule", attrs...)
@@ -218,17 +234,68 @@ func (r *rules) headers(ctx context.Context, f sessionFacts, scan *headerScan) (
 		default:
 			r.log.Info("header rule", attrs...)
 
-			return headerReply(h, action)
+			return headerReply(rule, action)
 		}
+	}
+
+	if r.headerDeny && !permitted {
+		r.log.Info("header default", "listener", f.listener, "result", "reject")
+
+		return replyMessageDenied, "header.denied"
 	}
 
 	return smtp.Reply{}, ""
 }
 
+// headerRun is one run of the stage over a header section.
+type headerRun struct {
+	r            *rules
+	f            sessionFacts
+	scan         *headerScan
+	from, sender []string
+	parsed       bool
+	fields       []headerField
+}
+
+func (r *rules) newHeaderRun(f sessionFacts, scan *headerScan) *headerRun {
+	h := &headerRun{r: r, f: f, scan: scan}
+	h.from, h.sender, h.parsed = r.headerSenders(f, scan)
+
+	if r.headerAll {
+		// Within the scan's bound nothing fails.
+		h.fields, _, _ = parseHeader(bytes.NewReader(scan.buf), int64(len(scan.buf)))
+	}
+
+	return h
+}
+
+// login reports a header_sender_login rule.
+func (h *headerRule) login() bool { return h.ext == nil && h.action == "" && h.access == nil }
+
+func (h *headerRun) decide(ctx context.Context, rule *headerRule) string {
+	switch {
+	case rule.ext != nil:
+		return h.r.headerLuaAction(ctx, rule, h.f, h.scan)
+	case rule.access != nil:
+		return rule.access.decide(ctx, h.r, h.f, rule.check.id, h.from, h.sender, h.parsed)
+	case rule.action != "":
+		switch hit, ok := rule.cond.matches(h.f, h.fields); {
+		case !ok:
+			return "too_long"
+		case hit:
+			return rule.action
+		}
+
+		return "continue"
+	default:
+		return h.r.headerAction(ctx, rule, h.f, h.from, h.sender, h.parsed)
+	}
+}
+
 // headerSenders parses the visible senders for the account comparison,
-// which only authenticated sessions make.
-func headerSenders(f sessionFacts, scan *headerScan) (from, sender []string, parsed bool) {
-	if f.account == "" {
+// which only authenticated sessions make, and for access maps.
+func (r *rules) headerSenders(f sessionFacts, scan *headerScan) (from, sender []string, parsed bool) {
+	if f.account == "" && !slices.ContainsFunc(r.headerRules, func(h headerRule) bool { return h.access != nil }) {
 		return nil, nil, false
 	}
 
@@ -238,13 +305,17 @@ func headerSenders(f sessionFacts, scan *headerScan) (from, sender []string, par
 }
 
 // headerReply is the reply to an enforced refusal and its catalog key: a
-// Lua rule's header.denied and header.deferred keys take the message
-// replies (docs/status.md), a sender rule has its own.
+// static, access map or Lua rule's header.denied and header.deferred keys
+// take the message replies (docs/status.md), a sender rule has its own.
 func headerReply(h *headerRule, action string) (smtp.Reply, string) {
+	message := h.ext != nil || h.action != "" || h.access != nil
+
 	switch {
-	case h.ext != nil && action == "reject":
+	case action == "too_long":
+		return replyHeaderTooBig, ""
+	case message && action == "reject":
 		return replyMessageDenied, "header.denied"
-	case h.ext != nil:
+	case message:
 		return replyDataDefer, "header.deferred"
 	case action == "reject":
 		return replyHeaderDenied, "header.denied"

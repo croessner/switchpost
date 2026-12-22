@@ -1533,16 +1533,32 @@ func headerVariants(t *testing.T, src string) {
 		t.Fatalf("model: %+v", m.EndOfHeadersRules)
 	}
 
+	rule := in + "smtpd.end_of_headers_rules/0/"
+	first := "    smtpd.end_of_headers_rules:\n"
+	static := func(cond string) string {
+		return first + "      - smtpd.when: {" + cond + "}\n        smtpd.action: reject\n"
+	}
+
+	if g, diags := compileString(strings.Replace(fx, first, "    smtpd.end_of_headers_default: reject\n"+static("smtpd.header_count: {smtpd.name: From, smtpd.not_equal: 1}"), 1)); g == nil {
+		t.Fatalf("static header rule: %v", diags)
+	}
+
 	for name, tc := range map[string]struct {
 		old, new string
 		code     Code
 		path     string
 	}{
-		"no map":       {"header_sender_login\n        smtpd.map_ref: logins\n", "header_sender_login\n", CodeRequired, in + "smtpd.end_of_headers_rules/0/smtpd.map_ref"},
-		"unknown map":  {"header_sender_login\n        smtpd.map_ref: logins", "header_sender_login\n        smtpd.map_ref: nowhere", CodeUnknownReference, in + "smtpd.end_of_headers_rules/0/smtpd.map_ref"},
-		"field twice":  {"[from, sender]", "[from, from]", CodeConflict, in + "smtpd.end_of_headers_rules/0/smtpd.fields/1"},
-		"access later": {"smtpd.use: header_sender_login", "smtpd.use: access_map", CodeValueNotImplemented, in + "smtpd.end_of_headers_rules/0/smtpd.use"},
-		"reject later": {"    smtpd.end_of_headers_rules:\n", "    smtpd.end_of_headers_default: reject\n    smtpd.end_of_headers_rules:\n", CodeValueNotImplemented, in + "smtpd.end_of_headers_default"},
+		"no map":               {"header_sender_login\n        smtpd.map_ref: logins\n", "header_sender_login\n", CodeRequired, in + "smtpd.end_of_headers_rules/0/smtpd.map_ref"},
+		"unknown map":          {"header_sender_login\n        smtpd.map_ref: logins", "header_sender_login\n        smtpd.map_ref: nowhere", CodeUnknownReference, in + "smtpd.end_of_headers_rules/0/smtpd.map_ref"},
+		"field twice":          {"[from, sender]", "[from, from]", CodeConflict, in + "smtpd.end_of_headers_rules/0/smtpd.fields/1"},
+		"access without key":   {"smtpd.use: header_sender_login", "smtpd.use: access_map", CodeConflict, rule + "smtpd.key"},
+		"condition on a login": {"smtpd.use: header_sender_login", "smtpd.when: {smtpd.sender_is_null: true}\n        smtpd.use: header_sender_login", CodeConflict, rule + "smtpd.when"},
+		"action and use":       {"smtpd.use: header_sender_login", "smtpd.action: reject\n        smtpd.use: header_sender_login", CodeConflict, rule + "smtpd.use"},
+		"bad pattern":          {first, static("smtpd.header_matches: {smtpd.name: Subject, smtpd.pattern: '('}"), CodeInvalidValue, rule + "smtpd.when/smtpd.header_matches/smtpd.pattern"},
+		"bad exception":        {first, static("smtpd.header_matches: {smtpd.name: Subject, smtpd.pattern: a, smtpd.unless_pattern: '('}"), CodeInvalidValue, rule + "smtpd.when/smtpd.header_matches/smtpd.unless_pattern"},
+		"pattern alone":        {first, static("smtpd.header_matches: {smtpd.pattern: a}"), CodeRequired, rule + "smtpd.when/smtpd.header_matches"},
+		"field name":           {first, static("smtpd.header_count: {smtpd.name: 'From:', smtpd.equal: 1}"), CodeInvalidValue, rule + "smtpd.when/smtpd.header_count/smtpd.name"},
+		"two bounds":           {first, static("smtpd.header_count: {smtpd.name: From, smtpd.equal: 1, smtpd.not_equal: 2}"), CodeRequired, rule + "smtpd.when/smtpd.header_count"},
 	} {
 		if !strings.Contains(fx, tc.old) {
 			t.Fatalf("%s: fixture lacks %q", name, tc.old)
@@ -2411,7 +2427,7 @@ func TestLuaListBindings(t *testing.T) {
 		"relay permit open": {"lua.actions: [reject, defer]\n        lua.reply_keys: [rcpt.relay_denied", "lua.actions: [permit, reject, defer]\n        lua.reply_keys: [rcpt.relay_denied", CodeConflict, in + "smtpd.relay_rules/0/smtpd.when"},
 		"mail with action":  {"      - smtpd.lua_ref: mail\n", "      - smtpd.lua_ref: mail\n        smtpd.action: permit\n", CodeConflict, in + "smtpd.mail_from_rules/0/smtpd.lua_ref"},
 		"mail wrong stage":  {"      - smtpd.lua_ref: mail\n", "      - smtpd.lua_ref: relay\n", CodeConflict, in + "smtpd.mail_from_rules/0/smtpd.lua_ref"},
-		"header fields":     {"      - smtpd.lua_ref: headers\n", "      - smtpd.lua_ref: headers\n        smtpd.fields: [from]\n", CodeConflict, in + "smtpd.end_of_headers_rules/0/smtpd.lua_ref"},
+		"header fields":     {"      - smtpd.lua_ref: headers\n", "      - smtpd.lua_ref: headers\n        smtpd.fields: [from]\n", CodeConflict, in + "smtpd.end_of_headers_rules/0/smtpd.fields"},
 		"wrong reply key":   {"[mail.sender_denied, mail.sender_deferred]", "[rcpt.denied, mail.sender_deferred]", CodeInvalidValue, in + "lua.bindings/mail/lua.reply_keys/0"},
 	} {
 		if !strings.Contains(fx, tc.old) {

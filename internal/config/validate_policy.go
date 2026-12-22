@@ -1017,27 +1017,54 @@ func validateOverrides(policyRef, nauthilusRef string, o PolicyOverrides, p Path
 	}
 }
 
-// validateHeaderRule checks an end_of_headers rule: header_sender_login
-// needs a sender-login map, as the MAIL FROM rule sender_login, and each
-// field once.
+// validateHeaderRule checks an end_of_headers rule: an action with a
+// condition, header_sender_login with a sender-login map and each field
+// once, an access map with its key, or a Lua binding.
 func validateHeaderRule(in Instance, r HeaderRule, p, ip Path, fail func(Code, Path, string, ...Source)) {
-	switch {
-	case (r.Use == "") == (r.LuaRef == ""):
-		fail(CodeConflict, p.Child("smtpd.use"), "exactly one of smtpd.use and smtpd.lua_ref")
+	kinds := 0
+
+	for _, v := range []string{r.Action, r.Use, r.LuaRef} {
+		if v != "" {
+			kinds++
+		}
+	}
+
+	if kinds != 1 {
+		fail(CodeConflict, p.Child("smtpd.use"), "exactly one of smtpd.action, smtpd.use and smtpd.lua_ref")
 
 		return
+	}
+
+	validateHeaderExtras(r, p, fail)
+	validateHeaderCondition(in, r, p, fail)
+
+	switch {
 	case r.LuaRef != "":
 		if b, ok := in.LuaBindings[r.LuaRef]; ok && r.Mode == "observe" && b.Mode != "observe" {
 			fail(CodeConflict, p.Child("smtpd.mode"), "an observed rule needs an observed binding")
 		}
 
-		if r.MapRef != "" || len(r.Fields) > 0 {
-			fail(CodeConflict, p.Child("smtpd.lua_ref"), "no smtpd.map_ref or smtpd.fields with smtpd.lua_ref")
-		}
-
 		validateLuaEntry(in, r.LuaRef, "end_of_headers", p, fail)
+	case r.Use == "access_map":
+		validateAccessRef(in, r.MapRef, p, ip, fail)
+		refusePrepends(in, r.MapRef, ip, fail)
+	case r.Use != "":
+		validateSenderLoginRef(in, r.MapRef, p, ip, fail)
+	}
+}
 
-		return
+// validateHeaderExtras refuses settings of another kind of rule.
+func validateHeaderExtras(r HeaderRule, p Path, fail func(Code, Path, string, ...Source)) {
+	if r.MapRef != "" && r.Use == "" {
+		fail(CodeConflict, p.Child("smtpd.map_ref"), "a map with smtpd.use only")
+	}
+
+	if (r.Key != "") != (r.Use == "access_map") {
+		fail(CodeConflict, p.Child("smtpd.key"), "header.from.address or header.sender.address exactly with smtpd.use: access_map")
+	}
+
+	if len(r.Fields) > 0 && r.Use != "header_sender_login" {
+		fail(CodeConflict, p.Child("smtpd.fields"), "smtpd.fields with smtpd.use: header_sender_login only")
 	}
 
 	for i, f := range r.Fields {
@@ -1045,8 +1072,78 @@ func validateHeaderRule(in Instance, r HeaderRule, p, ip Path, fail func(Code, P
 			fail(CodeConflict, p.Child("smtpd.fields").Index(i), "each field once")
 		}
 	}
+}
 
-	validateSenderLoginRef(in, r.MapRef, p, ip, fail)
+// refusePrepends refuses a static map that adds a header field: the header
+// section has ended when the rule runs.
+func refusePrepends(in Instance, ref string, ip Path, fail func(Code, Path, string, ...Source)) {
+	refs := []string{ref}
+	if m := in.Maps[ref]; m.List() {
+		refs = m.MapsRef
+	}
+
+	for _, name := range refs {
+		m := in.Maps[name]
+		for _, k := range sortedKeys(m.Entries) {
+			for i, v := range m.Entries[k] {
+				if a, _ := AccessAction(v); a == "prepend" {
+					fail(CodeConflict, ip.Child("lookup.maps").Child(name).Child("lookup.entries").Child(k).Index(i), "no PREPEND in an access map of smtpd.end_of_headers_rules")
+				}
+			}
+		}
+	}
+}
+
+var headerName = regexp.MustCompile(`^[!-9;-~]+$`)
+
+// validateHeaderCondition checks smtpd.when of a static rule: the visible
+// sender checks and scripts take no condition, so none can leave them out.
+func validateHeaderCondition(in Instance, r HeaderRule, p Path, fail func(Code, Path, string, ...Source)) {
+	w, wp := r.When, p.Child("smtpd.when")
+	m, n := w.Matches, w.Count
+	set := len(w.Listeners)+len(w.ClientIPs)+len(w.ClientIPsNot) > 0 || w.Authenticated || w.SenderIsNull || m.Name != "" || m.Pattern != "" || n.Name != ""
+
+	if r.Action == "" {
+		if set {
+			fail(CodeConflict, wp, "a condition with smtpd.action only")
+		}
+
+		return
+	}
+
+	checkListenerRefs(in, w.Listeners, wp.Child("smtpd.listener_in_ref"), fail)
+
+	for key, name := range map[string]string{"smtpd.header_matches": m.Name, "smtpd.header_count": n.Name} {
+		if name != "" && !headerName.MatchString(name) {
+			fail(CodeInvalidValue, wp.Child(key).Child("smtpd.name"), "a header field name: printable ASCII without a colon")
+		}
+	}
+
+	validateHeaderMatch(m, wp.Child("smtpd.header_matches"), fail)
+
+	bounds := 0
+
+	for _, v := range []int64{n.Equal, n.NotEqual, n.GreaterThan} {
+		if v >= 0 {
+			bounds++
+		}
+	}
+
+	if want := min(len(n.Name), 1); bounds != want {
+		fail(CodeRequired, wp.Child("smtpd.header_count"), "smtpd.name and exactly one of smtpd.equal, smtpd.not_equal and smtpd.greater_than")
+	}
+}
+
+func validateHeaderMatch(m HeaderMatch, mp Path, fail func(Code, Path, string, ...Source)) {
+	if (m.Name == "") != (m.Pattern == "") || m.Name == "" && m.Unless != "" {
+		fail(CodeRequired, mp, "smtpd.name and smtpd.pattern together")
+	}
+
+	for key, expr := range map[string]string{"smtpd.pattern": m.Pattern, "smtpd.unless_pattern": m.Unless} {
+		if _, err := regexp.Compile(expr); err != nil {
+			fail(CodeInvalidValue, mp.Child(key), "an RE2 regular expression")
+		}
+	}
 }
 
 // validateRuleUse checks a rule that has an action or uses an access
