@@ -176,7 +176,7 @@ func (s *Store) WriteContent(ctx context.Context, acc queue.AcceptanceID, r io.R
 	if err != nil {
 		// Nothing publishable stays behind; a failed cleanup leaves blocks
 		// that the next write, Abort or Sweep removes.
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.StatementTimeout)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.Conn.StatementTimeout)
 		if s.inTx(cctx, "drop content", func(tx pgx.Tx) error { return s.clearSeal(cctx, tx, acc) }) == nil {
 			_ = s.purge(cctx, acc)
 		}

@@ -373,7 +373,7 @@ func (s *Store) next(j *Job, res queue.Result, leaseHeld bool, now time.Time) (u
 	// precedence"): a result or a risk marker bound it. Only a deferral
 	// moves an unbound recipient, never a possible handoff (AK5).
 	rebind := res.Route != "" && !r.Selected && res.Outcome == queue.OutcomeDeferred && res.Route != j.RouteOf(res.Recipient)
-	u := update{R: res.Recipient, Attempts: r.Attempts, Failures: r.Failures, Code: res.Code, Enhanced: res.Enhanced, Reason: res.Reason}
+	u := update{R: res.Recipient, Attempts: r.Attempts, Failures: r.Failures, Code: res.Code, Enhanced: res.Enhanced, Reason: res.Reason, Evidence: res.Evidence}
 
 	switch res.Outcome {
 	case queue.OutcomeDelivered, queue.OutcomeRelayed:

@@ -330,6 +330,8 @@ type Event struct {
 	Code      int       `json:"code,omitempty"`
 	Enhanced  string    `json:"enhanced,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
+	// Evidence says how an attempt's peer was found and secured (M12.3).
+	Evidence string `json:"evidence,omitempty"`
 }
 
 // MaxEvents bounds the recorded events per recipient; older ones go

@@ -53,16 +53,38 @@ func validateDNSInstances(c *Config, mx bool, fail func(Code, Path, string, ...S
 			fail(CodeUnknownReference, ip.Child("dns.profile_ref"), "the name of a dns.profiles entry")
 		case in.DNSProfile == "" && mx:
 			fail(CodeRequired, ip.Child("dns.profile_ref"), "a resolver profile; a route resolves mail exchangers")
-		case in.DNSProfile != "" && in.STSStateDirectory == "":
-			fail(CodeRequired, ip.Child("smtp.sts_state_directory"), "a directory for the MTA-STS policies in force")
+		case in.DNSProfile != "" && in.STSStateDirectory == "" && in.STSStateProfile == "":
+			fail(CodeRequired, ip.Child("smtp.sts_state_directory"), "a directory, or smtp.sts_state_profile_ref, for the MTA-STS policies in force")
 		case in.DNSProfile != "" && !pathComponent(string(in.DNSProfile)):
 			// The profile names the subdirectory of its MTA-STS state.
 			fail(CodeInvalidValue, ip.Child("dns.profile_ref"), "a profile name usable as a directory name: no path separator, not . or ..")
 		}
 
+		validateSTSProfile(c, in, ip.Child("smtp.sts_state_profile_ref"), fail)
+
 		if _, ok := c.DNS[string(in.DNSCheckProfile)]; in.DNSCheckProfile != "" && !ok {
 			fail(CodeUnknownReference, ip.Child("smtpd.dns_profile_ref"), "the name of a dns.profiles entry")
 		}
+	}
+}
+
+// validateSTSProfile checks the shared store of MTA-STS policies: one place
+// only, and a role that is not the queue store's, whose tables only the queue
+// manager writes.
+func validateSTSProfile(c *Config, in Instance, p Path, fail func(Code, Path, string, ...Source)) {
+	if in.STSStateProfile == "" {
+		return
+	}
+
+	pg, ok := c.PostgreSQL[string(in.STSStateProfile)]
+
+	switch {
+	case !ok:
+		fail(CodeUnknownReference, p, "the name of a postgresql.profiles entry")
+	case in.STSStateDirectory != "":
+		fail(CodeConflict, p, "smtp.sts_state_directory or smtp.sts_state_profile_ref, not both")
+	case queueProfiles(c)[dbIdentity(pg)]:
+		fail(CodeConflict, p, "a database role of its own: only the queue manager may write the queue store")
 	}
 }
 

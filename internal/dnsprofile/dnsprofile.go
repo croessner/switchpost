@@ -28,7 +28,7 @@ func New(c config.Config, name config.Ref) (*dnsres.Resolver, error) {
 		}
 	}
 
-	prof := dnsres.Profile{Transport: p.Transport, Attempts: int(p.Attempts), Timeout: p.Timeout.Std()}
+	prof := dnsres.Profile{Transport: p.Transport, Attempts: int(p.Attempts), Timeout: p.Timeout.Std(), CacheEntries: int(p.CacheEntries), CacheTTL: p.CacheTTL.Std()}
 	for _, s := range p.Servers {
 		prof.Servers = append(prof.Servers, net.JoinHostPort(s, strconv.FormatInt(port, 10)))
 	}

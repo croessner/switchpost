@@ -785,6 +785,10 @@ type Result struct {
 	Code      int    `json:"code,omitempty"`
 	Enhanced  string `json:"enhanced,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+	// Evidence says how the peer was found and secured (M12.3): key=value
+	// pairs of printable ASCII, for the attempt's record only. An older
+	// queue refuses it.
+	Evidence string `json:"evidence,omitempty"`
 	// NotBefore, with a deferral only, is a hook's next attempt time.
 	NotBefore time.Time `json:"not_before,omitzero"`
 	// DelayAt, with a deferral only, is a hook's nextDsnAt: when the
@@ -798,6 +802,14 @@ type Result struct {
 	// report is owed (RFC 3461 §5.2.2, §6.2.1; M3.5 WP-3). Read only
 	// with a relay.
 	DSN bool `json:"dsn,omitempty"`
+}
+
+// MaxEvidence bounds Result.Evidence.
+const MaxEvidence = 512
+
+// ValidEvidence reports printable ASCII within the bound.
+func ValidEvidence(s string) bool {
+	return len(s) <= MaxEvidence && !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' })
 }
 
 // Report records results of a lease.

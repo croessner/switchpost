@@ -23,7 +23,7 @@ type Config struct {
 	// instance's own value replaces it.
 	RoutingDefaults RoutingDefaults `cfg:"routing.defaults,reload=next_transaction,view=receive|queue"`
 
-	PostgreSQL map[string]PostgreSQLProfile `cfg:"postgresql.profiles,reload=restart,view=queue|lookup"`
+	PostgreSQL map[string]PostgreSQLProfile `cfg:"postgresql.profiles,reload=restart,view=queue|lookup|deliver"`
 
 	// Prometheus holds the scrape settings every role shares (M4.5 WP-4).
 	Prometheus Prometheus `cfg:"prometheus.scrape,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
@@ -736,6 +736,9 @@ type Instance struct {
 	// release gate 18). Required with a resolver profile; the deliver
 	// processes of the instance on one host share it.
 	STSStateDirectory string `cfg:"smtp.sts_state_directory,format=abspath,reload=restart,view=deliver"`
+	// STSStateProfile keeps them in PostgreSQL instead, for deliver
+	// processes on several hosts (M12.3).
+	STSStateProfile Ref `cfg:"smtp.sts_state_profile_ref,ref=postgresql_profiles,reload=restart,view=deliver"`
 	// TLSRPTOrganization names the reporting organization whose service
 	// receives this instance's TLS findings; empty records none (M3.4
 	// WP-7a).
@@ -1239,13 +1242,18 @@ type Staging struct {
 	MinFreeBytes int64 `cfg:"cleanup.min_free_bytes,min=0,max=1125899906842624,reload=restart"`
 }
 
-// PostgreSQLProfile is a database endpoint (M2.1: a local Unix socket,
-// no password, no TLS).
+// PostgreSQLProfile is a database endpoint: the server's Unix socket, or
+// since M12.3 a host with verified TLS.
 type PostgreSQLProfile struct {
 	// Endpoint is the server's socket file, such as
-	// /run/postgresql/.s.PGSQL.5432; a host:port endpoint is documented
-	// but not implemented.
-	Endpoint         string   `cfg:"postgresql.endpoint,required,reload=restart"`
+	// /run/postgresql/.s.PGSQL.5432, or host:port.
+	Endpoint string `cfg:"postgresql.endpoint,required,reload=restart"`
+	// Password is the role's password, read at the start; without it the
+	// server identifies the role by peer or certificate authentication.
+	Password Secret `cfg:"postgresql.password,reload=restart"`
+	// TLSProfile verifies a host endpoint's certificate for its name and may
+	// carry a client certificate.
+	TLSProfile       Ref      `cfg:"postgresql.tls_profile_ref,ref=tls_profiles,reload=restart"`
 	Database         string   `cfg:"postgresql.database,required,maxlen=63,reload=restart"`
 	Username         string   `cfg:"postgresql.username,required,maxlen=63,reload=restart"`
 	ConnectTimeout   Duration `cfg:"postgresql.connect_timeout,min=100ms,max=1m,default=2s,reload=restart"`
@@ -1363,6 +1371,10 @@ type DNSProfile struct {
 	DNSSEC     string   `cfg:"dns.dnssec,enum=trusted_validator,later=local_validator,default=trusted_validator,reload=restart"`
 	Attempts   int64    `cfg:"dns.attempts,min=1,max=8,default=2,reload=restart"`
 	Timeout    Duration `cfg:"dns.timeout,min=100ms,max=30s,default=5s,reload=restart"`
+	// CacheEntries bounds the answers each role keeps in memory for as
+	// long as their records allow, at most CacheTTL (M12.3); 0 keeps none.
+	CacheEntries int64    `cfg:"dns.cache_entries,min=0,max=10000000,default=10000,reload=restart"`
+	CacheTTL     Duration `cfg:"dns.cache_max_ttl,min=1s,max=24h,default=1h,reload=restart"`
 }
 
 // TLSRPTOrganization is the delivery side of a reporting organization

@@ -448,6 +448,9 @@ type Result struct {
 	Enhanced string `json:"enhanced,omitempty"`
 	// Reason is a fixed diagnostic key, never peer text.
 	Reason string `json:"reason,omitempty"`
+	// Evidence is the attempt's record of the peer and its protection
+	// (queuewire.Result.Evidence, M12.3).
+	Evidence string `json:"evidence,omitempty"`
 	// NotBefore, for a deferral only, replaces the computed retry time
 	// (an outbound hook's nextAttemptAt); the lifetime still bounds it.
 	NotBefore time.Time `json:"not_before,omitzero"`

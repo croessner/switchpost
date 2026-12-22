@@ -139,7 +139,7 @@ func (o *outages) pausedRoutes(now time.Time) []string {
 	var out []string
 
 	for route, t := range o.targets {
-		if t.paused && now.Before(t.until) {
+		if t.paused && (now.Before(t.until) || len(t.probes) >= o.cfg.MaxProbes) {
 			out = append(out, route)
 		}
 	}

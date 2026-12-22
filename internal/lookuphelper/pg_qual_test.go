@@ -21,6 +21,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/pgpool"
 )
 
 func pgSocket(t *testing.T) (string, uint16) {
@@ -31,7 +32,7 @@ func pgSocket(t *testing.T) (string, uint16) {
 		t.Fatal("SWITCHPOST_PG_SOCKET is not set: run contrib/pgtest/run.sh")
 	}
 
-	dir, port, err := config.PostgreSQLSocket(sock)
+	dir, port, err := config.PostgreSQLEndpoint(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +86,8 @@ func TestHelperPostgreSQL(t *testing.T) {
 
 	ctx := context.Background()
 
-	pool, err := OpenPostgreSQL(ctx, PostgreSQLConfig{
-		SocketDir: dir, Port: port, Database: "switchpost", User: "sp_maps",
+	pool, err := OpenPostgreSQL(ctx, pgpool.Config{
+		Host: dir, Port: port, Database: "switchpost", User: "sp_maps",
 		ConnectTimeout: 2 * time.Second, StatementTimeout: 500 * time.Millisecond, PoolSize: 4,
 	})
 	if err != nil {
@@ -109,8 +110,8 @@ func TestHelperPostgreSQL(t *testing.T) {
 		t.Fatalf("value within the bound: %+v", a.Outcome)
 	}
 
-	down, err := OpenPostgreSQL(ctx, PostgreSQLConfig{
-		SocketDir: t.TempDir(), Port: port, Database: "switchpost", User: "sp_maps",
+	down, err := OpenPostgreSQL(ctx, pgpool.Config{
+		Host: t.TempDir(), Port: port, Database: "switchpost", User: "sp_maps",
 		ConnectTimeout: 500 * time.Millisecond, StatementTimeout: time.Second, PoolSize: 2,
 	})
 	if err != nil {

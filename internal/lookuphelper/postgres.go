@@ -3,68 +3,26 @@ package lookuphelper
 import (
 	"context"
 	"errors"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-)
 
-// PostgreSQLConfig is one database of the helper: a Unix socket, a
-// database and a role, as postgresql.profiles names them.
-type PostgreSQLConfig struct {
-	SocketDir                        string
-	Port                             uint16
-	Database, User                   string
-	ConnectTimeout, StatementTimeout time.Duration
-	PoolSize                         int32
-}
+	"github.com/croessner/switchpost/internal/pgpool"
+)
 
 // OpenPostgreSQL connects a pool. Every session is read-only: a map query
 // can never change the directory.
-func OpenPostgreSQL(ctx context.Context, cfg PostgreSQLConfig) (*pgxpool.Pool, error) {
-	// pgx reads PG* variables; the helper's database comes from its
-	// generation alone.
-	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "PG") {
-			_ = os.Unsetenv(name)
-		}
-	}
+func OpenPostgreSQL(ctx context.Context, cfg pgpool.Config) (*pgxpool.Pool, error) {
+	cfg.App = "switchpost-lookup"
+	cfg.Params = map[string]string{"default_transaction_read_only": "on"}
 
-	quote := func(s string) string { return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'" }
-	conn := strings.Join([]string{
-		"host=" + quote(cfg.SocketDir), "port=" + strconv.Itoa(int(cfg.Port)),
-		"dbname=" + quote(cfg.Database), "user=" + quote(cfg.User),
-		"password=''", "passfile=''", "servicefile=''", "sslmode=disable",
-		"sslcert=''", "sslkey=''", "sslrootcert=''", "target_session_attrs=any",
-	}, " ")
-
-	pc, err := pgxpool.ParseConfig(conn)
+	pc, err := cfg.Pool()
 	if err != nil {
-		// The parse error quotes the connection string: report none of it.
-		return nil, errors.New("lookup helper: connection settings refused by the driver")
+		return nil, err
 	}
-
-	cc := pc.ConnConfig
-	cc.Host, cc.Port, cc.Database, cc.User, cc.Password = cfg.SocketDir, cfg.Port, cfg.Database, cfg.User, ""
-	cc.TLSConfig, cc.Fallbacks, cc.ConnectTimeout = nil, nil, cfg.ConnectTimeout
-	cc.RuntimeParams = map[string]string{
-		"application_name":              "switchpost-lookup",
-		"statement_timeout":             strconv.FormatInt(cfg.StatementTimeout.Milliseconds(), 10),
-		"default_transaction_read_only": "on",
-		"TimeZone":                      "UTC",
-		"search_path":                   "public",
-	}
-
-	if cc.Host != cfg.SocketDir || !strings.HasPrefix(cc.Host, "/") || cc.Port != cfg.Port || cc.User != cfg.User || len(cc.Fallbacks) != 0 || cc.TLSConfig != nil {
-		return nil, errors.New("lookup helper: connection differs from the configuration")
-	}
-
-	pc.MaxConns, pc.MinConns = cfg.PoolSize, 0
-	pc.HealthCheckPeriod = time.Minute
 
 	return pgxpool.NewWithConfig(ctx, pc)
 }

@@ -23,6 +23,8 @@ import (
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/mtasts"
+	"github.com/croessner/switchpost/internal/mtasts/pgsts"
+	"github.com/croessner/switchpost/internal/pgpool"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -97,7 +99,7 @@ func buildRoutes(c config.Config, ic config.Instance, gate *relayGate) (map[stri
 
 		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", Discard: r.Transport == "discard", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
-			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse, Provenance: r.Provenance, Networks: networks(r.AllowedNetworks), PolicyMap: r.PolicyMap}
+			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse, Provenance: r.Provenance, Networks: networks(r.AllowedNetworks), PolicyMap: r.PolicyMap, TLSVersion: tlsVersion(r.TLSPolicy, r.TLSProfile, r.SPKI)}
 
 		if r.Transport == "srsmail" {
 			s, err := routeSRSMail(r)
@@ -259,7 +261,7 @@ func unverifiedTLS(host string, required bool) *smtp.ClientTLS {
 }
 
 // mxConfig builds the resolver and the self set of mx routes.
-func mxConfig(c config.Config, ic config.Instance) (MXConfig, error) {
+func mxConfig(ctx context.Context, c config.Config, instance string, ic config.Instance) (MXConfig, error) {
 	m := MXConfig{MaxAddresses: int(ic.MXLimits.MaxAddresses), MaxSessions: int(ic.MXLimits.MaxSessions), Port: 25, Outage: ic.TargetOutage}
 	m.Self = Self{Names: map[string]bool{strings.ToLower(ic.Hostname): true}, Addrs: map[netip.Addr]bool{}}
 
@@ -300,6 +302,20 @@ func mxConfig(c config.Config, ic config.Instance) (MXConfig, error) {
 	// MTA-STS is always on for mx routes (smtp.security stays a draft);
 	// the policies in force persist per resolver profile (RFC 8461 §5.1).
 	m.STS = &mtasts.Cache{Source: STSSource{Resolver: r}}
+
+	if ic.STSStateProfile != "" {
+		conn, err := pgpool.FromProfile(c.PostgreSQL[string(ic.STSStateProfile)], c.TLS)
+		if err != nil {
+			return m, fmt.Errorf("deliver: %w", err)
+		}
+
+		st, err := pgsts.Open(ctx, conn, instance+"/"+string(ic.DNSProfile))
+		if err != nil {
+			return m, fmt.Errorf("deliver: %w", err)
+		}
+
+		m.STS.Store, m.close = st, st.Close
+	}
 
 	if ic.STSStateDirectory != "" {
 		if !filepath.IsLocal(string(ic.DNSProfile)) {
@@ -394,11 +410,15 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	mx, err := mxConfig(o.Config, ic)
+	mx, err := mxConfig(ctx, o.Config, o.Instance, ic)
 	if err != nil {
 		closeHooks(0, gen{hooks: regs})
 
 		return err
+	}
+
+	if mx.close != nil {
+		defer mx.close()
 	}
 
 	if mx.STS != nil {

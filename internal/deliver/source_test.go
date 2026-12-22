@@ -189,7 +189,7 @@ func TestSelfNames(t *testing.T) {
 	c := config.Config{Routes: map[string]config.Route{"out": {EHLOName: "west.example.org"}}}
 	ic := config.Instance{Hostname: "mx.example.test", EHLOName: "mail.example.org", SelfEndpoints: []string{"in.example.org:25", "other.example.org:587"}}
 
-	m, err := mxConfig(c, ic)
+	m, err := mxConfig(t.Context(), c, "mx1", ic)
 	if err != nil {
 		t.Fatal(err)
 	}

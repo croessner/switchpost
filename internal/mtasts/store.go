@@ -148,12 +148,35 @@ func readRecord(path string) (storedRecord, bool, error) {
 		return storedRecord{}, false, err
 	}
 
-	var r storedRecord
-	if len(b) > maxRecordBytes || json.Unmarshal(b, &r) != nil || r.Version != storedVersion || !validStored(r) {
+	r, ok := parseRecord(b)
+	if !ok {
 		return storedRecord{}, false, ErrCorrupt
 	}
 
 	return r, true, nil
+}
+
+func parseRecord(b []byte) (storedRecord, bool) {
+	var r storedRecord
+	if len(b) > maxRecordBytes || json.Unmarshal(b, &r) != nil || r.Version != storedVersion || !validStored(r) {
+		return storedRecord{}, false
+	}
+
+	return r, true
+}
+
+// Encode is the record of a policy for another store; Decode reads it for the
+// same domain and returns ErrCorrupt for anything it cannot use.
+func Encode(domain string, s Stored) ([]byte, error) { return json.Marshal(newRecord(domain, s)) }
+
+// Decode reads a record Encode made.
+func Decode(domain string, b []byte) (Stored, error) {
+	r, ok := parseRecord(b)
+	if !ok || r.Domain != domain {
+		return Stored{}, ErrCorrupt
+	}
+
+	return r.stored(), nil
 }
 
 // validStored checks a record as Parse would check its policy, and that
@@ -317,11 +340,15 @@ func recordName(name string) bool {
 	return true
 }
 
-func (d *DirStore) write(path, domain string, s Stored) error {
-	b, err := json.Marshal(storedRecord{
+func newRecord(domain string, s Stored) storedRecord {
+	return storedRecord{
 		Version: storedVersion, Domain: domain, Mode: s.Policy.Mode, MX: s.Policy.MX,
 		MaxAge: int64(s.Policy.MaxAge / time.Second), ID: s.Policy.ID, Fetched: s.Fetched.UTC(), Expires: s.Expires.UTC(),
-	})
+	}
+}
+
+func (d *DirStore) write(path, domain string, s Stored) error {
+	b, err := Encode(domain, s)
 	if err != nil {
 		return err
 	}

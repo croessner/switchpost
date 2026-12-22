@@ -158,15 +158,20 @@ func results(in []queuewire.Result) ([]queue.Result, error) {
 			return nil, ipc.ErrMalformed
 		}
 
-		// Results are reply codes and catalog keys, never peer text.
-		if (r.Code != 0 && (r.Code < 200 || r.Code > 599)) || !enhanced(r.Enhanced) || !reasonKey(r.Reason) {
+		if !diagnostics(r) {
 			return nil, ipc.ErrMalformed
 		}
 
-		out[i] = queue.Result{Recipient: r.Recipient, Outcome: queue.Outcome(r.Outcome), Code: r.Code, Enhanced: r.Enhanced, Reason: r.Reason, NotBefore: r.NotBefore, DelayAt: r.DelayAt, Route: r.Route, DSN: r.DSN}
+		out[i] = queue.Result{Recipient: r.Recipient, Outcome: queue.Outcome(r.Outcome), Code: r.Code, Enhanced: r.Enhanced, Reason: r.Reason, Evidence: r.Evidence, NotBefore: r.NotBefore, DelayAt: r.DelayAt, Route: r.Route, DSN: r.DSN}
 	}
 
 	return out, nil
+}
+
+// diagnostics reports reply codes, catalog keys and evidence, never peer
+// text.
+func diagnostics(r queuewire.Result) bool {
+	return (r.Code == 0 || r.Code >= 200 && r.Code <= 599) && enhanced(r.Enhanced) && reasonKey(r.Reason) && queuewire.ValidEvidence(r.Evidence)
 }
 
 // enhanced accepts an empty value or class.subject.detail (RFC 3463).

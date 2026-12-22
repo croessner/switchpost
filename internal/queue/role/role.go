@@ -24,6 +24,7 @@ import (
 	"github.com/croessner/switchpost/internal/dkim2"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/metrics"
+	"github.com/croessner/switchpost/internal/pgpool"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/admin"
 	"github.com/croessner/switchpost/internal/queue/dsn"
@@ -282,14 +283,13 @@ func openStore(ctx context.Context, o Options, policy queue.RetryPolicy, copyEnd
 			return nil, fmt.Errorf("postgresql profile %q not found", sc.ProfileRef)
 		}
 
-		dir, port, err := config.PostgreSQLSocket(p.Endpoint)
+		conn, err := pgpool.FromProfile(p, o.TLS)
 		if err != nil {
 			return nil, err
 		}
 
 		return pgstore.Open(ctx, pgstore.Config{
-			SocketDir: dir, Port: port, Database: p.Database, User: p.Username, Namespace: sc.Namespace,
-			ConnectTimeout: p.ConnectTimeout.Std(), StatementTimeout: p.StatementTimeout.Std(), PoolSize: int32(p.PoolSize), //nolint:gosec // bounded to 1000
+			Conn: conn, Namespace: sc.Namespace,
 			Clock: clock.System{}, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Quotas: quotas(o),
 			CopyEnded: copyEnded,
 		})

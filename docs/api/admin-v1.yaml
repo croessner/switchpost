@@ -358,6 +358,7 @@ components:
         code: {type: integer}
         enhanced: {type: string}
         reason: {type: string}
+        evidence: {type: string, description: "How the attempt found and secured its peer, as key=value pairs: host, addr, route policy, MX and TLSA findings, MTA-STS policy, TLS version and what authenticated the peer."}
     Mutation:
       type: object
       additionalProperties: false

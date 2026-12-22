@@ -441,6 +441,9 @@ type selection struct {
 	// kept marks a recipient whose choice the route rules ignored: it stays
 	// on its route, and no sender route chooses again.
 	kept []bool
+	// pending marks a recipient a scanner stopped before its sender route
+	// was chosen.
+	pending []bool
 }
 
 // selectBefore runs the entries before the first hook entry, so that a
@@ -448,7 +451,7 @@ type selection struct {
 // (ARCHITECTURE "Scope of precedence").
 func (a *run) selectBefore() {
 	n := len(a.l.Recipients)
-	a.sel = &selection{chosen: make([]string, n), closed: make([]bool, n), held: make([]string, n), next: make([]int, n), ran: map[string]bool{}, kept: make([]bool, n)}
+	a.sel = &selection{chosen: make([]string, n), closed: make([]bool, n), held: make([]string, n), next: make([]int, n), ran: map[string]bool{}, kept: make([]bool, n), pending: make([]bool, n)}
 
 	for k := range n {
 		if !a.eligible(k) {
@@ -659,7 +662,7 @@ func (a *run) bindable(k int, res queuewire.Result) bool {
 	// An unadmitted lease is held likewise, whatever deferred it first.
 	case r.Selected, r.Hidden, res.Route != "", res.Reason == reasonRouteUnknown, res.Reason == reasonArchiveReserved, res.Reason == reasonSRSRouteChanged, a.l.Unadmitted:
 		return false
-	case a.hk != nil && a.hk[k].skipped, a.sel != nil && a.sel.held[k] != "":
+	case a.hk != nil && a.hk[k].skipped, a.sel != nil && (a.sel.held[k] != "" || a.sel.pending[k]):
 		return false
 	case (a.srsPending || redirectBinding(r.Binding)) && !a.srsTaken[k]:
 		// An srsmail route that has not read the marker yet, or one the

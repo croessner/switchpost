@@ -16,6 +16,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/clock"
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/pgpool"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/storetest"
 )
@@ -43,15 +44,18 @@ func baseConfig(t *testing.T) Config {
 		t.Fatal("SWITCHPOST_PG_SOCKET is not set: run contrib/pgtest/run.sh")
 	}
 
-	dir, port, err := config.PostgreSQLSocket(sock)
+	dir, port, err := config.PostgreSQLEndpoint(sock)
 	if err != nil {
 		t.Fatalf("SWITCHPOST_PG_SOCKET: %v", err)
 	}
 
 	return Config{
-		SocketDir: dir, Port: port, Database: "switchpost", User: storeUser(), Namespace: namespace(),
-		ConnectTimeout: 2 * time.Second, StatementTimeout: 3 * time.Second, PoolSize: 4,
-		Clock: clock.NewManual(storetest.Start), Retry: policy, Rand: func() float64 { return 0.5 },
+		Conn: pgpool.Config{
+			Host: dir, Port: port, Database: "switchpost", User: storeUser(),
+			ConnectTimeout: 2 * time.Second, StatementTimeout: 3 * time.Second, PoolSize: 4,
+		},
+		Namespace: namespace(),
+		Clock:     clock.NewManual(storetest.Start), Retry: policy, Rand: func() float64 { return 0.5 },
 		MaxMessages: 1000, MaxBytes: 1 << 30,
 	}
 }
@@ -101,7 +105,7 @@ func TestContract(t *testing.T) {
 func execSQL(t *testing.T, cfg Config, sql string, args ...any) {
 	t.Helper()
 
-	cfg.User = adminUser
+	cfg.Conn.User = adminUser
 
 	pc, err := poolConfig(cfg)
 	if err != nil {
@@ -222,7 +226,7 @@ func TestHostileEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if app != appName || path != "public" || user != cfg.User || idle != "5s" {
+	if app != appName || path != "public" || user != cfg.Conn.User || idle != "5s" {
 		t.Fatalf("session: application %q, search_path %q, user %q, idle timeout %q", app, path, user, idle)
 	}
 }

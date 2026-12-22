@@ -602,7 +602,7 @@ func (s *Store) apply(ctx context.Context, tx pgx.Tx, qid, token string, results
 			return err
 		}
 
-		if err := s.event(ctx, tx, qid, res.Recipient, attempt, now, u); err != nil {
+		if err := s.event(ctx, tx, qid, res.Recipient, attempt, now, u, res.Evidence); err != nil {
 			return err
 		}
 	}
@@ -696,10 +696,10 @@ func (s *Store) EscalateCopyFailures(ctx context.Context, seqs []int64) error {
 }
 
 // event records recipient r's outcome; pruneEvents trims afterwards.
-func (s *Store) event(ctx context.Context, tx pgx.Tx, qid string, r int, attempt int64, now time.Time, u queue.RecipientInfo) error {
-	_, err := tx.Exec(ctx, `INSERT INTO sp_event (namespace, qid, r, attempt, at, route, state, code, enhanced, reason)
-		SELECT $1, $2, $3, $4, $5, rc.route, $6, $7, $8, $9 FROM sp_recipient rc WHERE rc.namespace = $1 AND rc.qid = $2 AND rc.r = $3`,
-		s.cfg.Namespace, qid, r, attempt, micro(now), string(u.State), u.Code, u.Enhanced, u.Reason)
+func (s *Store) event(ctx context.Context, tx pgx.Tx, qid string, r int, attempt int64, now time.Time, u queue.RecipientInfo, evidence string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO sp_event (namespace, qid, r, attempt, at, route, state, code, enhanced, reason, evidence)
+		SELECT $1, $2, $3, $4, $5, rc.route, $6, $7, $8, $9, $10 FROM sp_recipient rc WHERE rc.namespace = $1 AND rc.qid = $2 AND rc.r = $3`,
+		s.cfg.Namespace, qid, r, attempt, micro(now), string(u.State), u.Code, u.Enhanced, u.Reason, evidence)
 
 	return err
 }
@@ -734,7 +734,7 @@ func (s *Store) Events(ctx context.Context, qid queue.QueueID, from, count int) 
 			return err
 		}
 
-		rows, err := tx.Query(ctx, `SELECT r, attempt, at, route, state, code, enhanced, reason FROM sp_event
+		rows, err := tx.Query(ctx, `SELECT r, attempt, at, route, state, code, enhanced, reason, evidence FROM sp_event
 			WHERE namespace = $1 AND qid = $2 AND r >= $3 AND r < $4 ORDER BY r, id`, s.cfg.Namespace, string(qid), from, from+count)
 		if err != nil {
 			return err
@@ -746,7 +746,7 @@ func (s *Store) Events(ctx context.Context, qid queue.QueueID, from, count int) 
 			st string
 		)
 
-		_, err = pgx.ForEachRow(rows, []any{&e.Recipient, &e.Attempt, &at, &e.Route, &st, &e.Code, &e.Enhanced, &e.Reason}, func() error {
+		_, err = pgx.ForEachRow(rows, []any{&e.Recipient, &e.Attempt, &at, &e.Route, &st, &e.Code, &e.Enhanced, &e.Reason, &e.Evidence}, func() error {
 			e.At, e.State = fromMicro(at), queue.State(st)
 			out = append(out, e)
 
@@ -1768,7 +1768,7 @@ func (r *reader) Read(p []byte) (int, error) {
 
 // fill fetches the next group of blocks with its own deadline.
 func (r *reader) fill() error {
-	ctx, cancel := context.WithTimeout(context.Background(), r.s.cfg.StatementTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), r.s.cfg.Conn.StatementTimeout)
 	defer cancel()
 
 	var group [][]byte

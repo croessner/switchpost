@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"slices"
+	"strings"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
@@ -24,6 +25,14 @@ const (
 type tlsProfile struct {
 	tls      *smtp.ClientTLS
 	daneOnly bool
+	version  string
+}
+
+// tlsVersion names a policy by its content.
+func tlsVersion(policy string, profile config.Ref, pins []string) string {
+	sum := sha256.Sum256([]byte(policy + "\x00" + string(profile) + "\x00" + strings.Join(pins, "\x00")))
+
+	return hex.EncodeToString(sum[:8])
 }
 
 func tlsProfiles(ic config.Instance, profiles map[string]config.TLSProfile) (map[string]tlsProfile, error) {
@@ -36,7 +45,7 @@ func tlsProfiles(ic config.Instance, profiles map[string]config.TLSProfile) (map
 			return nil, err
 		}
 
-		out[name] = tlsProfile{tls: ct, daneOnly: o.TLSPolicy == "dane_only"}
+		out[name] = tlsProfile{tls: ct, daneOnly: o.TLSPolicy == "dane_only", version: tlsVersion(o.TLSPolicy, o.TLSProfile, o.SPKI)}
 	}
 
 	return out, nil
@@ -69,7 +78,7 @@ func (a *run) withPolicy(ctx context.Context, route Route, hop string) (Route, s
 
 	if v := res.Items(); res.Kind != lookup.Miss && len(v) == 1 {
 		if p, ok := a.g.tlsProfiles[v[0]]; ok && (route.MX || !p.daneOnly) {
-			route.TLS, route.TLSName, route.DANEOnly = p.tls, v[0], p.daneOnly
+			route.TLS, route.TLSName, route.TLSVersion, route.DANEOnly = p.tls, v[0], p.version, p.daneOnly
 			if !route.MX {
 				route.TLS = withServerName(p.tls, hopHost(hop))
 			}

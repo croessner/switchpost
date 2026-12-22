@@ -773,7 +773,7 @@ func testAttemptHistoryBound(f *fixture) {
 			t.Fatalf("lease: %v", err)
 		}
 
-		res := queue.Result{Recipient: 0, Outcome: queue.OutcomeDeferred, Code: 451, Enhanced: "4.7.1", Reason: "peer.deferred", NotBefore: f.now()}
+		res := queue.Result{Recipient: 0, Outcome: queue.OutcomeDeferred, Code: 451, Enhanced: "4.7.1", Reason: "peer.deferred", Evidence: "host=a tls=1.3", NotBefore: f.now()}
 		if err := f.s.Report(f.ctx, queue.Token(l.Token), []queue.Result{res}); err != nil {
 			t.Fatalf("report: %v", err)
 		}
@@ -809,7 +809,7 @@ func (f *fixture) events(qid queue.QueueID) []queue.Event {
 func (f *fixture) checkFirstEvents(ev []queue.Event, l, l1 queue.Lease, at time.Time) {
 	f.t.Helper()
 
-	want := queue.Event{Recipient: 0, Attempt: l.Attempt, At: at, Route: "a", State: queue.StateDeferred, Code: 451, Enhanced: "4.7.1", Reason: "peer.deferred"}
+	want := queue.Event{Recipient: 0, Attempt: l.Attempt, At: at, Route: "a", State: queue.StateDeferred, Code: 451, Enhanced: "4.7.1", Reason: "peer.deferred", Evidence: "host=a tls=1.3"}
 	if got := ev[0]; !got.At.Equal(want.At) {
 		f.t.Fatalf("result event at %v, want %v", got.At, want.At)
 	} else if got.At = want.At; got != want {

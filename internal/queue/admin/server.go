@@ -508,7 +508,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) (History, bool)
 	for _, e := range ev {
 		out.Events = append(out.Events, Event{
 			ID: e.ID(), Recipient: e.Recipient, Attempt: e.Attempt, At: e.At, Route: e.Route,
-			State: e.State, Code: e.Code, Enhanced: e.Enhanced, Reason: e.Reason,
+			State: e.State, Code: e.Code, Enhanced: e.Enhanced, Reason: e.Reason, Evidence: e.Evidence,
 		})
 	}
 

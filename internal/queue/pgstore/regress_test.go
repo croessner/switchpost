@@ -172,7 +172,7 @@ func TestCommitOnLostConnection(t *testing.T) {
 func openTransactions(t *testing.T, cfg Config) int {
 	t.Helper()
 
-	cfg.User = adminUser
+	cfg.Conn.User = adminUser
 
 	pc, err := poolConfig(cfg)
 	if err != nil {
@@ -415,8 +415,10 @@ func TestUnknownOutcomePerCall(t *testing.T) {
 func TestIsolationPinned(t *testing.T) {
 	cfg := baseConfig(t)
 
-	execSQL(t, cfg, fmt.Sprintf("ALTER ROLE %s SET default_transaction_isolation = 'repeatable read'", cfg.User))
-	t.Cleanup(func() { execSQL(t, cfg, fmt.Sprintf("ALTER ROLE %s RESET default_transaction_isolation", cfg.User)) })
+	execSQL(t, cfg, fmt.Sprintf("ALTER ROLE %s SET default_transaction_isolation = 'repeatable read'", cfg.Conn.User))
+	t.Cleanup(func() {
+		execSQL(t, cfg, fmt.Sprintf("ALTER ROLE %s RESET default_transaction_isolation", cfg.Conn.User))
+	})
 
 	s := open(t, cfg)
 

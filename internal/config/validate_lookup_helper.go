@@ -459,8 +459,8 @@ func onlyKeyParam(q string) bool {
 // are cluster-wide, so the database does not count.
 // The endpoint is compared as the socket it names.
 func dbIdentity(p PostgreSQLProfile) string {
-	if dir, port, err := PostgreSQLSocket(p.Endpoint); err == nil {
-		return filepath.Clean(dir) + "\x00" + strconv.Itoa(int(port)) + "\x00" + p.Username
+	if host, port, err := PostgreSQLEndpoint(p.Endpoint); err == nil {
+		return strings.ToLower(host) + "\x00" + strconv.Itoa(int(port)) + "\x00" + p.Username
 	}
 
 	return p.Endpoint + "\x00" + p.Username

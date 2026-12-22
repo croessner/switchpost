@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -32,17 +33,19 @@ type hostState struct {
 
 func newExchangers() *exchangers { return &exchangers{hosts: map[linkKey]*hostState{}} }
 
-// outageKey is what a pause covers: the route with its source and the
-// exchanger's name, address and TLS demands, across generations.
-func outageKey(k linkKey) linkKey {
-	k.gen, k.client = 0, ""
+// outageKey is what a pause covers: the route with its source and TLS
+// policy, and the exchanger's name, address and own TLS demands. A reload
+// that changes none of these keeps the pause.
+func outageKey(k linkKey, route Route) linkKey {
+	k.gen = 0
+	k.client = fmt.Sprintf("%v %s", route.Source, route.TLSVersion)
 
 	return k
 }
 
 // enter asks to try exchanger k. It returns when a paused one opens again,
-// or whether this try is a probe, which done must end.
-func (e *exchangers) enter(o config.TargetOutage, k linkKey, now time.Time) (wait time.Time, probe bool) {
+// or the state this try probes, which done must get.
+func (e *exchangers) enter(o config.TargetOutage, k linkKey, now time.Time) (wait time.Time, probe *hostState) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -50,17 +53,17 @@ func (e *exchangers) enter(o config.TargetOutage, k linkKey, now time.Time) (wai
 
 	switch {
 	case o.FailureThreshold <= 0 || h == nil || !h.paused:
-		return time.Time{}, false
+		return time.Time{}, nil
 	case now.Before(h.until):
-		return h.until, false
+		return h.until, nil
 	case int64(h.probes) >= max(o.MaxProbes, 1):
 		// The probes decide soon.
-		return now.Add(probeWait), false
+		return now.Add(probeWait), nil
 	}
 
 	h.probes++
 
-	return time.Time{}, true
+	return time.Time{}, h
 }
 
 // probeWait is how long a delivery waits while others probe.
@@ -68,7 +71,7 @@ const probeWait = 10 * time.Second
 
 // done records a try: whether it reached the exchanger past the handshake,
 // failed to, or says nothing about it. It reports a pause that starts.
-func (e *exchangers) done(o config.TargetOutage, k linkKey, probe bool, v hostVerdict, now time.Time) (paused bool) {
+func (e *exchangers) done(o config.TargetOutage, k linkKey, probe *hostState, v hostVerdict, now time.Time) (paused bool) {
 	if o.FailureThreshold <= 0 {
 		return false
 	}
@@ -77,8 +80,15 @@ func (e *exchangers) done(o config.TargetOutage, k linkKey, probe bool, v hostVe
 	defer e.mu.Unlock()
 
 	h := e.hosts[k]
-	if probe && h != nil {
-		h.probes--
+
+	if probe != nil {
+		probe.probes--
+
+		if probe != h {
+			// Another probe decided meanwhile, and what is there now began
+			// after this one.
+			return false
+		}
 	}
 
 	switch v {
@@ -86,7 +96,7 @@ func (e *exchangers) done(o config.TargetOutage, k linkKey, probe bool, v hostVe
 		delete(e.hosts, k)
 	case hostFailed:
 		if h == nil {
-			if h = e.add(o, k); h == nil {
+			if h = e.add(o, k, now); h == nil {
 				return false
 			}
 		}
@@ -95,7 +105,7 @@ func (e *exchangers) done(o config.TargetOutage, k linkKey, probe bool, v hostVe
 		h.used = now
 
 		// A late failure of a try from before the pause changes nothing.
-		if probe || !h.paused && int64(h.fails) >= o.FailureThreshold {
+		if probe != nil || !h.paused && int64(h.fails) >= o.FailureThreshold {
 			h.paused, h.until = true, now.Add(o.Pause.Std())
 
 			return true
@@ -105,9 +115,10 @@ func (e *exchangers) done(o config.TargetOutage, k linkKey, probe bool, v hostVe
 	return false
 }
 
-// add makes room for a new entry: the least recently used one that is not
-// paused goes. A table full of pauses takes none.
-func (e *exchangers) add(o config.TargetOutage, k linkKey) *hostState {
+// add makes room for a new entry: the least recently used one goes that is
+// not paused, or whose pause ended without a probe since. A table full of
+// running pauses takes none.
+func (e *exchangers) add(o config.TargetOutage, k linkKey, now time.Time) *hostState {
 	if limit := int(o.MaxTargets); limit > 0 && len(e.hosts) >= limit {
 		var (
 			old   linkKey
@@ -115,7 +126,8 @@ func (e *exchangers) add(o config.TargetOutage, k linkKey) *hostState {
 		)
 
 		for key, h := range e.hosts {
-			if !h.paused && (found == nil || h.used.Before(found.used)) {
+			idle := !h.paused || h.probes == 0 && !now.Before(h.until)
+			if idle && (found == nil || h.used.Before(found.used)) {
 				old, found = key, h
 			}
 		}

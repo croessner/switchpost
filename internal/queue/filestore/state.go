@@ -125,6 +125,7 @@ type update struct {
 	Code          int           `json:"code,omitempty"`
 	Enhanced      string        `json:"enhanced,omitempty"`
 	Reason        string        `json:"reason,omitempty"`
+	Evidence      string        `json:"evidence,omitempty"` // for the event only
 	ReportPending bool          `json:"report_pending,omitempty"`
 	// DelayAt reschedules a delay notice not yet recorded (M3.5 WP-7).
 	DelayAt time.Time `json:"delay_at,omitzero"`
@@ -575,7 +576,7 @@ func (s *state) record(r *record, j *Job) {
 	for _, u := range r.Updates {
 		ev[u.R] = queue.AppendEvent(ev[u.R], queue.Event{
 			Recipient: u.R, Attempt: attempt, At: r.At, Route: j.RouteOf(u.R),
-			State: u.State, Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason,
+			State: u.State, Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason, Evidence: u.Evidence,
 		})
 	}
 }

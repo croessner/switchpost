@@ -263,7 +263,9 @@ func TestInvalidConfigurations(t *testing.T) {
 		{"postgresql store with a directory", "queue.type: file", "queue.type: postgresql", CodeConflict, "core.instances/mx.Kunde.example/queue.store/queue.directory", 34},
 		{"postgresql store without a profile", "queue.type: file", "queue.type: postgresql", CodeUnknownReference, "core.instances/mx.Kunde.example/queue.store/queue.profile_ref", 33},
 		{"file store with a namespace", "queue.type: file", "queue.type: file\n      queue.namespace: ns", CodeConflict, "core.instances/mx.Kunde.example/queue.store/queue.namespace", 34},
-		{"tcp endpoint later", "logging.format: json", "logging.format: json\npostgresql.profiles:\n  db:\n    postgresql.endpoint: \"db.example.test:5432\"\n    postgresql.database: sp\n    postgresql.username: sp", CodeValueNotImplemented, "postgresql.profiles/db/postgresql.endpoint", 6},
+		{"tcp endpoint without a password", "logging.format: json", "logging.format: json\ntls.profiles: {t: {tls.min_version: \"1.2\"}}\npostgresql.profiles:\n  db:\n    postgresql.endpoint: \"db.example.test:5432\"\n    postgresql.tls_profile_ref: t\n    postgresql.database: sp\n    postgresql.username: sp", CodeRequired, "postgresql.profiles/db/postgresql.password", 0},
+		{"tls on a socket", "logging.format: json", "logging.format: json\ntls.profiles: {t: {tls.min_version: \"1.2\"}}\npostgresql.profiles:\n  db:\n    postgresql.endpoint: /run/postgresql/.s.PGSQL.5432\n    postgresql.tls_profile_ref: t\n    postgresql.database: sp\n    postgresql.username: sp", CodeConflict, "postgresql.profiles/db/postgresql.tls_profile_ref", 0},
+		{"tcp endpoint without TLS", "logging.format: json", "logging.format: json\npostgresql.profiles:\n  db:\n    postgresql.endpoint: \"db.example.test:5432\"\n    postgresql.database: sp\n    postgresql.username: sp", CodeRequired, "postgresql.profiles/db/postgresql.tls_profile_ref", 0},
 		{"endpoint not a socket file", "logging.format: json", "logging.format: json\npostgresql.profiles:\n  db:\n    postgresql.endpoint: \"/run/postgresql/socket\"\n    postgresql.database: sp\n    postgresql.username: sp", CodeInvalidValue, "postgresql.profiles/db/postgresql.endpoint", 6},
 		{"relay permit without a relay host", "    smtp.ehlo_name:", "    smtpd.relay_default: permit\n    smtp.ehlo_name:", CodeRequired, "core.instances/mx.Kunde.example/smtpd.relay_default", 37},
 		{"grpc transport without a host", "routing.transport: smtp", "routing.transport: grpc", CodeConflict, "routing.routes/relay.example.test/smtp.next_hop", 0},
@@ -840,7 +842,7 @@ func FuzzCompile(f *testing.F) {
 	})
 }
 
-func TestPostgreSQLSocket(t *testing.T) {
+func TestPostgreSQLEndpoint(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
 		dir  string
@@ -854,9 +856,13 @@ func TestPostgreSQLSocket(t *testing.T) {
 		{"/run/postgresql/.s.PGSQL.70000", "", 0, false},
 		{"/run/../postgresql/.s.PGSQL.5432", "", 0, false},
 		{"/run/postgresql/", "", 0, false},
-		{"db.example.test:5432", "", 0, false},
+		{"db.example.test:5432", "db.example.test", 5432, true},
+		{"[2001:db8::1]:5432", "2001:db8::1", 5432, true},
+		{"db.example.test", "", 0, false},
+		{"db_example:5432x", "", 0, false},
+		{":5432", "", 0, false},
 	} {
-		dir, port, err := PostgreSQLSocket(tc.in)
+		dir, port, err := PostgreSQLEndpoint(tc.in)
 		if (err == nil) != tc.ok || dir != tc.dir || port != tc.port {
 			t.Errorf("%q: %q %d %v", tc.in, dir, port, err)
 		}

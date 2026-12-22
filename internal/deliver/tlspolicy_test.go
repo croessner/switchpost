@@ -8,6 +8,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dnsres"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
@@ -118,6 +119,15 @@ func TestPolicyMapMX(t *testing.T) {
 	})
 	f.relayed(ids["good.test"], ids["other.test"])
 
+	for dom, want := range map[string]string{
+		"good.test":  "host=good.mx addr=198.51.100.1 mx=secure addr_dnssec=secure tlsa=1/1 policy=verified tls=1.3 auth=dane",
+		"other.test": "host=wrong.mx addr=198.51.100.2 mx=secure addr_dnssec=secure tls=1.3 auth=none",
+	} {
+		if ev, err := f.st.Contract().Events(t.Context(), ids[dom], 0, 1); err != nil || len(ev) != 1 || ev[0].Evidence != want {
+			t.Errorf("%s: %+v %v", dom, ev, err)
+		}
+	}
+
 	for dom, reason := range map[string]string{"wrong.test": "mx.tls.name", "pins.test": "mx.tls.fingerprint"} {
 		if j := f.waitFinal(ids[dom], func(j filestore.Job) bool { return j.Rcpts[0].Attempts == 1 }); j.Rcpts[0].Reason != reason {
 			t.Errorf("%s: %+v", dom, j.Rcpts[0])
@@ -152,5 +162,18 @@ func TestExchangerTLS(t *testing.T) {
 		if name != "may" && !ct.Required {
 			t.Errorf("%s: TLS is not required", name)
 		}
+	}
+}
+
+// TestReportOlderQueue: a queue that does not know the evidence still gets
+// the outcome.
+func TestReportOlderQueue(t *testing.T) {
+	rs := []queuewire.Result{{Recipient: 1, Evidence: "host=a"}, {Recipient: 2}}
+	if !withoutEvidence(rs) || rs[0].Evidence != "" || withoutEvidence(rs) {
+		t.Errorf("%+v", rs)
+	}
+
+	if !refusedAs(refusal{code: queuewire.CodeProtocol}, queuewire.CodeProtocol) || refusedAs(errQueueRefused, queuewire.CodeProtocol) {
+		t.Error("the refusal is not recognized")
 	}
 }

@@ -86,7 +86,7 @@ echo "pgtest: tests ($PLATFORM, no network, uid 70${race:+, race detector})"
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local -e CGO_ENABLED=1 \
 	-e SWITCHPOST_PG_SOCKET=/v/sock/.s.PGSQL.5432 -e SWITCHPOST_PG_USER=sp_queue \
 	-e PGTEST_RUN="${PGTEST_RUN:-.}" -e RACE="$race" -e VERBOSE="$verbose" -e SWITCHPOST_MEASURE="${SWITCHPOST_MEASURE:-}" \
-	-w /src "$PG_GO_IMAGE" sh -c 'exec go test $RACE $VERBOSE -tags pgtest -count=1 -run "$PGTEST_RUN" ./internal/queue/pgstore/... ./internal/lookuphelper/...'
+	-w /src "$PG_GO_IMAGE" sh -c 'exec go test $RACE $VERBOSE -tags pgtest -count=1 -run "$PGTEST_RUN" ./internal/queue/pgstore/... ./internal/lookuphelper/... ./internal/mtasts/...'
 
 # M2.1 A5: the acceptance suite (four role programs, crash boundaries, the
 # Q17 trace) with the queue on this database.

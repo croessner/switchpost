@@ -13,6 +13,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
+	"github.com/croessner/switchpost/internal/pgpool"
 )
 
 // directories holds one pool per profile in use, shared by its maps. Nothing
@@ -78,23 +79,21 @@ func (d *directories) provider(ctx context.Context, pc config.LookupProvider, ma
 
 		return RedisMap{DB: db, Command: pc.Query, Timeout: timeout, MaxRows: rows, MaxBytes: maxBytes}, err
 	default:
-		db, err := shared(d, d.pg, pc.ProfileRef, func() (*pgxpool.Pool, func(), error) { return openPostgres(ctx, d.c.PostgreSQL[pc.ProfileRef]) })
+		db, err := shared(d, d.pg, pc.ProfileRef, func() (*pgxpool.Pool, func(), error) {
+			return openPostgres(ctx, d.c.PostgreSQL[pc.ProfileRef], d.c.TLS)
+		})
 
 		return PostgreSQLMap{DB: db, Query: pc.Query, Timeout: timeout, MaxRows: rows, MaxBytes: maxBytes}, err
 	}
 }
 
-func openPostgres(ctx context.Context, p config.PostgreSQLProfile) (*pgxpool.Pool, func(), error) {
-	dir, port, err := config.PostgreSQLSocket(p.Endpoint)
+func openPostgres(ctx context.Context, p config.PostgreSQLProfile, tls map[string]config.TLSProfile) (*pgxpool.Pool, func(), error) {
+	conn, err := pgpool.FromProfile(p, tls)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	db, err := OpenPostgreSQL(ctx, PostgreSQLConfig{
-		SocketDir: dir, Port: port, Database: p.Database, User: p.Username,
-		ConnectTimeout: p.ConnectTimeout.Std(), StatementTimeout: p.StatementTimeout.Std(),
-		PoolSize: int32(p.PoolSize), //nolint:gosec // bounded to 1000
-	})
+	db, err := OpenPostgreSQL(ctx, conn)
 	if err != nil {
 		return nil, nil, err
 	}

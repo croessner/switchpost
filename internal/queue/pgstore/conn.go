@@ -12,9 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -24,24 +22,17 @@ import (
 
 	"github.com/croessner/switchpost/internal/clock"
 	"github.com/croessner/switchpost/internal/failpoint"
+	"github.com/croessner/switchpost/internal/pgpool"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
 // Config configures a store. Every connection setting comes from here; the
 // process environment and the user's files are never consulted.
 type Config struct {
-	// SocketDir and Port name the server's socket file
-	// SocketDir/.s.PGSQL.Port.
-	SocketDir string
-	Port      uint16
-	Database  string
-	User      string
+	// Conn is the server, the database and the role.
+	Conn pgpool.Config
 	// Namespace is the logical queue inside the database.
-	Namespace        string
-	ConnectTimeout   time.Duration
-	StatementTimeout time.Duration
-	// PoolSize bounds the pooled connections; the lock connection is extra.
-	PoolSize int32
+	Namespace string
 
 	Clock clock.Clock
 	Retry queue.RetryPolicy
@@ -118,79 +109,20 @@ type write struct{ dropped bool }
 
 var _ queue.Store = (*Store)(nil)
 
-// scrubEnv removes every PG* variable from the process environment: the
-// queue role's database is configured only by its generation, and pgx
-// reads 25 of them (pgconn/config.go, parseEnvSettings, v5.13.0).
-func scrubEnv() {
-	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "PG") {
-			_ = os.Unsetenv(name)
-		}
-	}
-}
-
-// poolConfig builds the pool configuration from cfg alone. pgx accepts only
-// a configuration made by ParseConfig, so it parses a fully explicit
-// string and then sets every field it uses again and checks them.
+// poolConfig is the pool of the queue store's sessions; the lock connection
+// is extra.
 func poolConfig(cfg Config) (*pgxpool.Config, error) {
-	scrubEnv()
-
-	quote := func(s string) string { return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'" }
-	conn := strings.Join([]string{
-		"host=" + quote(cfg.SocketDir), "port=" + strconv.Itoa(int(cfg.Port)),
-		"dbname=" + quote(cfg.Database), "user=" + quote(cfg.User),
-		"password=''", "passfile=''", "servicefile=''", "sslmode=disable",
-		"sslcert=''", "sslkey=''", "sslrootcert=''", "target_session_attrs=any",
-	}, " ")
-
-	pc, err := pgxpool.ParseConfig(conn)
-	if err != nil {
-		// The parse error quotes the connection string: report none of it.
-		return nil, errors.New("pgstore: connection settings refused by the driver")
-	}
-
-	cc := pc.ConnConfig
-	cc.Host, cc.Port, cc.Database, cc.User, cc.Password = cfg.SocketDir, cfg.Port, cfg.Database, cfg.User, ""
-	cc.TLSConfig, cc.Fallbacks, cc.ConnectTimeout = nil, nil, cfg.ConnectTimeout
-	cc.KerberosSrvName, cc.KerberosSpn = "", ""
-	cc.OnPgError = nil
-	cc.Tracer = nil
-	cc.RuntimeParams = map[string]string{
-		"application_name":                    appName,
+	c := cfg.Conn
+	c.App = appName
+	c.Params = map[string]string{
 		"idle_in_transaction_session_timeout": strconv.FormatInt(idleInTx.Milliseconds(), 10),
-		"statement_timeout":                   strconv.FormatInt(cfg.StatementTimeout.Milliseconds(), 10),
-		"lock_timeout":                        strconv.FormatInt(cfg.StatementTimeout.Milliseconds(), 10),
-		"TimeZone":                            "UTC",
-		// Unqualified names resolve in public only (after pg_catalog),
-		// whatever the role or database sets.
-		"search_path": "public",
+		"lock_timeout":                        strconv.FormatInt(c.StatementTimeout.Milliseconds(), 10),
 		// The lease and slot checks rely on each statement seeing what
 		// committed before it.
 		"default_transaction_isolation": "read committed",
 	}
 
-	if err := checkConfig(cfg, cc); err != nil {
-		return nil, err
-	}
-
-	pc.MaxConns, pc.MinConns = cfg.PoolSize, 0
-	pc.HealthCheckPeriod = time.Minute
-
-	return pc, nil
-}
-
-// checkConfig asserts that the connection goes exactly where cfg says.
-func checkConfig(cfg Config, cc *pgx.ConnConfig) error {
-	switch {
-	case cc.Host != cfg.SocketDir || !strings.HasPrefix(cc.Host, "/"), cc.Port != cfg.Port:
-		return errors.New("pgstore: connection endpoint differs from the configuration")
-	case cc.Database != cfg.Database, cc.User != cfg.User, cc.Password != "":
-		return errors.New("pgstore: connection identity differs from the configuration")
-	case cc.TLSConfig != nil, len(cc.Fallbacks) != 0:
-		return errors.New("pgstore: connection has fallbacks or TLS")
-	}
-
-	return nil
+	return c.Pool()
 }
 
 // Open connects, checks the server's durability settings, takes the
@@ -320,7 +252,7 @@ func (s *Store) watch() {
 		case <-t.C:
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.StatementTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Conn.StatementTimeout)
 		err := durable(ctx, s.lock)
 
 		cancel()

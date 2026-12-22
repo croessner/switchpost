@@ -73,6 +73,10 @@ type Profile struct {
 	// divided by the attempts left.
 	Attempts int
 	Timeout  time.Duration
+	// CacheEntries and CacheTTL bound the answers kept in memory; without
+	// either every question is asked.
+	CacheEntries int
+	CacheTTL     time.Duration
 }
 
 // Answer is the resolver's reply to one question.
@@ -90,8 +94,9 @@ var ErrIndeterminate = errors.New("dnsres: no answer")
 
 // Resolver asks the servers of one profile.
 type Resolver struct {
-	p    Profile
-	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	p     Profile
+	cache *cache
+	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // New checks a profile and returns its resolver.
@@ -133,16 +138,24 @@ func New(p Profile) (*Resolver, error) {
 
 	d := &net.Dialer{}
 
-	return &Resolver{p: p, dial: d.DialContext}, nil
+	return &Resolver{p: p, cache: newCache(p.CacheEntries, p.CacheTTL), dial: d.DialContext}, nil
 }
 
 // Query asks one question. A response code other than NOERROR and
 // NXDOMAIN, or no response, is not an error by itself: Status reports
 // Bogus or Indeterminate and err is ErrIndeterminate for the latter.
 func (r *Resolver) Query(ctx context.Context, name string, qtype dnsmessage.Type) (Answer, error) {
+	if a, ok := r.cache.get(name, qtype); ok {
+		return a, nil
+	}
+
 	ctx, op := timing.Start(ctx, timing.DNS, strings.TrimPrefix(qtype.String(), "Type"))
 	a, err := r.ask(ctx, name, qtype)
 	op.End(a.Status.String())
+
+	if err == nil {
+		r.cache.put(name, qtype, a)
+	}
 
 	return a, err
 }

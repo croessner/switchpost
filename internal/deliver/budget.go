@@ -1085,16 +1085,34 @@ func (a *run) limitsFor(route Route, domain string) ([]Limit, error) {
 		return route.destinationLimits(domain), nil
 	}
 
-	key := budgetDomain(domain)
-	id := route.LimitMap + " " + key
+	name, err := a.limitName(route.LimitMap, budgetDomain(domain))
 
-	if l, ok := a.limits[id]; ok {
-		return l, nil
+	switch {
+	case err != nil:
+		return nil, err
+	case name == "":
+		return route.DefaultLimits, nil
 	}
 
-	m := a.g.limits[route.LimitMap]
+	l, ok := route.LimitProfiles[name]
+	if !ok {
+		return nil, fmt.Errorf("%w: map %s, an unknown profile", errLimitLookup, route.LimitMap)
+	}
+
+	return l, nil
+}
+
+// limitName is the profile a map names for a domain, "" for a miss. Routes
+// share the answer, not what they make of it.
+func (a *run) limitName(name, domain string) (string, error) {
+	id := name + " " + domain
+	if v, ok := a.limits[id]; ok {
+		return v, nil
+	}
+
+	m := a.g.limits[name]
 	if m == nil {
-		return nil, errLimitLookup
+		return "", errLimitLookup
 	}
 
 	ctx := a.ctx
@@ -1102,34 +1120,28 @@ func (a *run) limitsFor(route Route, domain string) ([]Limit, error) {
 		ctx = context.Background()
 	}
 
-	var out []Limit
+	res, profile := m.Lookup(ctx, domain), ""
 
-	switch res := m.Lookup(ctx, key); {
-	case res.Kind == lookup.Miss:
-		out = route.DefaultLimits
-	case res.Failed():
-		return nil, fmt.Errorf("%w: map %s, %s", errLimitLookup, route.LimitMap, res.Kind)
-	default:
+	if res.Kind != lookup.Miss {
+		if res.Failed() {
+			return "", fmt.Errorf("%w: map %s, %s", errLimitLookup, name, res.Kind)
+		}
+
 		v := res.Items()
-		if len(v) != 1 {
-			return nil, fmt.Errorf("%w: map %s, not one profile name", errLimitLookup, route.LimitMap)
+		if len(v) != 1 || v[0] == "" {
+			return "", fmt.Errorf("%w: map %s, not one profile name", errLimitLookup, name)
 		}
 
-		l, ok := route.LimitProfiles[v[0]]
-		if !ok {
-			return nil, fmt.Errorf("%w: map %s, an unknown profile", errLimitLookup, route.LimitMap)
-		}
-
-		out = l
+		profile = v[0]
 	}
 
 	if a.limits == nil {
-		a.limits = map[string][]Limit{}
+		a.limits = map[string]string{}
 	}
 
-	a.limits[id] = out
+	a.limits[id] = profile
 
-	return out, nil
+	return profile, nil
 }
 
 // destinationLimits is the profile of the recipient domain: its entry in

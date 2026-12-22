@@ -1,6 +1,7 @@
 #!/bin/sh
 # M10.5: qualify the lookup helper's LDAP, MySQL, MariaDB and Redis maps
-# against real servers, through SwitchPost's own Socketmap client.
+# against real servers, through SwitchPost's own Socketmap client, and the
+# PostgreSQL connection over TCP (M12.3).
 #
 # OpenLDAP (built from contrib/lookup-qual/Dockerfile, the only step with
 # outside access), MySQL, MariaDB, Redis and the tests run on an internal
@@ -17,6 +18,7 @@ GO_IMAGE=${QUAL_GO_IMAGE:-golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd8
 REDIS_IMAGE=${QUAL_REDIS_IMAGE:-redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}
 MYSQL_IMAGE=${QUAL_MYSQL_IMAGE:-mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea}
 MARIADB_IMAGE=${QUAL_MARIADB_IMAGE:-mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8}
+POSTGRES_IMAGE=${QUAL_POSTGRES_IMAGE:-postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5}
 # Every image runs on the Docker host architecture, never emulated.
 PLATFORM=${QUAL_PLATFORM:-linux/$("$DOCKER" version -f '{{.Server.Arch}}')}
 
@@ -25,7 +27,7 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/spqual.XXXXXX")
 
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-	"$DOCKER" rm -f -v "$name-ldap" "$name-mysql" "$name-mariadb" "$name-redis" >/dev/null 2>&1 || true
+	"$DOCKER" rm -f -v "$name-ldap" "$name-mysql" "$name-mariadb" "$name-redis" "$name-postgres" >/dev/null 2>&1 || true
 	"$DOCKER" network rm "$name" >/dev/null 2>&1 || true
 	rm -rf "$run"
 }
@@ -37,7 +39,7 @@ echo "qual: building OpenLDAP"
 
 password=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 mkdir "$run/q" "$run/sql"
-go run ./contrib/nauthilus-qual/certgen "$run/q" ldap mysql mariadb redis
+go run ./contrib/nauthilus-qual/certgen "$run/q" ldap mysql mariadb redis postgres
 printf %s "$password" >"$run/q/password"
 cp contrib/lookup-qual/slapd.conf.in "$run/q/slapd.conf"
 sed -e "s/@PASSWORD@/$password/" contrib/lookup-qual/directory.ldif.in >"$run/q/directory.ldif"
@@ -60,6 +62,11 @@ own='cp /q/server.pem /q/server-key.pem /q/ca.pem /tmp/ && chown mysql /tmp/*.pe
 tls='--ssl-cert=/tmp/server.pem --ssl-key=/tmp/server-key.pem --ssl-ca=/tmp/ca.pem --require-secure-transport=ON'
 start mysql -e MYSQL_RANDOM_ROOT_PASSWORD=1 -v "$run/sql":/docker-entrypoint-initdb.d:ro --entrypoint sh "$MYSQL_IMAGE" -c "$own mysqld $tls"
 start mariadb -e MARIADB_RANDOM_ROOT_PASSWORD=1 -v "$run/sql":/docker-entrypoint-initdb.d:ro --entrypoint sh "$MARIADB_IMAGE" -c "$own mariadbd $tls"
+# Only TLS connections with a password reach the database.
+printf 'local all all trust\nhostssl maps maps all scram-sha-256\n' >"$run/q/pg_hba.conf"
+printf "CREATE ROLE maps LOGIN PASSWORD '%s';\n" "$password" >"$run/q/role.sql"
+chmod 0644 "$run/q/pg_hba.conf" "$run/q/role.sql"
+start postgres --network-alias postgres-alias -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=maps -v "$run/q/role.sql":/docker-entrypoint-initdb.d/role.sql:ro --entrypoint sh "$POSTGRES_IMAGE" -c 'cp /q/server.pem /q/server-key.pem /tmp/ && chown postgres /tmp/*.pem && chmod 0600 /tmp/server-key.pem && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server-key.pem -c hba_file=/q/pg_hba.conf'
 start redis "$REDIS_IMAGE" redis-server --port 0 --tls-port 6379 --tls-cert-file /q/server.pem --tls-key-file /q/server-key.pem --tls-ca-cert-file /q/ca.pem --tls-auth-clients no --aclfile /q/users.acl --save ''
 
 echo "qual: tests (uid 1000, internal network)"
@@ -67,7 +74,7 @@ echo "qual: tests (uid 1000, internal network)"
 	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro -v "$run/q":/qdir:ro \
 	-e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS="-mod=readonly -buildvcs=false" \
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local -e SWITCHPOST_QUAL_DIR=/qdir \
-	-w /src "$GO_IMAGE" go test -count=1 -tags lookupqual -run 'TestReal' -v ./internal/lookuphelper/ >"$run/test.out" 2>&1 &&
+	-w /src "$GO_IMAGE" go test -count=1 -tags lookupqual -run 'TestReal' -v ./internal/lookuphelper/ ./internal/pgpool/ >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
 grep -E '^(=== RUN|[[:space:]]*--- |PASS|FAIL|ok|[[:space:]]+[^[:space:]]+_test\.go)' "$run/test.out" || tail -20 "$run/test.out"
 exit "$status"

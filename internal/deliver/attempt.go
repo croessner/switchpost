@@ -116,13 +116,15 @@ func (a *run) report(hard context.Context, results []queuewire.Result) error {
 		if err == nil {
 			err = expectOp(m, nil, queuewire.OpReported)
 			if err == nil {
-				// The report is recorded whatever the advice says.
-				var rp queuewire.Reported
-				if ipc.DecodeBody(m, &rp) == nil {
-					a.pace(rp.Brakes)
-				}
+				a.advice(m)
 
 				return nil
+			}
+
+			// An older queue refuses the field it does not know, but the
+			// outcome must be recorded.
+			if refusedAs(err, queuewire.CodeProtocol) && withoutEvidence(rep.Results) {
+				continue
 			}
 
 			if !transient(err) {
@@ -166,6 +168,34 @@ func (a *run) report(hard context.Context, results []queuewire.Result) error {
 	}
 }
 
+// advice takes the queue's answer to a report, which is recorded whatever
+// the advice says.
+func (a *run) advice(m ipc.Message) {
+	var rp queuewire.Reported
+	if ipc.DecodeBody(m, &rp) == nil {
+		a.pace(rp.Brakes)
+	}
+}
+
+// withoutEvidence removes the evidence and reports whether there was any.
+func withoutEvidence(results []queuewire.Result) bool {
+	had := false
+
+	for i := range results {
+		had = had || results[i].Evidence != ""
+		results[i].Evidence = ""
+	}
+
+	return had
+}
+
+// refusedAs reports a refusal of the queue with this code.
+func refusedAs(err error, code string) bool {
+	var r refusal
+
+	return errors.As(err, &r) && r.code == code
+}
+
 // run is the state of one attempt.
 type run struct {
 	s    *Service
@@ -185,6 +215,8 @@ type run struct {
 	// limits a rate reduction lowers (M7.1).
 	source netip.Addr
 
+	// proof is the evidence of the last session (M12.3).
+	proof string
 	// bindFailed records a failed source bind during an mx pass, tried its
 	// addresses, and reopens when the first paused exchanger opens again.
 	bindFailed bool
@@ -210,8 +242,8 @@ type run struct {
 	// WP-8); budgetDown marks a session the counters refused.
 	waits      map[int]time.Time
 	budgetDown bool
-	// limits are the profiles limitsFor looked up, by map and domain.
-	limits map[string][]Limit
+	// limits are the profile names limitsFor looked up, by map and domain.
+	limits map[string]string
 	// waitScope is the deciding limit scope per waiting position, and
 	// scopes the scopes of the last reservation's claims (M4.5 WP-4b).
 	waitScope map[int]string
@@ -447,6 +479,8 @@ func (a *run) viaHop(ctx context.Context, route Route, env smtp.Envelope, sendId
 	}
 
 	res := a.transact(ctx, route, route.TLS, lk, hopHost(route.NextHop), env, sendIdx, data)
+	a.proof = a.evidence(route, nil, lk.conn, route.TLS, res)
+
 	if unsupported(res) {
 		return failRequireTLS(results, sendIdx, reasonRequireTLSUnsupported)
 	}
@@ -736,6 +770,8 @@ func (a *run) collect(ctx context.Context, res smtp.Result, route Route, sendIdx
 		// A revised copy passed none on: the queue answers a SUCCESS
 		// itself.
 		results[sendIdx[i]].DSN = res.DSN && !a.revised
+
+		results[sendIdx[i]].Evidence = a.proof
 		if kind := smtp.TLSFailure(res.Err); kind != "" {
 			results[sendIdx[i]].Reason = "tls." + kind
 		}

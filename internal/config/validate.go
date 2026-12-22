@@ -369,14 +369,31 @@ func validateProfiles(c *Config, fail func(Code, Path, string, ...Source)) {
 	}
 
 	for _, name := range sortedKeys(c.PostgreSQL) {
-		p := Path{"postgresql.profiles", name, "postgresql.endpoint"}
+		validatePostgreSQL(c, c.PostgreSQL[name], Path{"postgresql.profiles", name}, fail)
+	}
+}
 
-		switch _, _, err := PostgreSQLSocket(c.PostgreSQL[name].Endpoint); {
-		case errors.Is(err, errTCPEndpoint):
-			fail(CodeValueNotImplemented, p, "a Unix socket file such as /run/postgresql/.s.PGSQL.5432 (host:port endpoints come later)")
-		case err != nil:
-			fail(CodeInvalidValue, p, "a Unix socket file such as /run/postgresql/.s.PGSQL.5432")
-		}
+// validatePostgreSQL checks an endpoint: a socket needs no TLS, a host
+// verified TLS.
+func validatePostgreSQL(c *Config, pg PostgreSQLProfile, p Path, fail func(Code, Path, string, ...Source)) {
+	host, _, err := PostgreSQLEndpoint(pg.Endpoint)
+	if err != nil {
+		fail(CodeInvalidValue, p.Child("postgresql.endpoint"), "a Unix socket file such as /run/postgresql/.s.PGSQL.5432, or host:port")
+
+		return
+	}
+
+	_, known := c.TLS[string(pg.TLSProfile)]
+
+	switch socket := strings.HasPrefix(host, "/"); {
+	case socket && pg.TLSProfile != "":
+		fail(CodeConflict, p.Child("postgresql.tls_profile_ref"), "a host:port endpoint: a Unix socket has no TLS")
+	case !socket && pg.TLSProfile == "":
+		fail(CodeRequired, p.Child("postgresql.tls_profile_ref"), "a TLS profile whose CA verifies the server: a network connection is always protected")
+	case pg.TLSProfile != "" && !known:
+		fail(CodeUnknownReference, p.Child("postgresql.tls_profile_ref"), "the name of a tls.profiles entry")
+	case !socket && !pg.Password.IsSet() && len(c.TLS[string(pg.TLSProfile)].Certificates) == 0:
+		fail(CodeRequired, p.Child("postgresql.password"), "a password, or a client certificate in the TLS profile")
 	}
 }
 
@@ -403,28 +420,35 @@ func validateSNI(p TLSProfile, at Path, fail func(Code, Path, string, ...Source)
 	}
 }
 
-var errTCPEndpoint = errors.New("config: host:port endpoint")
+// PostgreSQLEndpoint splits an endpoint: a socket file into its directory
+// and the port that names it (.s.PGSQL.<port>), a host:port into both.
+func PostgreSQLEndpoint(endpoint string) (host string, port uint16, err error) {
+	var num string
 
-// PostgreSQLSocket splits a socket endpoint into the socket directory and
-// the port that names the socket file (.s.PGSQL.<port>).
-func PostgreSQLSocket(endpoint string) (dir string, port uint16, err error) {
-	if !strings.HasPrefix(endpoint, "/") {
-		return "", 0, errTCPEndpoint
-	}
+	if strings.HasPrefix(endpoint, "/") {
+		dir, file := path.Split(endpoint)
 
-	dir, file := path.Split(endpoint)
+		n, ok := strings.CutPrefix(file, ".s.PGSQL.")
+		if !ok || path.Clean(endpoint) != endpoint || len(endpoint) > 100 {
+			return "", 0, errors.New("config: not a PostgreSQL socket file")
+		}
 
-	num, ok := strings.CutPrefix(file, ".s.PGSQL.")
-	if !ok || path.Clean(endpoint) != endpoint || len(endpoint) > 100 {
-		return "", 0, errors.New("config: not a PostgreSQL socket file")
+		host, num = path.Clean(dir), n
+	} else {
+		h, p, err := net.SplitHostPort(endpoint)
+		if _, aerr := netip.ParseAddr(h); err != nil || aerr != nil && !validHostname(h) {
+			return "", 0, errors.New("config: not a host:port endpoint")
+		}
+
+		host, num = h, p
 	}
 
 	n, err := strconv.ParseUint(num, 10, 16)
 	if err != nil || n == 0 || strconv.FormatUint(n, 10) != num {
-		return "", 0, errors.New("config: not a PostgreSQL socket port")
+		return "", 0, errors.New("config: not a PostgreSQL port")
 	}
 
-	return path.Clean(dir), uint16(n), nil
+	return host, uint16(n), nil
 }
 
 func validateSpools(in Instance, ip Path, dirs map[string]Path, fail func(Code, Path, string, ...Source), at func(Path) Source) {

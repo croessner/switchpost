@@ -86,22 +86,29 @@ func (r senderRule) matches(from string) bool {
 	return true
 }
 
-// external reports a recipient the sender routes may choose for: unbound,
+// external reports a recipient the sender routes choose for: unbound,
 // visible, on the relay host, and left there by route selection (ARCHITECTURE
-// "Recipient and sender routing sequence").
+// "Recipient and sender routing sequence"). A scanner that deferred it comes
+// first: the choice is made once it may be sent, so it stays unbound.
 func (a *run) external(k int) bool {
 	r := a.l.Recipients[k]
 	route, ok := a.g.routes[a.l.Route]
 
 	return ok && len(a.g.senders.rules) > 0 && a.l.Route == a.g.senders.relayHost &&
 		!r.Selected && !r.Hidden && !finalRoute(route) && route.SRSMail == nil && a.l.Route != a.l.RedirectRoute && a.l.SRSMode == "" &&
-		a.sel.chosen[k] == "" && a.sel.held[k] == "" && !a.sel.kept[k] && (a.hk == nil || a.hk[k].sent())
+		a.sel.chosen[k] == "" && a.sel.held[k] == "" && !a.sel.kept[k]
 }
 
 // selectSender applies smtp.sender_routes after route selection.
 func (a *run) selectSender() {
 	for k := range a.l.Recipients {
 		if !a.external(k) {
+			continue
+		}
+
+		if a.hk != nil && !a.hk[k].sent() {
+			a.sel.pending[k] = true
+
 			continue
 		}
 

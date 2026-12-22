@@ -65,6 +65,8 @@ type Route struct {
 	// PolicyMap names the map that chooses the TLS policy per next hop, and
 	// TLSName the smtp.tls_profiles entry it chose (M12.2).
 	PolicyMap, TLSName string
+	// TLSVersion changes with the content of the policy in force.
+	TLSVersion string
 	// MX resolves the recipient domain's mail exchangers (NextHop "mx").
 	MX bool
 	// DANEOnly delivers only to exchangers that usable TLSA records

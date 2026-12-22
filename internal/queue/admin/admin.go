@@ -180,6 +180,9 @@ type Event struct {
 	Code      int         `json:"code,omitempty"`
 	Enhanced  string      `json:"enhanced,omitempty"`
 	Reason    string      `json:"reason,omitempty"`
+	// Evidence says how an attempt's peer was found and secured, as
+	// key=value pairs (M12.3).
+	Evidence string `json:"evidence,omitempty"`
 }
 
 // Activation is the body of POST /v1/config/activate: the audited reason

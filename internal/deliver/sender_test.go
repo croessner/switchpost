@@ -3,15 +3,20 @@ package deliver
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dnsres"
+	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/queue/service"
@@ -192,14 +197,14 @@ func TestExchangers(t *testing.T) {
 	e, now := newExchangers(), time.Now()
 	k := linkKey{host: "a"}
 
-	e.done(o, k, false, hostFailed, now)
-	e.done(o, k, false, hostReached, now) // clears the count
+	e.done(o, k, nil, hostFailed, now)
+	e.done(o, k, nil, hostReached, now) // clears the count
 
-	if e.done(o, k, false, hostFailed, now) || !e.done(o, k, false, hostFailed, now) {
+	if e.done(o, k, nil, hostFailed, now) || !e.done(o, k, nil, hostFailed, now) {
 		t.Fatal("the pause does not start at the threshold")
 	}
 
-	if e.done(o, k, false, hostFailed, now) {
+	if e.done(o, k, nil, hostFailed, now) {
 		t.Error("a late failure renews the pause")
 	}
 
@@ -208,7 +213,9 @@ func TestExchangers(t *testing.T) {
 	}
 
 	later := now.Add(2 * time.Minute)
-	if w, probe := e.enter(o, k, later); !w.IsZero() || !probe {
+
+	w, probe := e.enter(o, k, later)
+	if !w.IsZero() || probe == nil {
 		t.Error("no probe after the pause")
 	}
 
@@ -216,16 +223,50 @@ func TestExchangers(t *testing.T) {
 		t.Error("a second probe at once")
 	}
 
-	if !e.done(o, k, true, hostFailed, later) {
+	if !e.done(o, k, probe, hostFailed, later) {
 		t.Error("a failed probe does not renew the pause")
 	}
 
 	// A full table drops what is not paused, never a pause.
-	e.done(o, linkKey{host: "b"}, false, hostFailed, now)
-	e.done(o, linkKey{host: "c"}, false, hostFailed, now)
+	e.done(o, linkKey{host: "b"}, nil, hostFailed, now)
+	e.done(o, linkKey{host: "c"}, nil, hostFailed, now)
 
 	if len(e.hosts) != 2 || !e.hosts[k].paused || e.hosts[linkKey{host: "c"}] == nil {
 		t.Errorf("table %v", e.hosts)
+	}
+
+	// Pauses that ended without a probe make room as well.
+	e.done(o, linkKey{host: "c"}, nil, hostFailed, later)
+
+	if !e.hosts[linkKey{host: "c"}].paused {
+		t.Fatal("the second pause is missing")
+	}
+
+	e.done(o, linkKey{host: "d"}, nil, hostFailed, later.Add(time.Hour))
+
+	if e.hosts[linkKey{host: "d"}] == nil {
+		t.Error("ended pauses keep the table full")
+	}
+
+}
+
+// TestExchangerLateProbe: a probe that ends after another one decided says
+// nothing about what began since.
+func TestExchangerLateProbe(t *testing.T) {
+	o := config.TargetOutage{FailureThreshold: 2, Pause: config.Duration(time.Minute), MaxProbes: 2, MaxTargets: 2}
+	e, k, now := newExchangers(), linkKey{host: "p"}, time.Now()
+	later := now.Add(2 * time.Minute)
+
+	e.done(o, k, nil, hostFailed, now)
+	e.done(o, k, nil, hostFailed, now)
+
+	_, one := e.enter(o, k, later)
+	_, two := e.enter(o, k, later)
+	e.done(o, k, one, hostReached, later)
+	e.done(o, k, nil, hostFailed, later)
+
+	if e.done(o, k, two, hostFailed, later) || e.hosts[k].probes != 0 || e.hosts[k].paused {
+		t.Errorf("a late probe changed %+v", e.hosts[k])
 	}
 }
 
@@ -285,5 +326,70 @@ func TestPreviewSenderRoutes(t *testing.T) {
 
 	if p, _ := PreviewRoute(c, "mx1", "x@other.example", "x@any.test", "relay", PreviewJob{QueueID: "q17", Without: []string{"established"}}); p.Route != "new" {
 		t.Errorf("without a member: %+v", p)
+	}
+}
+
+// TestGroupLimits: members that share a destination map keep their own
+// default profiles, whatever the order they are asked in.
+func TestGroupLimits(t *testing.T) {
+	a := &run{g: gen{limits: map[string]lookup.Map{"m": lookup.Static{}}}}
+	one, two := Route{LimitMap: "m", DefaultLimits: []Limit{{Max: 1}}}, Route{LimitMap: "m", DefaultLimits: []Limit{{Max: 2}}}
+
+	for _, r := range []Route{one, two, one} {
+		if l, err := a.limitsFor(r, "any.test"); err != nil || l[0].Max != r.DefaultLimits[0].Max {
+			t.Errorf("%+v %v, want %+v", l, err, r.DefaultLimits)
+		}
+	}
+}
+
+// TestOutageKey: another source or TLS policy is another endpoint; a reload
+// alone is not.
+func TestOutageKey(t *testing.T) {
+	k := linkKey{gen: 1, route: "r", host: "h"}
+	base := outageKey(k, Route{TLSVersion: "a"})
+	k.gen = 2
+
+	if outageKey(k, Route{TLSVersion: "a"}) != base {
+		t.Error("a reload ends the pause")
+	}
+
+	if outageKey(k, Route{TLSVersion: "b"}) == base || outageKey(k, Route{TLSVersion: "a", Source: Source{V4: netip.MustParseAddr("192.0.2.1")}}) == base {
+		t.Error("another endpoint shares the pause")
+	}
+}
+
+// TestSenderRouteAfterDeferral: a scanner's deferral does not bind an
+// external recipient to the relay host; its sender route is chosen once the
+// scanner lets it go.
+func TestSenderRouteAfterDeferral(t *testing.T) {
+	fast := queue.RetryPolicy{InitialInterval: 50 * time.Millisecond, MaxInterval: 100 * time.Millisecond, MaxAttempts: 50, MaxAge: time.Hour}
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.Retry = fast })
+	f.retry = &fast
+
+	var calls atomic.Int32
+
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" || calls.Add(1) > 1 {
+			return http.StatusNoContent, ""
+		}
+
+		return http.StatusOK, patchFor(body, map[string]string{"x@any.test": `status="deferred"`})
+	})
+	reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/queue", "/envelope"}, Grants: outboundGrants, OnFailure: "continue"})
+
+	routes := map[string]Route{}
+	for _, name := range []string{"relay", "established"} {
+		routes[name] = Route{NextHop: acceptAll().listen(t, "tcp", "127.0.0.1:0")}
+	}
+
+	id := f.publish("a@neuer-kunde.example", message, "relay", "x@any.test")
+
+	f.delivererCfg(routes, func(c *Config) {
+		c.Senders, c.Hooks = newSenderPlan(senderInstance()), []*hookhost.Reg{reg}
+		c.Log = slog.New(slog.DiscardHandler)
+	})
+
+	if j := f.waitFinal(id, settled(1)); j.RouteOf(0) != "established" || calls.Load() < 2 {
+		t.Errorf("route %s after %d calls: %+v", j.RouteOf(0), calls.Load(), j.Rcpts[0])
 	}
 }

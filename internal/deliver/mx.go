@@ -87,6 +87,8 @@ type MXConfig struct {
 	// Report receives the TLS reporting findings (M3.4 WP-7a); nil
 	// records none. It must not block.
 	Report func(tlsrpt.Finding)
+	// close ends the connections of the policy store.
+	close func()
 }
 
 // Reasons of an mx route. A failure to reach one domain's exchangers
@@ -553,7 +555,7 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 			return res, sessions, last, false
 		}
 
-		key := outageKey(a.exchangerKey(route, t))
+		key := outageKey(a.exchangerKey(route, t), route)
 
 		probe, open := a.enterExchanger(key)
 		if !open {
@@ -587,6 +589,7 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 		a.tlsFrom = t.policySources()
 		res = a.transact(ctx, route, ct, lk, t.host, env, sendIdx, data)
 
+		a.proof = a.evidence(route, &t, lk.conn, ct, res)
 		a.judged(key, probe, sessionVerdict(ctx.Err() != nil, a.sent(res, sendIdx)), t)
 
 		if errors.Is(res.Err, errBudgetWait) || errors.Is(res.Err, errBudgetUnavailable) {
@@ -625,7 +628,7 @@ func reportable(route Route, t target, ct *smtp.ClientTLS, res smtp.Result) bool
 
 // enterExchanger starts a try unless the exchanger is paused, which costs
 // neither a try nor budget.
-func (a *run) enterExchanger(key linkKey) (probe, open bool) {
+func (a *run) enterExchanger(key linkKey) (probe *hostState, open bool) {
 	wait, probe := a.s.hosts.enter(a.s.cfg.MX.Outage, key, time.Now())
 	if wait.IsZero() {
 		a.tried++
@@ -637,10 +640,10 @@ func (a *run) enterExchanger(key linkKey) (probe, open bool) {
 		a.reopens = wait
 	}
 
-	return false, false
+	return nil, false
 }
 
-func (a *run) dialFailed(ctx context.Context, key linkKey, probe bool, err error, t target) {
+func (a *run) dialFailed(ctx context.Context, key linkKey, probe *hostState, err error, t target) {
 	var bind *bindError
 
 	a.bindFailed = a.bindFailed || errors.As(err, &bind)
@@ -648,7 +651,7 @@ func (a *run) dialFailed(ctx context.Context, key linkKey, probe bool, err error
 }
 
 // judged records a try of an exchanger and tells the operator of a pause.
-func (a *run) judged(key linkKey, probe bool, v hostVerdict, t target) {
+func (a *run) judged(key linkKey, probe *hostState, v hostVerdict, t target) {
 	if a.s.hosts.done(a.s.cfg.MX.Outage, key, probe, v, time.Now()) {
 		a.s.cfg.Log.Warn("mail exchanger paused after repeated failures", "route", a.l.Route, "host", t.host, "address", t.addr.String(), "pause", a.s.cfg.MX.Outage.Pause.Std().String())
 	}
