@@ -279,8 +279,27 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 
 // LoginWaived lets a client whose certificate a relay permit names start
 // a transaction on a submission listener without AUTH (smtp.LoginWaiver).
+// It asks the active generation; mail checks again with the one the
+// transaction pins.
 func (s *session) LoginWaived(context.Context) bool {
-	return s.p.Rules != nil && s.p.Rules.certRelay(s.facts())
+	rules := s.p.Rules
+	if s.gens != nil {
+		g := s.gens.acquire()
+		defer s.gens.release(g)
+
+		rules = g.p.Rules
+	}
+
+	return rules != nil && rules.certRelay(s.facts())
+}
+
+// waiverLost reports a transaction on a submission listener without a
+// login whose pinned generation no longer waives it for the client's
+// certificate, after a reload between LoginWaived and mail.
+func (s *session) waiverLost() bool {
+	f := s.facts()
+
+	return f.ingress == "submission" && f.account == "" && (s.p.Rules == nil || !s.p.Rules.certRelay(f))
 }
 
 func (s *session) facts() sessionFacts {
@@ -299,6 +318,10 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 
 func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	s.pinTransaction()
+
+	if s.waiverLost() {
+		return replyLoginRequired
+	}
 	s.txn++
 	s.prepend = &prependSet{log: s.logger(), noBcc: s.removeBcc}
 	// A fresh budget: an observation of the last message still queued

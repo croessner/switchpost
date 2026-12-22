@@ -577,25 +577,30 @@ func TestClientCertificateSubmission(t *testing.T) {
 	self := testpki.NewCA(t, "self")
 	client, other := self.Client(t, "client.example.test"), self.Client(t, "other.example.test")
 	fp := certFingerprint(client.Cert.Certificate[0])
+	certPermit := config.RelayRule{When: config.RelayCondition{ClientCerts: []string{fp}}, Action: "permit"}
 
 	for _, tc := range []struct {
 		name   string
-		when   config.RelayCondition
+		rules  []config.RelayRule
 		cert   *tls.Certificate
 		waived bool
 	}{
-		{"pinned", config.RelayCondition{ClientCerts: []string{fp}}, &client.Cert, true},
-		{"other", config.RelayCondition{ClientCerts: []string{fp}}, &other.Cert, false},
-		{"none", config.RelayCondition{ClientCerts: []string{fp}}, nil, false},
-		{"elsewhere", config.RelayCondition{Listeners: []string{"mx"}, ClientCerts: []string{fp}}, &client.Cert, false},
+		{"pinned", []config.RelayRule{certPermit}, &client.Cert, true},
+		{"other", []config.RelayRule{certPermit}, &other.Cert, false},
+		{"none", []config.RelayRule{certPermit}, nil, false},
+		{"elsewhere", []config.RelayRule{{When: config.RelayCondition{Listeners: []string{"mx"}, ClientCerts: []string{fp}}, Action: "permit"}}, &client.Cert, false},
 		// A permit by address names no certificate: still a login.
-		{"address", config.RelayCondition{ClientIPs: []string{"127.0.0.0/8"}}, &client.Cert, false},
+		{"address", []config.RelayRule{{When: config.RelayCondition{ClientIPs: []string{"127.0.0.0/8"}}, Action: "permit"}}, &client.Cert, false},
+		// A permit for served domains does not decide external
+		// recipients; an earlier refusal that does shadows the permit.
+		{"after final", []config.RelayRule{{When: config.RelayCondition{Destinations: []string{"final"}}, Action: "permit"}, certPermit}, &client.Cert, true},
+		{"shadowed", []config.RelayRule{{When: config.RelayCondition{ClientIPs: []string{"127.0.0.0/8"}}, Action: "reject"}, certPermit}, &client.Cert, false},
 	} {
 		addrs, _ := pipelineWith(t, func(ic *config.Instance) {
 			tlsListeners(ic)
 			ic.Listeners["sub"] = config.Listener{Protocol: "submission", Addresses: []string{"127.0.0.1"}, Port: 587, MaxConnections: 10, TLSMode: "starttls_required", TLSProfile: "mail"}
 			ic.RelayDefault = "reject"
-			ic.RelayRules = []config.RelayRule{{When: tc.when, Action: "permit"}}
+			ic.RelayRules = tc.rules
 		}, profiles)
 
 		c := dial(t, addrs["sub"])
@@ -605,7 +610,9 @@ func TestClientCertificateSubmission(t *testing.T) {
 
 		got := c.cmd("MAIL FROM:<sender@example.org>")
 		if !tc.waived {
-			expect(t, got, "530 5.7.0")
+			if !strings.HasPrefix(got, "530 5.7.0") {
+				t.Errorf("%s: %q", tc.name, got)
+			}
 
 			continue
 		}
@@ -616,6 +623,59 @@ func TestClientCertificateSubmission(t *testing.T) {
 			t.Errorf("%s: %q", tc.name, got)
 		}
 	}
+}
+
+// TestClientCertificateWaiverReload: the transaction checks the waiver
+// again with the generation MAIL pins, so a reload that drops the
+// certificate permit after LoginWaived still ends in 530.
+func TestClientCertificateWaiverReload(t *testing.T) {
+	fp := certFingerprint([]byte("client certificate"))
+
+	for _, permit := range []bool{true, false} {
+		r, _ := testRules(t, func(ic *config.Instance) {
+			ic.RelayDefault = "reject"
+			if permit {
+				ic.RelayRules = []config.RelayRule{{When: config.RelayCondition{ClientCerts: []string{fp}}, Action: "permit"}}
+			}
+		})
+
+		s := newSession(&Policy{Rules: r}, "127.0.0.1", false)
+		s.ingress, s.certFP = "submission", fp
+
+		got := s.Mail(context.Background(), smtp.MailFrom{Path: smtp.Path{Local: "a", Domain: "example.org"}})
+		if (got.Code == 530) == permit || s.LoginWaived(context.Background()) != permit {
+			t.Errorf("permit %v: %+v", permit, got)
+		}
+	}
+
+	// A session pinned to an old generation asks the active one, so a
+	// permit added by a reload takes effect before its first MAIL.
+	mk := func(id uint64, permit bool) *generation {
+		r, _ := testRules(t, func(ic *config.Instance) {
+			ic.RelayDefault = "reject"
+			if permit {
+				ic.RelayRules = []config.RelayRule{{When: config.RelayCondition{ClientCerts: []string{fp}}, Action: "permit"}}
+			}
+		})
+
+		return &generation{id: id, lk: &lookups{}, p: &Policy{Rules: r}}
+	}
+
+	g := &gens{cur: mk(1, false)}
+	s := newSession(g.cur.p, "127.0.0.1", false)
+	s.gens, s.ingress, s.certFP = g, "submission", fp
+
+	if s.LoginWaived(context.Background()) {
+		t.Error("waived without a permit")
+	}
+
+	g.swap(mk(2, true))
+
+	if !s.LoginWaived(context.Background()) {
+		t.Error("the reloaded permit is not seen")
+	}
+
+	g.stop()
 }
 
 // TestClientCertificateCRLChecks: a CRL must be signed by the client CA

@@ -20,6 +20,9 @@ import (
 var (
 	replyRelayDeferred = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Relaying temporarily refused"}}
 	replyNoRelayHost   = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 4, Detail: 0}, Lines: []string{"No route for this recipient"}}
+	// replyLoginRequired is the smtp server's 530 for MAIL before AUTH
+	// (RFC 6409 §4.3), when a login waiver no longer holds.
+	replyLoginRequired = smtp.Reply{Code: 530, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 0}, Lines: []string{"Authentication required"}}
 	replySenderDenied  = smtp.Reply{Code: 553, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Sender address not permitted"}}
 	replySenderDefer   = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Sender check unavailable, try again later"}}
 	// replyUnknownSenderDomain is the permanent reply of
@@ -417,11 +420,13 @@ func (r *rules) relay(ctx context.Context, f sessionFacts, final bool, rcpt stri
 	return "", replyRelayDenied, false
 }
 
-// certRelay reports whether a static relay permit names the client's
-// certificate by smtpd.tls_client_fingerprint_in, for an external
-// recipient on this listener. Such a client needs no login on a
-// submission listener, like Postfix permit_tls_clientcerts; the relay
-// check still decides each recipient in rule order.
+// certRelay reports whether the relay check, in its rule order, permits
+// an external recipient for this client by a permit that names its
+// certificate (smtpd.tls_client_fingerprint_in). Such a client needs no
+// login on a submission listener, like Postfix permit_tls_clientcerts;
+// the relay check still decides each recipient. The first rule that
+// applies decides; a Lua rule there, which needs a recipient, decides
+// against the waiver.
 func (r *rules) certRelay(f sessionFacts) bool {
 	if f.certFP == "" {
 		return false
@@ -429,8 +434,8 @@ func (r *rules) certRelay(f sessionFacts) bool {
 
 	for i := range r.relayRules {
 		c := &r.relayRules[i]
-		if c.certs != nil && c.action == "permit" && !c.authenticated && !c.finalOnly && c.applies(f, false, true) {
-			return true
+		if c.applies(f, false, false) {
+			return c.ext == nil && c.action == "permit" && c.certs != nil
 		}
 	}
 
