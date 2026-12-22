@@ -227,6 +227,56 @@ func TestAliasFailures(t *testing.T) {
 	expect(t, c.cmd("RCPT TO:<nobody@example.test>"), "550 5.0.0 Recipient unavailable")
 }
 
+// TestAliasSelfTarget: with lookup.alias_self_target: mailbox an alias
+// that names itself delivers to its own mailbox and expands its other
+// targets, also when reached with an extension; it needs its mailbox, and
+// a target naming an alias further up stays a loop. With the default the
+// self-reference is a loop.
+func TestAliasSelfTarget(t *testing.T) {
+	entries := map[string][]string{
+		"anna@example.test":  {"Anna@example.test", "ben@other.test"},
+		"ghost@example.test": {"ghost@example.test", "user@example.test"},
+		"up@example.test":    {"mid@example.test"},
+		"mid@example.test":   {"mid@example.test", "up@example.test"},
+	}
+
+	addr, st := aliasPipeline(t, entries, func(ic *config.Instance) {
+		ic.AliasSelfTarget = "mailbox"
+		ic.RecipientDelimiter = "+"
+	})
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<ghost@example.test>"), "451 4.3.0")
+	expect(t, c.cmd("RCPT TO:<up@example.test>"), "451 4.3.0")
+	expect(t, c.cmd("RCPT TO:<anna+news@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354")
+
+	got := c.cmd(content + ".")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+
+	want := map[string]string{"Anna+news@example.test": "mailbox", "ben+news@other.test": "lmtp-b"}
+	if len(j.Env.Recipients) != len(want) {
+		t.Fatalf("recipients: %+v", j.Env.Recipients)
+	}
+
+	for _, r := range j.Env.Recipients {
+		if want[r.Effective] != r.Route || r.Via[0].Rule != "alias" {
+			t.Fatalf("recipient %+v", r)
+		}
+	}
+
+	addr, _ = aliasPipeline(t, entries, nil)
+
+	c = dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<anna@example.test>"), "451 4.3.0")
+}
+
 // TestMergeBounds: a recipient stops merging at MaxVias or its size
 // budget; the next origin opens a second entry for the same mailbox and
 // every batch still fits.

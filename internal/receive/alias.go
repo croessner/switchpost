@@ -21,6 +21,7 @@ type aliases struct {
 	m       lookup.Map
 	limits  config.AliasLimits
 	forward []string // external domains an alias may forward to
+	self    bool     // lookup.alias_self_target: mailbox
 }
 
 // leaf is one final target of an expansion and the path to it.
@@ -58,6 +59,7 @@ func compileAliases(r *rules, ic config.Instance, lk *lookups) {
 
 	r.aliases = &aliases{
 		name: ic.AliasMap, m: directoryMap(ic.Maps[ic.AliasMap], lk.maps[ic.AliasMap]), limits: ic.AliasLimits, forward: lower(ic.AliasForwardDomains),
+		self: ic.AliasSelfTarget == "mailbox",
 	}
 }
 
@@ -219,10 +221,45 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 
 	next := append(slices.Clone(path), addr)
 	for _, t := range targets {
-		if err := x.walk(ctx, t, next); err != nil {
+		if err := x.target(ctx, t, addr, next); err != nil {
 			return err
 		}
 	}
+
+	return nil
+}
+
+// target follows one target of the alias addr reached along path: a
+// target naming addr itself is its own mailbox with
+// lookup.alias_self_target: mailbox, every other target is walked.
+func (x *expansion) target(ctx context.Context, t, addr string, path []string) error {
+	if x.a.self && recipientKey(t) == recipientKey(addr) {
+		return x.selfTarget(ctx, t, x.domains[domainOf(addr)], path)
+	}
+
+	return x.walk(ctx, t, path)
+}
+
+// selfTarget delivers an alias that names itself to its own mailbox
+// (lookup.alias_self_target: mailbox): the mailbox must exist, as for any
+// final target, and is not expanded again.
+func (x *expansion) selfTarget(ctx context.Context, addr, route string, path []string) error {
+	x.refs++
+	if x.refs > x.a.limits.MaxReferences {
+		x.r.aliasAlarm("limit of depth or references", addr)
+
+		return errAlias
+	}
+
+	if rp, ok := x.r.directory(ctx, addr); !ok {
+		if rp.Code == replyUnknownRecipient.Code {
+			x.r.aliasAlarm("target without mailbox", addr)
+		}
+
+		return errAlias
+	}
+
+	x.add(leaf{address: addr, route: route, path: path})
 
 	return nil
 }
@@ -271,7 +308,7 @@ func (r *rules) expand(ctx context.Context, f sessionFacts, rcpt string, domains
 	}
 
 	for _, t := range targets {
-		if err := x.walk(ctx, t, []string{rcpt}); errors.Is(err, errReturnSender) {
+		if err := x.target(ctx, t, rcpt, []string{rcpt}); errors.Is(err, errReturnSender) {
 			return nil, replyRcptDenied
 		} else if err != nil {
 			return nil, replyLookup
