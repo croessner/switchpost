@@ -20,6 +20,8 @@
 #      or at the other owner.
 #
 # SWITCHPOST_IMAGE names the image under test (default switchpost:dev).
+# MAILPROBE names a prebuilt Linux mailprobe of the server's architecture for
+# a host without Go, used in the containers and on the host alike.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -63,9 +65,14 @@ for o in old new; do
 	grep -q 'refuse-local' "$run/$o/compose.yaml" || fail "the example's peer takes no refusal"
 	mkdir -m 0777 "$run/$o/smoke"
 done
-CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -o "$run/old/smoke/mailprobe" ./tools/mailprobe
+if [ -n "${MAILPROBE:-}" ]; then
+	cp "$MAILPROBE" "$run/old/smoke/mailprobe"
+	cp "$MAILPROBE" "$run/mailprobe"
+else
+	CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -o "$run/old/smoke/mailprobe" ./tools/mailprobe
+	go build -o "$run/mailprobe" ./tools/mailprobe
+fi
 cp "$run/old/smoke/mailprobe" "$run/new/smoke/mailprobe"
-go build -o "$run/mailprobe" ./tools/mailprobe
 probe="$run/mailprobe"
 
 # The peers defer from the start, so each owner's first work stays queued.
