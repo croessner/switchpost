@@ -2099,6 +2099,8 @@ core.instances:
 
 **Alternatives and errors.** Instead of `smtp.policy_map_ref`, the route can contain the policy including parameters directly in the route block, such as `smtp.tls_policy: fingerprint` with `smtp.spki_sha256`. For fixed targets, `verify` checks the CA chain and the [reference name](https://www.rfc-editor.org/rfc/rfc9525.html#section-6) of the configured host. For the direct internet route, DANE and MTA-STS apply according to the following sections. Unknown static map or profile references prevent activation. An unknown or unsuitable dynamic profile reference of the outbound map leads to a temporary error with alarm. No fallback to a weaker default profile.
 
+**Implementation status (M12.2, December 23, 2026).** The outbound part is built: `smtp.tls_policy: fingerprint` with `smtp.spki_sha256`, `smtp.tls_profiles` and `smtp.policy_map_ref` over every map type. The pins never satisfy REQUIRETLS, which [RFC 8689 §4.2.1](https://www.rfc-editor.org/rfc/rfc8689.html#section-4.2.1) ties to a certificate chain or DANE. On an mx route the logical next hop is the recipient domain, a genuine miss keeps the route's own policy, and `verify` asks for a certificate that names the exchanger. Published policies stay in force beside the operator's: a TLSA record or an enforced MTA-STS policy and the pins must both match. A connection serves another message only under the same profile. Tests: `TestPolicyMapFixedHop`, `TestPolicyMapMX`, `TestExchangerTLS`, `TestPolicyMapChecks`.
+
 #### Proposed separation of Go interfaces
 
 | Role | Task and result |

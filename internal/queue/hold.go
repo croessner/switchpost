@@ -73,7 +73,7 @@ func DueAtOnce(res Result, rebind bool) bool {
 func NoAttempt(reason string) bool {
 	switch reason {
 	case ReasonHookSkipped, ReasonRouteSelected, ReasonLimited, "route.binding_changed", "connect.bind", "connect.family_disabled", "budget.wait", "budget.unavailable", ReasonLuaDeferred, ReasonRouteLookup,
-		"relay.call_limit", "relay.busy", "route.own_endpoint", "route.outside_networks", "mx.paused", "srsmail.route_changed", "srsmail.marker_changed", "srsmail.busy", "srsmail.skipped":
+		"relay.call_limit", "relay.busy", "route.own_endpoint", "route.outside_networks", "route.tls_policy_lookup", "route.tls_policy_unknown", "mx.paused", "srsmail.route_changed", "srsmail.marker_changed", "srsmail.busy", "srsmail.skipped":
 		return true
 	}
 

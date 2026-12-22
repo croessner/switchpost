@@ -37,12 +37,6 @@ func validateDNS(c *Config, fail func(Code, Path, string, ...Source)) {
 		if r.Transport != "smtp" {
 			fail(CodeConflict, rp.Child("routing.transport"), "smtp for an mx next hop")
 		}
-
-		// A fixed name to verify does not exist for mail exchangers; their
-		// authentication is DANE or MTA-STS (M3.4 WP-3, WP-4).
-		if r.TLSPolicy == "verify" {
-			fail(CodeConflict, rp.Child("smtp.tls_policy"), "none, may, encrypt, dane or dane_only for an mx next hop")
-		}
 	}
 
 	validateDNSInstances(c, mx, fail)

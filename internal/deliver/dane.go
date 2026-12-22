@@ -167,9 +167,14 @@ func (t target) policySources() []any {
 func (t target) clientTLS(route *smtp.ClientTLS) *smtp.ClientTLS {
 	switch {
 	case len(t.dane.records) > 0:
-		return daneVerifiedTLS(t.dane)
+		return both(daneVerifiedTLS(t.dane), route)
+	case routeAuthenticated(route):
+		// An enforced MTA-STS policy asks for the same certificate.
+		return withServerName(route, t.host)
 	case t.dane.pkix:
-		return &smtp.ClientTLS{Config: &tls.Config{ServerName: t.host, RootCAs: t.dane.roots, MinVersion: tls.VersionTLS12}, Required: true}
+		return both(&smtp.ClientTLS{Config: &tls.Config{ServerName: t.host, RootCAs: t.dane.roots, MinVersion: tls.VersionTLS12}, Required: true}, route)
+	case authenticates(route):
+		return withServerName(route, t.host)
 	case t.dane.encrypt:
 		return unverifiedTLS(t.host, true)
 	}

@@ -144,6 +144,14 @@ type AdminRole struct {
 	Instances []string `cfg:"admin.instances,max=64,maxlen=64,reload=restart"`
 }
 
+// OutboundTLS is a TLS policy smtp.policy_map_ref chooses by name (M12.2);
+// the fields mean the same as on a route.
+type OutboundTLS struct {
+	TLSPolicy  string   `cfg:"smtp.tls_policy,required,enum=may|encrypt|verify|fingerprint|dane|dane_only,reload=next_attempt"`
+	TLSProfile Ref      `cfg:"smtp.tls_profile_ref,ref=tls_profiles,reload=next_attempt"`
+	SPKI       []string `cfg:"smtp.spki_sha256,max=8,maxlen=95,reload=next_attempt"`
+}
+
 // ConnectionReuse bounds the reuse of an outbound connection. IdleTimeout 0
 // keeps it only for work that is ready at once.
 type ConnectionReuse struct {
@@ -239,8 +247,15 @@ type Route struct {
 	// mx route DANE applies under every policy, none included (M3.4
 	// WP-3); dane names that, and dane_only delivers only to exchangers
 	// that usable TLSA records authenticate.
-	TLSPolicy  string `cfg:"smtp.tls_policy,enum=none|may|encrypt|verify|dane|dane_only,later=fingerprint,reload=next_attempt"`
+	TLSPolicy  string `cfg:"smtp.tls_policy,enum=none|may|encrypt|verify|fingerprint|dane|dane_only,reload=next_attempt"`
 	TLSProfile Ref    `cfg:"smtp.tls_profile_ref,ref=tls_profiles,reload=next_attempt"`
+	// SPKI are the pins of tls_policy fingerprint (M12.2): SHA-256 of the
+	// DER SubjectPublicKeyInfo of the next hop's leaf certificate in hex.
+	SPKI []string `cfg:"smtp.spki_sha256,max=8,maxlen=95,reload=next_attempt"`
+	// PolicyMap names a lookup.maps entry of the using instance that maps
+	// the next hop, or on an mx route the recipient domain, to one of the
+	// instance's smtp.tls_profiles (M12.2).
+	PolicyMap string `cfg:"smtp.policy_map_ref,maxlen=64,reload=next_attempt"`
 	// EHLOName, BindIPv4 and BindIPv6 override the instance's values one
 	// by one (M3.4 WP-6); an absent field inherits. A binding is auto
 	// (the operating system picks the source), disabled, or a local
@@ -705,6 +720,8 @@ type Instance struct {
 	// and is bound for good (ARCHITECTURE "Recipient and sender routing
 	// sequence"; M3.4 WP-9a).
 	RouteSelection []RouteChoice `cfg:"smtp.route_selection,max=32,reload=restart,view=deliver"`
+	// OutboundTLS are the policies smtp.policy_map_ref names (M12.2).
+	OutboundTLS map[string]OutboundTLS `cfg:"smtp.tls_profiles,max=1000,reload=next_attempt,view=deliver"`
 	// RouteGroups and SenderRoutes choose for external recipients that
 	// route selection left on the relay host (M12.1).
 	RouteGroups  map[string]RouteGroup `cfg:"smtp.route_groups,max=64,reload=next_attempt,view=deliver"`

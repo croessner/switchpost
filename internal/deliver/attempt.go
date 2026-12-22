@@ -400,6 +400,11 @@ func (a *run) deliver(ctx context.Context) []queuewire.Result {
 		return a.viaMX(ctx, route, env, sendIdx, data, results)
 	}
 
+	route, reason := a.withPolicy(ctx, route, route.NextHop)
+	if reason != "" {
+		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
+	}
+
 	var carry bool
 	if env.RequireTLS, carry = requireTLSFor(route, a.l.RequireTLS); !carry {
 		return failRequireTLS(results, sendIdx, reasonRequireTLSUnauthenticated)

@@ -1998,6 +1998,23 @@ func validateIdentityEntries(m LookupMap, mp Path, fail func(Code, Path, string,
 // FingerprintKey is the compared form of a SHA-256 fingerprint.
 func FingerprintKey(s string) string { return strings.ToLower(strings.ReplaceAll(s, ":", "")) }
 
+// fingerprint reports a SHA-256 digest as FingerprintKey reads it.
+func fingerprint(s string) bool {
+	k := FingerprintKey(s)
+
+	return len(k) == 64 && strings.Trim(k, "0123456789abcdef") == ""
+}
+
+// PolicyKey is a key of a TLS policy map as delivery asks it: a next hop
+// with its port in lower case, or a domain (DomainKey).
+func PolicyKey(k string) string {
+	if strings.Contains(k, ":") {
+		return strings.ToLower(k)
+	}
+
+	return DomainKey(k)
+}
+
 // validateRelayDefault: relaying without a matching rule is possible only
 // where nobody anonymous can connect, on submission listeners and loopback
 // addresses; anywhere else the instance would be an open relay (POLICY:

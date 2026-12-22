@@ -390,6 +390,11 @@ func addressLiteral(domain string) (netip.Addr, bool) {
 // stands: no fallback after an SMTP reply to the transaction or a lost
 // final reply.
 func (a *run) viaMX(ctx context.Context, route Route, env smtp.Envelope, sendIdx []int, data *queueConn, results []queuewire.Result) []queuewire.Result {
+	route, reason := a.withPolicy(ctx, route, env.To[0].Domain)
+	if reason != "" {
+		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
+	}
+
 	m := a.s.cfg.MX
 	m.DANEOnly = route.DANEOnly
 	m.TLSOptional = a.tlsOptional(route, env)
@@ -593,7 +598,7 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 		// Recipients the budget held back were not in the session.
 		sent := a.sent(res, sendIdx)
 
-		m.sessionFinding(env.To[0].Domain, t, local, sent, ct != nil && !reused)
+		m.sessionFinding(env.To[0].Domain, t, local, sent, !reused && reportable(route, t, ct, res))
 
 		if unsupported(res) && !luaStopped(res) {
 			continue
@@ -608,6 +613,14 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 	}
 
 	return res, sessions, last, complete
+}
+
+// reportable reports a session with something to tell the domain: TLS was
+// asked for, and a failure is not one of the operator's own policy alone.
+func reportable(route Route, t target, ct *smtp.ClientTLS, res smtp.Result) bool {
+	own := authenticates(route.TLS) && len(t.dane.records) == 0 && !t.dane.pkix
+
+	return ct != nil && (!own || smtp.TLSFailure(res.Err) == "")
 }
 
 // enterExchanger starts a try unless the exchanger is paused, which costs

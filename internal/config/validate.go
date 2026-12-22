@@ -66,6 +66,7 @@ func validate(d *decoder, c *Config) {
 	validateRouteSelection(c, fail)
 	validateSelectionLoops(c, fail, at)
 	validateSenderRoutes(c, fail)
+	validatePolicyMaps(c, fail)
 	validateBind(c, fail)
 	validateDSN(c, fail)
 	validateAdmission(c, fail)
@@ -944,15 +945,44 @@ func validateRouteTLS(r Route, p Path, profiles map[string]TLSProfile, fail func
 		fail(CodeConflict, p.Child("smtp.tls_policy"), "none or no value for a Unix socket next hop")
 	}
 
-	if r.TLSProfile == "" {
+	if r.PolicyMap != "" && (unix || r.Transport != "smtp" && r.Transport != "lmtp") {
+		fail(CodeConflict, p.Child("smtp.policy_map_ref"), "a TCP next hop or mx over smtp or lmtp")
+	}
+
+	if r.PolicyMap != "" && r.NextHop != "mx" && (r.TLSPolicy != "" || r.TLSProfile != "" || len(r.SPKI) > 0) {
+		// A miss defers, so a second policy would never apply.
+		fail(CodeConflict, p.Child("smtp.policy_map_ref"), "no smtp.tls_policy, smtp.tls_profile_ref or smtp.spki_sha256 beside the map of a fixed next hop")
+	}
+
+	if r.TLSPolicy == "fingerprint" && r.NextHop == "mx" {
+		fail(CodeConflict, p.Child("smtp.tls_policy"), "a fixed next hop: the exchangers of every domain cannot share pins; name them per domain with smtp.policy_map_ref")
+	}
+
+	validateOutboundTLS(OutboundTLS{TLSPolicy: r.TLSPolicy, TLSProfile: r.TLSProfile, SPKI: r.SPKI}, p, profiles, fail)
+}
+
+// validateOutboundTLS checks the policy of a route or of a smtp.tls_profiles
+// entry.
+func validateOutboundTLS(o OutboundTLS, p Path, profiles map[string]TLSProfile, fail func(Code, Path, string, ...Source)) {
+	if (o.TLSPolicy == "fingerprint") != (len(o.SPKI) > 0) {
+		fail(CodeConflict, p.Child("smtp.spki_sha256"), "pins exactly with smtp.tls_policy: fingerprint")
+	}
+
+	for i, pin := range o.SPKI {
+		if !fingerprint(pin) {
+			fail(CodeInvalidValue, p.Child("smtp.spki_sha256").Index(i), "a SHA-256 digest: 64 hex digits, optionally in pairs with colons")
+		}
+	}
+
+	if o.TLSProfile == "" {
 		return
 	}
 
-	if r.TLSPolicy != "verify" {
+	if o.TLSPolicy != "verify" {
 		fail(CodeConflict, p.Child("smtp.tls_profile_ref"), "a TLS profile only with smtp.tls_policy verify")
 	}
 
-	if _, ok := profiles[string(r.TLSProfile)]; !ok {
+	if _, ok := profiles[string(o.TLSProfile)]; !ok {
 		fail(CodeUnknownReference, p.Child("smtp.tls_profile_ref"), "the name of a tls.profiles entry")
 	}
 }

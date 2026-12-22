@@ -98,7 +98,7 @@ func TestQueueLeavesClassified(t *testing.T) {
 	}
 	unused := []string{
 		// Deliver's and receive's values the queue view carries.
-		"routing.routes/*/smtp.tls_", "routing.routes/*/smtp.auth/", "routing.routes/*/forwarding.srsmail/", "routing.routes/*/smtp.temporary_replies", "routing.routes/*/smtp.chunking", "routing.routes/*/smtp.connection_reuse/", "routing.routes/*/smtp.provenance/", "routing.routes/*/routing.allowed_networks", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipients_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.domain_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipient_class",
+		"routing.routes/*/smtp.tls_", "routing.routes/*/smtp.auth/", "routing.routes/*/forwarding.srsmail/", "routing.routes/*/smtp.temporary_replies", "routing.routes/*/smtp.chunking", "routing.routes/*/smtp.connection_reuse/", "routing.routes/*/smtp.provenance/", "routing.routes/*/routing.allowed_networks", "routing.routes/*/smtp.spki_sha256", "routing.routes/*/smtp.policy_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipients_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.domain_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipient_class",
 		"core.instances/*/queue.handoff_timeout",
 	}
 

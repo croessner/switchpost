@@ -62,6 +62,9 @@ type Route struct {
 	// TLS is the STARTTLS policy; nil sends in cleartext. For an mx
 	// route its ServerName is set per exchanger.
 	TLS *smtp.ClientTLS
+	// PolicyMap names the map that chooses the TLS policy per next hop, and
+	// TLSName the smtp.tls_profiles entry it chose (M12.2).
+	PolicyMap, TLSName string
 	// MX resolves the recipient domain's mail exchangers (NextHop "mx").
 	MX bool
 	// DANEOnly delivers only to exchangers that usable TLSA records
@@ -128,6 +131,10 @@ type Config struct {
 	SelectionMaps *lookupconn.Set
 	// LimitMaps are the maps Route.LimitMap names.
 	LimitMaps map[string]lookup.Map
+	// PolicyMaps are the maps Route.PolicyMap names, TLSProfiles what they
+	// may choose (M12.2).
+	PolicyMaps  map[string]lookup.Map
+	TLSProfiles map[string]tlsProfile
 	// Dial opens a connection to a next hop; default net.Dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// DialFrom opens a TCP connection from a bound source address, and
@@ -188,6 +195,9 @@ type gen struct {
 	lua       *luaStages // outbound Lua call sites (M4.4 WP-3); nil without
 	maps      *lookupconn.Set
 	limits    map[string]lookup.Map
+	// policies are the TLS policy maps, tlsProfiles what they name (M12.2).
+	policies    map[string]lookup.Map
+	tlsProfiles map[string]tlsProfile
 }
 
 // Update is a reload's part for the deliver service.
@@ -198,6 +208,8 @@ type Update struct {
 	Senders   senderPlan
 	Maps      *lookupconn.Set
 	LimitMaps map[string]lookup.Map
+	Policies  map[string]lookup.Map
+	Profiles  map[string]tlsProfile
 	Hooks     []*hookhost.Reg
 	LocalName string
 	Timeouts  config.SMTPTimeouts
@@ -206,7 +218,7 @@ type Update struct {
 
 // Activate makes u the generation of new attempts.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, senders: u.Senders, maps: u.Maps, limits: u.LimitMaps, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua})
+	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, senders: u.Senders, maps: u.Maps, limits: u.LimitMaps, policies: u.Policies, tlsProfiles: u.Profiles, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua})
 }
 
 // Generation is the id of the active generation.
@@ -298,7 +310,7 @@ func New(cfg Config) *Service {
 	}
 
 	s.cfg, s.links, s.hosts = cfg, newLinks(cfg.Parallel), newExchangers()
-	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, senders: cfg.Senders, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, hooks: cfg.Hooks, local: cfg.LocalName, timeouts: cfg.Timeouts, lua: cfg.Lua}, func(id uint64, g gen) {
+	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, senders: cfg.Senders, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, policies: cfg.PolicyMaps, tlsProfiles: cfg.TLSProfiles, hooks: cfg.Hooks, local: cfg.LocalName, timeouts: cfg.Timeouts, lua: cfg.Lua}, func(id uint64, g gen) {
 		closeHooks(id, g)
 
 		if s.closed != nil {

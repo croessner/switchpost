@@ -115,3 +115,38 @@ func TestAllowedNetworksChecks(t *testing.T) {
 		}
 	}
 }
+
+// TestPolicyMapChecks (M12.2): a policy map stands alone on a fixed next hop,
+// every instance has it, and its values name profiles whose pins and
+// certificates fit their policy.
+func TestPolicyMapChecks(t *testing.T) {
+	const relay = "\"[2001:db8::25]:2525\""
+
+	base, instance, compile := routingBase(t)
+	pin := strings.Repeat("ab", 32)
+	profile := "    smtp.tls_profiles: {p: {smtp.tls_policy: fingerprint, smtp.spki_sha256: [" + pin + "]}}\n"
+	maps := "    lookup.maps: {m: {lookup.type: static, lookup.entries: {\"[2001:db8::25]:2525\": p}}}\n"
+	route := "\n    smtp.policy_map_ref: m"
+
+	const at = "core.instances/mx.Kunde.example/"
+
+	for name, tc := range map[string]struct {
+		route, add string
+		code       Code
+		path       string
+	}{
+		"fine":             {route, profile + maps, "", ""},
+		"no map":           {route, profile, CodeUnknownReference, "routing.routes/relay.example.test/smtp.policy_map_ref"},
+		"second policy":    {route + "\n    smtp.tls_policy: verify", profile + maps, CodeConflict, "routing.routes/relay.example.test/smtp.policy_map_ref"},
+		"unknown profile":  {route, maps, CodeUnknownReference, at + "lookup.maps/m/lookup.entries/[2001:db8::25]:2525"},
+		"DANE for a hop":   {route, "    smtp.tls_profiles: {p: {smtp.tls_policy: dane_only}}\n" + maps, CodeConflict, at + "lookup.maps/m/lookup.entries/[2001:db8::25]:2525"},
+		"short pin":        {"", strings.Replace(profile, pin, "abcd", 1), CodeInvalidValue, at + "smtp.tls_profiles/p/smtp.spki_sha256/0"},
+		"pins and verify":  {"", strings.Replace(profile, "fingerprint", "verify", 1), CodeConflict, at + "smtp.tls_profiles/p/smtp.spki_sha256"},
+		"pins without any": {"", "    smtp.tls_profiles: {p: {smtp.tls_policy: fingerprint}}\n", CodeConflict, at + "smtp.tls_profiles/p/smtp.spki_sha256"},
+	} {
+		_, _, diags := compile(instance(strings.Replace(base, relay, relay+tc.route, 1), tc.add))
+		if tc.code == "" && diags.HasErrors() || tc.code != "" && !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}

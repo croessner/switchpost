@@ -819,6 +819,9 @@ type plans struct {
 	// it closes with the generation.
 	maps   *lookupconn.Set
 	limits map[string]lookup.Map
+	// policies are the TLS policy maps and profiles what they name (M12.2).
+	policies map[string]lookup.Map
+	profiles map[string]tlsProfile
 }
 
 // lookups are the entries whose map is behind a lookup connection.
@@ -850,17 +853,25 @@ func (p *plans) openMaps(files *lookup.Files, instance string, ic config.Instanc
 		want[c.Lookup] = true
 	}
 
-	limited := map[string]bool{}
+	limited, policy := map[string]bool{}, map[string]bool{}
+
+	need := func(set map[string]bool, name string) {
+		set[name] = true
+
+		for _, m := range append([]string{name}, ic.Maps[name].MapsRef...) {
+			if ic.Maps[m].Dynamic() {
+				want[m] = true
+			}
+		}
+	}
 
 	for _, r := range routes {
-		if m := ic.Maps[r.DestinationLimitMap]; r.DestinationLimitMap != "" && !plainMap(m) {
-			limited[r.DestinationLimitMap] = true
+		if r.DestinationLimitMap != "" && !plainMap(ic.Maps[r.DestinationLimitMap]) {
+			need(limited, r.DestinationLimitMap)
+		}
 
-			for _, name := range append([]string{r.DestinationLimitMap}, m.MapsRef...) {
-				if ic.Maps[name].Dynamic() {
-					want[name] = true
-				}
-			}
+		if r.PolicyMap != "" {
+			need(policy, r.PolicyMap)
 		}
 	}
 
@@ -880,7 +891,13 @@ func (p *plans) openMaps(files *lookup.Files, instance string, ic config.Instanc
 	p.limits = map[string]lookup.Map{}
 
 	for name := range limited {
-		p.limits[name] = p.limitMap(ic, name)
+		p.limits[name] = p.keyedMap(ic, name, budgetDomain)
+	}
+
+	p.policies = map[string]lookup.Map{}
+
+	for name := range policy {
+		p.policies[name] = p.keyedMap(ic, name, config.PolicyKey)
 	}
 
 	return nil
@@ -889,16 +906,15 @@ func (p *plans) openMaps(files *lookup.Files, instance string, ic config.Instanc
 // plainMap is a static map, whose limits are compiled once.
 func plainMap(m config.LookupMap) bool { return !m.Dynamic() && !m.Regexp() && !m.List() }
 
-// limitMap is a destination map as deliver asks it: with one domain in the
-// counters' spelling.
-func (p *plans) limitMap(ic config.Instance, name string) lookup.Map {
+// keyedMap is a map as deliver asks it, with one key in the spelling of norm.
+func (p *plans) keyedMap(ic config.Instance, name string, norm func(string) string) lookup.Map {
 	m := ic.Maps[name]
 
 	switch {
 	case m.List():
 		out := make(lookup.First, 0, len(m.MapsRef))
 		for _, ref := range m.MapsRef {
-			out = append(out, p.limitMap(ic, ref))
+			out = append(out, p.keyedMap(ic, ref, norm))
 		}
 
 		return out
@@ -910,7 +926,7 @@ func (p *plans) limitMap(ic config.Instance, name string) lookup.Map {
 
 	s := lookup.Static{}
 	for k, v := range m.Entries {
-		s[budgetDomain(k)] = v
+		s[norm(k)] = v
 	}
 
 	return s
@@ -918,7 +934,7 @@ func (p *plans) limitMap(ic config.Instance, name string) lookup.Map {
 
 // openPlans opens the outbound Lua call sites and the lookup clients; a
 // failure closes what was opened.
-func openPlans(instance string, ic config.Instance, routes map[string]config.Route, log *slog.Logger) (*plans, error) {
+func openPlans(instance string, ic config.Instance, routes map[string]config.Route, tls map[string]config.TLSProfile, log *slog.Logger) (*plans, error) {
 	files := &lookup.Files{}
 
 	lua, err := openLua(files, instance, ic, log)
@@ -927,6 +943,13 @@ func openPlans(instance string, ic config.Instance, routes map[string]config.Rou
 	}
 
 	p := &plans{lua: lua}
+
+	if p.profiles, err = tlsProfiles(ic, tls); err != nil {
+		lua.close()
+
+		return nil, err
+	}
+
 	if err := p.openMaps(files, instance, ic, routes); err != nil {
 		lua.close()
 

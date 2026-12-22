@@ -97,7 +97,7 @@ func buildRoutes(c config.Config, ic config.Instance, gate *relayGate) (map[stri
 
 		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", Discard: r.Transport == "discard", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
-			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse, Provenance: r.Provenance, Networks: networks(r.AllowedNetworks)}
+			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse, Provenance: r.Provenance, Networks: networks(r.AllowedNetworks), PolicyMap: r.PolicyMap}
 
 		if r.Transport == "srsmail" {
 			s, err := routeSRSMail(r)
@@ -344,6 +344,8 @@ func routeTLS(r config.Route, profiles map[string]config.TLSProfile) (*smtp.Clie
 		// authenticated, so its certificate is not checked.
 		// DANE applies per exchanger on top (deliver/dane.go).
 		return unverifiedTLS(host, policy == "encrypt"), nil
+	case "fingerprint":
+		return pinnedTLS(host, r.SPKI), nil
 	}
 
 	cfg, err := credfile.ClientTLS(profiles[string(r.TLSProfile)], host)
@@ -423,7 +425,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	plan, err := openPlans(o.Instance, ic, o.Config.Routes, o.Log)
+	plan, err := openPlans(o.Instance, ic, o.Config.Routes, o.Config.TLS, o.Log)
 	if err != nil {
 		closeHooks(0, gen{hooks: regs})
 
@@ -434,7 +436,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Timeouts: ic.SMTPTimeouts, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, Senders: plan.senders, SelectionMaps: plan.maps, LimitMaps: plan.limits, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
+		LocalName: local, Timeouts: ic.SMTPTimeouts, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, Senders: plan.senders, SelectionMaps: plan.maps, LimitMaps: plan.limits, PolicyMaps: plan.policies, TLSProfiles: plan.profiles, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},
