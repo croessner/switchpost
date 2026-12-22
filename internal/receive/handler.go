@@ -308,6 +308,12 @@ func (s *session) facts() sessionFacts {
 
 // Mail decides MAIL FROM under the instance's soft bounce.
 func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
+	s.pinTransaction()
+
+	if s.waiverLost() {
+		return s.finish(phaseMail, replyLoginRequired)
+	}
+
 	rp := s.mail(ctx, from)
 	if out, ok := s.dnsReason(phaseMail, rp); ok {
 		return out
@@ -316,12 +322,8 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	return s.finish(phaseMail, rp)
 }
 
+// mail decides MAIL FROM in the generation Mail pinned.
 func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
-	s.pinTransaction()
-
-	if s.waiverLost() {
-		return replyLoginRequired
-	}
 	s.txn++
 	s.prepend = &prependSet{log: s.logger(), noBcc: s.removeBcc}
 	// A fresh budget: an observation of the last message still queued
