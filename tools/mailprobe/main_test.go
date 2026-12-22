@@ -742,3 +742,38 @@ func TestSinkBareLFLMTP(t *testing.T) {
 		}
 	}
 }
+
+// TestSinkHeaders: a sink with headers journals the header section as
+// received, dot-unstuffed and without the body; without it, none.
+func TestSinkHeaders(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "r.jsonl")
+
+		j, err := openJournal(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s, _ := dialGreeted(t, startSink(t, &peer{j: j, name: "p", headers: keep}))
+		for _, step := range [][2]string{{"EHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@y>", "250"}, {"DATA", "354"},
+			{"Message-ID: <h1@x>\r\n..X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n\r\nbody line\r\n.", "250"}} {
+			if err := s.expect(step[0], step[1]); err != nil {
+				t.Fatalf("%s: %v", step[0], err)
+			}
+		}
+
+		recs, err := load(path, "")
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("%v %v", recs, err)
+		}
+
+		want := ""
+		if keep {
+			want = "Message-ID: <h1@x>\r\n.X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n"
+		}
+
+		if got := recs[0].Header; got != want {
+			t.Fatalf("keep=%v: header %q, want %q", keep, got, want)
+		}
+	}
+}

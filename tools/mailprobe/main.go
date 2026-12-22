@@ -87,6 +87,9 @@ type record struct {
 	Peer   string  `json:"peer,omitempty"`
 	// TLS records that the sink received the message over STARTTLS.
 	TLS bool `json:"tls,omitempty"`
+	// Header is the header section as received, for a sink started with
+	// -headers; the rehearsals carry synthetic messages only.
+	Header string `json:"header,omitempty"`
 }
 
 // journal appends records to a file, one synced line each.
@@ -541,6 +544,7 @@ func sink(args []string) error {
 	refuse := fs.String("refuse-local", "", "refuse every recipient with this local part with 550, so the sender gets a report")
 	cert := fs.String("cert", "", "PEM file with the private key and certificate chain; offers STARTTLS")
 	maxSize := fs.Int64("max-size", defaultMaxSize, "message size the peer announces with SIZE")
+	headers := fs.Bool("headers", false, "journal each message's header section (synthetic test mail only)")
 	_ = fs.Parse(args)
 
 	var tlsConf *tls.Config
@@ -577,7 +581,7 @@ func sink(args []string) error {
 		_ = os.Chmod(addr, 0o666) // the rehearsal's roles connect as other users
 	}
 
-	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile, refuse: strings.ToLower(*refuse), tls: tlsConf, maxSize: *maxSize}
+	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile, refuse: strings.ToLower(*refuse), tls: tlsConf, maxSize: *maxSize, headers: *headers}
 	fmt.Printf("sink %s listening on %s\n", *name, *listen)
 
 	for {
@@ -631,6 +635,7 @@ type peer struct {
 	refuse    string      // local part refused with 550; empty refuses none
 	tls       *tls.Config // offers STARTTLS when set
 	maxSize   int64       // announced with SIZE; 0 announces defaultMaxSize
+	headers   bool        // journals the header section
 }
 
 // defaultMaxSize is the SIZE a sink announces without -max-size.
@@ -821,7 +826,7 @@ func (ss *sinkSession) data() bool {
 
 	ss.w("354 go ahead")
 
-	id, size, err := readContent(ss.r)
+	id, size, header, err := readContent(ss.r, ss.p.headers)
 	if errors.Is(err, errBareLF) {
 		// The rest of the content is unread, so the session ends; LMTP
 		// still owes one reply per accepted recipient (RFC 2033 §4.2).
@@ -838,7 +843,7 @@ func (ss *sinkSession) data() bool {
 
 	reply := "250 2.0.0 stored"
 
-	if err := ss.p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: ss.from, To: ss.to, Size: size, Peer: ss.p.name, TLS: ss.tls}); err != nil {
+	if err := ss.p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: ss.from, To: ss.to, Size: size, Peer: ss.p.name, TLS: ss.tls, Header: header}); err != nil {
 		// Without its record the message is not taken over.
 		fmt.Fprintln(os.Stderr, "mailprobe: journal:", err)
 
@@ -911,26 +916,30 @@ func address(arg string) string {
 }
 
 // readContent reads dot-stuffed content up to the terminator and returns
-// the Message-ID field's value and the content size.
-func readContent(r *bufio.Reader) (string, int, error) {
-	var id string
+// the Message-ID field's value, the content size and, with keep, the
+// header section.
+func readContent(r *bufio.Reader, keep bool) (string, int, string, error) {
+	var (
+		id   string
+		kept strings.Builder
+	)
 
 	size, header := 0, true
 
 	for {
 		l, err := r.ReadString('\n')
 		if err != nil {
-			return "", 0, err
+			return "", 0, "", err
 		}
 
 		// Content lines end with CRLF; a bare LF is no line end and no
 		// terminator (RFC 5321 §4.1.1.4, §2.3.8).
 		if !strings.HasSuffix(l, "\r\n") {
-			return "", 0, errBareLF
+			return "", 0, "", errBareLF
 		}
 
 		if l == ".\r\n" {
-			return id, size, nil
+			return id, size, kept.String(), nil
 		}
 
 		l = strings.TrimPrefix(l, ".")
@@ -939,6 +948,10 @@ func readContent(r *bufio.Reader) (string, int, error) {
 		t := strings.TrimRight(l, "\r\n")
 		if header && t == "" {
 			header = false
+		}
+
+		if header && keep {
+			kept.WriteString(l)
 		}
 
 		if header && id == "" && len(t) > 11 && strings.EqualFold(t[:11], "Message-ID:") {
