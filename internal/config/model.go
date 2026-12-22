@@ -723,8 +723,11 @@ type NauthilusProfile struct {
 // NauthilusPassword checks PLAIN and LOGIN credentials with
 // nauthilus.auth.v1.AuthService/Authenticate over TLS.
 type NauthilusPassword struct {
-	Protocol    string               `cfg:"nauthilus.protocol,enum=grpc,default=grpc,reload=restart"`
-	Endpoint    string               `cfg:"nauthilus.endpoint,format=hostport,reload=restart"`
+	Protocol string `cfg:"nauthilus.protocol,enum=grpc,default=grpc,reload=restart"`
+	Endpoint string `cfg:"nauthilus.endpoint,format=hostport,reload=restart"`
+	// ServerName is the name the server's certificate must carry; the
+	// default is the endpoint's host.
+	ServerName  string               `cfg:"nauthilus.server_name,format=hostname,reload=restart"`
 	TLSProfile  Ref                  `cfg:"nauthilus.tls_profile_ref,ref=tls_profiles,reload=restart"`
 	ServiceAuth NauthilusServiceAuth `cfg:"nauthilus.service_auth,reload=restart"`
 	// AccountIDSource names the response field that names the attribute
@@ -736,10 +739,21 @@ type NauthilusPassword struct {
 // Its fields take the class of the field that holds it: restart for
 // the password path, next_transaction for a policy target.
 type NauthilusServiceAuth struct {
-	Method   string `cfg:"nauthilus.method,enum=basic|bearer,reload=parent"`
+	Method   string `cfg:"nauthilus.method,enum=basic|bearer|client_credentials,reload=parent"`
 	Username Secret `cfg:"nauthilus.username,reload=parent"`
 	Password Secret `cfg:"nauthilus.password,reload=parent"`
 	Token    Secret `cfg:"nauthilus.token,reload=parent"`
+	// The client credentials grant (RFC 6749 §4.4), password path only.
+	TokenURL     string   `cfg:"nauthilus.token_url,format=httpsurl,reload=parent"`
+	ClientID     Secret   `cfg:"nauthilus.client_id,reload=parent"`
+	ClientSecret Secret   `cfg:"nauthilus.client_secret,reload=parent"`
+	ClientAuth   string   `cfg:"nauthilus.client_auth,enum=client_secret_basic|client_secret_post,reload=parent"`
+	Scopes       []string `cfg:"nauthilus.scopes,max=16,maxlen=128,reload=parent"`
+}
+
+// clientSet reports any field of the client credentials grant.
+func (a NauthilusServiceAuth) clientSet() bool {
+	return a.TokenURL != "" || a.ClientID.IsSet() || a.ClientSecret.IsSet() || a.ClientAuth != "" || len(a.Scopes) > 0
 }
 
 // NauthilusPolicy is one nauthilus.policies entry: a target of

@@ -103,7 +103,10 @@ func (s *authService) buildPassword(p config.NauthilusPassword, tlsProfiles map[
 		return nil
 	}
 
-	host, _, _ := net.SplitHostPort(p.Endpoint)
+	host := p.ServerName
+	if host == "" {
+		host, _, _ = net.SplitHostPort(p.Endpoint)
+	}
 
 	tc, err := clientTLS(tlsProfiles[string(p.TLSProfile)], host)
 	if err != nil {
@@ -127,6 +130,12 @@ func (s *authService) buildPassword(p config.NauthilusPassword, tlsProfiles map[
 		}
 	}
 
+	if p.ServiceAuth.Method == "client_credentials" {
+		if c.Client, err = clientCredentials(p.ServiceAuth, tlsProfiles[string(p.TLSProfile)]); err != nil {
+			return err
+		}
+	}
+
 	pw, err := nauthilus.NewPassword(c)
 	if err != nil {
 		return err
@@ -136,6 +145,31 @@ func (s *authService) buildPassword(p config.NauthilusPassword, tlsProfiles map[
 	s.closers = append(s.closers, func() { _ = pw.Close() })
 
 	return nil
+}
+
+// clientCredentials reads the grant's credential; the token endpoint is
+// verified under its own name with the path's TLS profile.
+func clientCredentials(sa config.NauthilusServiceAuth, profile config.TLSProfile) (*nauthilus.ClientCredentials, error) {
+	u, err := url.Parse(sa.TokenURL)
+	if err != nil {
+		return nil, errors.New("invalid token URL")
+	}
+
+	c := &nauthilus.ClientCredentials{TokenURL: sa.TokenURL, Post: sa.ClientAuth == "client_secret_post", Scopes: sa.Scopes}
+
+	if c.TLS, err = clientTLS(profile, u.Hostname()); err != nil {
+		return nil, err
+	}
+
+	if c.ClientID, err = readSecret(sa.ClientID, "nauthilus.client_id"); err != nil {
+		return nil, err
+	}
+
+	if c.ClientSecret, err = readSecret(sa.ClientSecret, "nauthilus.client_secret"); err != nil {
+		return nil, err
+	}
+
+	return c, nil
 }
 
 func (s *authService) buildToken(o config.NauthilusOAuth, tlsProfiles map[string]config.TLSProfile) error {

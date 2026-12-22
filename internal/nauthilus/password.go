@@ -24,9 +24,11 @@ type PasswordConfig struct {
 	Endpoint string
 	// TLS verifies the server; it must not be nil.
 	TLS *tls.Config
-	// Basic or Bearer authenticates SwitchPost itself; exactly one is set.
+	// Basic, Bearer or Client authenticates SwitchPost itself; exactly
+	// one is set.
 	BasicUser, BasicPassword string
 	Bearer                   string
+	Client                   *ClientCredentials
 	// UniqueUserID selects unique_user_id_field instead of account_field
 	// as the name of the attribute that holds the account ID.
 	UniqueUserID bool
@@ -49,6 +51,8 @@ type Password struct {
 	conn   *grpc.ClientConn
 	client authv1.AuthServiceClient
 	unique bool
+	// tokens is set with client credentials only.
+	tokens *tokenSource
 }
 
 // NewPassword prepares the connection; it does not dial until the first
@@ -58,20 +62,14 @@ func NewPassword(c PasswordConfig) (*Password, error) {
 		return nil, errors.New("nauthilus: the password path needs TLS")
 	}
 
-	var header string
-
-	switch {
-	case c.Bearer != "" && c.BasicUser == "" && c.BasicPassword == "":
-		header = "Bearer " + c.Bearer
-	case c.Bearer == "" && c.BasicUser != "" && c.BasicPassword != "" && !strings.Contains(c.BasicUser, ":"):
-		header = "Basic " + base64.StdEncoding.EncodeToString([]byte(c.BasicUser+":"+c.BasicPassword))
-	default:
-		return nil, errors.New("nauthilus: exactly one service credential (basic without ':' in the user name, or bearer) is required")
+	auth, tokens, err := serviceCredential(c)
+	if err != nil {
+		return nil, err
 	}
 
 	conn, err := grpc.NewClient("passthrough:///"+c.Endpoint,
 		grpc.WithTransportCredentials(credentials.NewTLS(c.TLS.Clone())),
-		grpc.WithPerRPCCredentials(serviceAuth{header: header}),
+		grpc.WithPerRPCCredentials(auth),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxResponseBytes)),
 		grpc.WithUserAgent("switchpost"),
 		// No proxy from the environment; a silently vanished peer is
@@ -89,7 +87,26 @@ func NewPassword(c PasswordConfig) (*Password, error) {
 		return nil, errors.New("nauthilus: invalid gRPC endpoint")
 	}
 
-	return &Password{conn: conn, client: authv1.NewAuthServiceClient(conn), unique: c.UniqueUserID}, nil
+	return &Password{conn: conn, client: authv1.NewAuthServiceClient(conn), unique: c.UniqueUserID, tokens: tokens}, nil
+}
+
+// serviceCredential is SwitchPost's own credential; the token source is
+// nil without client credentials.
+func serviceCredential(c PasswordConfig) (credentials.PerRPCCredentials, *tokenSource, error) {
+	basic := c.BasicUser != "" || c.BasicPassword != ""
+
+	switch {
+	case c.Client != nil && !basic && c.Bearer == "":
+		s, err := newTokenSource(*c.Client)
+
+		return s, s, err
+	case c.Client == nil && !basic && c.Bearer != "":
+		return serviceAuth{header: "Bearer " + c.Bearer}, nil, nil
+	case c.Client == nil && c.Bearer == "" && c.BasicUser != "" && c.BasicPassword != "" && !strings.Contains(c.BasicUser, ":"):
+		return serviceAuth{header: "Basic " + base64.StdEncoding.EncodeToString([]byte(c.BasicUser+":"+c.BasicPassword))}, nil, nil
+	}
+
+	return nil, nil, errors.New("nauthilus: exactly one service credential (basic without ':' in the user name, bearer or client credentials) is required")
 }
 
 // maxReconnectDelay bounds the wait between connection attempts.
@@ -99,7 +116,13 @@ const maxReconnectDelay = 3 * time.Second
 const maxResponseBytes = 1 << 20
 
 // Close releases the connection.
-func (p *Password) Close() error { return p.conn.Close() }
+func (p *Password) Close() error {
+	if p.tokens != nil {
+		p.tokens.client.CloseIdleConnections()
+	}
+
+	return p.conn.Close()
+}
 
 // Check verifies username and password. ctx bounds the call.
 func (p *Password) Check(ctx context.Context, username, password string, f Facts) Verdict {
@@ -116,7 +139,7 @@ func (p *Password) Check(ctx context.Context, username, password string, f Facts
 
 	resp, err := p.client.Authenticate(ctx, req)
 	if err != nil {
-		return callError(ctx, err)
+		return p.failed(ctx, err)
 	}
 
 	return p.decide(resp)
@@ -139,10 +162,19 @@ func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict
 
 	resp, err := p.client.LookupIdentity(ctx, req)
 	if err != nil {
-		return callError(ctx, err)
+		return p.failed(ctx, err)
 	}
 
 	return p.decide(resp)
+}
+
+// failed maps a failed call and gives up a token Nauthilus refused.
+func (p *Password) failed(ctx context.Context, err error) Verdict {
+	if p.tokens != nil && status.Code(err) == codes.Unauthenticated {
+		p.tokens.refused(ctx)
+	}
+
+	return callError(ctx, err)
 }
 
 // callError maps a failed call. Unauthenticated and PermissionDenied

@@ -456,6 +456,29 @@ func TestBuildAuth(t *testing.T) {
 		}
 	}
 
+	// Client credentials: each secret is read, and a server name replaces
+	// the endpoint's host (the connection itself is tested in nauthilus).
+	grant := func(id config.Secret) map[string]config.NauthilusProfile {
+		p := profile(write("user", "switchpost\n"))
+		a := p["auth"]
+		a.Password.ServerName = "login.example.test"
+		a.Password.ServiceAuth = config.NauthilusServiceAuth{Method: "client_credentials", TokenURL: "https://id.example.test/token", ClientID: id, ClientSecret: write("cs", "s")}
+		p["auth"] = a
+
+		return p
+	}
+
+	a, err = buildAuth(ic, grant(write("cid", "c")), tlsp, quiet)
+	if err != nil || a.password == nil {
+		t.Fatalf("client credentials: %v", err)
+	}
+
+	a.close()
+
+	if _, err := buildAuth(ic, grant(config.SecretFile(dir+"/none")), tlsp, quiet); err == nil || !strings.Contains(err.Error(), "nauthilus.client_id") || strings.Contains(err.Error(), dir) {
+		t.Errorf("missing client ID: %v", err)
+	}
+
 	// No listener offers AUTH: no service.
 	ic.Listeners = map[string]config.Listener{"mx": {Protocol: "smtp"}}
 	if a, err := buildAuth(ic, nil, nil, quiet); a != nil || err != nil {

@@ -1725,6 +1725,55 @@ func TestRestartSecretRef(t *testing.T) {
 
 // TestNauthilusPolicies checks nauthilus.policies and the entries naming
 // them (M3.3 WP-3).
+func TestNauthilusClientCredentials(t *testing.T) {
+	dir := t.TempDir()
+	fx := submissionConfig(t, dir)
+	sp := "nauthilus.profiles/mail-auth/nauthilus.password/nauthilus.service_auth"
+
+	basic := "        nauthilus.method: basic\n        nauthilus.username: \"${file:" + dir + "/user}\"\n        nauthilus.password: \"${file:" + dir + "/pass}\"\n"
+	grant := "        nauthilus.method: client_credentials\n        nauthilus.token_url: \"https://id.example.test/oidc/token\"\n" +
+		"        nauthilus.client_id: \"${file:" + dir + "/user}\"\n        nauthilus.client_secret: \"${file:" + dir + "/pass}\"\n" +
+		"        nauthilus.client_auth: client_secret_post\n        nauthilus.scopes: [\"nauthilus:authenticate\", \"nauthilus:lookup_identity\"]\n"
+
+	if strings.Count(fx, basic) != 1 {
+		t.Fatal("fixture lacks the basic credential")
+	}
+
+	fx = strings.Replace(fx, basic, grant, 1)
+	fx = strings.Replace(fx, "      nauthilus.endpoint: \"auth.example.test:9443\"\n", "      nauthilus.endpoint: \"192.0.2.1:9443\"\n      nauthilus.server_name: login.example.test\n", 1)
+
+	g, diags := compileString(fx)
+	if g == nil || diags.HasErrors() {
+		t.Fatalf("client credentials refused: %v", diags)
+	}
+
+	if p := g.model.Nauthilus["mail-auth"].Password; p.ServerName != "login.example.test" || p.ServiceAuth.ClientAuth != "client_secret_post" || len(p.ServiceAuth.Scopes) != 2 {
+		t.Fatalf("model: %+v", p)
+	}
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+		path     string
+	}{
+		"no token URL":         {"        nauthilus.token_url: \"https://id.example.test/oidc/token\"\n", "", CodeRequired, sp + "/nauthilus.token_url"},
+		"plaintext token URL":  {"https://id.example.test/oidc/token", "http://id.example.test/oidc/token", CodeInvalidValue, sp + "/nauthilus.token_url"},
+		"no client secret":     {"        nauthilus.client_secret: \"${file:" + dir + "/pass}\"\n", "", CodeRequired, sp + "/nauthilus.client_id"},
+		"two scopes in one":    {"\"nauthilus:authenticate\", ", "\"a b\", ", CodeInvalidValue, sp + "/nauthilus.scopes/0"},
+		"a password as well":   {"nauthilus.client_auth: client_secret_post", "nauthilus.password: \"${file:" + dir + "/pass}\"", CodeConflict, sp},
+		"fields without grant": {"nauthilus.method: client_credentials", "nauthilus.method: basic", CodeConflict, sp},
+		"server name as URL":   {"nauthilus.server_name: login.example.test", "nauthilus.server_name: \"https://login.example.test\"", CodeInvalidValue, "nauthilus.profiles/mail-auth/nauthilus.password/nauthilus.server_name"},
+	} {
+		if !strings.Contains(fx, tc.old) {
+			t.Fatalf("%s: fixture lacks %q", name, tc.old)
+		}
+
+		if _, diags := compileString(strings.Replace(fx, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
 func TestNauthilusPolicies(t *testing.T) {
 	dir := t.TempDir()
 	in := "core.instances/mx.Kunde.example/"
@@ -1772,6 +1821,7 @@ func TestNauthilusPolicies(t *testing.T) {
 		"http URL":             {"        nauthilus.endpoint: \"auth.example.test:9443\"\n", "        nauthilus.protocol: https\n        nauthilus.endpoint: \"http://auth.example.test/api/v1/policy/decisions\"\n", CodeInvalidValue, np + "nauthilus.endpoint"},
 		"grpc URL":             {`"auth.example.test:9443"` + "\n        nauthilus.tls_profile_ref: auth-client\n        nauthilus.namespace", `"https://auth.example.test/x"` + "\n        nauthilus.tls_profile_ref: auth-client\n        nauthilus.namespace", CodeInvalidValue, np + "nauthilus.endpoint"},
 		"no credential":        {"          nauthilus.method: basic\n", "", CodeRequired, np + "nauthilus.service_auth/nauthilus.method"},
+		"client credentials":   {"          nauthilus.method: basic\n", "          nauthilus.method: client_credentials\n", CodeConflict, np + "nauthilus.service_auth/nauthilus.method"},
 		"no target":            {"        nauthilus.action: rcpt\n", "", CodeRequired, np + "nauthilus.action"},
 		"no TLS profile":       {"        nauthilus.tls_profile_ref: auth-client\n        nauthilus.namespace", "        nauthilus.namespace", CodeRequired, np + "nauthilus.tls_profile_ref"},
 		"duplicate attribute":  {"[sender, client_ip]", "[sender, sender]", CodeConflict, np + "nauthilus.attributes/1"},

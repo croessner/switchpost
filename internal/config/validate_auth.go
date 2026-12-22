@@ -1,6 +1,9 @@
 package config
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // passwordMechs and tokenMechs are the mechanisms each Nauthilus path
 // checks.
@@ -29,7 +32,7 @@ func validatePasswordPath(p NauthilusPassword, pp Path, tls map[string]TLSProfil
 	sa, sp := p.ServiceAuth, pp.Child("nauthilus.service_auth")
 
 	if p.Endpoint == "" {
-		if p.TLSProfile != "" || sa.Method != "" || sa.Username.IsSet() || sa.Password.IsSet() || sa.Token.IsSet() {
+		if p.ServerName != "" || p.TLSProfile != "" || sa.clientSet() || sa.Method != "" || sa.Username.IsSet() || sa.Password.IsSet() || sa.Token.IsSet() {
 			fail(CodeRequired, pp.Child("nauthilus.endpoint"), "the gRPC endpoint of this password path")
 		}
 
@@ -43,11 +46,45 @@ func validatePasswordPath(p NauthilusPassword, pp Path, tls map[string]TLSProfil
 		fail(CodeUnknownReference, pp.Child("nauthilus.tls_profile_ref"), "the name of a tls.profiles entry")
 	}
 
+	if sa.Method == "client_credentials" {
+		checkClientCredentials(sa, sp, fail)
+
+		return
+	}
+
 	checkServiceAuth(sa, sp, fail)
 }
 
+// checkClientCredentials checks the grant's fields; the scopes are space
+// separated on the wire (RFC 6749 §3.3).
+func checkClientCredentials(sa NauthilusServiceAuth, sp Path, fail func(Code, Path, string, ...Source)) {
+	if sa.TokenURL == "" {
+		fail(CodeRequired, sp.Child("nauthilus.token_url"), "the token endpoint with method client_credentials")
+	}
+
+	if !sa.ClientID.IsSet() || !sa.ClientSecret.IsSet() {
+		fail(CodeRequired, sp.Child("nauthilus.client_id"), "nauthilus.client_id and nauthilus.client_secret with method client_credentials")
+	}
+
+	if sa.Username.IsSet() || sa.Password.IsSet() || sa.Token.IsSet() {
+		fail(CodeConflict, sp, "no username, password or token with method client_credentials")
+	}
+
+	for i, s := range sa.Scopes {
+		if s == "" || strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' || r == '"' || r == '\\' }) {
+			fail(CodeInvalidValue, sp.Child("nauthilus.scopes").Index(i), "one scope of printable ASCII without spaces, quotes or backslashes")
+		}
+	}
+}
+
 func checkServiceAuth(sa NauthilusServiceAuth, sp Path, fail func(Code, Path, string, ...Source)) {
+	if sa.clientSet() {
+		fail(CodeConflict, sp, "client credentials fields only with method client_credentials of a password path")
+	}
+
 	switch sa.Method {
+	case "client_credentials":
+		fail(CodeConflict, sp.Child("nauthilus.method"), "basic or bearer; client_credentials is for the password path")
 	case "":
 		fail(CodeRequired, sp.Child("nauthilus.method"), "basic or bearer")
 	case "basic":

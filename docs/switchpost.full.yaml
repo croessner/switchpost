@@ -212,6 +212,14 @@ nauthilus.profiles:
         nauthilus.method: basic
         nauthilus.username: "${file:/run/secrets/nauthilus-username}"
         nauthilus.password: "${file:/run/secrets/nauthilus-password}"
+      # Instead of basic, an access token from the client credentials grant, renewed before it expires:
+      #   nauthilus.method: client_credentials
+      #   nauthilus.token_url: "https://id.example.org/oidc/token"
+      #   nauthilus.client_id: "${file:/run/secrets/nauthilus-client-id}"
+      #   nauthilus.client_secret: "${file:/run/secrets/nauthilus-client-secret}"
+      #   nauthilus.client_auth: client_secret_post  # default client_secret_basic
+      #   nauthilus.scopes: ["nauthilus:authenticate", "nauthilus:lookup_identity"]
+      # nauthilus.server_name: "auth.example.org"  # certificate name, when the endpoint is an address
       nauthilus.account_id_source: unique_user_id_field
     # Qualified against Nauthilus 9a100b26 as the identity provider (make nauthilus-qual): introspect as a
     # resource server client whose token_introspection.clients lists the mail clients. XOAUTH2 user= and
