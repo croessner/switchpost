@@ -102,3 +102,11 @@ Record the revision, component versions, configuration generation, workload, fai
 - [ ] **M8.1** Added on 2026-12-22, after the production cutover; nothing before it depends on it. Build the optional handoff between SwitchPost instances with separate logical queues, for example ingress or submission to a hub or egress on other machines, as a versioned Protobuf service beside SMTP: `routing.transport: grpc`, which load refuses today, mutual TLS with per-source authorization of operations and destinations, the handoff and attempt IDs and metadata of the handoff contract, bounded streaming of the unchanged delivery variant with checksum, and the common acceptance semantics (per-recipient admission, one final outcome, durable acceptance before the positive reply, a missing final reply kept uncertain and never replayed in parallel). SMTP stays the default internally and the only path to external servers. A shared queue still needs no handoff. Then run the comparison M4.4 left out: SMTP and gRPC with equal durability and security, lost acknowledgments without parallel replay, and throughput and handoff time measured against SMTP.
 
 **Exit evidence.** The handoff contract's acceptance and failure cases on both transports with equal results, the provenance and authorization refusals, and the SMTP comparison figures.
+
+## M9 Local LMDB maps
+
+**Walkthrough:** [Common lookup interface](../../ARCHITECTURE.md#common-lookup-interface-for-grpc-and-socketmap)
+
+- [ ] **M9.1** Added on 2026-12-22, after the production cutover; nothing before it depends on it. M3.2 deferred LMDB "to M3.6 at the latest" and M3.6 closed without it. Build `lookup.type: lmdb`, which load refuses today, as the first local format of the architecture: immutable generations, read-only in the mail roles, a replacement built and validated outside the active path and published atomically, the old reader kept until its generation drains, and a build tool that converts a source map. Replay hit, miss, empty value, malformed file and outage as M3.2 did for the other kinds, for every consumer in [Lookup results per consumer](../lookup.md). CDB stays gated separately.
+
+**Exit evidence.** The five result kinds per consumer against LMDB, an atomic generation switch under load without a mixed read, and a refused corrupt or partial generation that keeps the active one.
