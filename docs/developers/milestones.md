@@ -99,7 +99,7 @@ Record the revision, component versions, configuration generation, workload, fai
 
 **Walkthrough:** [Internal handoff over gRPC and Protobuf](../../ARCHITECTURE.md#optional-internal-handoff-over-grpc-and-protobuf)
 
-- [ ] **M8.1** Added on 2026-12-22, after the production cutover; nothing before it depends on it. Build the optional handoff between SwitchPost instances with separate logical queues, for example ingress or submission to a hub or egress on other machines, as a versioned Protobuf service beside SMTP: `routing.transport: grpc`, which load refuses today, mutual TLS with per-source authorization of operations and destinations, the handoff and attempt IDs and metadata of the handoff contract, bounded streaming of the unchanged delivery variant with checksum, and the common acceptance semantics (per-recipient admission, one final outcome, durable acceptance before the positive reply, a missing final reply kept uncertain and never replayed in parallel). SMTP stays the default internally and the only path to external servers. A shared queue still needs no handoff. Then run the comparison M4.4 left out: SMTP and gRPC with equal durability and security, lost acknowledgments without parallel replay, and throughput and handoff time measured against SMTP.
+- [ ] **M8.1** Added on 2026-12-22, after the production cutover; nothing before it depends on it. Build the optional handoff between SwitchPost instances with separate logical queues, for example ingress or submission to a hub or egress on other machines, as a versioned Protobuf service beside SMTP: `routing.transport: grpc`, which load refuses today, mutual TLS with per-source authorization of operations and destinations, the handoff and attempt IDs and metadata of the handoff contract, bounded streaming of the unchanged delivery variant with checksum, and the common acceptance semantics (per-recipient admission, one final outcome, durable acceptance before the positive reply, a missing final reply kept uncertain and never replayed in parallel). SMTP stays the default internally and the only path to external servers. A shared queue still needs no handoff. Then run the comparison M4.4 left out: SMTP and gRPC with equal durability and security, lost acknowledgments without parallel replay, and throughput and handoff time measured against SMTP. Extended on 2026-12-22 by the architecture inventory: all three service authentication methods (`shared_secret`, `mtls`, `oauth2`) with key rotation, keepalive and idle handling, the quota per service shared by both transports (`routing.per_service`), and the Lua row `outbound.handoff`.
 
 **Exit evidence.** The handoff contract's acceptance and failure cases on both transports with equal results, the provenance and authorization refusals, and the SMTP comparison figures.
 
@@ -110,3 +110,105 @@ Record the revision, component versions, configuration generation, workload, fai
 - [ ] **M9.1** Added on 2026-12-22, after the production cutover; nothing before it depends on it. M3.2 deferred LMDB "to M3.6 at the latest" and M3.6 closed without it. Build `lookup.type: lmdb`, which load refuses today, as the first local format of the architecture: immutable generations, read-only in the mail roles, a replacement built and validated outside the active path and published atomically, the old reader kept until its generation drains, and a build tool that converts a source map. Replay hit, miss, empty value, malformed file and outage as M3.2 did for the other kinds, for every consumer in [Lookup results per consumer](../lookup.md). CDB stays gated separately.
 
 **Exit evidence.** The five result kinds per consumer against LMDB, an atomic generation switch under load without a mixed read, and a refused corrupt or partial generation that keeps the active one.
+
+## Completing the architecture after the cutover
+
+Added on 2026-12-22 from an inventory of the architecture, the configuration fixture and the code at b41c728. M10 to M17 own every architecture item found missing that no earlier checkpoint names. They start after the production cutover, and nothing before the cutover depends on them. Optional items are in scope too: an option may stay off by default, but it is built. Before starting a checkpoint, compare its architecture section with the code again, since the inventory did not test every item. An item may move to another checkpoint; it may not be dropped. M18 closes the sequence with a complete comparison.
+
+## M10 Rules and receive completeness
+
+**Walkthrough:** [Shared condition sets](../../ARCHITECTURE.md#shared-condition-sets-for-connection-rules) · [Header patterns and counts](../../ARCHITECTURE.md#static-patterns-and-field-counts-at-the-end-of-the-headers) · [Loop detection](../../ARCHITECTURE.md#loop-detection-at-the-end-of-the-headers-on-a-public-mx)
+
+- [ ] **M10.1** Loop protection: the limit of 100 Received fields at the end of the headers with `smtpd.max_received_headers`, unless M5.4 already closed it before the cutover, and the check of host names and fixed routes against the instance's own listeners at every attempt.
+- [ ] **M10.2** Rules: shared condition sets (`core.condition_sets`) and their references, `header_matches` and `header_count`, access maps at the end of the headers, the refused defaults `end_of_headers_default: reject` and `relay_default: permit`, the conditions `origin_in`, `message_kind_in` and `destination_in: relay` at the SMTP stages, `tls_client_cert_verified` in relay rules, the DNSBL check, and the separate reply keys for unknown relay recipients, virtual aliases and virtual mailboxes.
+- [ ] **M10.3** Limits and listener settings: configurable header, MIME and address limits, recipients per domain, concurrent TLS handshakes, the remaining stage timeouts, `smtpd.extensions` and `smtpd.postmaster_target`.
+- [ ] **M10.4** Identity and certificates: partner identity by map (`smtpd.identity_map_ref`), certificate selection by SNI, the automatic certificate check at `tls.reload.check_interval`, AUTH EXTERNAL together with proven Nauthilus support, `nauthilus.tenant`, the Policy Service at MAIL FROM, and rotation of Nauthilus credentials without a restart.
+- [ ] **M10.5** Lookups and rewriting: LDAP, MySQL, MariaDB and Redis in the lookup helper, list and regular expression maps for the remaining uses, destination limits from a lookup service, internationalized map keys, and canonical rewriting per header sender and recipient class.
+- [ ] **M10.6** Reply and Lua context: `{queue_id}` in the reject footer, reply texts in other charsets, and the missing Lua fields `limits`, `findings` and `rcpt_options`.
+
+**Exit evidence.** Accepted, refused and unavailable cases per rule, limit and lookup type on the wire, a message beyond the Received limit refused, and a certificate replaced without a restart or signal.
+
+## M11 SMTP protocol and connections
+
+**Walkthrough:** [DATA and BDAT](../../ARCHITECTURE.md#data-and-bdat-at-submission) · [Reusing outbound connections](../../ARCHITECTURE.md#reusing-outbound-smtp-connections) · [Provenance information](../../ARCHITECTURE.md#optional-smtp-provenance-information)
+
+- [ ] **M11.1** CHUNKING with BDAT inbound and outbound, then BINARYMIME after its proof. BDAT ends the session with 421 today.
+- [ ] **M11.2** Reuse of outbound SMTP connections with MAILMAX, idle time and the rules for when a connection may not be shared, configurable outbound timeouts (`smtp.timeouts`) and the minimum start interval (`smtp.min_transaction_interval`).
+- [ ] **M11.3** XFORWARD in both directions, outbound XCLIENT, and XCLIENT PROTO and HELO.
+
+**Exit evidence.** Independent byte dialogues for BDAT including pipelining, LAST, size limits and aborts; reuse never crosses a TLS, authentication or source address boundary; provenance accepted only from authorized peers.
+
+## M12 Routing and transport security
+
+**Walkthrough:** [Route groups](../../ARCHITECTURE.md#weighted-route-groups-and-limits-per-source-ip) · [Routing sequence](../../ARCHITECTURE.md#recipient-and-sender-routing-sequence) · [TLS maps](../../ARCHITECTURE.md#tls-maps-for-partner-connections) · [TLS-RPT](../../ARCHITECTURE.md#separate-tls-rpt-service)
+
+- [ ] **M12.1** Routing: weighted route groups with failover to another member before a transaction is uncertain, sender routes including the empty sender rule, `routing.relay_transport_ref`, `routing.mailbox_transport_ref`, an explicit null relay host, `routing.allowed_networks` for internal routes, and outage keys per exchanger.
+- [ ] **M12.2** Partner TLS: the policy map (`smtp.policy_map_ref`, `smtp.tls_profiles`), `tls_policy: fingerprint` with SPKI pins, and `verify` on MX routes.
+- [ ] **M12.3** DANE and MTA-STS: the durable policy cache shared through PostgreSQL, a resolver cache, the local DNSSEC validator, and TLSA and STS evidence in the attempt record.
+- [ ] **M12.4** TLS-RPT: reports by mail, the replicated service on PostgreSQL, and receiving reports, which stays off by default.
+- [ ] **M12.5** DKIM2: propagation of received signed reports, the TLS mode passed to the daemon, and signing of other null-sender mail. Also the confidential forwarding profile.
+
+**Exit evidence.** Route choice and failover reproduced from the recorded decision, no downgrade on any fallback path, and one report per policy domain and period across TLS-RPT replicas.
+
+## M13 Hold, quarantine and recipient removal
+
+**Walkthrough:** [Local quarantine](../../ARCHITECTURE.md#local-quarantine-decisions) · [Acceptance tests](../../ARCHITECTURE.md#acceptance-tests-for-local-quarantine)
+
+- [ ] **M13.1** Hold at acceptance by rule or filter (`smtpd.hold_sources`), quarantine and discard from Milter and hooks, capacity limits with warnings, and the digest to the postmaster. Administrative hold and release already exist.
+- [ ] **M13.2** Removal of an accepted recipient by Milter DELRCPT, Lua `remove_recipient` or a hook, envelope changes at `cleanup.before_queue`, `cleanup.hook_ref`, and the reserved queue ID in the Milter macro `i`, which carries a session number today.
+
+**Exit evidence.** A held message is never delivered before release and survives restart and failover, a full hold area answers as specified, and every removed recipient has a recorded final state.
+
+## M14 Complete MTA Hooks revision -03
+
+**Walkthrough:** [Full adapter](../../ARCHITECTURE.md#full-adapter-for-revision--03) · [Outbound hooks](../../ARCHITECTURE.md#outbound-mta-hooks-and-the-scope-of-revision--03) · [Acceptance tests](../../ARCHITECTURE.md#acceptance-tests-for-mta-hooks--03)
+
+- [ ] **M14.1** Protocol: CBOR, HTTP/3, `relax`, capabilities at EHLO, the remaining filter conditions and expansion.
+- [ ] **M14.2** Data and actions: message body and raw message at every stage, content changes at data, transmit and DSN, quarantine and discard on M13, ESMTP parameters, sender authentication, queue, trace and the remaining session facts.
+- [ ] **M14.3** The direct route fields SwitchPost requires, on the routing of M12.
+
+**Exit evidence.** Every row of the [-03 matrix](mta-hooks-03.md) built and tested or refused by the draft itself, in JSON and CBOR with equal results.
+
+## M15 Scaling and queue storage
+
+**Walkthrough:** [Horizontal scaling](../../ARCHITECTURE.md#horizontal-scaling) · [Overload control](../../ARCHITECTURE.md#delivery-slots-and-overload-control) · [PostgreSQL store](../../ARCHITECTURE.md#postgresqlqueuestore-for-shared-queues) · [Redis store](../../ARCHITECTURE.md#redisqueuestore-as-an-optional-alternative)
+
+- [ ] **M15.1** Overload control: throttle and refuse new transactions at occupancy thresholds with a lower release threshold, and the configurable lease, chunk, reclaim and reserve settings.
+- [ ] **M15.2** Several active queue managers on one logical queue. One owner holds an advisory lock today.
+- [ ] **M15.3** PostgreSQL over TCP with TLS and password, `reserved_dispatch_connections`, and synchronous standby durability (`remote_write`, `remote_apply`) with qualified failover. A production deployment on a single server does not remove this item.
+- [ ] **M15.4** RedisQueueStore including Cluster and Sentinel, the shared content store and recovery after failover.
+- [ ] **M15.5** Tested migration between queue stores.
+
+**Exit evidence.** No lost job and no parallel delivery while managers, database and Redis nodes fail under load, admission closing and reopening at its thresholds, and a store migration with every job accounted for.
+
+## M16 Operations and command line
+
+**Walkthrough:** [CLI and HTTP contracts](../../ARCHITECTURE.md#cli-http-contracts-and-documentation) · [Reload](../../ARCHITECTURE.md#limits-at-startup-and-on-reload) · [Rollout](../../ARCHITECTURE.md#operations-rollout-and-qualification)
+
+- [ ] **M16.1** Diagnosis: a tool to build, validate and query local maps, queries against active maps, simulation of one stage and of the whole path, DSN template preview, historic decisions by session ID, and the configuration revision per attempt.
+- [ ] **M16.2** Queue administration: cancel, manual retry, bulk actions, moving jobs between queues, and search by destination and age.
+- [ ] **M16.3** Configuration: routine reload of listeners, routes, retry and concurrency without a restart, separate prepare and publish, reload history, the signed generation manifest for several nodes, and the management API for the other roles.
+- [ ] **M16.4** Output: `logging.output`, `logging.timing_unit`, the configurable metrics budget and buckets, and manpages.
+
+**Exit evidence.** Each command against a running deployment with authorization refusals and audit records, simulation results equal to the live decision, and a multi-node rollout that stops and rolls back on a failed node.
+
+## M17 Optional paths
+
+**Walkthrough:** [JMAP submission](../../ARCHITECTURE.md#jmap-as-an-additional-submission-path) · [Infrastructure](../../ARCHITECTURE.md#infrastructure-by-operational-need) · [Lua](../../ARCHITECTURE.md#10-switchpost-lua-policy-api-v1)
+
+- [ ] **M17.1** Native JMAP submission adapter with its Lua rows and replay window. ShardPost keeps ownership of JMAP and of delayed submission.
+- [ ] **M17.2** CDB maps and RecipientService.
+- [ ] **M17.3** Lua JIT per qualified platform, with the interpreter as default.
+- [ ] **M17.4** etcd and the Kafka event bus as optional infrastructure.
+- [ ] **M17.5** Trusted SPF, DKIM and DMARC findings as rule input, ARC and classic DKIM signing (`smtp.signing`). These are drafts in the architecture: settle the contract there first. Evaluation of SPF, DKIM and DMARC stays with external services.
+
+**Exit evidence.** Each option off by default without effect, then enabled with its success, refusal and outage cases.
+
+## M18 Complete architecture comparison
+
+**Walkthrough:** [Requirements](../../ARCHITECTURE.md#1-requirements) · [Release gates](../../ARCHITECTURE.md#9-implementation-decisions-and-release-gates)
+
+- [ ] **M18.1** After M6 to M17, compare the whole architecture with the code once more, section by section, including every acceptance test paragraph, every key of the [configuration fixture](../switchpost.full.yaml), every Lua row and the interface matrices. Do not rely on earlier check marks: each item needs its code and a passing test. The goal is an architecture implemented in full; only what the architecture itself excludes may be absent. Any gap found is built before this box is checked.
+- [ ] **M18.2** A repository check that every documented setting the loader refuses names an open checkpoint, so that no deferral is lost. Build it early, with M10, and finish here with an empty list.
+
+**Exit evidence.** The comparison table with architecture section, code and test per item, no refused documented setting left, and no open item.
