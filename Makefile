@@ -49,7 +49,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual image image-smoke \
 	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
@@ -241,6 +241,20 @@ govulncheck:
 		if DIST_DIR="$(DIST_DIR)" ./scripts/release-preflight.sh --tree-only >/dev/null 2>&1; then echo "clean true"; else echo "clean false"; fi; \
 	} > "$(DIST_DIR)/govulncheck.revision"
 	@./scripts/govulncheck-report.sh "$(DIST_DIR)/govulncheck.json"
+
+## image: the container image of every program (contrib/image/Dockerfile) as
+## $(IMAGE):$(VERSION), for the local Docker daemon. Publishes nothing.
+IMAGE ?= switchpost
+image:
+	@test -n "$(VERSION)" || { echo "image: VERSION is required"; exit 1; }
+	@grep -q '^ARG GO_IMAGE=golang:$(GO_VERSION)-' contrib/image/Dockerfile || { echo "image: FAIL: contrib/image/Dockerfile does not build with Go $(GO_VERSION)"; exit 1; }
+	$(DOCKER) build -f contrib/image/Dockerfile --build-arg VERSION="$(VERSION)" -t "$(IMAGE):$(VERSION)" .
+
+## image-smoke: run the container example with synthetic traffic against
+## $(IMAGE):$(VERSION) (contrib/image/smoke.sh): delivery and a drain.
+image-smoke:
+	@test -n "$(VERSION)" || { echo "image-smoke: VERSION is required"; exit 1; }
+	SWITCHPOST_IMAGE="$(IMAGE):$(VERSION)" DOCKER="$(DOCKER)" contrib/image/smoke.sh
 
 ## release-artifacts: build candidate binaries from a clean commit with an explicit VERSION.
 release-artifacts: check-dist-dir

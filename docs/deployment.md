@@ -1,0 +1,67 @@
+# Container deployment
+
+[Documentation](README.md) · [Configuration](configuration.md) · [Architecture: process model](../ARCHITECTURE.md)
+
+This guide describes how the role programs run in containers. The [example](../contrib/image/example) is a complete single-instance deployment with the PostgreSQL queue store, and `make image-smoke` runs it with synthetic traffic. Replace its names, addresses and peers before production use.
+
+## Image
+
+`make image VERSION=<version>` builds `contrib/image/Dockerfile` into `switchpost:<version>` for the local Docker daemon. It publishes nothing. The image contains every program under `cmd/` in `/usr/local/bin`, built without cgo by the Go version of `tools/versions.mk`. It has no configuration, keys or maps. The base images are pinned by index digest.
+
+The image defines one user per program in the instance group `switchpost` (2000):
+
+| Program | User | UID |
+|---|---|---|
+| `switchpost-receive` | `sp-receive` | 2001 |
+| `switchpost-cleanup` | `sp-cleanup` | 2002 |
+| `switchpost-queue` | `sp-queue` | 2003 |
+| `switchpost-deliver` | `sp-deliver` | 2004 |
+| `switchpost-lookup` | `sp-lookup` | 2005 |
+| `switchpost-tlsrpt` | `sp-tlsrpt` | 2006 |
+
+The default user is `nobody`. A deployment sets each container's user explicitly.
+
+## One container per role
+
+Each role of an instance runs in a container of its own, as its own user, with the same configuration file and the same `--instance`. The roles talk over Unix sockets in `core.runtime_directory`, so their containers share that directory as a volume. Peer credentials work across containers on one kernel, so `core.ipc` lists the UIDs above:
+
+- `core.cleanup_peer_uids: [2001]`, `core.queue_ingest_peer_uids: [2002]` and `core.queue_deliver_peer_uids: [2004]`;
+- `core.cleanup_uid: 2002` and `core.queue_uid: 2003`, so clients check the serving user.
+
+**Directories.** A one-shot container running as root prepares the shared volumes before the roles start:
+
+- the runtime directory belongs to root and the instance group, with mode 1770, as [configuration.md](configuration.md) requires for roles with different users. Receive keeps its spool below it (`receive-spool`), so the volume needs room for the largest messages in flight;
+- the staging directory (`cleanup.staging.cleanup.directory`) belongs to the cleanup user, with mode 0700;
+- a file queue store (`queue.directory`) belongs to the queue user. A file store has one owner; only one queue container may use it.
+
+**Networks.** The queue and cleanup containers need no network (`network_mode: none`). Receive needs its listeners. Deliver needs its next hops. Docker lets an unprivileged user bind ports below 1024 inside a container's own network namespace; with the host's network, the container needs `CAP_NET_BIND_SERVICE` instead. Receive answers on every address it binds, so a listener reachable from other hosts gets TLS (the configuration check warns otherwise).
+
+**Mounts.** Mount everything the configuration names read-only into the container of the role that uses it: certificates and keys into receive and deliver, maps and scripts where the configuration refers to them, Milter and policy sockets into receive. A role reads nothing outside its configuration.
+
+## PostgreSQL queue store
+
+The store connects over the server's Unix socket only, with peer authentication. In the example the server runs in a container without network and puts its socket in a volume that the queue container mounts:
+
+- the server's start command sets `listen_addresses=` and adds the shared socket directory to `unix_socket_directories`;
+- `hba_file` names a rule file with `peer` rules only, for the server's own user and for `sp-queue` on the database `switchpost`;
+- peer authentication resolves the client's UID in the server's container, so the server's container defines `sp-queue` with UID 2003 too;
+- a one-time initialization script creates the role `sp-queue` with `LOGIN` and grants `USAGE` and `CREATE` on the schema `public`. The store creates and migrates its tables itself.
+
+The server keeps `fsync` and `full_page_writes` on; the store checks them every second. Put the data volume on protected storage and include it in backups. The [M5.2 baseline](developers/m5.2-baseline.md) records the durability contract.
+
+## Start, stop and drain
+
+- **Start.** Prepare the directories, then start the queue. The other roles wait for its sockets and retry.
+- **Stop.** Stop receive first, then cleanup, deliver and the queue (SIGTERM). Each role finishes or hands back its work in progress.
+- **Drain.** To move new mail to another server, stop only receive and move the listener addresses. Cleanup, the queue and deliver keep running until the queue's inventory shows no open work; reports they generate still reach cleanup. Accepted mail is never moved to another server: it drains at the instance that accepted it.
+
+## Smoke test
+
+`make image-smoke VERSION=<version>` runs the example with a synthetic LMTP peer (`tools/mailprobe`):
+
+1. 200 messages of 20 KB to two recipients each arrive exactly once.
+2. With the peer deferring, 40 messages are accepted. Receive stops and refuses further connections. The queue and deliver restart. When the peer accepts again, each of the 40 messages arrives exactly once.
+
+The containers, volumes and journals are removed on exit.
+
+`tools/mailprobe` also serves rehearsals on other systems: `send` offers numbered synthetic messages and journals each accepted one, `sink` is an SMTP or LMTP peer that journals each accepted message, and `check` compares the journals. Journals contain Message-IDs, envelopes and sizes, never content.

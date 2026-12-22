@@ -1,0 +1,45 @@
+# One MX instance with the PostgreSQL queue store, for the container
+# example (docs/deployment.md). Synthetic names only; the full reference is
+# docs/switchpost.full.yaml.
+core.postmaster: "postmaster@example.test"
+logging.format: json
+postgresql.profiles:
+  main:
+    postgresql.endpoint: "/run/pgsock/.s.PGSQL.5432"
+    postgresql.database: switchpost
+    postgresql.username: sp-queue
+    postgresql.durability: local
+routing.routes:
+  mailbox:
+    routing.transport: lmtp
+    smtp.next_hop: "sink:2424"
+    smtp.final_delivery: true
+core.instances:
+  mx:
+    core.hostname: "mx.example.test"
+    core.runtime_directory: "/run/switchpost/mx"
+    # The users of contrib/image/Dockerfile: receive 2001, cleanup 2002,
+    # queue 2003, deliver 2004, group 2000.
+    core.ipc:
+      core.cleanup_peer_uids: [2001]
+      core.queue_ingest_peer_uids: [2002]
+      core.queue_deliver_peer_uids: [2004]
+      core.cleanup_uid: 2002
+      core.queue_uid: 2003
+    smtpd.listeners:
+      mx:
+        smtpd.protocol: smtp
+        smtpd.addresses: ["0.0.0.0"]
+        smtpd.port: 25
+    smtpd.inbound_domains:
+      - smtpd.domain: "example.test"
+        smtpd.route_ref: mailbox
+    cleanup.staging:
+      cleanup.directory: "/var/spool/switchpost/mx/staging"
+    queue.store:
+      queue.type: postgresql
+      queue.profile_ref: main
+      queue.namespace: mx
+    queue.retry:
+      queue.initial_interval: "5m"
+    smtp.ehlo_name: "mx.example.test"

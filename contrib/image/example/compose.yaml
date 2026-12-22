@@ -1,0 +1,91 @@
+# The container example of docs/deployment.md: one instance, one container
+# per role, PostgreSQL on a socket only. contrib/image/smoke.sh runs it with
+# synthetic traffic. SWITCHPOST_IMAGE names the image (make image).
+name: ${COMPOSE_PROJECT_NAME:-switchpost-example}
+
+x-role: &role
+  image: ${SWITCHPOST_IMAGE:-switchpost:dev}
+  restart: unless-stopped
+  depends_on:
+    init: {condition: service_completed_successfully}
+  volumes:
+    - ./switchpost.yaml:/etc/switchpost/switchpost.yaml:ro
+    - run:/run/switchpost
+    - spool:/var/spool/switchpost
+
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    restart: unless-stopped
+    network_mode: none
+    # Peer authentication maps the client's user ID to a name in this
+    # container, so the queue role's user must exist here too.
+    entrypoint: ["/bin/sh", "-euc", "adduser -D -H -s /sbin/nologin -u 2003 sp-queue 2>/dev/null || true; install -d -o 70 -g 70 -m 0755 /run/pgsock; exec docker-entrypoint.sh \"$$@\"", "--"]
+    command: ["postgres", "-c", "listen_addresses=", "-c", "unix_socket_directories=/run/postgresql,/run/pgsock", "-c", "hba_file=/etc/switchpost-pg/pg_hba.conf"]
+    environment:
+      POSTGRES_DB: switchpost
+      # Only the initialization's own server uses it: hba_file replaces the
+      # generated rules with pg_hba.conf, which has no trust rule.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - pgsock:/run/pgsock
+      - ./pg_hba.conf:/etc/switchpost-pg/pg_hba.conf:ro
+      - ./init.sql:/docker-entrypoint-initdb.d/10-switchpost.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "/run/pgsock", "-U", "postgres"]
+      interval: 2s
+      retries: 60
+
+  # The runtime directory is shared by the roles of the instance: root's,
+  # group-writable for the instance group, with the sticky bit.
+  init:
+    image: ${SWITCHPOST_IMAGE:-switchpost:dev}
+    user: "0:0"
+    network_mode: none
+    command: ["/bin/sh", "-euc", "install -d -o 0 -g 2000 -m 1770 /run/switchpost/mx; install -d -o 2002 -g 2000 -m 0700 /var/spool/switchpost/mx/staging"]
+    volumes:
+      - run:/run/switchpost
+      - spool:/var/spool/switchpost
+
+  queue:
+    <<: *role
+    user: "2003:2000"
+    network_mode: none
+    command: ["switchpost-queue", "--config", "/etc/switchpost/switchpost.yaml", "--instance", "mx"]
+    depends_on:
+      init: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    volumes:
+      - ./switchpost.yaml:/etc/switchpost/switchpost.yaml:ro
+      - run:/run/switchpost
+      - spool:/var/spool/switchpost
+      - pgsock:/run/pgsock
+
+  cleanup:
+    <<: *role
+    user: "2002:2000"
+    network_mode: none
+    command: ["switchpost-cleanup", "--config", "/etc/switchpost/switchpost.yaml", "--instance", "mx"]
+
+  deliver:
+    <<: *role
+    user: "2004:2000"
+    command: ["switchpost-deliver", "--config", "/etc/switchpost/switchpost.yaml", "--instance", "mx"]
+
+  receive:
+    <<: *role
+    user: "2001:2000"
+    command: ["switchpost-receive", "--config", "/etc/switchpost/switchpost.yaml", "--instance", "mx"]
+    ports: ["127.0.0.1::25"]
+
+  # A synthetic LMTP peer (tools/mailprobe), built by contrib/image/smoke.sh.
+  sink:
+    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    user: "65534:65534"
+    command: ["/probe/mailprobe", "sink", "-listen", ":2424", "-lmtp", "-name", "sink", "-out", "/out/received.jsonl", "-defer-file", "/out/defer"]
+    volumes:
+      - ${SMOKE_DIR:-./smoke}/mailprobe:/probe/mailprobe:ro
+      - ${SMOKE_DIR:-./smoke}:/out
+
+volumes: {run: {}, spool: {}, pgdata: {}, pgsock: {}}

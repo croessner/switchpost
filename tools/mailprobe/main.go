@@ -1,0 +1,688 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Command mailprobe drives synthetic traffic for rehearsals such as the
+// cutover rehearsal of M5.3. It is a test tool and not part of a role.
+//
+//	mailprobe send   offers numbered synthetic messages over SMTP and records
+//	                 every message the server accepted
+//	mailprobe sink   is an SMTP or LMTP peer that records every message it
+//	                 accepted, by Message-ID and size only
+//	mailprobe check  compares what was accepted with what arrived: every
+//	                 accepted message exactly once
+//
+// Records are JSON lines without content. The Message-ID of a probe is
+// <run.sequence@mailprobe.invalid>, so records of different runs never mix.
+package main
+
+import (
+	"bufio"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// main dispatches to the subcommand.
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+
+	var err error
+
+	switch os.Args[1] {
+	case "send":
+		err = send(os.Args[2:])
+	case "sink":
+		err = sink(os.Args[2:])
+	case "check":
+		err = check(os.Args[2:], os.Stdout)
+	default:
+		usage()
+	}
+
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "mailprobe:", err)
+		os.Exit(1)
+	}
+}
+
+// usage prints the subcommands and exits.
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: mailprobe send|sink|check [flags]")
+	os.Exit(2)
+}
+
+// record is one line of a sent or received file.
+type record struct {
+	Time      time.Time `json:"time"`
+	MessageID string    `json:"message_id"`
+	From      string    `json:"from,omitempty"`
+	To        []string  `json:"to,omitempty"`
+	Size      int       `json:"size,omitempty"`
+	Attempts  int       `json:"attempts,omitempty"`
+	Reply     string    `json:"reply,omitempty"`
+	Peer      string    `json:"peer,omitempty"`
+}
+
+// journal appends records to a file, one synced line each.
+type journal struct {
+	mu sync.Mutex
+	f  *os.File
+}
+
+// openJournal opens path for appending.
+func openJournal(path string) (*journal, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+
+	return &journal{f: f}, nil
+}
+
+// add writes r and syncs, so a record survives a crash of the tool.
+func (j *journal) add(r record) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if _, err := j.f.Write(append(b, '\n')); err != nil {
+		return err
+	}
+
+	return j.f.Sync()
+}
+
+// sendConfig holds the flags of send.
+type sendConfig struct {
+	server, helo, from, run string
+	to                      []string
+	count, size, workers    int
+	starttls                bool
+	roots                   *x509.CertPool
+	retryFor, pause         time.Duration
+}
+
+// send offers cfg.count messages and journals every accepted one.
+func send(args []string) error {
+	fs := flag.NewFlagSet("send", flag.ExitOnError)
+	cfg := sendConfig{}
+	to := fs.String("to", "", "comma-separated recipients")
+	out := fs.String("out", "sent.jsonl", "journal of accepted messages")
+	fs.StringVar(&cfg.server, "server", "127.0.0.1:25", "SMTP server host:port")
+	fs.StringVar(&cfg.helo, "helo", "probe.invalid", "EHLO name")
+	fs.StringVar(&cfg.from, "from", "probe@mailprobe.invalid", "envelope sender")
+	fs.StringVar(&cfg.run, "run", "", "run name in every Message-ID (required)")
+	fs.IntVar(&cfg.count, "count", 100, "messages to send")
+	fs.IntVar(&cfg.size, "size", 1024, "approximate message size in bytes")
+	fs.IntVar(&cfg.workers, "workers", 4, "concurrent senders")
+	fs.BoolVar(&cfg.starttls, "starttls", false, "require STARTTLS")
+	ca := fs.String("ca", "", "PEM file of the CA that signed the server's certificate (default: system roots)")
+	fs.DurationVar(&cfg.retryFor, "retry-for", 2*time.Minute, "keep offering a refused message this long")
+	fs.DurationVar(&cfg.pause, "pause", 0, "pause between messages of one sender")
+	_ = fs.Parse(args)
+
+	if cfg.run == "" || *to == "" {
+		return errors.New("send: -run and -to are required")
+	}
+
+	cfg.to = strings.Split(*to, ",")
+
+	if *ca != "" {
+		pem, err := os.ReadFile(*ca)
+		if err != nil {
+			return err
+		}
+
+		cfg.roots = x509.NewCertPool()
+		if !cfg.roots.AppendCertsFromPEM(pem) {
+			return fmt.Errorf("send: no certificate in %s", *ca)
+		}
+	}
+
+	j, err := openJournal(*out)
+	if err != nil {
+		return err
+	}
+
+	var next, accepted, failed atomic.Int64
+
+	var wg sync.WaitGroup
+
+	for range cfg.workers {
+		wg.Go(func() {
+			for {
+				n := next.Add(1)
+				if n > int64(cfg.count) {
+					return
+				}
+
+				r, err := offer(cfg, n)
+				if err != nil {
+					failed.Add(1)
+					fmt.Fprintf(os.Stderr, "mailprobe: message %d: %v\n", n, err)
+
+					continue
+				}
+
+				accepted.Add(1)
+
+				if err := j.add(r); err != nil {
+					fmt.Fprintln(os.Stderr, "mailprobe: journal:", err)
+				}
+
+				time.Sleep(cfg.pause)
+			}
+		})
+	}
+
+	wg.Wait()
+	fmt.Printf("sent run=%s accepted=%d failed=%d\n", cfg.run, accepted.Load(), failed.Load())
+
+	if failed.Load() > 0 {
+		return fmt.Errorf("%d messages not accepted", failed.Load())
+	}
+
+	return nil
+}
+
+// offer sends message n, offering it again after a temporary refusal or a
+// connection failure until cfg.retryFor has passed. A message whose final
+// reply was lost is reported as an error and never offered again.
+func offer(cfg sendConfig, n int64) (record, error) {
+	id := fmt.Sprintf("<%s.%d@mailprobe.invalid>", cfg.run, n)
+	deadline := time.Now().Add(cfg.retryFor)
+
+	for attempt := 1; ; attempt++ {
+		reply, err := transaction(cfg, id)
+		if err == nil {
+			return record{Time: time.Now().UTC(), MessageID: id, From: cfg.from, To: cfg.to, Size: cfg.size, Attempts: attempt, Reply: reply}, nil
+		}
+
+		var p *permanent
+		if errors.As(err, &p) || errors.Is(err, errUnknown) || time.Now().After(deadline) {
+			return record{}, fmt.Errorf("%s after %d attempts: %w", id, attempt, err)
+		}
+
+		time.Sleep(time.Second)
+	}
+}
+
+// permanent is a 5xx reply.
+type permanent struct{ reply string }
+
+// Error returns the reply.
+func (p *permanent) Error() string { return "refused: " + p.reply }
+
+// errUnknown marks a transaction whose final reply was lost: the server may
+// have accepted the message.
+var errUnknown = errors.New("final reply lost")
+
+// transaction runs one SMTP session that offers the message once.
+func transaction(cfg sendConfig, id string) (string, error) {
+	c, err := net.DialTimeout("tcp", cfg.server, 10*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+
+	_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
+	s := &session{r: bufio.NewReader(c), w: c}
+
+	if err := s.expect("", "220"); err != nil {
+		return "", err
+	}
+
+	if err := s.expect("EHLO "+cfg.helo, "250"); err != nil {
+		return "", err
+	}
+
+	if cfg.starttls {
+		if err := s.expect("STARTTLS", "220"); err != nil {
+			return "", err
+		}
+
+		host, _, _ := net.SplitHostPort(cfg.server)
+		tc := tls.Client(c, &tls.Config{ServerName: host, RootCAs: cfg.roots, MinVersion: tls.VersionTLS13})
+		s = &session{r: bufio.NewReader(tc), w: tc}
+
+		if err := s.expect("EHLO "+cfg.helo, "250"); err != nil {
+			return "", err
+		}
+	}
+
+	if err := s.expect("MAIL FROM:<"+cfg.from+">", "250"); err != nil {
+		return "", err
+	}
+
+	for _, r := range cfg.to {
+		if err := s.expect("RCPT TO:<"+r+">", "250"); err != nil {
+			return "", err
+		}
+	}
+
+	if err := s.expect("DATA", "354"); err != nil {
+		return "", err
+	}
+
+	if _, err := io.WriteString(s.w, content(cfg, id)+".\r\n"); err != nil {
+		return "", errUnknown
+	}
+
+	reply, err := s.read()
+	if err != nil {
+		return "", errUnknown
+	}
+
+	if !strings.HasPrefix(reply, "250") {
+		return "", classify(reply)
+	}
+
+	_ = s.expect("QUIT", "221")
+
+	return firstLine(reply), nil
+}
+
+// content builds a synthetic message of about cfg.size bytes.
+func content(cfg sendConfig, id string) string {
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "From: <%s>\r\nTo: <%s>\r\nSubject: mailprobe %s\r\nMessage-ID: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\n",
+		cfg.from, cfg.to[0], cfg.run, id, time.Now().UTC().Format(time.RFC1123Z))
+
+	line := "synthetic rehearsal content line, no meaning\r\n"
+	for b.Len() < cfg.size {
+		b.WriteString(line)
+	}
+
+	return b.String()
+}
+
+// session is one SMTP or LMTP dialogue.
+type session struct {
+	r *bufio.Reader
+	w io.Writer
+}
+
+// expect sends cmd (unless empty) and checks the reply's code.
+func (s *session) expect(cmd, code string) error {
+	if cmd != "" {
+		if _, err := io.WriteString(s.w, cmd+"\r\n"); err != nil {
+			return err
+		}
+	}
+
+	reply, err := s.read()
+	if err != nil {
+		return err
+	}
+
+	if !strings.HasPrefix(reply, code) {
+		return classify(reply)
+	}
+
+	return nil
+}
+
+// read reads one possibly multiline reply.
+func (s *session) read() (string, error) {
+	var lines []string
+
+	for {
+		l, err := s.r.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+
+		l = strings.TrimRight(l, "\r\n")
+		lines = append(lines, l)
+
+		if len(l) < 4 || l[3] != '-' {
+			return strings.Join(lines, "\n"), nil
+		}
+	}
+}
+
+// classify turns a refusal into a permanent error or a temporary one.
+func classify(reply string) error {
+	if strings.HasPrefix(reply, "5") {
+		return &permanent{reply: firstLine(reply)}
+	}
+
+	return fmt.Errorf("deferred: %s", firstLine(reply))
+}
+
+// firstLine returns the first line of a reply.
+func firstLine(s string) string {
+	l, _, _ := strings.Cut(s, "\n")
+
+	return l
+}
+
+// sink accepts mail and journals each message.
+func sink(args []string) error {
+	fs := flag.NewFlagSet("sink", flag.ExitOnError)
+	listen := fs.String("listen", ":2525", "address to listen on (host:port or unix:/path)")
+	lmtp := fs.Bool("lmtp", false, "speak LMTP")
+	out := fs.String("out", "received.jsonl", "journal of accepted messages")
+	name := fs.String("name", "sink", "peer name in each record")
+	deferFile := fs.String("defer-file", "", "while this file exists, defer every recipient with 451")
+	_ = fs.Parse(args)
+
+	j, err := openJournal(*out)
+	if err != nil {
+		return err
+	}
+
+	network, addr := "tcp", *listen
+	if p, ok := strings.CutPrefix(*listen, "unix:"); ok {
+		network, addr = "unix", p
+		_ = os.Remove(p)
+	}
+
+	l, err := net.Listen(network, addr)
+	if err != nil {
+		return err
+	}
+
+	if network == "unix" {
+		_ = os.Chmod(addr, 0o666) // the rehearsal's roles connect as other users
+	}
+
+	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile}
+	fmt.Printf("sink %s listening on %s\n", *name, *listen)
+
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return err
+		}
+
+		go p.serve(c)
+	}
+}
+
+// peer is the sink's state.
+type peer struct {
+	j         *journal
+	lmtp      bool
+	name      string
+	deferFile string
+}
+
+// deferring reports whether the defer file exists.
+func (p *peer) deferring() bool {
+	if p.deferFile == "" {
+		return false
+	}
+
+	_, err := os.Stat(p.deferFile)
+
+	return err == nil
+}
+
+// serve runs one session.
+func (p *peer) serve(c net.Conn) {
+	defer c.Close()
+
+	_ = c.SetDeadline(time.Now().Add(10 * time.Minute))
+	r := bufio.NewReader(c)
+	w := func(s string) { _, _ = io.WriteString(c, s+"\r\n") }
+
+	w("220 " + p.name + " mailprobe ready")
+
+	var from string
+
+	var to []string
+
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+
+		line = strings.TrimRight(line, "\r\n")
+		up := strings.ToUpper(line)
+
+		switch {
+		case strings.HasPrefix(up, "MAIL FROM:"):
+			from, to = address(line[10:]), nil
+
+			w("250 2.1.0 ok")
+		case strings.HasPrefix(up, "RCPT TO:"):
+			if p.deferring() {
+				w("451 4.3.0 deferred by the rehearsal")
+
+				continue
+			}
+
+			to = append(to, address(line[8:]))
+
+			w("250 2.1.5 ok")
+		case up == "DATA":
+			if len(to) == 0 {
+				w("554 5.5.1 no valid recipients")
+
+				continue
+			}
+
+			if !p.data(r, w, from, to) {
+				return
+			}
+
+			from, to = "", nil
+		case up == "RSET":
+			from, to = "", nil
+
+			w("250 2.0.0 ok")
+		case up == "QUIT":
+			w("221 2.0.0 bye")
+
+			return
+		default:
+			p.other(up, w)
+		}
+	}
+}
+
+// data reads one message after DATA, journals it and replies once (SMTP)
+// or once per recipient (LMTP). It reports false when the session broke.
+func (p *peer) data(r *bufio.Reader, w func(string), from string, to []string) bool {
+	w("354 go ahead")
+
+	id, size, err := readContent(r)
+	if err != nil {
+		return false
+	}
+
+	_ = p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: from, To: to, Size: size, Peer: p.name})
+
+	n := 1
+	if p.lmtp {
+		n = len(to)
+	}
+
+	for range n {
+		w("250 2.0.0 stored")
+	}
+
+	return true
+}
+
+// other answers the greeting commands, NOOP and anything unknown.
+func (p *peer) other(up string, w func(string)) {
+	switch {
+	case strings.HasPrefix(up, "EHLO "), strings.HasPrefix(up, "LHLO "):
+		w("250-" + p.name)
+		w("250-8BITMIME")
+		w("250-ENHANCEDSTATUSCODES")
+		w("250 SIZE 52428800")
+	case strings.HasPrefix(up, "HELO "):
+		w("250 " + p.name)
+	case up == "NOOP":
+		w("250 2.0.0 ok")
+	default:
+		w("502 5.5.2 not implemented")
+	}
+}
+
+// address extracts the path from a MAIL or RCPT argument.
+func address(arg string) string {
+	arg = strings.TrimSpace(arg)
+	if i := strings.IndexByte(arg, '>'); strings.HasPrefix(arg, "<") && i > 0 {
+		return arg[1:i]
+	}
+
+	f := strings.Fields(arg)
+	if len(f) == 0 {
+		return ""
+	}
+
+	return f[0]
+}
+
+// readContent reads dot-stuffed content up to the terminator and returns
+// the Message-ID field's value and the content size.
+func readContent(r *bufio.Reader) (string, int, error) {
+	var id string
+
+	size, header := 0, true
+
+	for {
+		l, err := r.ReadString('\n')
+		if err != nil {
+			return "", 0, err
+		}
+
+		if l == ".\r\n" || l == ".\n" {
+			return id, size, nil
+		}
+
+		l = strings.TrimPrefix(l, ".")
+		size += len(l)
+
+		t := strings.TrimRight(l, "\r\n")
+		if header && t == "" {
+			header = false
+		}
+
+		if header && id == "" && len(t) > 11 && strings.EqualFold(t[:11], "Message-ID:") {
+			id = strings.TrimSpace(t[11:])
+		}
+	}
+}
+
+// check compares the sent journal with the received journals.
+func check(args []string, w io.Writer) error {
+	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	sent := fs.String("sent", "sent.jsonl", "journal of accepted messages")
+	run := fs.String("run", "", "only messages of this run")
+	_ = fs.Parse(args)
+
+	accepted, err := load(*sent, *run)
+	if err != nil {
+		return err
+	}
+
+	arrived := map[string][]string{}
+
+	for _, path := range fs.Args() {
+		rs, err := load(path, *run)
+		if err != nil {
+			return err
+		}
+
+		for _, r := range rs {
+			arrived[r.MessageID] = append(arrived[r.MessageID], r.Peer)
+		}
+	}
+
+	return compare(accepted, arrived, w)
+}
+
+// load reads a journal, keeping records of run (all runs if empty).
+func load(path, run string) ([]record, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var out []record
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var r record
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+
+		if run == "" || strings.HasPrefix(r.MessageID, "<"+run+".") {
+			out = append(out, r)
+		}
+	}
+
+	return out, sc.Err()
+}
+
+// compare reports missing, duplicated and unexpected messages and fails
+// unless every accepted message arrived exactly once.
+func compare(accepted []record, arrived map[string][]string, w io.Writer) error {
+	var missing, dup []string
+
+	want := map[string]bool{}
+
+	for _, r := range accepted {
+		want[r.MessageID] = true
+
+		switch n := len(arrived[r.MessageID]); {
+		case n == 0:
+			missing = append(missing, r.MessageID)
+		case n > 1:
+			dup = append(dup, fmt.Sprintf("%s at %s", r.MessageID, strings.Join(arrived[r.MessageID], ",")))
+		}
+	}
+
+	var extra []string
+
+	for id := range arrived {
+		if !want[id] {
+			extra = append(extra, id)
+		}
+	}
+
+	sort.Strings(missing)
+	sort.Strings(dup)
+	sort.Strings(extra)
+
+	fmt.Fprintf(w, "accepted=%d arrived=%d missing=%d duplicated=%d unexpected=%d\n", len(accepted), len(arrived), len(missing), len(dup), len(extra))
+
+	for _, l := range [][]string{missing, dup, extra} {
+		for _, s := range l {
+			fmt.Fprintln(w, " ", s)
+		}
+	}
+
+	if len(missing) > 0 || len(dup) > 0 {
+		return errors.New("check failed")
+	}
+
+	return nil
+}

@@ -4,7 +4,7 @@
 
 ## Developer documentation
 
-[UML views and developer guide](developers/README.md) · [Configuration compiler: implemented subset](configuration.md) · [Queue management API contract](api/admin-v1.yaml) · [Proposed milestones and acceptance evidence](../ARCHITECTURE.md#proposed-development-milestones) · [Detailed milestone plan](developers/milestones.md)
+[UML views and developer guide](developers/README.md) · [Configuration compiler: implemented subset](configuration.md) · [Queue management API contract](api/admin-v1.yaml) · [Proposed milestones and acceptance evidence](../ARCHITECTURE.md#proposed-development-milestones) · [Detailed milestone plan](developers/milestones.md) · [Container deployment](deployment.md)
 
 ## Full configuration reference
 
