@@ -530,8 +530,12 @@ func TestSinkStartTLSOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if reply, err := pp.read(); err == nil {
-		t.Fatalf("plaintext command after STARTTLS answered: %q", reply)
+	// The sink must end the session, not merely stay silent.
+	reply, err := pp.read()
+
+	var ne net.Error
+	if err == nil || (errors.As(err, &ne) && ne.Timeout()) {
+		t.Fatalf("plaintext command after STARTTLS: reply %q, error %v", reply, err)
 	}
 
 	// A command already buffered with STARTTLS ends the session.
