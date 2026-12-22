@@ -89,7 +89,7 @@ func TestSoftBounceClassified(t *testing.T) {
 		"replyUnknownClient": replyUnknownClient, "replyUnknownSenderDomain": replyUnknownSenderDomain,
 		"replyLoginRequired": replyLoginRequired, "replyCopyConflict": replyCopyConflict,
 		"replyRelaySyntax": replyRelaySyntax, "replyUnknownAlias": replyUnknownAlias, "replyUnknownVirtual": replyUnknownVirtual,
-		"replyUnknownRelayRcpt": replyUnknownRelayRcpt, "replyListed": replyListed,
+		"replyUnknownRelayRcpt": replyUnknownRelayRcpt, "replyListed": replyListed, "replyStructure": replyStructure,
 	}
 
 	found := permanentReplies(t)

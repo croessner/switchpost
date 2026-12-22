@@ -563,7 +563,7 @@ func (r *rules) rcpt(ctx context.Context, f sessionFacts, rcpt, target string, f
 }
 
 func (r *rules) rcptList(ctx context.Context, f sessionFacts, rcpt, target string, final, role bool, added *[]string) smtp.Reply {
-	b := newBudget() // one budget per recipient
+	b := newBudget(r.limit("rcpt")) // one budget per recipient
 
 	// defer_if_permit and defer_if_reject from a policy service turn a
 	// later permit or reject of this recipient into defer.
@@ -611,7 +611,7 @@ func (r *rules) rcptList(ctx context.Context, f sessionFacts, rcpt, target strin
 // fixed actions and access maps apply in order, observe rules only
 // count, and smtpd.rcpt_default applies at the end.
 func (r *rules) rcptStatic(ctx context.Context, f sessionFacts, rcpt, target string, final bool) smtp.Reply {
-	b := newBudget()
+	b := newBudget(r.limit("rcpt"))
 
 	for i := range r.rcptRules {
 		c := &r.rcptRules[i]
@@ -693,7 +693,7 @@ func (r *rules) rcptAction(ctx context.Context, b *budget, c *rcptRule, f sessio
 
 		var cancel context.CancelFunc
 
-		ctx, cancel = context.WithTimeout(ctx, stageBudget)
+		ctx, cancel = context.WithTimeout(ctx, r.limit("rcpt"))
 		defer func() {
 			cancel()
 

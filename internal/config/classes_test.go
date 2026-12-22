@@ -46,3 +46,31 @@ func TestRelayDefaultAndClasses(t *testing.T) {
 		}
 	}
 }
+
+// TestListenerCeilings (M10.3): smtpd.extensions keeps what the replies and
+// the listeners need, and smtpd.postmaster_target must be a mailbox the
+// instance takes mail for.
+func TestListenerCeilings(t *testing.T) {
+	at := func(add string) string {
+		return validWith(t, "    core.hostname:", add+"    core.hostname:")
+	}
+
+	for name, tc := range map[string]struct {
+		src  string
+		code Code
+		path string
+	}{
+		"small ceiling":      {at("    smtpd.extensions: [SIZE, ENHANCEDSTATUSCODES]\n"), "", ""},
+		"no SIZE":            {at("    smtpd.extensions: [PIPELINING, ENHANCEDSTATUSCODES]\n"), CodeConflict, "smtpd.extensions"},
+		"no enhanced codes":  {at("    smtpd.extensions: [SIZE]\n"), CodeConflict, "smtpd.extensions"},
+		"later":              {at("    smtpd.extensions: [SIZE, ENHANCEDSTATUSCODES, CHUNKING]\n"), CodeValueNotImplemented, "smtpd.extensions/2"},
+		"postmaster":         {at("    smtpd.postmaster_target: ops@example.test\n"), "", ""},
+		"foreign postmaster": {at("    smtpd.postmaster_target: ops@elsewhere.test\n"), CodeConflict, "smtpd.postmaster_target"},
+		"header too large":   {validWith(t, "      smtpd.max_message_bytes: 1048576\n", "      smtpd.max_header_bytes: 2097152\n"), CodeOutOfRange, "smtpd.max_header_bytes"},
+	} {
+		_, diags := compileBytes("test.yaml", []byte(tc.src), Options{Getenv: noEnv})
+		if ok := tc.code == "" && !diags.HasErrors() || tc.code != "" && hasDiag(diags, tc.code, tc.path); !ok {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}

@@ -42,7 +42,7 @@ var policyRefusals = []smtp.Reply{
 // fixedRefusals keep their permanent reply under soft bounce: content the
 // protocol or the negotiated size cannot carry, and the login submission
 // requires, as the smtp server's own 530 does.
-var fixedRefusals = []smtp.Reply{replyHeaderTooBig, replyMalformed, replyLoginRequired, replyTooManyHops, replyRelaySyntax}
+var fixedRefusals = []smtp.Reply{replyHeaderTooBig, replyMalformed, replyStructure, replyLoginRequired, replyTooManyHops, replyRelaySyntax}
 
 func sameReply(a, b smtp.Reply) bool {
 	return a.Code == b.Code && a.Enhanced == b.Enhanced && slices.Equal(a.Lines, b.Lines)

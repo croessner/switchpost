@@ -21,6 +21,7 @@ import (
 	"github.com/croessner/switchpost/internal/dkim2"
 	"github.com/croessner/switchpost/internal/dnsprofile"
 	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/nauthilus"
@@ -208,7 +209,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	r := &role{o: o, tel: NewTelemetry(o.Metrics), adm: newAdmission(), gens: &gens{cur: first}, instance: make(chan struct{}, ic.MaxConnections)}
+	r := &role{o: o, tel: NewTelemetry(o.Metrics), adm: newAdmission(), gens: &gens{cur: first}, instance: make(chan struct{}, ic.MaxConnections), handshakes: make(chan struct{}, max(ic.MaxHandshakes, 1))}
 	defer r.gens.stop()
 
 	if r.review, err = luahost.NewReviewer(o.Instance, ic, o.Gen, o.Log); err != nil {
@@ -296,11 +297,12 @@ type listener struct {
 }
 
 type role struct {
-	tel      *Telemetry
-	adm      *admission
-	o        RoleOptions
-	gens     *gens
-	instance chan struct{}
+	handshakes chan struct{} // smtpd.max_tls_handshakes
+	tel        *Telemetry
+	adm        *admission
+	o          RoleOptions
+	gens       *gens
+	instance   chan struct{}
 	// review runs the active generation's config.check bindings over a
 	// candidate (M7.1).
 	review *luahost.Reviewer
@@ -506,10 +508,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 		return
 	}
 
-	client := ""
-	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
-		client = ap.Addr().Unmap().String()
-	}
+	client := remoteIP(c)
 
 	g := r.gens.acquire()
 	defer r.gens.release(g)
@@ -547,8 +546,13 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	defer sess.releaseTransaction()
 	defer sess.closeCleanup()
 
+	// A session that ends before its handshake gives the slot back too.
+	sess.handshakes = r.handshakes
+	defer sess.freeHandshake()
+
 	cfg := smtp.ServerConfig{
-		Hostname: ic.Hostname, LMTP: lmtp, EightBitMIME: true, SMTPUTF8: true, RequireTLS: lc.OfferRequireTLS, DSN: true,
+		Hostname: ic.Hostname, LMTP: lmtp, EightBitMIME: offers(ic, "8BITMIME"), SMTPUTF8: offers(ic, "SMTPUTF8"), RequireTLS: lc.OfferRequireTLS && offers(ic, "REQUIRETLS"), DSN: offers(ic, "DSN"),
+		NoPipelining: !offers(ic, "PIPELINING"), NoLimits: !offers(ic, "LIMITS"), HandshakeTimeout: ic.Timeouts.Handshake.Std(),
 		MaxMessageBytes: ic.Limits.MaxMessageBytes, MaxRecipients: int(ic.Limits.MaxAcceptedRecipients),
 		MaxMessages: int(ic.Limits.MaxSessionMessages), MaxDataLine: int(ic.Limits.MaxDataLineBytes),
 		MaxPipelined: int(ic.Limits.MaxPipelinedCommands), CommandDiscard: int(ic.Limits.MaxCommandBufferBytes),
@@ -557,7 +561,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 		MinDataRate: ic.Admission.MinDataBytesPerSecond, ProgressGrace: ic.Admission.ProgressGrace.Std(),
 		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
 		OnPanic: func(v any) { r.o.Log.Error("session handler panic", "listener", l.name, "type", fmt.Sprintf("%T", v)) },
-		OnReply: sess.replied, OnHandshake: handshakeTimed,
+		OnReply: sess.replied, OnHandshake: sess.handshakeDone,
 		GreetingDelay: lc.GreetingDelay.Std(), ForbidUnauthPipelining: lc.RejectUnauthPipelining,
 		PrivateMailParam: sess.grant.keyword(),
 	}
@@ -618,6 +622,21 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	if err != nil && !errors.Is(err, smtp.ErrShutdown) {
 		r.o.Log.Info("session ended", "listener", l.name, "reason", err)
 	}
+}
+
+// remoteIP is the connection's client address, empty when it has none.
+func remoteIP(c net.Conn) string {
+	ap, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	if err != nil {
+		return ""
+	}
+
+	return ap.Addr().Unmap().String()
+}
+
+// offers reports an extension within the ceiling smtpd.extensions sets.
+func offers(ic config.Instance, name string) bool {
+	return len(ic.Extensions) == 0 || slices.Contains(ic.Extensions, name)
 }
 
 // unwrap returns the connection to serve and the connecting peer; on a
@@ -702,9 +721,15 @@ func originalTo(routes map[string]config.Route) map[string]bool {
 
 func policy(name string, ic config.Instance) *Policy {
 	p := &Policy{
-		Instance: name, Hostname: ic.Hostname, Domains: map[string]string{}, Postmaster: ic.Postmaster, MaxFinal: int(ic.MaxFinalRecipient), MaxReceived: int(ic.Limits.MaxReceivedHeaders), SoftBounce: ic.SoftBounce,
+		Instance: name, Hostname: ic.Hostname, Domains: map[string]string{}, Postmaster: cmp.Or(ic.PostmasterTarget, ic.Postmaster), MaxFinal: int(ic.MaxFinalRecipient), MaxReceived: int(ic.Limits.MaxReceivedHeaders), SoftBounce: ic.SoftBounce,
 		SessionTimeout: ic.Timeouts.Session.Std(), HandoffTimeout: ic.HandoffTimeout.Std(),
 		CleanupSocket: filepath.Join(ic.RuntimeDirectory, CleanupSocket), SpoolDir: filepath.Join(ic.RuntimeDirectory, SpoolDirectory), CleanupUID: ipc.ServerUID(ic.IPC.CleanupUID), DialTimeout: 5 * time.Second,
+	}
+
+	p.MaxPerDomain = int(ic.Limits.MaxPerDomain)
+	// Instances built by hand, as in tests, take cleanup's defaults.
+	if l := ic.Limits; l.MaxHeaderBytes > 0 {
+		p.Parse = &cleanupwire.ParseLimits{HeaderBytes: int(l.MaxHeaderBytes), HeaderFields: int(l.MaxHeaderFields), MIMEDepth: int(l.MaxMIMEDepth), MIMEParts: int(l.MaxMIMEParts), BoundaryBytes: int(l.MaxMIMEBoundary)}
 	}
 
 	for _, d := range ic.InboundDomains {
@@ -774,7 +799,11 @@ func sortedNames(m map[string]config.Listener) []string {
 func (r *role) admit(sess *session, c net.Conn, client string, a config.Admission, cfg *smtp.ServerConfig) (release func(), ok bool) {
 	release, limit := r.adm.connect(client, a)
 	if limit == "" && cfg.ImplicitTLS {
-		if limit = r.adm.tlsStart(client, a); limit != "" {
+		if limit = r.adm.tlsStart(client, a); limit == "" && !sess.takeHandshake() {
+			limit = limitHandshakes
+		}
+
+		if limit != "" {
 			release()
 		}
 	}

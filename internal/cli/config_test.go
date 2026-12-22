@@ -76,7 +76,7 @@ func TestConfigCheckInvalid(t *testing.T) {
 func TestConfigShowRoleView(t *testing.T) {
 	code, out, _ := runConfig(t, "deliver", "config", "show", "--config", fixture, "--provenance")
 	if code != ExitOK || !strings.Contains(out, "view: deliver") || !strings.Contains(out, "smtp.ehlo_name") ||
-		strings.Contains(out, "smtpd.port") || !strings.Contains(out, "file valid.yaml:") {
+		strings.Contains(out, "smtpd.max_connections") || !strings.Contains(out, "file valid.yaml:") {
 		t.Fatalf("code %d out %q", code, out)
 	}
 

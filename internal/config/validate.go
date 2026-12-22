@@ -89,6 +89,7 @@ func validate(d *decoder, c *Config) {
 
 		validateDomains(in, ip, c, fail, at)
 		validatePostmaster(in, ip, c, fail)
+		validateExtensions(in, ip, fail)
 		validateRedirectDomains(in, ip, c, fail)
 		validateListeners(in, ip, ports, c.TLS, fail, at)
 		validateAuth(in, ip, c, fail)
@@ -128,11 +129,44 @@ func validateRetryProfiles(in Instance, ip Path, fail func(Code, Path, string, .
 	}
 }
 
+// validateExtensions checks the ceiling smtpd.extensions: it may leave out
+// what a client can do without, never what the listeners' own settings ask
+// for or what every reply of this server relies on.
+func validateExtensions(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	if len(in.Extensions) == 0 {
+		return
+	}
+
+	p := ip.Child("smtpd.extensions")
+	need := map[string]string{"SIZE": "every listener announces its size limit", "ENHANCEDSTATUSCODES": "every reply carries its enhanced code"}
+
+	for _, name := range sortedKeys(in.Listeners) {
+		l := in.Listeners[name]
+		if l.TLSMode == "starttls" || l.TLSMode == "starttls_required" {
+			need["STARTTLS"] = "a listener has smtpd.tls_mode " + l.TLSMode
+		}
+
+		if len(l.AuthMechanisms) > 0 {
+			need["AUTH"] = "a listener has smtpd.auth_mechanisms"
+		}
+	}
+
+	for _, name := range sortedKeys(need) {
+		if !slices.Contains(in.Extensions, name) {
+			fail(CodeConflict, p, name+" too: "+need[name])
+		}
+	}
+}
+
 // validatePostmaster requires that the effective postmaster of an
 // instance that serves domains is an address at one of them, so that the
 // bare <Postmaster> has a concrete delivery path (design r2 D8).
 func validatePostmaster(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
-	pm, p := in.Postmaster, ip.Child("core.postmaster")
+	pm, p := in.PostmasterTarget, ip.Child("smtpd.postmaster_target")
+	if pm == "" {
+		pm, p = in.Postmaster, ip.Child("core.postmaster")
+	}
+
 	if pm == "" {
 		pm, p = c.Postmaster, Path{"core.postmaster"}
 	}

@@ -30,6 +30,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"math"
+
 	"github.com/croessner/switchpost/internal/clock"
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/failpoint"
@@ -65,6 +67,9 @@ type Config struct {
 	MaxRecipients int
 	// HandoffTimeout bounds Publish (queue.handoff_timeout).
 	HandoffTimeout time.Duration
+	// BeforeQueue bounds the before_queue list (smtpd.before_queue), at
+	// most half of HandoffTimeout; 0 is that half.
+	BeforeQueue time.Duration
 	// DialTimeout bounds connecting to the queue; zero means 5s.
 	DialTimeout time.Duration
 	// RetryInterval spaces clarification attempts; zero means 1s.
@@ -128,7 +133,7 @@ func New(cfg Config) (*Service, error) {
 	}
 
 	s := &Service{cfg: cfg, tel: newTelemetry(cfg.Metrics), parallel: par, inflight: inf}
-	s.gens = generation.New(1, gen{policy: cfg.Policy, maxRecipients: cfg.MaxRecipients, stagingMax: cfg.StagingMax, handoff: cfg.HandoffTimeout}, func(id uint64, g gen) {
+	s.gens = generation.New(1, gen{policy: cfg.Policy, maxRecipients: cfg.MaxRecipients, stagingMax: cfg.StagingMax, handoff: cfg.HandoffTimeout, beforeQueue: cfg.BeforeQueue}, func(id uint64, g gen) {
 		g.policy.Close()
 
 		if s.closed != nil {
@@ -148,11 +153,12 @@ type Update struct {
 	MaxRecipients int
 	StagingMax    int64
 	Handoff       time.Duration
+	BeforeQueue   time.Duration
 }
 
 // Activate makes u the generation of new messages.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{policy: u.Policy, maxRecipients: u.MaxRecipients, stagingMax: u.StagingMax, handoff: u.Handoff})
+	s.gens.Swap(u.ID, gen{policy: u.Policy, maxRecipients: u.MaxRecipients, stagingMax: u.StagingMax, handoff: u.Handoff, beforeQueue: u.BeforeQueue})
 }
 
 // Generation is the id of the active generation.
@@ -493,7 +499,7 @@ func (m *msg) run(ctx context.Context) error {
 		return m.finishAbort(ctx)
 	case streamCancelled, streamMismatch:
 		return m.finishAbort(ctx)
-	case streamHeader, streamHops:
+	case streamHeader, streamHops, streamShape:
 		return m.refuseAfterAbort(ctx, contentReason[result])
 	}
 
@@ -510,17 +516,18 @@ const (
 	streamMismatch
 	streamHeader
 	streamHops
+	streamShape
 )
 
 // contentReason names the refusal of a stream result that refuses the
 // content itself.
-var contentReason = map[streamResult]string{streamHeader: "cleanup.header_too_large", streamHops: "cleanup.too_many_hops"}
+var contentReason = map[streamResult]string{streamHeader: "cleanup.header_too_large", streamHops: "cleanup.too_many_hops", streamShape: "cleanup.structure_limit"}
 
 // beginBounds checks a Begin's recipients, deadline and Received bound.
 func (s *Service) beginBounds(b cleanupwire.Begin) bool {
 	now := s.cfg.Clock.Now()
 
-	return len(b.Recipients) != 0 && b.Deadline.After(now) && !b.Deadline.After(now.Add(maxBeginWindow)) && b.MaxReceived >= 0 && b.MaxReceived <= maxReceivedBound
+	return len(b.Recipients) != 0 && b.Deadline.After(now) && !b.Deadline.After(now.Add(maxBeginWindow)) && b.MaxReceived >= 0 && b.MaxReceived <= maxReceivedBound && (b.Parse == nil || b.Parse.Valid())
 }
 
 // maxReceived is receive's smtpd.max_received_headers for the message; an
@@ -531,6 +538,24 @@ func (m *msg) maxReceived() int {
 	}
 
 	return m.b.MaxReceived
+}
+
+// parse are receive's smtpd.limits for the message's structure; an older
+// receive sends none, which takes the defaults. A report wraps an accepted
+// message, so the wrapping never refuses it.
+func (m *msg) parse() cleanupwire.ParseLimits {
+	if m.system {
+		l := cleanupwire.MaxParse
+		l.MIMEDepth, l.MIMEParts = math.MaxInt, math.MaxInt
+
+		return l
+	}
+
+	if m.b.Parse == nil {
+		return cleanupwire.DefaultParse
+	}
+
+	return *m.b.Parse
 }
 
 // defaultMaxReceived is the Received bound when receive names none;
@@ -550,7 +575,7 @@ func (m *msg) stream() (int64, string, streamResult) {
 	queueOK := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil
 
 	cr := m.c.Content(cleanupwire.OpEnd)
-	scan, mime := newHeaderScanner(m.maxReceived()), newMIMEScanner()
+	scan, mime := newHeaderScanner(m.maxReceived(), m.parse()), newMIMEScanner(m.parse())
 	wrote := false
 	// The trace header goes out before the first content: the MIME
 	// structure and the TLS-Required tag include the PREPEND fields.
@@ -581,7 +606,7 @@ func (m *msg) stream() (int64, string, streamResult) {
 			// Each chunk is flushed: the queue's request deadline runs per
 			// frame it sees, so buffered content must not wait for 64 KiB
 			// from a slow sender.
-			queueOK = queueOK && headerOK && m.q.WriteContent(buf[:n]) == nil && m.q.Flush() == nil
+			queueOK = queueOK && headerOK && !mime.beyond && m.q.WriteContent(buf[:n]) == nil && m.q.Flush() == nil
 		}
 
 		if err != nil {
@@ -597,7 +622,7 @@ func (m *msg) stream() (int64, string, streamResult) {
 			m.tlsOptional = mime.tlsOptional()
 			m.scanDKIM2 = scan.dkim2
 
-			return m.closeStream(cr, err, rawLen, raw, sealed, int64(len(hdr)), queueOK, headerOK, scan.hops)
+			return m.closeStream(cr, err, rawLen, raw, sealed, int64(len(hdr)), queueOK, contentVerdict(scan.hops, headerOK, mime.beyond))
 		}
 	}
 }
@@ -631,7 +656,22 @@ func (m *msg) trace() Trace {
 	return trace
 }
 
-func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, sealed hash.Hash, hdrLen int64, queueOK, headerOK, hops bool) (int64, string, streamResult) {
+// contentVerdict is what the scanners say of the content: too many hops
+// first, then the header section, then the MIME structure.
+func contentVerdict(hops, headerOK, beyond bool) streamResult {
+	switch {
+	case hops:
+		return streamHops
+	case !headerOK:
+		return streamHeader
+	case beyond:
+		return streamShape
+	default:
+		return streamOK
+	}
+}
+
+func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, sealed hash.Hash, hdrLen int64, queueOK bool, verdict streamResult) (int64, string, streamResult) {
 	switch {
 	case errors.Is(err, ipc.ErrInterrupted):
 		if last, _ := cr.Last(); last.Op == cleanupwire.OpCancel {
@@ -641,7 +681,7 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 		return 0, "", streamConnLost
 	case !errors.Is(err, io.EOF):
 		return 0, "", streamConnLost
-	case !headerOK && !hops:
+	case verdict == streamHeader:
 		return 0, "", streamHeader
 	}
 
@@ -651,8 +691,8 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 	}
 
 	// A permanent refusal only for content that arrived as receive sent it.
-	if hops {
-		return 0, "", streamHops
+	if verdict != streamOK {
+		return 0, "", verdict
 	}
 
 	m.dkim2, m.received = end.DKIM2 || m.scanDKIM2, end.Received

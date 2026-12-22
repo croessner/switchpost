@@ -58,3 +58,27 @@ func TestServerForbidUnauthPipelining(t *testing.T) {
 		}
 	}
 }
+
+// TestServerExtensionCeiling: a keyword the configuration leaves out is not
+// announced, and without PIPELINING no command may follow another before
+// its reply.
+func TestServerExtensionCeiling(t *testing.T) {
+	cfg := testConfig()
+	cfg.NoPipelining, cfg.NoLimits = true, true
+
+	out, _, err := run(t, cfg, &recHandler{}, chunks(lines("EHLO c.test"), lines("MAIL FROM:<>", "RCPT TO:<x@a.test>"), lines("QUIT")))
+	if err != nil || strings.Contains(out, "PIPELINING") || strings.Contains(out, "LIMITS") || !strings.Contains(out, "SIZE ") || strings.Count(out, "250 2.1") != 2 {
+		t.Errorf("without the option: %v %q", err, out)
+	}
+
+	cfg.ForbidUnauthPipelining = true
+
+	if _, _, err = run(t, cfg, &recHandler{}, chunks(lines("EHLO c.test"), lines("MAIL FROM:<>", "RCPT TO:<x@a.test>"), lines("QUIT"))); !errors.Is(err, ErrUnauthPipeline) {
+		t.Errorf("pipelined although not offered: %v", err)
+	}
+
+	out, _, _ = run(t, testConfig(), &recHandler{}, chunks(lines("EHLO c.test", "QUIT")))
+	if !strings.Contains(out, "PIPELINING") || !strings.Contains(out, "LIMITS ") {
+		t.Errorf("default: %q", out)
+	}
+}

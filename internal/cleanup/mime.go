@@ -3,6 +3,8 @@ package cleanup
 import (
 	"bytes"
 	"strings"
+
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
 
 // MIME structure bounds of mimeScanner. Structure beyond them, or a
@@ -10,7 +12,7 @@ import (
 // scanner cannot tell, and judging it so never lets a UTF-8 header field
 // reach a peer without SMTPUTF8.
 const (
-	maxMIMEDepth = 16
+	maxMIMEDepth = 100
 	maxMIMELine  = 1000 // octets of a line kept for boundary comparison
 	maxMIMEField = 4096 // octets of an unfolded Content-Type or TLS-Required field
 )
@@ -76,6 +78,10 @@ type mimeScanner struct {
 	inAll      bool   // the current field goes to onField
 	inMIME     bool   // the current field is a Content-* field
 	all        []byte // the current field for onField: name, colon, value
+	// limits are smtpd.limits; beyond records content past one of them,
+	// which refuses the message.
+	limits cleanupwire.ParseLimits
+	beyond bool
 }
 
 // Content rule bounds: the line and field octets a rule sees, and the
@@ -88,8 +94,8 @@ const (
 	maxMIMEFields = 10000
 )
 
-func newMIMEScanner() *mimeScanner {
-	return &mimeScanner{header: true, top: true, line: make([]byte, 0, 128), lineMax: maxMIMELine, fieldMax: maxMIMEField}
+func newMIMEScanner(limits cleanupwire.ParseLimits) *mimeScanner {
+	return &mimeScanner{limits: limits, header: true, top: true, line: make([]byte, 0, 128), lineMax: maxMIMELine, fieldMax: maxMIMEField}
 }
 
 // textKind is what a content rule checks: header fields, MIME header
@@ -105,8 +111,8 @@ const (
 
 // newMIMEFieldScanner is a scanner that passes the text the content
 // rules check to onField.
-func newMIMEFieldScanner(onField func(textKind, string)) *mimeScanner {
-	m := newMIMEScanner()
+func newMIMEFieldScanner(limits cleanupwire.ParseLimits, onField func(textKind, string)) *mimeScanner {
+	m := newMIMEScanner(limits)
 	m.onField, m.lineMax, m.fieldMax = onField, maxMIMECheck, maxMIMECheck
 
 	return m
@@ -295,24 +301,29 @@ func (m *mimeScanner) endField() {
 		m.cte = transferEncoding(string(m.field))
 		m.eight = m.eight || m.over
 	case m.inCT:
-		var known bool
-
-		if m.ctN++; m.ctN > 1 || m.over {
-			m.eight = true
-			m.structureIncomplete()
-
-			break
-		}
-
-		m.bound, m.digest, m.message, known = contentType(string(m.field))
-		m.eight = m.eight || !known
-
-		if !known {
-			m.structureIncomplete()
-		}
+		m.endContentType()
 	}
 
 	m.inCT, m.inCTE, m.inTLS, m.over = false, false, false, false
+}
+
+// endContentType reads the current header section's type.
+func (m *mimeScanner) endContentType() {
+	known := false
+
+	if m.ctN++; m.ctN == 1 && !m.over {
+		if len(m.field) > m.limits.BoundaryBytes {
+			_, params, _ := parseContentType(string(m.field))
+			m.beyond = m.beyond || len(params["boundary"]) > m.limits.BoundaryBytes
+		}
+
+		m.bound, m.digest, m.message, known = contentType(string(m.field))
+	}
+
+	if !known {
+		m.eight = true
+		m.structureIncomplete()
+	}
 }
 
 // transferEncoding reads the mechanism of a Content-Transfer-Encoding
@@ -361,7 +372,7 @@ func (m *mimeScanner) endHeader() {
 		m.eight = true
 	case bound != "":
 		// Multipart and encapsulated levels share one nesting limit.
-		if len(m.bounds)+m.depth >= maxMIMEDepth {
+		if m.nested(len(m.bounds) + m.depth + 1) {
 			m.eight = true
 			m.structureIncomplete()
 
@@ -371,7 +382,7 @@ func (m *mimeScanner) endHeader() {
 		m.bounds = append(m.bounds, mimeBound{b: bound, digest: digest, depth: m.depth})
 	case message:
 		// The body is a message: its header section follows directly.
-		if m.depth++; len(m.bounds)+m.depth > maxMIMEDepth {
+		if m.depth++; m.nested(len(m.bounds) + m.depth) {
 			m.eight = true
 			m.structureIncomplete()
 
@@ -379,12 +390,29 @@ func (m *mimeScanner) endHeader() {
 		}
 
 		// An encapsulated message counts as a part.
-		if m.parts++; m.parts > maxMIMEParts {
+		if m.part() {
 			m.structureIncomplete()
 		}
 
 		m.header = true
 	}
+}
+
+// nested checks a level of nesting: past smtpd.max_mime_depth the message
+// is refused, past maxMIMEDepth the scanner cannot follow either.
+func (m *mimeScanner) nested(level int) bool {
+	m.beyond = m.beyond || level > m.limits.MIMEDepth
+
+	return level > maxMIMEDepth
+}
+
+// part counts a body part or encapsulated message and reports whether the
+// content rules have seen their share.
+func (m *mimeScanner) part() bool {
+	m.parts++
+	m.beyond = m.beyond || m.parts > m.limits.MIMEParts
+
+	return m.parts > maxMIMEParts
 }
 
 func (m *mimeScanner) bodyLine(line []byte) {
@@ -412,7 +440,7 @@ func (m *mimeScanner) bodyLine(line []byte) {
 			// digest's part is a message unless its header says otherwise.
 			m.bounds, m.depth, m.header, m.message = m.bounds[:i+1], b.depth, true, b.digest
 
-			if m.parts++; m.parts > maxMIMEParts {
+			if m.part() {
 				m.structureIncomplete()
 			}
 

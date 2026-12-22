@@ -39,7 +39,7 @@ var (
 	ErrNotNetConn = errors.New("smtp: TLS needs a net.Conn")
 )
 
-// maxHandshake bounds a TLS handshake.
+// maxHandshake is the default bound of a TLS handshake.
 const maxHandshake = 30 * time.Second
 
 var (
@@ -124,7 +124,7 @@ func (s *session) handshake() error {
 	}
 
 	// A silent client holds a slot no longer than the handshake bound.
-	limit := min(s.cfg.CommandTimeout, maxHandshake)
+	limit := min(s.cfg.CommandTimeout, s.cfg.HandshakeTimeout)
 
 	if err := s.readDeadline(limit); err != nil {
 		return err

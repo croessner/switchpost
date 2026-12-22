@@ -14,4 +14,5 @@ type gen struct {
 	maxRecipients int
 	stagingMax    int64
 	handoff       time.Duration
+	beforeQueue   time.Duration // smtpd.timeouts, 0: half the handoff only
 }

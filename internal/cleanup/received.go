@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
 
 // Trace describes the transaction for the Received field.
@@ -131,7 +133,7 @@ func literal(addr string) string {
 	return "[" + ip.String() + "]"
 }
 
-// maxHeaderSection bounds the header section of incoming content.
+// maxHeaderSection is the most smtpd.max_header_bytes allows.
 const maxHeaderSection = 1 << 20
 
 // headerScanner tracks where the header section ends: at the first empty
@@ -158,12 +160,16 @@ type headerScanner struct {
 	received    int
 	maxReceived int
 	hops        bool
+	// fields counts the header fields; limits bounds them and the
+	// section's octets.
+	fields int
+	limits cleanupwire.ParseLimits
 }
 
 // newHeaderScanner scans a header section; maxReceived bounds its Received
 // fields (0: no bound).
-func newHeaderScanner(maxReceived int) *headerScanner {
-	return &headerScanner{first: true, maxReceived: maxReceived}
+func newHeaderScanner(maxReceived int, limits cleanupwire.ParseLimits) *headerScanner {
+	return &headerScanner{first: true, maxReceived: maxReceived, limits: limits}
 }
 
 // dkim2Name reports the name of a DKIM2-Signature or Message-Instance
@@ -185,7 +191,7 @@ func (h *headerScanner) scan(p []byte) bool {
 		}
 
 		h.n++
-		if h.n > maxHeaderSection {
+		if h.n > int64(h.limits.HeaderBytes) || h.fields > h.limits.HeaderFields {
 			return false
 		}
 
@@ -239,6 +245,7 @@ func (h *headerScanner) nameOctet(c byte) {
 	switch {
 	case c == ':' && h.lineLen > 1:
 		h.name, h.valid, h.started, h.gap = false, true, true, false
+		h.fields++
 		h.dkim2 = h.dkim2 || dkim2Name(h.field)
 
 		if bytes.EqualFold(h.field, []byte("Received")) {

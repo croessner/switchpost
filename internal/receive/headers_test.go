@@ -65,11 +65,14 @@ func TestVisibleSenders(t *testing.T) {
 		"bad sender":         {"From: anna@x.test\r\nSender: a@x.test, b@x.test\r\n", nil, nil, false},
 		"space before colon": {"From: ok@x.test\r\nFrom : ceo@x.test\r\n", nil, nil, false},
 		"sender with space":  {"From: ok@x.test\r\nSender : ceo@x.test\r\n", nil, nil, false},
+		"tokens at bound":    {"From: " + strings.Repeat("w ", 33) + "<a@x.test>\r\n", []string{"a@x.test"}, nil, true},
+		"tokens over bound":  {"From: " + strings.Repeat("w ", 34) + "<a@x.test>\r\n", nil, nil, false},
+		"sender over bound":  {"From: a@x.test\r\nSender: " + strings.Repeat("w ", 34) + "<a@x.test>\r\n", nil, nil, false},
 		"bad line":           {"From: anna@x.test\r\nno colon here\r\n", nil, nil, false},
 	}
 
 	for name, c := range cases {
-		from, sender, ok := visibleSenders([]byte(c.in))
+		from, sender, ok := visibleSenders([]byte(c.in), 40)
 		if ok != c.ok || (ok && (!slices.Equal(from, c.from) || !slices.Equal(sender, c.sender))) {
 			t.Errorf("%s: %v %v %v", name, from, sender, ok)
 		}

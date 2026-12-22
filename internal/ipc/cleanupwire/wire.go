@@ -160,6 +160,10 @@ type Begin struct {
 	// with more outer Received fields (RFC 5321 §6.3); 0 from an older
 	// receive takes 100.
 	MaxReceived int `json:"max_received,omitempty"`
+	// Parse bounds the header section and the MIME structure
+	// (smtpd.limits, M10.3); an older receive sends none, which takes
+	// DefaultParse.
+	Parse *ParseLimits `json:"parse,omitempty"`
 	// Deadline is when receive stops waiting for the outcome.
 	Deadline time.Time `json:"deadline"`
 }
@@ -199,4 +203,30 @@ type Released struct {
 type Error struct {
 	Code   string `json:"code"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// ParseLimits bound what cleanup reads of a message's structure; content
+// beyond one is refused, never cut or accepted unread (ARCHITECTURE
+// "Bounded parsing").
+type ParseLimits struct {
+	HeaderBytes   int `json:"header_bytes"`
+	HeaderFields  int `json:"header_fields"`
+	MIMEDepth     int `json:"mime_depth"`
+	MIMEParts     int `json:"mime_parts"`
+	BoundaryBytes int `json:"boundary_bytes"`
+}
+
+// DefaultParse are the defaults of smtpd.limits, MaxParse its highest
+// values.
+var (
+	DefaultParse = ParseLimits{HeaderBytes: 1 << 20, HeaderFields: 5000, MIMEDepth: 100, MIMEParts: 10000, BoundaryBytes: 2048}
+	MaxParse     = ParseLimits{HeaderBytes: 1 << 20, HeaderFields: 100000, MIMEDepth: 100, MIMEParts: 1000000, BoundaryBytes: 4096}
+)
+
+// Valid reports limits within 1 and MaxParse.
+func (l ParseLimits) Valid() bool {
+	ok := func(v, most int) bool { return v >= 1 && v <= most }
+
+	return ok(l.HeaderBytes, MaxParse.HeaderBytes) && ok(l.HeaderFields, MaxParse.HeaderFields) && ok(l.MIMEDepth, MaxParse.MIMEDepth) &&
+		ok(l.MIMEParts, MaxParse.MIMEParts) && ok(l.BoundaryBytes, MaxParse.BoundaryBytes)
 }

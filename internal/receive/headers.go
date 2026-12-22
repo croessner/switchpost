@@ -163,7 +163,7 @@ func headerEnd(b []byte, from int) int {
 // visibleSenders are the parsed From mailboxes and Sender mailboxes; ok
 // is false if the section, a From or a Sender field cannot be parsed or
 // From is missing or empty.
-func visibleSenders(section []byte) (from, sender []string, ok bool) {
+func visibleSenders(section []byte, maxTokens int) (from, sender []string, ok bool) {
 	tp := textproto.NewReader(bufio.NewReader(io.MultiReader(bytes.NewReader(section), bytes.NewReader([]byte("\r\n\r\n")))))
 
 	h, err := tp.ReadMIMEHeader()
@@ -182,6 +182,12 @@ func visibleSenders(section []byte) (from, sender []string, ok bool) {
 	// Display names are irrelevant here: an unknown charset must not
 	// make a valid mailbox unparseable.
 	p := mail.AddressParser{WordDecoder: &mime.WordDecoder{CharsetReader: func(_ string, in io.Reader) (io.Reader, error) { return in, nil }}}
+
+	for _, v := range slices.Concat(h.Values("From"), h.Values("Sender")) {
+		if maxTokens > 0 && addressTokens(v) > maxTokens {
+			return nil, nil, false
+		}
+	}
 
 	for _, v := range h.Values("From") {
 		as, err := p.ParseList(v)
@@ -204,6 +210,25 @@ func visibleSenders(section []byte) (from, sender []string, ok bool) {
 	}
 
 	return from, sender, len(from) > 0
+}
+
+// addressTokens counts the pieces an address parser has to look at: the
+// words and the specials between them.
+func addressTokens(v string) int {
+	n, word := 0, false
+
+	for _, c := range []byte(v) {
+		switch {
+		case strings.IndexByte(" \t\r\n", c) >= 0:
+			word = false
+		case strings.IndexByte(`()<>[]:;@\,."`, c) >= 0:
+			n, word = n+1, false
+		case !word:
+			n, word = n+1, true
+		}
+	}
+
+	return n
 }
 
 // headerStage reports whether the end_of_headers stage runs in a session.
@@ -322,7 +347,7 @@ func (r *rules) headerSenders(f sessionFacts, scan *headerScan) (from, sender []
 		return nil, nil, false
 	}
 
-	from, sender, parsed = visibleSenders(scan.buf)
+	from, sender, parsed = visibleSenders(scan.buf, r.addressTokens)
 
 	return from, sender, parsed && !scan.over
 }

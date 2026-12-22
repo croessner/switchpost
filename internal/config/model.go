@@ -445,14 +445,24 @@ type Instance struct {
 	// English texts (M3.5 WP-5b).
 	TemplateRef Ref `cfg:"dsn.template_ref,ref=dsn_templates,reload=next_attempt,view=queue"`
 
-	MaxConnections int64               `cfg:"smtpd.max_connections,min=1,max=1000000,default=100,reload=restart,view=receive"`
-	Listeners      map[string]Listener `cfg:"smtpd.listeners,required,nonempty,reload=restart,view=receive"`
-	Limits         SessionLimits       `cfg:"smtpd.limits,reload=next_session,view=receive"`
+	MaxConnections int64 `cfg:"smtpd.max_connections,min=1,max=1000000,default=100,reload=restart,view=receive"`
+	// MaxHandshakes bounds the TLS handshakes running at once: one more
+	// gets 454 4.7.0 on STARTTLS and a closed connection on implicit TLS
+	// (M10.3).
+	MaxHandshakes int64 `cfg:"smtpd.max_tls_handshakes,min=1,max=1000000,default=1000,reload=restart,view=receive"`
+	// PostmasterTarget takes the mail of Postmaster (RFC 5321 §4.5.1)
+	// where no mailbox of that name answers; empty uses core.postmaster.
+	PostmasterTarget string `cfg:"smtpd.postmaster_target,format=address,maxlen=320,reload=next_session,view=receive"`
+	// Extensions is the most the listeners offer at EHLO; empty is
+	// everything this build serves.
+	Extensions []string            `cfg:"smtpd.extensions,enum=SIZE|8BITMIME|PIPELINING|ENHANCEDSTATUSCODES|SMTPUTF8|DSN|STARTTLS|REQUIRETLS|LIMITS|AUTH,later=CHUNKING|BINARYMIME,max=16,reload=next_session,view=receive"`
+	Listeners  map[string]Listener `cfg:"smtpd.listeners,required,nonempty,reload=restart,view=receive"`
+	Limits     SessionLimits       `cfg:"smtpd.limits,reload=next_session,view=receive"`
 	// Admission bounds what one client may try across its sessions and
 	// the instance's listeners (M4.5f, ARCHITECTURE "SMTP framing and
 	// admission safeguards", "Work before acceptance").
 	Admission      Admission       `cfg:"smtpd.admission,reload=next_session,view=receive"`
-	Timeouts       SessionTimeouts `cfg:"smtpd.timeouts,draft,reload=next_session,view=receive"`
+	Timeouts       SessionTimeouts `cfg:"smtpd.timeouts,reload=next_session,view=receive"`
 	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,required,nonempty,reload=next_transaction,view=receive|cleanup|queue"`
 	RelayDefault   string          `cfg:"smtpd.relay_default,enum=reject|permit,default=reject,reload=next_transaction,view=receive"`
 	// RelayRules decide each recipient before it is accepted; the first
@@ -996,11 +1006,24 @@ type SessionLimits struct {
 	// content (RFC 5321 §6.3): cleanup counts them and one more refuses
 	// the message at the end of DATA with 554 5.4.6 (ARCHITECTURE "Loop
 	// detection at the end of the headers on a public MX").
-	MaxReceivedHeaders    int64 `cfg:"smtpd.max_received_headers,min=1,max=1000,default=100,reload=next_session"`
-	MaxDataLineBytes      int64 `cfg:"smtpd.max_data_line_bytes,draft,min=1000,max=65536,default=1000,reload=next_session"`
-	MaxSessionMessages    int64 `cfg:"smtpd.max_session_messages,draft,min=1,max=10000,default=50,reload=next_session"`
-	MaxCommandBufferBytes int64 `cfg:"smtpd.max_command_buffer_bytes,draft,min=512,max=1048576,default=16384,reload=next_session"`
-	MaxPipelinedCommands  int64 `cfg:"smtpd.max_pipelined_commands,draft,min=1,max=1000,default=32,reload=next_session"`
+	MaxReceivedHeaders int64 `cfg:"smtpd.max_received_headers,min=1,max=1000,default=100,reload=next_session"`
+	// The header section and MIME structure cleanup reads (M10.3);
+	// content beyond a limit is refused at the end of DATA.
+	MaxHeaderBytes  int64 `cfg:"smtpd.max_header_bytes,min=1024,max=1048576,default=1048576,reload=next_session"`
+	MaxHeaderFields int64 `cfg:"smtpd.max_header_fields,min=10,max=100000,default=5000,reload=next_session"`
+	MaxMIMEDepth    int64 `cfg:"smtpd.max_mime_depth,min=1,max=100,default=100,reload=next_session"`
+	MaxMIMEParts    int64 `cfg:"smtpd.max_mime_parts,min=1,max=1000000,default=10000,reload=next_session"`
+	MaxMIMEBoundary int64 `cfg:"smtpd.max_mime_boundary_bytes,min=70,max=4096,default=2048,reload=next_session"`
+	// MaxAddressTokens bounds the pieces of one From or Sender field a
+	// visible sender check reads; a field with more is unreadable.
+	MaxAddressTokens int64 `cfg:"smtpd.max_address_tokens_per_header,min=10,max=1000000,default=10000,reload=next_session"`
+	// MaxPerDomain bounds the accepted recipients of one domain in a
+	// transaction; the next one is for a later transaction (452 4.5.3).
+	MaxPerDomain          int64 `cfg:"smtpd.max_recipients_per_domain,min=1,max=100000,default=100000,reload=next_session"`
+	MaxDataLineBytes      int64 `cfg:"smtpd.max_data_line_bytes,min=1000,max=65536,default=1000,reload=next_session"`
+	MaxSessionMessages    int64 `cfg:"smtpd.max_session_messages,min=1,max=10000,default=50,reload=next_session"`
+	MaxCommandBufferBytes int64 `cfg:"smtpd.max_command_buffer_bytes,min=512,max=1048576,default=16384,reload=next_session"`
+	MaxPipelinedCommands  int64 `cfg:"smtpd.max_pipelined_commands,min=1,max=1000,default=32,reload=next_session"`
 }
 
 // Admission holds the process-local abuse counters of an instance, per
@@ -1057,6 +1080,14 @@ type SessionTimeouts struct {
 	// Session is at most 6h: a prepared acceptance lives at most 6h in
 	// the queue, and the content of a session must fit into it.
 	Session Duration `cfg:"smtpd.session,min=1m,max=6h,default=1h,reload=next_session"`
+	// Handshake bounds a TLS handshake, Stage the external calls of one
+	// rule list, EndOfMessage those after the content (M10.3).
+	Handshake    Duration `cfg:"smtpd.tls_handshake,min=1s,max=2m,default=30s,reload=next_session"`
+	Stage        Duration `cfg:"smtpd.stage,min=1s,max=5m,default=30s,reload=next_transaction"`
+	EndOfMessage Duration `cfg:"smtpd.end_of_message,min=1s,max=10m,default=30s,reload=next_transaction"`
+	// BeforeQueue bounds cleanup's before_queue list, which never gets more
+	// than half of queue.handoff_timeout.
+	BeforeQueue Duration `cfg:"smtpd.before_queue,min=100ms,max=5m,default=5m,reload=next_transaction,view=cleanup"`
 }
 
 // InboundDomain is a served domain and the route that owns its recipients.

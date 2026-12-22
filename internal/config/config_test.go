@@ -132,7 +132,7 @@ func TestShowIsDeterministicAndLabelled(t *testing.T) {
 
 	if !strings.Contains(a, "smtpd.port = 2525  # reload restart, file test.yaml:21:") ||
 		!strings.Contains(a, "smtpd.greeting = 30s  # reload next_session, default (built-in)") ||
-		!strings.Contains(a, "smtpd.max_session_messages = 50  # reload next_session, draft, default") {
+		!strings.Contains(a, "logging.level = \"info\"  # reload next_session, draft, default") {
 		t.Fatalf("provenance missing:\n%s", a)
 	}
 }

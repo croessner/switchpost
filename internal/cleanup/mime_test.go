@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
 
 // TestMIMEScanner (RFC 6532 §3.7): a non-ASCII octet in the header of a
@@ -71,7 +73,7 @@ func TestMIMEScanner(t *testing.T) {
 
 	for name, c := range cases {
 		for _, size := range []int{1, 7, 1 << 20} {
-			m := newMIMEScanner()
+			m := newMIMEScanner(cleanupwire.DefaultParse)
 
 			for p := c.msg; p != ""; {
 				n := min(size, len(p))
@@ -104,7 +106,7 @@ func TestMIMEScannerDepth(t *testing.T) {
 	}
 
 	for levels, want := range map[int]bool{maxMIMEDepth - 2: false, maxMIMEDepth - 1: false, maxMIMEDepth: true} {
-		m := newMIMEScanner()
+		m := newMIMEScanner(cleanupwire.DefaultParse)
 		m.scan([]byte(deep(levels)))
 
 		if m.eight != want {
@@ -115,7 +117,7 @@ func TestMIMEScannerDepth(t *testing.T) {
 	// Sibling messages are no nesting.
 	siblings := "Content-Type: multipart/mixed; boundary=s\r\n\r\n" +
 		strings.Repeat("--s\r\nContent-Type: message/rfc822\r\n\r\nSubject: x\r\n\r\nbody\r\n", 3*maxMIMEDepth) + "--s--\r\n"
-	sib := newMIMEScanner()
+	sib := newMIMEScanner(cleanupwire.DefaultParse)
 	sib.scan([]byte(siblings))
 	sib.finish()
 
@@ -124,7 +126,7 @@ func TestMIMEScannerDepth(t *testing.T) {
 	}
 
 	msgs := strings.Repeat("Content-Type: message/rfc822\r\n\r\n", maxMIMEDepth+1)
-	m := newMIMEScanner()
+	m := newMIMEScanner(cleanupwire.DefaultParse)
 	m.scan([]byte(msgs))
 
 	if !m.eight {
@@ -157,7 +159,7 @@ func TestTLSRequiredTag(t *testing.T) {
 	}
 
 	for msg, want := range cases {
-		m := newMIMEScanner()
+		m := newMIMEScanner(cleanupwire.DefaultParse)
 		m.scan([]byte(msg))
 		m.finish()
 

@@ -99,7 +99,22 @@ func (e *extEntry) inline() bool {
 // observed filter never shortens the enforced entries' budget.
 type budget struct{ deadline time.Time }
 
-func newBudget() *budget { return &budget{deadline: time.Now().Add(stageBudget)} }
+func newBudget(d time.Duration) *budget { return &budget{deadline: time.Now().Add(d)} }
+
+// limit is the time of the external calls of one stage: smtpd.stage, or
+// smtpd.end_of_message after the content.
+func (r *rules) limit(stage string) time.Duration {
+	d := r.stageTime
+	if stage == "end_of_message" {
+		d = r.messageTime
+	}
+
+	if d <= 0 {
+		return stageBudget
+	}
+
+	return d
+}
 
 // within gives an enforced call or lookup the rest of the budget.
 func (b *budget) within(parent context.Context) (context.Context, context.CancelFunc) {

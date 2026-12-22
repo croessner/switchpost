@@ -656,7 +656,7 @@ core.instances:
     smtpd.max_tls_handshakes: 40
     # Inbound role mailbox fallback, distinct from the operational notification target.
     # Provision this concrete mailbox in the example.org directory.
-    smtpd.postmaster_target: "mail-operations@example.org"  # draft
+    smtpd.postmaster_target: "mail-operations@example.org"
     smtpd.listeners:
       public-mx:
         smtpd.milter_service: "MX"
@@ -677,8 +677,8 @@ core.instances:
         # smtpd.offer_requiretls: false
 
     # Capability ceiling only. Advertise only usable features for this listener and TLS state. CHUNKING and BINARYMIME are separate gates.
-    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft
-    smtpd.timeouts:  # draft
+    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]
+    smtpd.timeouts:
       smtpd.greeting: "30s"
       smtpd.command: "5m"
       smtpd.data: "10m"
@@ -711,20 +711,20 @@ core.instances:
       smtpd.progress_grace: "30s"
       smtpd.min_data_bytes_per_second: 500
     smtpd.limits:
-      smtpd.max_address_tokens_per_header: 10000  # draft
-      smtpd.max_mime_depth: 32  # draft
-      smtpd.max_mime_parts: 1000  # draft
-      smtpd.max_mime_boundary_bytes: 256  # draft
+      smtpd.max_address_tokens_per_header: 10000
+      smtpd.max_mime_depth: 32
+      smtpd.max_mime_parts: 1000
+      smtpd.max_mime_boundary_bytes: 256
       smtpd.max_message_bytes: 52428800
       smtpd.max_header_bytes: 262144
       smtpd.max_header_fields: 500
       smtpd.max_received_headers: 100
       smtpd.max_accepted_recipients: 100
-      smtpd.max_data_line_bytes: 1000  # draft
-      smtpd.max_session_messages: 50  # draft
-      smtpd.max_recipients_per_domain: 100  # draft
-      smtpd.max_command_buffer_bytes: 16384  # draft
-      smtpd.max_pipelined_commands: 32  # draft
+      smtpd.max_data_line_bytes: 1000
+      smtpd.max_session_messages: 50
+      smtpd.max_recipients_per_domain: 100
+      smtpd.max_command_buffer_bytes: 16384
+      smtpd.max_pipelined_commands: 32
     smtpd.rate_limits_ref: [by-client]
     smtpd.on_rate_limit_exceeded: defer
     smtpd.domain_checks:  # draft
@@ -1377,8 +1377,8 @@ core.instances:
         smtpd.xclient:
           smtpd.trusted_peers: ["10.20.0.21/32"]
           smtpd.attributes: ["ADDR", "PORT"]
-    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "AUTH"]  # draft
-    smtpd.timeouts:  # draft
+    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "AUTH"]
+    smtpd.timeouts:
       smtpd.greeting: "30s"
       smtpd.command: "5m"
       smtpd.data: "10m"
@@ -1407,20 +1407,20 @@ core.instances:
       smtpd.progress_grace: "30s"
       smtpd.min_data_bytes_per_second: 500
     smtpd.limits:
-      smtpd.max_address_tokens_per_header: 10000  # draft
-      smtpd.max_mime_depth: 32  # draft
-      smtpd.max_mime_parts: 1000  # draft
-      smtpd.max_mime_boundary_bytes: 256  # draft
+      smtpd.max_address_tokens_per_header: 10000
+      smtpd.max_mime_depth: 32
+      smtpd.max_mime_parts: 1000
+      smtpd.max_mime_boundary_bytes: 256
       smtpd.max_message_bytes: 52428800
       smtpd.max_header_bytes: 262144
       smtpd.max_header_fields: 500
       smtpd.max_received_headers: 100
       smtpd.max_accepted_recipients: 100
-      smtpd.max_data_line_bytes: 1000  # draft
-      smtpd.max_session_messages: 50  # draft
-      smtpd.max_recipients_per_domain: 100  # draft
-      smtpd.max_command_buffer_bytes: 16384  # draft
-      smtpd.max_pipelined_commands: 32  # draft
+      smtpd.max_data_line_bytes: 1000
+      smtpd.max_session_messages: 50
+      smtpd.max_recipients_per_domain: 100
+      smtpd.max_command_buffer_bytes: 16384
+      smtpd.max_pipelined_commands: 32
     smtpd.authentication:
       smtpd.provider: nauthilus
       smtpd.auth_profile_ref: mail-auth
@@ -1937,8 +1937,8 @@ core.instances:
       #   # With a key (at least 32 bytes, shared with srsmail) each copy needs a grant for its bytes and envelope,
       #   # and one submitted again after a lost reply gets the first queue ID instead of a second job.
       #   smtpd.prepared_grant_key: "${file:/run/secrets/srsmail-grant}"
-    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft
-    smtpd.timeouts:  # draft
+    smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]
+    smtpd.timeouts:
       smtpd.greeting: "30s"
       smtpd.command: "5m"
       smtpd.data: "10m"
@@ -1967,20 +1967,20 @@ core.instances:
       smtpd.progress_grace: "30s"
       smtpd.min_data_bytes_per_second: 500
     smtpd.limits:
-      smtpd.max_address_tokens_per_header: 10000  # draft
-      smtpd.max_mime_depth: 32  # draft
-      smtpd.max_mime_parts: 1000  # draft
-      smtpd.max_mime_boundary_bytes: 256  # draft
+      smtpd.max_address_tokens_per_header: 10000
+      smtpd.max_mime_depth: 32
+      smtpd.max_mime_parts: 1000
+      smtpd.max_mime_boundary_bytes: 256
       smtpd.max_message_bytes: 52428800
       smtpd.max_header_bytes: 262144
       smtpd.max_header_fields: 500
       smtpd.max_received_headers: 100
       smtpd.max_accepted_recipients: 100
-      smtpd.max_data_line_bytes: 1000  # draft
-      smtpd.max_session_messages: 50  # draft
-      smtpd.max_recipients_per_domain: 100  # draft
-      smtpd.max_command_buffer_bytes: 16384  # draft
-      smtpd.max_pipelined_commands: 32  # draft
+      smtpd.max_data_line_bytes: 1000
+      smtpd.max_session_messages: 50
+      smtpd.max_recipients_per_domain: 100
+      smtpd.max_command_buffer_bytes: 16384
+      smtpd.max_pipelined_commands: 32
 
     # Replace all three placeholder SHA-256 SPKI digests. The incoming map returns a partner value.
     # The outgoing map returns a TLS profile name for the logical next hop, independent of recipient addresses.
@@ -2780,7 +2780,7 @@ core.instances:
 # lua.sha256: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 
 # X. Activate only after end-to-end capability tests. CHUNKING alone never grants BINARYMIME.
-# smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "CHUNKING"]  # draft
+# smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "CHUNKING"]
 
 # Y. Optional internal outbound provenance. Negotiate each permitted extension separately before MAIL.
 # smtp.provenance:  # draft

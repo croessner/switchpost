@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
@@ -34,6 +35,8 @@ var (
 type rules struct {
 	classOf                                 map[string]string // smtpd.recipient_class of the static domains
 	relayOpen                               bool              // smtpd.relay_default: permit
+	stageTime, messageTime                  time.Duration     // smtpd.timeouts
+	addressTokens                           int               // smtpd.max_address_tokens_per_header, 0: no bound
 	relayRules                              []relayRule       // empty: served domains on every listener (M1)
 	relayHost                               string            // route of external recipients, empty without
 	mailRules                               []mailRule
@@ -236,6 +239,7 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 
 	r.routes, r.classOf = map[string]string{}, map[string]string{}
 	r.relayOpen = ic.RelayDefault == "permit"
+	r.stageTime, r.messageTime, r.addressTokens = ic.Timeouts.Stage.Std(), ic.Timeouts.EndOfMessage.Std(), int(ic.Limits.MaxAddressTokens)
 
 	for _, d := range ic.InboundDomains {
 		if d.Domain != "" {
@@ -595,7 +599,7 @@ func (r *rules) mailAction(ctx context.Context, c *mailRule, f sessionFacts, sen
 	case c.use == "unlisted_sender":
 		return r.unlistedSender(ctx, f, sender)
 	case c.use == "unknown_sender_domain":
-		ctx, cancel := context.WithTimeout(ctx, stageBudget)
+		ctx, cancel := context.WithTimeout(ctx, r.limit("mail_from"))
 		defer cancel()
 
 		return r.dnsCheck(ctx, c.use, f, sender)
@@ -783,7 +787,7 @@ func destinationOf(final bool) string {
 // budget, observed on the observation queue, which always continues.
 func (r *rules) entryAction(ctx context.Context, e *extEntry, mode, id string, f sessionFacts, req extRequest) string {
 	req = r.requestFacts(f, req)
-	b := newBudget()
+	b := newBudget(r.limit(req.stage))
 
 	if mode == "observe" {
 		// The header section is content: an observed end-of-headers

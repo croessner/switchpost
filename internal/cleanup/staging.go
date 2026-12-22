@@ -93,8 +93,8 @@ func (m *msg) runStaged(ctx context.Context) error {
 		return m.finishAbort(ctx)
 	case streamHeader:
 		return m.refuseAfterAbort(ctx, "cleanup.header_too_large")
-	case streamHops:
-		return m.refuseAfterAbort(ctx, "cleanup.too_many_hops")
+	case streamHops, streamShape:
+		return m.refuseAfterAbort(ctx, contentReason[result])
 	case streamStagingFull:
 		return m.refuseAfterAbort(ctx, "cleanup.staging_full")
 	default:
@@ -137,7 +137,12 @@ func (m *msg) runStaged(ctx context.Context) error {
 // timeout. It returns a refusal's catalog key, or the changed header
 // fields (nil when unchanged).
 func (m *msg) beforeQueue(ctx context.Context, f facts) (string, []luahost.Field) {
-	dctx, cancel := context.WithTimeout(ctx, m.g.handoff/2)
+	limit := m.g.handoff / 2
+	if m.g.beforeQueue > 0 {
+		limit = min(limit, m.g.beforeQueue)
+	}
+
+	dctx, cancel := context.WithTimeout(ctx, limit)
 	o := m.g.policy.decide(dctx, f)
 	late := o.late || dctx.Err() != nil
 
@@ -195,17 +200,17 @@ func (m *msg) stage() (*staged, streamResult) {
 
 	st := &staged{s: m.s, max: m.g.stagingMax, f: f}
 
-	var mime *mimeScanner
+	mime := newMIMEScanner(m.parse())
 
 	if onField, found := m.g.policy.contentChecker(); onField != nil {
-		mime, st.content = newMIMEFieldScanner(onField), found
+		mime, st.content = newMIMEFieldScanner(m.parse(), onField), found
 	}
 
-	if r := st.read(m.c.Content(cleanupwire.OpEnd), mime, m.maxReceived()); r != streamOK {
+	if r := st.read(m.c.Content(cleanupwire.OpEnd), mime, newHeaderScanner(m.maxReceived(), m.parse())); r != streamOK {
 		return st, r
 	}
 
-	if mime != nil {
+	if st.content != nil {
 		st.content.incomplete = mime.incomplete
 	}
 
@@ -222,8 +227,8 @@ func (m *msg) stage() (*staged, streamResult) {
 
 // read stages the content and checks the end frame; it reads to the end
 // even after a write failure so the connection stays in step.
-func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner, maxReceived int) streamResult {
-	scan := newHeaderScanner(maxReceived)
+func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner, scan *headerScanner) streamResult {
+	shape := mime // scanWhileStaged gives the scanner up after a failure
 	raw := sha256.New()
 	buf := make([]byte, ipc.MaxContent)
 	headerOK, full, failed := true, false, false
@@ -261,17 +266,15 @@ func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner, maxReceived int
 		return streamMismatch
 	}
 
-	return stagedResult(scan.hops, headerOK, full, failed)
+	return stagedResult(contentVerdict(scan.hops, headerOK, shape.beyond), full, failed)
 }
 
-// stagedResult classifies staged content whose end frame matched: hops
-// before the header bound, both before the staging limits.
-func stagedResult(hops, headerOK, full, failed bool) streamResult {
+// stagedResult classifies staged content whose end frame matched: what the
+// content is refused for before the staging limits.
+func stagedResult(verdict streamResult, full, failed bool) streamResult {
 	switch {
-	case hops:
-		return streamHops
-	case !headerOK:
-		return streamHeader
+	case verdict != streamOK:
+		return verdict
 	case full:
 		return streamStagingFull
 	case failed:
@@ -442,7 +445,7 @@ func (o *sealOut) close() bool {
 // st.fields is set) and the rest of the staged message to the queue and
 // checks what it stored.
 func (m *msg) seal(st *staged) (int64, string, streamResult) {
-	out := &sealOut{q: m.q, hdr: m.traceHeader(m.trace()), sealed: sha256.New(), mime: newMIMEScanner()}
+	out := &sealOut{q: m.q, hdr: m.traceHeader(m.trace()), sealed: sha256.New(), mime: newMIMEScanner(m.parse())}
 	ok := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil
 
 	from := int64(0)

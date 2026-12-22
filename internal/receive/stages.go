@@ -148,7 +148,7 @@ type stageResult struct {
 // permit or reject, explicit or by default, into defer (Postfix
 // access(5)). All external calls share one stage budget.
 func (st *stage) decide(ctx context.Context, r *rules, f stageFacts, req extRequest) stageResult {
-	b := newBudget()
+	b := newBudget(r.limit(st.name))
 
 	req.stage, req.facts = st.name, f
 

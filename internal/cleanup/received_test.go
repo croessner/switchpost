@@ -3,6 +3,8 @@ package cleanup
 import (
 	"strings"
 	"testing"
+
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
 
 // TestHeaderScannerUTF8 (M3.6 WP-3b): only field and
@@ -20,7 +22,7 @@ func TestHeaderScannerUTF8(t *testing.T) {
 		{"Subject: a\r\n\r\nGr\u00fc\u00dfe\r\n", false},
 	} {
 		for split := 1; split < len(tc.in); split++ {
-			h := newHeaderScanner(0)
+			h := newHeaderScanner(0, cleanupwire.DefaultParse)
 			h.scan([]byte(tc.in[:split]))
 			h.scan([]byte(tc.in[split:]))
 
@@ -57,7 +59,7 @@ func TestHeaderScannerHops(t *testing.T) {
 		{"space in name", "Rece ived: x\r\n" + received(101) + "\r\nbody\r\n", false},
 	} {
 		for _, split := range []int{1, 7, len(tc.in) / 2} {
-			h := newHeaderScanner(100)
+			h := newHeaderScanner(100, cleanupwire.DefaultParse)
 			ok := h.scan([]byte(tc.in[:split])) && h.scan([]byte(tc.in[split:]))
 
 			if h.hops != tc.hops || ok == tc.hops {
@@ -66,7 +68,7 @@ func TestHeaderScannerHops(t *testing.T) {
 		}
 	}
 
-	if h := newHeaderScanner(0); !h.scan([]byte(received(500)+"\r\n")) || h.hops {
+	if h := newHeaderScanner(0, cleanupwire.DefaultParse); !h.scan([]byte(received(500)+"\r\n")) || h.hops {
 		t.Fatal("no bound refused")
 	}
 }

@@ -63,21 +63,21 @@ func TestMIMEHeaderRule(t *testing.T) {
 		"deferred":         {part("Content-Type: application/x-later"), "content/cleanup.policy_deferred"},
 		"signed":           {"Content-Type: multipart/signed; boundary=s\r\n\r\n--s\r\nContent-Type: text/plain\r\n\r\nx\r\n--s--\r\n", ""},
 		"oversized field":  {part("Content-Disposition: attachment;\r\n\tx=\"" + strings.Repeat("x", 17000) + "\";\r\n\tfilename=\"a.pdf\""), "content/cleanup.policy_denied"},
-		"too deep":         {strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 20) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
+		"too deep":         {strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 101) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.structure_limit"},
 		"too many parts":   {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n", 1001) + "--b--\r\n", "content/cleanup.policy_denied"},
 		"many parts":       {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n", 999) + "--b--\r\n", ""},
 		"long body line":   {part("Content-Type: text/plain") + strings.Repeat("y", 20000) + "\r\n", ""},
 		"too many fields":  {"Subject: s\r\n" + strings.Repeat("Content-X: y\r\n", 10001) + "\r\nhi\r\n", "content/cleanup.policy_denied"},
 		"unreadable type":  {"Content-Type: multipart/mixed\r\n\r\n--b\r\nContent-Type: application/octet-stream; name=\"a.exe\"\r\n\r\nA\r\n--b--\r\n", "content/cleanup.policy_denied"},
 		"long name":        {"Subject: s\r\n" + strings.Repeat("X", 17000) + ": v\r\nContent-Type: application/x-msdownload; name=\"x.exe\"\r\n\r\nA\r\n", "content/cleanup.policy_denied"},
-		"mixed nesting":    {strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 9) + strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 9) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
-		"nesting reversed": {strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 9) + strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 9) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.policy_denied"},
-		"mixed at limit":   {strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 8) + strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 8) + "Subject: x\r\n\r\nhi\r\n", ""},
+		"mixed nesting":    {strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 51) + strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 50) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.structure_limit"},
+		"nesting reversed": {strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 51) + strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 50) + "Subject: x\r\n\r\nhi\r\n", "content/cleanup.structure_limit"},
+		"mixed at limit":   {strings.Repeat("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n", 50) + strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 50) + "Subject: x\r\n\r\nhi\r\n", ""},
 		"message parts":    {"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + strings.Repeat("--b\r\nContent-Type: message/rfc822\r\n\r\nSubject: x\r\n\r\nhi\r\n", 600) + "--b--\r\n", "content/cleanup.policy_denied"},
 		"defer then long":  {"Subject: s\r\nContent-Type: application/x-later\r\n" + strings.Repeat("X", 17000) + ": v\r\n\r\nA\r\n", "content/cleanup.policy_deferred"},
 		"not a content":    {"X-Note: name=\"a.exe\"\r\n\r\nbody\r\n", ""},
 	} {
-		if _, reason := sendStaged(t, f.dial(), tc.body); reason != tc.reason {
+		if _, reason := sendStaged(t, f.dial(), tc.body, manyFields); reason != tc.reason {
 			t.Errorf("%s: %q, want %q\n%s", name, reason, tc.reason, logs.String())
 		}
 	}
@@ -97,7 +97,7 @@ func TestMIMEHeaderRule(t *testing.T) {
 	// field behind it is never matched.
 	logs.Reset()
 
-	if _, reason := sendStaged(t, f.dial(), strings.Repeat("Content-X: y\r\n", 10001)+"Content-Type: multipart/signed; boundary=s\r\n\r\n--s--\r\n"); reason != "content/cleanup.policy_denied" || strings.Contains(logs.String(), "content rule matched") {
+	if _, reason := sendStaged(t, f.dial(), strings.Repeat("Content-X: y\r\n", 10001)+"Content-Type: multipart/signed; boundary=s\r\n\r\n--s--\r\n", manyFields); reason != "content/cleanup.policy_denied" || strings.Contains(logs.String(), "content rule matched") {
 		t.Errorf("spent budget: %q %s", reason, logs.String())
 	}
 

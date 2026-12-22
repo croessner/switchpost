@@ -795,7 +795,7 @@ func TestHeaderScanner(t *testing.T) {
 		{" leading continuation\r\n", true},
 		{":empty name\r\n", true},
 	} {
-		h := newHeaderScanner(0)
+		h := newHeaderScanner(0, cleanupwire.DefaultParse)
 		h.scan([]byte(tc.in))
 
 		if h.done != tc.done {

@@ -41,6 +41,7 @@ var (
 	replyUnavailable  = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 3, Detail: 0}, Lines: []string{"Message not accepted, try again later"}}
 	replyTooMany      = smtp.Reply{Code: 452, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 5, Detail: 3}, Lines: []string{"Too many recipients"}}
 	replyHeaderTooBig = smtp.Reply{Code: 552, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 3, Detail: 4}, Lines: []string{"Header section too large"}}
+	replyStructure    = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 0}, Lines: []string{"Message structure exceeds a limit"}}
 	replyMalformed    = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 0}, Lines: []string{"Message content malformed"}}
 	replyGrantDenied  = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"No valid grant for this copy"}}
 	replyCopyConflict = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"This copy was accepted with other content"}}
@@ -61,8 +62,12 @@ type Policy struct {
 	// MaxFinal is cleanup.max_final_recipients: an RCPT whose alias
 	// leaves would cross it gets 452 4.5.3 at RCPT, not at DATA.
 	MaxFinal int
-	// MaxReceived is smtpd.max_received_headers, sent with each Begin.
+	// MaxReceived is smtpd.max_received_headers and Parse the bounds of the
+	// message's structure, sent with each Begin.
 	MaxReceived int
+	Parse       *cleanupwire.ParseLimits
+	// MaxPerDomain bounds the accepted recipients of one domain (0: none).
+	MaxPerDomain int
 	// OriginalTo names the routes whose copies carry X-Original-To: a
 	// mailbox reached from two received addresses stays two recipients
 	// there, one copy each (ARCHITECTURE "Isolated copies", M4.1 WP-3).
@@ -178,6 +183,12 @@ type session struct {
 	// forwarding service prepared passes without verification, address
 	// mappings, automatic copies or content rules.
 	prepared bool
+	// handshakes are the instance's slots of smtpd.max_tls_handshakes, and
+	// shaking whether the session holds one.
+	handshakes chan struct{}
+	shaking    bool
+	// perDomain counts the accepted recipients by received domain.
+	perDomain map[string]int
 	// fixed is the generation a handoff pins for its login and transaction;
 	// nil for an SMTP session, whose transactions pin their own.
 	fixed *generation
@@ -475,6 +486,11 @@ func (s *session) rcptGate(to smtp.RcptTo) smtp.Reply {
 		return replyTooMany
 	}
 
+	// smtpd.max_recipients_per_domain: the next transaction takes them.
+	if s.p.MaxPerDomain > 0 && s.perDomain[config.DomainKey(to.Path.Domain)] >= s.p.MaxPerDomain {
+		return replyTooMany
+	}
+
 	return s.grant.rcpt(s.from, to, s.requireTLS)
 }
 
@@ -698,6 +714,14 @@ func (s *session) accepted(received string, targets ...string) {
 	s.sources = append(s.sources, origin{received: received, canonical: target, returns: returns})
 	s.origins++
 	s.target = ""
+
+	if s.perDomain == nil {
+		s.perDomain = map[string]int{}
+	}
+
+	if at := strings.LastIndexByte(received, '@'); at >= 0 {
+		s.perDomain[config.DomainKey(received[at+1:])]++
+	}
 }
 
 // maxMergedBytes bounds the encoding of a merged recipient well below
@@ -777,7 +801,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		Trace: s.trace.SpanContext().String(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
 
@@ -1180,6 +1204,7 @@ func (s *session) outcome(m ipc.Message) smtp.DataResult {
 var contentRefusals = map[string]smtp.Reply{
 	"cleanup.header_too_large": replyHeaderTooBig,
 	"cleanup.too_many_hops":    replyTooManyHops,
+	"cleanup.structure_limit":  replyStructure,
 	"cleanup.policy_denied":    replyMessageDenied,
 	"cleanup.policy_deferred":  replyDataDefer,
 	"cleanup.staging_full":     replyStorageFull,
@@ -1253,7 +1278,7 @@ func (s *session) Reset(context.Context) {
 		s.endTrace()
 	}
 
-	s.from, s.sender, s.eightBit, s.rcpts, s.origins, s.sources = "", "", false, nil, 0, nil
+	s.from, s.sender, s.eightBit, s.rcpts, s.origins, s.sources, s.perDomain = "", "", false, nil, 0, nil, nil
 	s.requireTLS, s.smtputf8 = false, false
 	s.ret, s.envID = "", ""
 	s.inMail, s.size = false, 0

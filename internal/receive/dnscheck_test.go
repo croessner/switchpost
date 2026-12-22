@@ -413,7 +413,7 @@ func TestDNSRulesCombined(t *testing.T) {
 	})
 	r.dns = &slowDNS{}
 
-	b := newBudget()
+	b := newBudget(stageBudget)
 	f := sessionFacts{listener: "mx", client: netip.MustParseAddr("198.51.100.1")}
 	start := time.Now()
 

@@ -129,6 +129,14 @@ type ServerConfig struct {
 	// OnHandshake, when set, sees every TLS handshake.
 	OnHandshake func(took time.Duration, err error)
 
+	// NoPipelining and NoLimits leave the keyword out of the EHLO reply. A
+	// client that pipelines anyway is served, or closed with
+	// ForbidUnauthPipelining.
+	NoPipelining, NoLimits bool
+	// HandshakeTimeout bounds a TLS handshake, default 30 s and never more
+	// than CommandTimeout.
+	HandshakeTimeout time.Duration
+
 	MaxMessageBytes int64 // SIZE and the DATA limit
 	MaxRecipients   int   // default 100; further RCPT get 452 4.5.3
 	MaxMessages     int   // DATA attempts per session (refused ones count), default 50
@@ -253,6 +261,7 @@ func (c ServerConfig) withDefaults() ServerConfig {
 	setInt(&c.MaxAuthAttempts, defaultMaxAuthAttempts)
 	setDur(&c.CommandTimeout, defaultCommandTimeout)
 	setDur(&c.DataTimeout, defaultDataTimeout)
+	setDur(&c.HandshakeTimeout, maxHandshake)
 	setDur(&c.SessionTimeout, defaultSessionTimeout)
 
 	if c.DataDiscard <= 0 {
@@ -622,11 +631,11 @@ func (s *session) groupEnds(cmd Command) bool {
 	case "QUIT":
 		return false
 	case "MAIL", "RCPT", "RSET":
-		return !s.extended
+		return !s.extended || s.cfg.NoPipelining
 	case "AUTH":
 		mech, _, hasInitial, ok := splitAuth(cmd)
 
-		return !s.extended || !ok || !hasInitial || mech != "PLAIN"
+		return !s.extended || s.cfg.NoPipelining || !ok || !hasInitial || mech != "PLAIN"
 	}
 
 	return true
@@ -795,7 +804,15 @@ func (s *session) cmdHello(cmd Command) error {
 func (s *session) helloReply(extended bool) Reply {
 	lines := []string{s.cfg.Hostname}
 	if extended {
-		lines = append(lines, "PIPELINING", "SIZE "+strconv.FormatInt(s.cfg.MaxMessageBytes, 10), limitsLine(s.rcptMax(), s.cfg.MaxMessages))
+		if !s.cfg.NoPipelining {
+			lines = append(lines, "PIPELINING")
+		}
+
+		lines = append(lines, "SIZE "+strconv.FormatInt(s.cfg.MaxMessageBytes, 10))
+		if !s.cfg.NoLimits {
+			lines = append(lines, limitsLine(s.rcptMax(), s.cfg.MaxMessages))
+		}
+
 		if s.cfg.EightBitMIME {
 			lines = append(lines, "8BITMIME")
 		}

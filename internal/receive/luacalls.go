@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/smtp"
@@ -96,7 +97,7 @@ func (r *rules) callNarrow(ctx context.Context, f sessionFacts, offered []string
 }
 
 func (r *rules) narrow(ctx context.Context, c luaCall, f sessionFacts, req extRequest) (extResult, error) {
-	ctx, cancel := newBudget().within(ctx)
+	ctx, cancel := newBudget(r.limit(req.stage)).within(ctx)
 	defer cancel()
 
 	res, err := c.ext.ext.call(ctx, r.requestFacts(f, req))
@@ -139,6 +140,56 @@ func (s *session) StartTLS(ctx context.Context) smtp.Reply {
 		return replyTLSDeferred
 	}
 
+	if rp := s.starttlsCalls(ctx); rp.Code != 0 {
+		return rp
+	}
+
+	// Last, so a refusal above holds no slot.
+	if !s.takeHandshake() {
+		s.admissionRefused(limitHandshakes)
+
+		return replyTLSDeferred
+	}
+
+	return smtp.Reply{}
+}
+
+// limitHandshakes names smtpd.max_tls_handshakes in telemetry.
+const limitHandshakes = "tls_handshakes"
+
+// takeHandshake takes a slot for the handshake about to run, false when
+// none is free. The server runs one session on one goroutine, so the flag
+// needs no lock.
+func (s *session) takeHandshake() bool {
+	if s.handshakes == nil || s.shaking {
+		return true
+	}
+
+	select {
+	case s.handshakes <- struct{}{}:
+		s.shaking = true
+
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *session) freeHandshake() {
+	if s.shaking {
+		s.shaking = false
+		<-s.handshakes
+	}
+}
+
+// handshakeDone records an inbound handshake and frees its slot.
+func (s *session) handshakeDone(took time.Duration, err error) {
+	s.freeHandshake()
+	handshakeTimed(took, err)
+}
+
+// starttlsCalls runs the inbound.starttls bindings.
+func (s *session) starttlsCalls(ctx context.Context) smtp.Reply {
 	if !s.p.Rules.hasCalls("inbound.starttls") {
 		return smtp.Reply{}
 	}
