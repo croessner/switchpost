@@ -514,12 +514,12 @@ func TestClientCertificateRules(t *testing.T) {
 	with := sessionFacts{listener: "mx", certFP: fp}
 	other := sessionFacts{listener: "mx", certFP: certFingerprint([]byte("other"))}
 
-	if _, _, ok := r.relay(ctx, with, false, "x@example.net", false); !ok {
+	if _, _, ok := r.relay(ctx, with, destExternal, "x@example.net", false); !ok {
 		t.Error("pinned certificate may not relay")
 	}
 
 	for name, f := range map[string]sessionFacts{"other": other, "none": {listener: "mx"}} {
-		if _, _, ok := r.relay(ctx, f, false, "x@example.net", false); ok {
+		if _, _, ok := r.relay(ctx, f, destExternal, "x@example.net", false); ok {
 			t.Errorf("%s certificate relays", name)
 		}
 

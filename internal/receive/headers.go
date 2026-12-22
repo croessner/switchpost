@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -89,11 +90,33 @@ type headerScan struct {
 // applies: the sender checks need an authenticated session, every other
 // rule and the default reject run in all; nil otherwise.
 func (s *session) headerScan() *headerScan {
-	if s.p.Rules == nil || !s.p.Rules.headerStage(s.account()) {
+	if s.p.Rules == nil || !s.p.Rules.headerStage(s.account()) && !s.p.Rules.endOfMessage.needsKind() {
 		return nil
 	}
 
 	return &headerScan{}
+}
+
+// needsKind reports whether a rule of the list asks for the message kind.
+func (st *stage) needsKind() bool {
+	return slices.ContainsFunc(st.rules, func(c stageRule) bool { return len(c.kinds) > 0 })
+}
+
+// kind is the message's kind by its first Content-Type field; a section
+// too long to keep is a plain message.
+func (h *headerScan) kind() string {
+	if h == nil || h.over {
+		return "message"
+	}
+
+	fields, _, _ := parseHeader(bytes.NewReader(h.buf), int64(len(h.buf)))
+	for _, f := range fields {
+		if strings.EqualFold(f.name, "Content-Type") {
+			return luahost.ReportKind(f.rawValue())
+		}
+	}
+
+	return "message"
 }
 
 func (h *headerScan) write(p []byte) {

@@ -13,6 +13,12 @@ import (
 
 // Replies of the recipient directory and the RCPT rules (docs/status.md).
 var (
+	// The reasons of the other recipient classes: the client sees the same
+	// codes (docs/status.md).
+	replyUnknownRelayRcpt = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Lines: []string{"No such relay recipient"}}
+	replyUnknownAlias     = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Lines: []string{"No such alias"}}
+	replyUnknownVirtual   = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Lines: []string{"No such virtual mailbox"}}
+	replyListed           = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Client address is on a block list"}}
 	replyUnknownRecipient = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Lines: []string{"No such mailbox"}}
 	replyRcptDenied       = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Recipient address rejected"}}
 	replyRcptDeferred     = smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"Recipient temporarily refused, try again later"}}
@@ -31,6 +37,30 @@ type rcptDir struct {
 	// sender may reach them, and only the exact address counts, never
 	// one without its extension.
 	returns bool
+	class   string // smtpd.recipient_class
+}
+
+// unknownReplies are the refusals of an unknown recipient by class.
+var unknownReplies = map[string]smtp.Reply{
+	"": replyUnknownRecipient, "local": replyUnknownRecipient, "relay": replyUnknownRelayRcpt,
+	"virtual_alias": replyUnknownAlias, "virtual_mailbox": replyUnknownVirtual,
+}
+
+// unknownKeys are their catalog keys.
+var unknownKeys = []keyed{
+	{replyUnknownRecipient, keyUnknown}, {replyUnknownRelayRcpt, keyUnknownRelay},
+	{replyUnknownAlias, keyUnknownAlias}, {replyUnknownVirtual, keyUnknownVirtual},
+}
+
+// unknownKey is the key of an unknown-recipient refusal, or "".
+func unknownKey(rp smtp.Reply) string {
+	for _, k := range unknownKeys {
+		if sameReply(k.reply, rp) {
+			return k.key
+		}
+	}
+
+	return ""
 }
 
 type rcptRule struct {
@@ -42,6 +72,9 @@ type rcptRule struct {
 	clients, notClients            []netip.Prefix
 	certs                          map[string]bool // smtpd.tls_client_fingerprint_in
 	ext                            *extEntry       // a policy service instead of an action
+	zones                          []string        // smtpd.dnsbl_zones
+	codes                          []netip.Prefix  // smtpd.dnsbl_codes
+	onError                        string          // of a block list check
 }
 
 func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
@@ -52,7 +85,7 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 	for _, d := range ic.InboundDomains {
 		if d.RecipientsMap != "" && d.Domain != "" {
 			m := ic.Maps[d.RecipientsMap]
-			r.dirs[config.DomainKey(d.Domain)] = rcptDir{name: d.RecipientsMap, m: lk.build(ic, d.RecipientsMap, directoryMap),
+			r.dirs[config.DomainKey(d.Domain)] = rcptDir{name: d.RecipientsMap, m: lk.build(ic, d.RecipientsMap, directoryMap), class: d.Class,
 				returns: m.ConnectionRef != "" && ic.Connections[m.ConnectionRef].Type == "srsmail"}
 		}
 	}
@@ -62,6 +95,7 @@ func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 			id: c.ID, mode: luaMode(c.Mode, c.LuaRef, lk), action: c.Action, use: c.Use, mapName: c.MapRef,
 			listeners: c.When.Listeners, ingress: c.When.Ingress, domains: lower(c.When.RecipientDomains),
 			authenticated: c.When.Authenticated, null: c.When.SenderIsNull, notNull: c.When.SenderIsNotNull, clients: prefixes(c.When.ClientIPs), notClients: prefixes(c.When.ClientIPsNot), certs: fingerprints(c.When.ClientCerts),
+			zones: c.Zones, codes: prefixes(c.Codes), onError: c.OnError,
 			ext: ruleExt(config.StageRule{PolicyServiceRef: c.PolicyServiceRef, NauthilusRef: c.NauthilusRef, MilterRef: c.MilterRef, HookRef: c.HookRef, LuaRef: c.LuaRef, OnError: c.OnError, Overrides: c.Overrides}, ic, lk),
 		}
 
@@ -278,6 +312,9 @@ func (r *rules) directory(ctx context.Context, f sessionFacts, rcpt string) (smt
 	switch {
 	case failed:
 		return replyLookup, false
+	case d.class == "virtual_alias":
+		// No alias led away from here, and the domain has no mailboxes.
+		return replyUnknownAlias, false
 	case !ok:
 		return smtp.Reply{}, true
 	}
@@ -289,7 +326,7 @@ func (r *rules) directory(ctx context.Context, f sessionFacts, rcpt string) (smt
 
 	switch {
 	case res.Kind == lookup.Miss:
-		return replyUnknownRecipient, false
+		return unknownReplies[d.class], false
 	case res.Failed():
 		r.lookupFailed("recipients", d.name, res)
 
@@ -638,6 +675,8 @@ func rcptReply(action string) smtp.Reply {
 		return replyUnknownHelo
 	case actionUnknownClient:
 		return replyUnknownClient
+	case actionListed:
+		return replyListed
 	default:
 		return replyRcptDenied
 	}
@@ -674,6 +713,8 @@ func (r *rules) rcptAction(ctx context.Context, b *budget, c *rcptRule, f sessio
 		return r.accessCheck(ctx, f, c.id, c.mapName, c.access, accountKeys(f.account))
 	case strings.HasPrefix(c.use, "unknown_"):
 		return r.dnsCheck(ctx, c.use, f, rcpt)
+	case c.use == "dnsbl":
+		return r.dnsblCheck(ctx, c, f)
 	case c.ext == nil:
 		return c.action
 	}

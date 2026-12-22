@@ -743,8 +743,7 @@ core.instances:
       smtpd.xclient: false
       smtpd.xforward: false
     smtpd.hold_sources: []  # draft
-    # M3.5 WP-6c: generic (default) | reason | address. Only rcpt.unknown and rcpt.relay_denied are
-    # implemented in smtpd.reject_policy; the other keys are refused until their checks exist.
+    # M3.5 WP-6c: generic (default) | reason | address.
     smtpd.unknown_recipient_reply: generic
 
     # Example override: unknown local mailbox is temporary here. Failure of a required lookup stays temporary independently.
@@ -907,6 +906,8 @@ core.instances:
       - smtpd.domain_map_ref: relay_domains
         smtpd.recipients_map_ref: relay_recipients
         smtpd.route_ref: customer-server
+        # M10.2: local (default), relay, virtual_alias or virtual_mailbox. relay is what smtpd.destination_in names.
+        smtpd.recipient_class: relay
 
     # External SPF, DKIM and DMARC evaluation. No implicit hold from a foreign DMARC policy. Only grant mutations explicitly.
     # Implemented (M3.3): Milter protocol 6 on a Unix socket or loopback TCP; milter.network: private (M5) also allows a
@@ -1156,6 +1157,11 @@ core.instances:
       # - smtpd.use: unknown_helo_hostname            # helo.unknown_domain, 550 5.7.1
       # - smtpd.use: unknown_reverse_client_hostname  # connect.unknown_client, 550 5.7.1
       # - smtpd.use: unknown_recipient_domain         # rcpt.unknown_domain, 550 5.1.2
+      # Implemented (M10.2): a DNS block list, like Postfix reject_rbl_client; connect.dnsbl_listed, 550 5.7.1.
+      # - smtpd.use: dnsbl
+      #   smtpd.dnsbl_zones: ["bl.example.org"]
+      #   smtpd.dnsbl_codes: ["127.0.0.0/24"]
+      #   smtpd.on_error: continue
     # smtpd.dns_profile_ref: validated
     smtpd.before_data_default: permit
     smtpd.before_data_rules:

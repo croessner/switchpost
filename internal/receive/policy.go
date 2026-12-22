@@ -32,8 +32,10 @@ var (
 
 // rules are an instance's relay and MAIL FROM rules, compiled once.
 type rules struct {
-	relayRules                              []relayRule // empty: served domains on every listener (M1)
-	relayHost                               string      // route of external recipients, empty without
+	classOf                                 map[string]string // smtpd.recipient_class of the static domains
+	relayOpen                               bool              // smtpd.relay_default: permit
+	relayRules                              []relayRule       // empty: served domains on every listener (M1)
+	relayHost                               string            // route of external recipients, empty without
 	mailRules                               []mailRule
 	mailOK                                  bool // smtpd.mail_from_default permit
 	rcptRules                               []rcptRule
@@ -62,7 +64,8 @@ type rules struct {
 type relayRule struct {
 	listeners     []string
 	authenticated bool
-	finalOnly     bool
+	destinations  []string // smtpd.destination_in
+	certVerified  bool
 	clients       []netip.Prefix
 	certs         map[string]bool // smtpd.tls_client_fingerprint_in
 	action        string
@@ -113,6 +116,9 @@ type sessionFacts struct {
 	// domains keeps the session's answers of the inbound domain
 	// entries (M5.3); nil keeps none.
 	domains *domainMemo
+	// certVerified: a client certificate this server verified in the TLS
+	// handshake; never after XCLIENT.
+	certVerified bool
 	// certFP is the client certificate's SHA-256 fingerprint; empty
 	// without one, when it is revoked, or after XCLIENT.
 	certFP string
@@ -228,19 +234,21 @@ func (f sessionFacts) formName() string {
 func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 	r := &rules{relayHost: string(ic.RoutingDefaults.RelayHost), mailOK: ic.MailFromDefault != "reject", log: log, obs: newObserver(), dns: lk.dns, dnsProfile: string(ic.DNSCheckProfile), served: map[string]bool{}}
 
-	r.routes = map[string]string{}
+	r.routes, r.classOf = map[string]string{}, map[string]string{}
+	r.relayOpen = ic.RelayDefault == "permit"
 
 	for _, d := range ic.InboundDomains {
 		if d.Domain != "" {
 			r.served[config.DomainKey(d.Domain)] = true
 			r.routes[config.DomainKey(d.Domain)] = string(d.Route)
+			r.classOf[config.DomainKey(d.Domain)] = d.Class
 		}
 	}
 
 	for i, c := range ic.RelayRules {
 		rr := relayRule{
 			listeners: c.When.Listeners, authenticated: c.When.Authenticated,
-			finalOnly: slices.Contains(c.When.Destinations, "final"), clients: prefixes(c.When.ClientIPs), certs: fingerprints(c.When.ClientCerts), action: c.Action,
+			destinations: c.When.Destinations, certVerified: c.When.CertVerified, clients: prefixes(c.When.ClientIPs), certs: fingerprints(c.When.ClientCerts), action: c.Action,
 			id: "relay-" + strconv.Itoa(i), mode: c.Mode,
 		}
 		rr.ext, rr.mode = luaExtMode(c.LuaRef, c.Mode, lk)
@@ -384,16 +392,16 @@ func inPrefixes(set []netip.Prefix, ip netip.Addr) bool {
 // A permitted external recipient takes the relay host's route.
 // With static set, external entries are skipped: an address an envelope
 // change added is decided by the static rules only (M3.4 WP-9b).
-func (r *rules) relay(ctx context.Context, f sessionFacts, final bool, rcpt string, static bool) (route string, rp smtp.Reply, ok bool) {
+func (r *rules) relay(ctx context.Context, f sessionFacts, dest, rcpt string, static bool) (route string, rp smtp.Reply, ok bool) {
 	for i := range r.relayRules {
 		c := &r.relayRules[i]
-		if !c.applies(f, final, static) {
+		if !c.applies(f, dest, static) {
 			continue
 		}
 
 		action := c.action
 		if c.ext != nil {
-			req := extRequest{stage: "relay", rcpt: rcpt, destination: destinationOf(final)}
+			req := extRequest{stage: "relay", rcpt: rcpt, destination: destinationOf(dest == destFinal)}
 			if action = r.entryAction(ctx, c.ext, c.mode, c.id, f, req); action == "continue" {
 				continue
 			}
@@ -401,15 +409,7 @@ func (r *rules) relay(ctx context.Context, f sessionFacts, final bool, rcpt stri
 
 		switch action {
 		case "permit":
-			if final {
-				return "", smtp.Reply{}, true
-			}
-
-			if r.relayHost == "" {
-				return "", replyNoRelayHost, false // refused at load; a guard
-			}
-
-			return r.relayHost, smtp.Reply{}, true
+			return r.relayPermit(dest)
 		case "defer":
 			return "", replyRelayDeferred, false
 		default:
@@ -417,7 +417,24 @@ func (r *rules) relay(ctx context.Context, f sessionFacts, final bool, rcpt stri
 		}
 	}
 
+	if r.relayOpen {
+		return r.relayPermit(dest)
+	}
+
 	return "", replyRelayDenied, false
+}
+
+// relayPermit is a permitted recipient's route: a served domain has its
+// own, an external one takes the relay host's.
+func (r *rules) relayPermit(dest string) (string, smtp.Reply, bool) {
+	switch {
+	case dest != destExternal:
+		return "", smtp.Reply{}, true
+	case r.relayHost == "":
+		return "", replyNoRelayHost, false // refused at load; a guard
+	}
+
+	return r.relayHost, smtp.Reply{}, true
 }
 
 // certRelay reports whether the relay check, in its rule order, permits
@@ -434,7 +451,7 @@ func (r *rules) certRelay(f sessionFacts) bool {
 
 	for i := range r.relayRules {
 		c := &r.relayRules[i]
-		if c.applies(f, false, false) {
+		if c.applies(f, destExternal, false) {
 			return c.ext == nil && c.action == "permit" && c.certs != nil
 		}
 	}
@@ -442,10 +459,23 @@ func (r *rules) certRelay(f sessionFacts) bool {
 	return false
 }
 
+// The destination roles of a recipient (smtpd.destination_in): a served
+// domain is final or, by its smtpd.recipient_class, relay; any other one
+// is external and matches only rules without the condition.
+const (
+	destExternal = ""
+	destFinal    = "final"
+	destRelay    = "relay"
+)
+
+func (c *relayRule) reaches(dest string) bool {
+	return len(c.destinations) == 0 || dest != destExternal && slices.Contains(c.destinations, dest)
+}
+
 // applies reports whether a relay rule runs for a recipient; static
 // skips external entries.
-func (c *relayRule) applies(f sessionFacts, final, static bool) bool {
-	return within(c.listeners, f.listener) && (!c.authenticated || f.account != "") && (!c.finalOnly || final) && inPrefixes(c.clients, f.client) && certIn(c.certs, f.certFP) && (!static || c.ext == nil)
+func (c *relayRule) applies(f sessionFacts, dest string, static bool) bool {
+	return within(c.listeners, f.listener) && (!c.authenticated || f.account != "") && (!c.certVerified || f.certVerified) && c.reaches(dest) && inPrefixes(c.clients, f.client) && certIn(c.certs, f.certFP) && (!static || c.ext == nil)
 }
 
 // mail decides MAIL FROM: rules in order, observe rules only log, the

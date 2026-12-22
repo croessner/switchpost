@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"mime"
 	"slices"
 	"strconv"
 	"strings"
@@ -482,23 +481,14 @@ func splitHeader(b []byte, whole bool) (fields []luahost.Field, end int, ok bool
 	return fields, len(b), whole && len(fields) > 0
 }
 
-// messageKind classifies a message as dsn when its top-level type is a
-// delivery-status report (RFC 3464 §2, RFC 6522 §3); the classification
-// alone establishes no trust.
+// messageKind classifies a message by its first Content-Type field.
 func messageKind(fields []luahost.Field) string {
 	for _, h := range fields {
-		if !strings.EqualFold(h.Name, "Content-Type") {
-			continue
+		if strings.EqualFold(h.Name, "Content-Type") {
+			_, v, _ := strings.Cut(string(h.Raw), ":")
+
+			return luahost.ReportKind(v)
 		}
-
-		_, v, _ := strings.Cut(string(h.Raw), ":")
-
-		mt, params, err := mime.ParseMediaType(luahost.Unfold(strings.TrimSpace(v)))
-		if err == nil && mt == "multipart/report" && strings.EqualFold(params["report-type"], "delivery-status") {
-			return "dsn"
-		}
-
-		return "message"
 	}
 
 	return "message"

@@ -903,6 +903,11 @@ func validateStage(in Instance, rules []StageRule, p Path, kind, hookStage, luaL
 			unknown(w.SenderIsNull, "smtpd.sender_is_null", "a condition of transaction stages")
 			unknown(w.AcceptedRcptGT >= 0, "smtpd.accepted_rcpt_count_gt", "a condition of transaction stages")
 		}
+
+		if luaList != "end_of_message" {
+			unknown(len(w.Origins) > 0, "smtpd.origin_in", "a condition of smtpd.end_of_message_rules")
+			unknown(len(w.MessageKinds) > 0, "smtpd.message_kind_in", "a condition of smtpd.end_of_message_rules")
+		}
 	}
 }
 
@@ -1156,16 +1161,26 @@ func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail f
 		fail(CodeConflict, p.Child("smtpd.action"), "no action with smtpd.use; the check decides")
 	case use == "" && mapRef != "":
 		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map without smtpd.use")
-	case strings.HasPrefix(use, "unknown_") && mapRef != "":
-		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map with a DNS check")
-	case strings.HasPrefix(use, "unknown_") && in.DNSCheckProfile == "":
-		fail(CodeRequired, ip.Child("smtpd.dns_profile_ref"), "the resolver profile of the DNS checks")
+	case strings.HasPrefix(use, "unknown_") || use == "dnsbl":
+		validateDNSUse(in, mapRef, p, ip, fail)
 	case use == "unlisted_sender":
 		validateUnlistedSender(in, mapRef, p, fail)
 	case use == "access_map":
 		validateAccessRef(in, mapRef, p, ip, fail)
 	case use == "account_access":
 		validateAccountAccessRef(in, mapRef, p, ip, fail)
+	}
+}
+
+// validateDNSUse checks a rule that asks the DNS: the resolver profile, and
+// no map.
+func validateDNSUse(in Instance, mapRef string, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	if mapRef != "" {
+		fail(CodeConflict, p.Child("smtpd.map_ref"), "no map with a DNS check")
+	}
+
+	if in.DNSCheckProfile == "" {
+		fail(CodeRequired, ip.Child("smtpd.dns_profile_ref"), "the resolver profile of the DNS checks")
 	}
 }
 
@@ -1588,22 +1603,7 @@ func validateRcptRules(in Instance, ip Path, fail func(Code, Path, string, ...So
 	rcp := ip.Child("smtpd.rcpt_rules")
 
 	for i, r := range in.RcptRules {
-		p := rcp.Index(i)
-		validateRcptCondition(in, r.When, p.Child("smtpd.when"), fail)
-
-		if r.PolicyServiceRef != "" || r.NauthilusRef != "" || r.MilterRef != "" || r.HookRef != "" || r.LuaRef != "" || r.Overrides.IsSet() || r.OnError != "" {
-			if r.Use != "" {
-				fail(CodeConflict, p.Child("smtpd.use"), "either smtpd.use or an external entry")
-			}
-
-			validateEntry(in, entryRefs{r.Action, r.PolicyServiceRef, r.NauthilusRef, r.MilterRef, r.HookRef, r.OnError, r.Overrides, r.LuaRef, r.Mode}, p, "smtpd.action", fail)
-			validateHookEntry(in, r.HookRef, "rcpt", p, fail)
-			validateLuaEntry(in, r.LuaRef, "rcpt", p, fail)
-
-			continue
-		}
-
-		validateRuleUse(in, r.Use, r.Action, r.MapRef, p, ip, fail)
+		validateRcptRule(in, r, rcp.Index(i), ip, fail)
 	}
 
 	for name, s := range in.PolicyServices {
@@ -1619,6 +1619,36 @@ func validateRcptRules(in Instance, ip Path, fail func(Code, Path, string, ...So
 	for name, m := range in.MilterFilters {
 		validateMilter(m, ip.Child("milter.filters").Child(name), fail)
 	}
+}
+
+// validateRcptRule checks one RCPT rule: a block list check with its
+// zones, an external entry, or an action or built-in check.
+func validateRcptRule(in Instance, r RcptRule, p, ip Path, fail func(Code, Path, string, ...Source)) {
+	validateRcptCondition(in, r.When, p.Child("smtpd.when"), fail)
+
+	if (len(r.Zones) > 0) != (r.Use == "dnsbl") || len(r.Codes) > 0 && r.Use != "dnsbl" {
+		fail(CodeConflict, p.Child("smtpd.dnsbl_zones"), "the zones exactly with smtpd.use: dnsbl")
+	}
+
+	if r.Use == "dnsbl" && r.PolicyServiceRef+r.NauthilusRef+r.MilterRef+r.HookRef+r.LuaRef == "" && !r.Overrides.IsSet() {
+		validateRuleUse(in, r.Use, r.Action, r.MapRef, p, ip, fail)
+
+		return
+	}
+
+	if r.PolicyServiceRef != "" || r.NauthilusRef != "" || r.MilterRef != "" || r.HookRef != "" || r.LuaRef != "" || r.Overrides.IsSet() || r.OnError != "" {
+		if r.Use != "" {
+			fail(CodeConflict, p.Child("smtpd.use"), "either smtpd.use or an external entry")
+		}
+
+		validateEntry(in, entryRefs{r.Action, r.PolicyServiceRef, r.NauthilusRef, r.MilterRef, r.HookRef, r.OnError, r.Overrides, r.LuaRef, r.Mode}, p, "smtpd.action", fail)
+		validateHookEntry(in, r.HookRef, "rcpt", p, fail)
+		validateLuaEntry(in, r.LuaRef, "rcpt", p, fail)
+
+		return
+	}
+
+	validateRuleUse(in, r.Use, r.Action, r.MapRef, p, ip, fail)
 }
 
 // milterReserved are the standard macros SwitchPost sets; an addition
@@ -1725,6 +1755,8 @@ func validateNauthilusPolicy(np NauthilusPolicy, p Path, fail func(Code, Path, s
 // Lua binding, and a scope and relay host for any permit that external
 // recipients can match.
 func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	validateRelayDefault(in, ip, c, fail)
+
 	rp := ip.Child("smtpd.relay_rules")
 
 	for i, r := range in.RelayRules {
@@ -1760,6 +1792,33 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 	}
 }
 
+// validateRelayDefault: relaying without a matching rule is possible only
+// where nobody anonymous can connect, on submission listeners and loopback
+// addresses; anywhere else the instance would be an open relay (POLICY:
+// relay authorization stays effective).
+func validateRelayDefault(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	if in.RelayDefault != "permit" {
+		return
+	}
+
+	for _, name := range sortedKeys(in.Listeners) {
+		l := in.Listeners[name]
+		if l.Protocol == "submission" {
+			continue
+		}
+
+		for _, a := range l.Addresses {
+			if !netip.MustParseAddr(a).Unmap().IsLoopback() {
+				fail(CodeConflict, ip.Child("smtpd.relay_default"), "reject, or only submission listeners and loopback addresses")
+			}
+		}
+	}
+
+	if in.RoutingDefaults.RelayHost == "" && c.RoutingDefaults.RelayHost == "" {
+		fail(CodeRequired, ip.Child("smtpd.relay_default"), "routing.defaults with routing.relayhost_ref for the external recipients it permits")
+	}
+}
+
 // validateReturnDomain binds the two halves of srsmail's reserved
 // return path (M6.1): a served domain whose route returns bounces
 // through srsmail needs srsmail's return validation as its recipients
@@ -1768,6 +1827,10 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 // an accepted return never leaves another way (ARCHITECTURE "Reserved
 // return path").
 func validateReturnDomain(in Instance, d InboundDomain, c *Config, p Path, fail func(Code, Path, string, ...Source)) {
+	if d.Class == "virtual_alias" && (in.AliasMap == "" || d.RecipientsMap != "") {
+		fail(CodeConflict, p.Child("smtpd.recipient_class"), "lookup.alias_map_ref and no smtpd.recipients_map_ref: a virtual_alias domain has aliases only")
+	}
+
 	r, ok := c.Routes[string(d.Route)]
 	returnRoute := ok && r.Transport == "srsmail" && r.SRSMail.Mode == "return"
 

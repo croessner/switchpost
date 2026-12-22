@@ -29,7 +29,7 @@ type domainEntry struct {
 	name   string // the domain map of a mapped entry
 	m      lookup.Map
 	route  string
-	dir    rcptDir
+	dir    rcptDir // of a domain without a map only its class
 	hasDir bool
 }
 
@@ -38,8 +38,20 @@ type domainEntry struct {
 type servedDomain struct {
 	served bool
 	route  string
-	dir    rcptDir
+	dir    rcptDir // of a domain without a map only its class
 	hasDir bool
+}
+
+// destination is the role of a served domain for the relay rules.
+func (d servedDomain) destination() string {
+	switch {
+	case !d.served:
+		return destExternal
+	case d.dir.class == "relay":
+		return destRelay
+	default:
+		return destFinal
+	}
 }
 
 // domainMemo is a session's answers of the inbound domain entries of
@@ -60,13 +72,14 @@ func compileDomainEntries(r *rules, ic config.Instance, lk *lookups) {
 		e := domainEntry{route: string(d.Route)}
 
 		if d.DomainMap != "" {
-			e.name, e.m = d.DomainMap, lk.build(ic, d.DomainMap, accessMap)
+			e.name, e.m, e.dir.class = d.DomainMap, lk.build(ic, d.DomainMap, accessMap), d.Class
 			if d.RecipientsMap != "" {
-				e.dir, e.hasDir = rcptDir{name: d.RecipientsMap, m: lk.build(ic, d.RecipientsMap, directoryMap)}, true
+				e.dir, e.hasDir = rcptDir{name: d.RecipientsMap, m: lk.build(ic, d.RecipientsMap, directoryMap), class: d.Class}, true
 			}
 		} else {
 			e.domain = config.DomainKey(d.Domain)
 			e.dir, e.hasDir = r.dirs[e.domain]
+			e.dir.class = d.Class
 		}
 
 		r.domainEntries = append(r.domainEntries, e)
@@ -156,6 +169,7 @@ func (r *rules) staticServed(domain string) servedDomain {
 	}
 
 	d, ok := r.dirs[domain]
+	d.class = r.classOf[domain]
 
 	return servedDomain{served: true, route: r.routes[domain], dir: d, hasDir: ok}
 }

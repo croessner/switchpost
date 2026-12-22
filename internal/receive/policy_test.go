@@ -68,14 +68,16 @@ func TestRelayRules(t *testing.T) {
 		"authenticated final":           {sessionFacts{listener: "s587", client: other, account: "u-anna"}, true, "", 0},
 		"unauthenticated on submission": {sessionFacts{listener: "s587", client: other}, true, "", 550},
 	} {
-		route, rp, ok := r.relay(context.Background(), tc.f, tc.final, "x@example.net", false)
+		dest := map[bool]string{true: destFinal, false: destExternal}
+
+		route, rp, ok := r.relay(context.Background(), tc.f, dest[tc.final], "x@example.net", false)
 		if route != tc.route || rp.Code != tc.code || ok != (tc.code == 0) {
 			t.Errorf("%s: route %q reply %d ok %v", name, route, rp.Code, ok)
 		}
 	}
 
 	noHost, _ := testRules(t, func(ic *config.Instance) { ic.RoutingDefaults.RelayHost = "" })
-	if _, rp, ok := noHost.relay(context.Background(), sessionFacts{account: "u-anna", client: other}, false, "x@example.net", false); ok || rp.Code != 451 {
+	if _, rp, ok := noHost.relay(context.Background(), sessionFacts{account: "u-anna", client: other}, destExternal, "x@example.net", false); ok || rp.Code != 451 {
 		t.Fatalf("external without relay host: %d %v", rp.Code, ok)
 	}
 }

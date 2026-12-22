@@ -321,7 +321,7 @@ func (s *session) waiverLost() bool {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, certVerified: s.verified && !s.delegated, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.
@@ -449,7 +449,7 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 		s.prepend.discard()
 	}
 
-	if counted && (sameReply(raw, replyUnknownRecipient) || sameReply(raw, replyRelayDenied)) {
+	if counted && (unknownKey(raw) != "" || sameReply(raw, replyRelayDenied)) {
 		s.adm.rejected(s.client, s.admLimits)
 	}
 
@@ -564,6 +564,12 @@ func (s *session) route(ctx context.Context, addr string) (string, bool, smtp.Re
 // routeBy is route; static skips external relay entries.
 func (s *session) routeBy(ctx context.Context, addr string, static bool) (string, bool, smtp.Reply) {
 	route, final := s.p.Domains[domainOf(addr)]
+	dest := destExternal
+
+	if final {
+		dest = s.p.Rules.staticServed(domainOf(addr)).destination()
+	}
+
 	if s.p.Rules.hasDomainMaps() {
 		// The entries in their order, static and mapped alike.
 		sd, failed := s.p.Rules.resolveDomain(ctx, s.facts(), domainOf(addr))
@@ -571,11 +577,11 @@ func (s *session) routeBy(ctx context.Context, addr string, static bool) (string
 			return "", false, replyLookup
 		}
 
-		route, final = sd.route, sd.served
+		route, final, dest = sd.route, sd.served, sd.destination()
 	}
 
 	// Without relay rules an instance serves its domains only (M1).
-	if s.p.Rules == nil || len(s.p.Rules.relayRules) == 0 {
+	if s.p.Rules == nil || len(s.p.Rules.relayRules) == 0 && !s.p.Rules.relayOpen {
 		if !final {
 			return "", false, replyRelayDenied
 		}
@@ -583,7 +589,7 @@ func (s *session) routeBy(ctx context.Context, addr string, static bool) (string
 		return route, true, smtp.Reply{}
 	}
 
-	ext, rp, ok := s.p.Rules.relay(ctx, s.facts(), final, addr, static)
+	ext, rp, ok := s.p.Rules.relay(ctx, s.facts(), dest, addr, static)
 	if !ok {
 		return "", false, rp
 	}
@@ -1373,6 +1379,7 @@ func (s *session) endOfMessage(ctx context.Context, scan *headerScan, sp *spool,
 
 	f := s.stageFacts()
 	f.size = n // the received length replaces the declaration
+	f.kind = scan.kind()
 
 	if rp := s.p.Rules.endOfMessage.decide(ctx, s.p.Rules, f, req).replyFor(replyMessageDenied, replyDataDefer); rp.Code != 0 {
 		return rp

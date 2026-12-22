@@ -2,6 +2,7 @@ package luahost
 
 import (
 	"fmt"
+	"mime"
 	"slices"
 	"strconv"
 	"strings"
@@ -147,4 +148,16 @@ func fieldName(s string) bool {
 	}
 
 	return true
+}
+
+// ReportKind classifies a message by its Content-Type value: dsn for a
+// delivery-status report (RFC 3464 §2, RFC 6522 §3), else message. The
+// classification alone establishes no trust.
+func ReportKind(contentType string) string {
+	mt, params, err := mime.ParseMediaType(Unfold(strings.TrimSpace(contentType)))
+	if err == nil && mt == "multipart/report" && strings.EqualFold(params["report-type"], "delivery-status") {
+		return "dsn"
+	}
+
+	return "message"
 }

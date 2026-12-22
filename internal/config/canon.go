@@ -182,11 +182,7 @@ func (c *canonicalizer) structNode(sp *spec, n *yamlsrc.Node, path Path, root bo
 		}
 	}
 
-	for mod, nk := range nested {
-		if dk := dotted[mod]; dk != nil {
-			c.report(CodeMixedSpelling, path.Child(mod), nk, "one spelling per module", c.src(dk))
-		}
-	}
+	c.mixed(path, nested, dotted)
 
 	out := &cnode{Kind: yamlsrc.Mapping, Src: c.src(n)}
 
@@ -196,6 +192,15 @@ func (c *canonicalizer) structNode(sp *spec, n *yamlsrc.Node, path Path, root bo
 	}
 
 	return out
+}
+
+// mixed refuses a module that one mapping spells both ways.
+func (c *canonicalizer) mixed(path Path, nested, dotted map[string]*yamlsrc.Node) {
+	for mod, nk := range nested {
+		if dk := dotted[mod]; dk != nil {
+			c.report(CodeMixedSpelling, path.Child(mod), nk, "one spelling per module", c.src(dk))
+		}
+	}
 }
 
 // setKey is the key of the selector list a "_ref" key stands for, or key

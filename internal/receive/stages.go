@@ -36,6 +36,7 @@ type stageRule struct {
 	authenticated    bool
 	null             bool
 	rcptGT           int64
+	origins, kinds   []string
 	ext              *extEntry // an external entry instead of an action
 }
 
@@ -62,6 +63,7 @@ type stageFacts struct {
 	proto, instance       string
 	tlsVersion, tlsCipher string
 	heloVerb              string   // HELO, EHLO or LHLO
+	kind                  string   // message or dsn, at the end of the message
 	size                  int64    // declared at MAIL, received at end of message
 	sid, hostname, mech   string   // session ID, core.hostname, AUTH mechanism
 	recipients            []string // the transaction's accepted recipients, effective form
@@ -84,7 +86,7 @@ func compileStage(name string, def string, in []config.StageRule, ic config.Inst
 		st.rules = append(st.rules, stageRule{
 			id: c.ID, mode: luaMode(c.Mode, c.LuaRef, lk), action: c.Action, listeners: w.Listeners,
 			peers: prefixes(w.PeerIPs), clients: prefixes(w.ClientIPs), notClients: prefixes(w.ClientIPsNot), heloKind: w.HeloNameKind, helos: lower(w.HeloNames),
-			authenticated: w.Authenticated, null: w.SenderIsNull, rcptGT: w.AcceptedRcptGT,
+			authenticated: w.Authenticated, null: w.SenderIsNull, rcptGT: w.AcceptedRcptGT, origins: w.Origins, kinds: w.MessageKinds,
 			ext: ruleExt(c, ic, lk),
 		})
 	}
@@ -102,7 +104,10 @@ func (c *stageRule) matches(f stageFacts) bool {
 		len(c.helos) > 0 && !slices.Contains(c.helos, strings.ToLower(f.helo)),
 		c.authenticated && f.account == "",
 		c.null && (!f.inMail || f.sender != ""),
-		c.rcptGT >= 0 && int64(f.rcpts) <= c.rcptGT:
+		c.rcptGT >= 0 && int64(f.rcpts) <= c.rcptGT,
+		// Whatever a listener receives came from outside the queue.
+		len(c.origins) > 0 && !slices.Contains(c.origins, "external"),
+		len(c.kinds) > 0 && !slices.Contains(c.kinds, f.kind):
 		return false
 	}
 

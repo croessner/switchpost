@@ -21,6 +21,12 @@ const (
 	keyUnknownHelo   = "helo.unknown_domain"
 	keyUnknownClient = "connect.unknown_client"
 	keySenderUnknown = "mail.unknown_domain"
+	// The other classes of unknown recipients and a block list's listing
+	// (M10.2), permanent by default like an unknown mailbox.
+	keyUnknownRelay   = "rcpt.unknown_relay_recipient"
+	keyUnknownAlias   = "rcpt.unknown_virtual_alias"
+	keyUnknownVirtual = "rcpt.unknown_virtual_mailbox"
+	keyListed         = "connect.dnsbl_listed"
 )
 
 // dnsReasons pair the permanent reply of each DNS check with its key and
@@ -33,6 +39,7 @@ var dnsReasons = []struct {
 	{replyUnknownHelo, smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: replyUnknownHelo.Lines}, keyUnknownHelo},
 	{replyUnknownClient, smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: replyUnknownClient.Lines}, keyUnknownClient},
 	{replyUnknownSenderDomain, smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: replyUnknownSenderDomain.Lines}, keySenderUnknown},
+	{replyListed, smtp.Reply{Code: 450, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7}, Lines: replyListed.Lines}, keyListed},
 }
 
 // dnsReason decides the reply of a DNS check's refusal in phase, or
@@ -81,8 +88,8 @@ func (s *session) rcptReply(rp smtp.Reply, to smtp.RcptTo) smtp.Reply {
 	}
 
 	switch {
-	case sameReply(rp, replyUnknownRecipient):
-		key = keyUnknown
+	case unknownKey(rp) != "":
+		key = unknownKey(rp)
 		d := s.disposition(key)
 		out = s.unknownRecipient(to, d.permanent)
 		s.logDecision(key, rp, out, d)
@@ -116,13 +123,17 @@ type decision struct {
 	soft, permanent     bool
 }
 
+// temporaryKeys are the reasons whose catalog default is temporary: names
+// the DNS does not know.
+var temporaryKeys = map[string]bool{keyUnknownDomain: true, keyUnknownHelo: true, keyUnknownClient: true, keySenderUnknown: true}
+
 // disposition applies the catalog default (permanent for an unknown
-// mailbox and a relay denial, temporary for the DNS reasons), an
+// recipient, a relay denial and a listing, temporary for the DNS names), an
 // override, and soft bounce, which always wins over a permanent
 // disposition.
 func (s *session) disposition(key string) decision {
 	d := decision{disposition: "permanent", source: "catalog"}
-	if key != keyUnknown && key != keyRelayDenied {
+	if temporaryKeys[key] {
 		d.disposition = "temporary"
 	}
 

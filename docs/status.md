@@ -147,6 +147,8 @@ This table applies only when a check is active and the rejection reason is estab
 
 **Confirmed RCPT pairs.** For all four unknown recipient types, replies disclosing the reason use temporary `450 4.0.0` and permanent `550 5.1.1`. Unknown recipient domains use `450 4.0.0` and `550 5.1.2`. Relay denial uses `450 4.7.0` and `550 5.7.1`. Both dispositions deny relaying. RCPT lookup failure remains `451 4.3.0`. Emit enhanced codes only when applicable to the session.
 
+**Implemented (M10.2):** all of them; a listing comes from `smtpd.use: dnsbl`, the recipient reasons from `smtpd.recipient_class`.
+
 **Reply timing.** Record client and HELO DNS findings and DNSBL matches at check time. By default, apply the resulting restriction to each affected RCPT while its context remains valid. Reestablish the HELO context after STARTTLS. A client IP mismatch alone never justifies HELO rejection. DNS failure remains temporary.
 
 | Confirmed finding | Reply phase | Temporary | Permanent |

@@ -35,6 +35,7 @@ var policyRefusals = []smtp.Reply{
 	replyConnectDenied, replyHeloDenied, replySenderDenied, replyRelayDenied,
 	replyUnknownRecipient, replyRcptDenied, replyDataDenied, replyMessageDenied,
 	replyHeaderDenied, replyOverLimit, replyVerifyTooBig, replyCopyConflict,
+	replyUnknownRelayRcpt, replyUnknownAlias, replyUnknownVirtual, replyListed,
 	replyUnknownRcptDomain, replyUnknownHelo, replyUnknownClient, replyUnknownSenderDomain,
 }
 

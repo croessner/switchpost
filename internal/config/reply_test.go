@@ -27,13 +27,12 @@ func TestRejectPolicy(t *testing.T) {
 		yaml string
 		code Code
 	}{
-		"wildcard":        {"\n    smtpd.reject_policy:" + entry(`"*"`, "temporary"), CodeInvalidValue},
-		"unknown key":     {"\n    smtpd.reject_policy:" + entry("rcpt.lookup_unavailable", "permanent"), CodeInvalidValue},
-		"not implemented": {"\n    smtpd.reject_policy:" + entry("connect.dnsbl_listed", "permanent"), CodeValueNotImplemented},
-		"disposition":     {"\n    smtpd.reject_policy:" + entry("rcpt.unknown", "accept"), CodeInvalidValue},
-		"missing":         {"\n    smtpd.reject_policy:\n      - smtpd.reply_key: rcpt.unknown", CodeRequired},
-		"duplicate":       {"\n    smtpd.reject_policy:" + entry("rcpt.unknown", "temporary") + entry("rcpt.unknown", "permanent"), CodeConflict},
-		"mode":            {"\n    smtpd.unknown_recipient_reply: verbose", CodeInvalidValue},
+		"wildcard":    {"\n    smtpd.reject_policy:" + entry(`"*"`, "temporary"), CodeInvalidValue},
+		"unknown key": {"\n    smtpd.reject_policy:" + entry("rcpt.lookup_unavailable", "permanent"), CodeInvalidValue},
+		"disposition": {"\n    smtpd.reject_policy:" + entry("rcpt.unknown", "accept"), CodeInvalidValue},
+		"missing":     {"\n    smtpd.reject_policy:\n      - smtpd.reply_key: rcpt.unknown", CodeRequired},
+		"duplicate":   {"\n    smtpd.reject_policy:" + entry("rcpt.unknown", "temporary") + entry("rcpt.unknown", "permanent"), CodeConflict},
+		"mode":        {"\n    smtpd.unknown_recipient_reply: verbose", CodeInvalidValue},
 	} {
 		_, diags := compileString(validWith(t, anchor, anchor+tc.yaml))
 

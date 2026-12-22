@@ -454,7 +454,7 @@ type Instance struct {
 	Admission      Admission       `cfg:"smtpd.admission,reload=next_session,view=receive"`
 	Timeouts       SessionTimeouts `cfg:"smtpd.timeouts,draft,reload=next_session,view=receive"`
 	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,required,nonempty,reload=next_transaction,view=receive|cleanup|queue"`
-	RelayDefault   string          `cfg:"smtpd.relay_default,enum=reject,later=permit,default=reject,reload=next_transaction,view=receive"`
+	RelayDefault   string          `cfg:"smtpd.relay_default,enum=reject|permit,default=reject,reload=next_transaction,view=receive"`
 	// RelayRules decide each recipient before it is accepted; the first
 	// matching rule applies, else RelayDefault. Without rules an instance
 	// permits its served domains on every listener (M1 behavior).
@@ -1073,6 +1073,11 @@ type InboundDomain struct {
 	// recipients: a miss rejects with rcpt.unknown, an error defers with
 	// rcpt.lookup_unavailable. Without it every local part is accepted.
 	RecipientsMap string `cfg:"smtpd.recipients_map_ref,maxlen=255,reload=next_transaction"`
+	// Class (M10.2) says what the domain is, like Postfix's address
+	// classes: it selects the reason an unknown recipient is refused with,
+	// relay the destination smtpd.destination_in names, and virtual_alias a
+	// domain of aliases only.
+	Class string `cfg:"smtpd.recipient_class,enum=local|relay|virtual_alias|virtual_mailbox,default=local,reload=next_transaction"`
 }
 
 // Staging is the cleanup role's spool for messages before publication.
@@ -1309,14 +1314,14 @@ type DKIM2Daemon struct {
 // RejectPolicy sets the disposition of one configurable reason. Reasons
 // whose check this build does not have are documented but refused.
 type RejectPolicy struct {
-	ReplyKey    string `cfg:"smtpd.reply_key,required,enum=rcpt.unknown|rcpt.relay_denied|connect.unknown_client|helo.unknown_domain|mail.unknown_domain|rcpt.unknown_domain,later=rcpt.unknown_relay_recipient|rcpt.unknown_virtual_alias|rcpt.unknown_virtual_mailbox|connect.dnsbl_listed,reload=next_transaction"`
+	ReplyKey    string `cfg:"smtpd.reply_key,required,enum=rcpt.unknown|rcpt.relay_denied|connect.unknown_client|helo.unknown_domain|mail.unknown_domain|rcpt.unknown_domain|rcpt.unknown_relay_recipient|rcpt.unknown_virtual_alias|rcpt.unknown_virtual_mailbox|connect.dnsbl_listed,reload=next_transaction"`
 	Disposition string `cfg:"smtpd.disposition,required,enum=temporary|permanent,reload=next_transaction"`
 }
 
 // RejectFooter is the footer of one eligible catalog key, or of every
 // eligible key without an exact entry ("*").
 type RejectFooter struct {
-	ReplyKey string `cfg:"smtpd.reply_key,required,enum=*|connect.denied|connect.deferred|hello.denied|hello.deferred|mail.sender_denied|mail.sender_deferred|rcpt.unknown|rcpt.relay_denied|rcpt.relay_deferred|rcpt.denied|rcpt.deferred|rcpt.lookup_unavailable|rcpt.no_route|rcpt.unknown_domain|helo.unknown_domain|connect.unknown_client|mail.unknown_domain|data.denied|data.deferred|message.denied|message.deferred|header.denied|header.deferred,reload=next_transaction"`
+	ReplyKey string `cfg:"smtpd.reply_key,required,enum=*|connect.denied|connect.deferred|hello.denied|hello.deferred|mail.sender_denied|mail.sender_deferred|rcpt.unknown|rcpt.unknown_relay_recipient|rcpt.unknown_virtual_alias|rcpt.unknown_virtual_mailbox|connect.dnsbl_listed|rcpt.relay_denied|rcpt.relay_deferred|rcpt.denied|rcpt.deferred|rcpt.lookup_unavailable|rcpt.no_route|rcpt.unknown_domain|helo.unknown_domain|connect.unknown_client|mail.unknown_domain|data.denied|data.deferred|message.denied|message.deferred|header.denied|header.deferred,reload=next_transaction"`
 	Text     string `cfg:"smtpd.text,required,maxlen=400,reload=next_transaction"`
 }
 
@@ -1338,7 +1343,12 @@ type RelayCondition struct {
 	Authenticated bool `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
 	// Destinations: final is a served domain. Recipients elsewhere are
 	// external and match only rules without this field.
-	Destinations []string `cfg:"smtpd.destination_in,enum=final,later=relay,max=2,reload=next_transaction"`
+	// relay is one whose smtpd.recipient_class says so (M10.2).
+	Destinations []string `cfg:"smtpd.destination_in,enum=final|relay,max=2,reload=next_transaction"`
+	// CertVerified needs a client certificate this server verified in the
+	// TLS handshake. It proves an identity and names nobody: a permit still
+	// says who may relay.
+	CertVerified bool     `cfg:"smtpd.tls_client_cert_verified,default=false,reload=next_transaction"`
 	ClientIPs    []string `cfg:"smtpd.client_ip_in,set=network,format=cidr,max=256,reload=next_transaction"`
 	// ClientCerts (M5) are SHA-256 fingerprints of client certificates,
 	// like Postfix relay_clientcerts with permit_tls_clientcerts.
@@ -1608,6 +1618,12 @@ type StageCondition struct {
 	// AcceptedRcptGT matches more than this many accepted RCPTs; -1
 	// (the default) never applies.
 	AcceptedRcptGT int64 `cfg:"smtpd.accepted_rcpt_count_gt,min=-1,max=100000,default=-1,reload=parent"`
+	// Origins and MessageKinds (M10.2) apply at the end of the message:
+	// what this listener receives is external whatever it says, and the
+	// kind comes from the message's own top-level type, which proves
+	// nothing.
+	Origins      []string `cfg:"smtpd.origin_in,enum=external|system,max=2,reload=parent"`
+	MessageKinds []string `cfg:"smtpd.message_kind_in,enum=message|dsn,max=2,reload=parent"`
 }
 
 // HeaderRule is an end_of_headers rule: a static condition with an action,
@@ -1669,7 +1685,7 @@ type RcptRule struct {
 	// The unknown_* uses (M5) check DNS: the recipient domain like
 	// unknown_sender_domain, the HELO name for an address or MX, the
 	// client address for a PTR record.
-	Use              string          `cfg:"smtpd.use,enum=access_map|account_access|unknown_recipient_domain|unknown_helo_hostname|unknown_reverse_client_hostname,reload=next_transaction"`
+	Use              string          `cfg:"smtpd.use,enum=access_map|account_access|unknown_recipient_domain|unknown_helo_hostname|unknown_reverse_client_hostname|dnsbl,reload=next_transaction"`
 	MapRef           string          `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
 	PolicyServiceRef string          `cfg:"smtpd.policy_service_ref,maxlen=255,reload=next_transaction"`
 	NauthilusRef     string          `cfg:"smtpd.nauthilus_ref,maxlen=255,reload=next_transaction"`
@@ -1678,6 +1694,10 @@ type RcptRule struct {
 	Overrides        PolicyOverrides `cfg:"smtpd.overrides,reload=next_transaction"`
 	OnError          string          `cfg:"smtpd.on_error,enum=defer|continue,reload=next_transaction"`
 	LuaRef           string          `cfg:"smtpd.lua_ref,maxlen=255,reload=next_transaction"`
+	// Zones are the block lists of smtpd.use: dnsbl, Codes the answers
+	// that count as a listing; none counts every one (M10.2).
+	Zones []string `cfg:"smtpd.dnsbl_zones,format=hostname,max=16,reload=next_transaction"`
+	Codes []string `cfg:"smtpd.dnsbl_codes,format=cidr,max=64,reload=next_transaction"`
 }
 
 // RcptCondition is a conjunction; an absent field does not constrain.

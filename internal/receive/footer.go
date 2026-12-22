@@ -30,7 +30,7 @@ var catalogKeys = map[string][]keyed{
 	phaseHelo:    {{replyHeloDenied, "hello.denied"}, {replyConnectDefer, "hello.deferred"}},
 	phaseMail:    {{replySenderDenied, "mail.sender_denied"}, {replySenderDefer, "mail.sender_deferred"}},
 	phaseRcpt: {
-		{replyUnknownRecipient, keyUnknown}, {replyRelayDenied, keyRelayDenied}, {replyRelayDeferred, "rcpt.relay_deferred"},
+		{replyUnknownRecipient, keyUnknown}, {replyUnknownRelayRcpt, keyUnknownRelay}, {replyUnknownAlias, keyUnknownAlias}, {replyUnknownVirtual, keyUnknownVirtual}, {replyRelayDenied, keyRelayDenied}, {replyRelayDeferred, "rcpt.relay_deferred"},
 		{replyRcptDenied, "rcpt.denied"}, {replyRcptDeferred, "rcpt.deferred"}, {replyLookup, "rcpt.lookup_unavailable"},
 		{replyNoRelayHost, "rcpt.no_route"},
 	},
