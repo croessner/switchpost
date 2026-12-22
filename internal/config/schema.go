@@ -100,7 +100,7 @@ var knownModules = map[string]bool{
 	"dkim2": true, "dns": true, "dsn": true, "forwarding": true, "grpc": true, "hooks": true,
 	"jmap": true, "logging": true, "lookup": true, "lua": true, "metrics": true,
 	"milter": true, "nauthilus": true, "otel": true, "policy": true,
-	"postgresql": true, "prometheus": true, "queue": true, "redis": true,
+	"ldap": true, "mysql": true, "postgresql": true, "prometheus": true, "queue": true, "redis": true,
 	"routing": true, "smtp": true, "smtpd": true, "tls": true, "tlsrpt": true,
 }
 

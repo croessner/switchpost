@@ -49,7 +49,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual image image-smoke image-rehearsal image-hostrun \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual image image-smoke image-rehearsal image-hostrun \
 	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
@@ -141,6 +141,13 @@ pgtest:
 nauthilus-qual:
 	@[ -x contrib/nauthilus-qual/run.sh ] || { echo "nauthilus-qual: FAIL: contrib/nauthilus-qual/run.sh is missing or not executable"; exit 1; }
 	contrib/nauthilus-qual/run.sh
+
+## lookup-qual: M10.5, the lookup helper's LDAP, MySQL, MariaDB and Redis
+## maps against real servers on an internal Docker network. On demand, not
+## part of guardrails: it builds an OpenLDAP image.
+lookup-qual:
+	@[ -x contrib/lookup-qual/run.sh ] || { echo "lookup-qual: FAIL: contrib/lookup-qual/run.sh is missing or not executable"; exit 1; }
+	contrib/lookup-qual/run.sh
 
 ## pfxhttp-qual: M3.2 WP-2, the Socketmap client against a real pfxhttp built
 ## from PFXHTTP_SRC at PFXHTTP_REV without network. On demand, not part of

@@ -99,14 +99,11 @@ func (m PostgreSQLMap) Lookup(ctx context.Context, key string) Answer {
 	}
 	defer rows.Close()
 
-	var vals []string
-
-	n, size := 0, 0
+	vals := values{maxRows: m.MaxRows, maxBytes: m.MaxBytes}
 
 	for rows.Next() {
-		n++
-		if n > m.MaxRows {
-			return Answer{Outcome: Permanent, Reason: "more rows than lookup.max_rows"}
+		if !vals.row() {
+			return tooManyRows
 		}
 
 		var v *string
@@ -114,12 +111,8 @@ func (m PostgreSQLMap) Lookup(ctx context.Context, key string) Answer {
 			return Answer{Outcome: Permanent, Reason: "the result is not one text column"}
 		}
 
-		if v != nil {
-			if size += len(*v) + min(len(vals), 1); size > m.MaxBytes {
-				return Answer{Outcome: Permanent, Reason: "reply over the limit"}
-			}
-
-			vals = append(vals, *v)
+		if v != nil && !vals.add(*v) {
+			return tooLong
 		}
 	}
 
@@ -127,11 +120,7 @@ func (m PostgreSQLMap) Lookup(ctx context.Context, key string) Answer {
 		return failed(ctx, err)
 	}
 
-	if vals == nil {
-		return Answer{Outcome: NotFound}
-	}
-
-	return Answer{Outcome: Found, Value: []byte(strings.Join(vals, ","))}
+	return vals.answer()
 }
 
 // failed classifies a database error without its text, which may quote

@@ -1,0 +1,13 @@
+SET NAMES utf8mb4;
+CREATE DATABASE maps CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+USE maps;
+CREATE TABLE users (address VARCHAR(255) NOT NULL, target VARCHAR(2000));
+INSERT INTO users VALUES
+  ('anna@example.test', 'ok'),
+  ('team@example.test', 'anna@example.test'), ('team@example.test', 'ben@example.test'),
+  ('nulls@example.test', NULL), ('mixed@example.test', NULL), ('mixed@example.test', 'kept'),
+  ('empty@example.test', ''), ('jürgen@example.test', 'ok-utf8'), ('long@example.test', REPEAT('x', 1000));
+INSERT INTO users SELECT 'many@example.test', 'v' FROM users a, users b;
+CREATE TABLE hidden (address VARCHAR(255), target VARCHAR(255));
+CREATE USER 'maps'@'%' IDENTIFIED BY '@PASSWORD@' REQUIRE SSL;
+GRANT SELECT, UPDATE ON maps.users TO 'maps'@'%';

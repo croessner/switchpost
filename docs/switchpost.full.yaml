@@ -2663,7 +2663,6 @@ core.instances:
 # J. Optional external lookup helper (switchpost-lookup, M4.4). Run separately instead of pfxhttp at the
 # same socket. Only this process receives directory credentials: a PostgreSQL role that may only read the
 # map tables. Each provider is one Socketmap map; its fixed query takes the key as $1 only.
-# LDAP, MySQL, MariaDB and Redis providers (lookup.type) are refused as not implemented.
 # postgresql.profiles:
 #   maps-db:
 #     postgresql.endpoint: "/run/postgresql/.s.PGSQL.5432"
@@ -2685,6 +2684,39 @@ core.instances:
 #       lookup.max_rows: 100
 # The receive role then names it: lookup.connections.<name> with lookup.type: socketmap and
 # lookup.endpoint: "unix:/run/switchpost/maps.sock", and lookup.maps.<map> with lookup.name: sql_users.
+#     ldap_users:                            # M10.5: filter with {key}, {local}, {domain}, escaped
+#       lookup.type: ldap
+#       lookup.profile_ref: staff
+#       lookup.base_dn: "ou=people,dc=example,dc=org"
+#       lookup.query: "(&(objectClass=inetOrgPerson)(mail={key}))"
+#       lookup.attributes: [mail]
+#     mysql_users:                           # or mariadb; every ? is the key
+#       lookup.type: mysql
+#       lookup.profile_ref: maps-mysql
+#       lookup.query: "SELECT target FROM users WHERE address = ?"
+#     redis_users:                           # GET, HGET, SMEMBERS or LRANGE
+#       lookup.type: redis
+#       lookup.profile_ref: maps-redis
+#       lookup.query: "HGET users:{domain} {local}"
+# ldap.profiles:
+#   staff:
+#     ldap.endpoints: ["ldap1.internal.example.org:636", "ldap2.internal.example.org:636"]
+#     ldap.tls_profile_ref: service-client   # ldap.tls_mode: implicit by default, or starttls
+#     ldap.bind_dn: "cn=maps,ou=services,dc=example,dc=org"
+#     ldap.bind_password: "${file:/run/secrets/ldap-maps}"
+# mysql.profiles:
+#   maps-mysql:
+#     mysql.endpoint: "db.internal.example.org:3306"
+#     mysql.database: mail
+#     mysql.username: maps
+#     mysql.password: "${file:/run/secrets/mysql-maps}"
+#     mysql.tls_profile_ref: service-client
+# redis.profiles:
+#   maps-redis:
+#     redis.addresses: ["redis.internal.example.org:6379"]
+#     redis.username: maps
+#     redis.password: "${file:/run/secrets/redis-maps}"
+#     redis.tls_profile_ref: service-client
 
 # K. Optional local hold authorization on ingress, independent of DMARC and disabled in the active example.
 # Use only for an explicitly trusted filter. A hold never grants release rights.

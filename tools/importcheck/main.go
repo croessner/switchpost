@@ -66,7 +66,7 @@ var thirdParty = map[string][]string{
 	"internal/e2e":           {"github.com/jackc/pgx/v5"},
 	"internal/queue/pgstore": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
 	// The lookup helper's maps (M4.4 WP-1).
-	"internal/lookuphelper": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
+	"internal/lookuphelper": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool", "github.com/go-ldap/ldap/v3", "github.com/go-sql-driver/mysql"},
 	// Only the Nauthilus and lookup clients and their generated code talk
 	// gRPC.
 	"internal/lookup": {
@@ -108,7 +108,7 @@ var allowed = map[string][]string{
 	"deliver": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
 	"lua":     {"internal/luaapi", "internal/luavm"},
 	"tlsrpt":  {"internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnsprofile"},
-	"lookup":  {"internal/lookuphelper", "internal/ipc"},
+	"lookup":  {"internal/lookuphelper", "internal/credfile", "internal/ipc"},
 	"map":     {"internal/lmdb", "internal/mapfile"},
 }
 

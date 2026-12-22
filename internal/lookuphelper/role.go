@@ -10,8 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc"
 )
@@ -23,41 +21,18 @@ func RunRole(ctx context.Context, c config.Config, log *slog.Logger) error {
 		return errors.New("lookup.helper.lookup.socket is required to run the lookup helper")
 	}
 
-	pools := map[string]*pgxpool.Pool{}
-
-	defer func() {
-		for _, p := range pools {
-			p.Close()
-		}
-	}()
+	dirs := newDirectories(c)
+	defer dirs.close()
 
 	maps := map[string]Provider{}
 
 	for name, pc := range h.Providers {
-		ref := string(pc.ProfileRef)
-
-		pool, ok := pools[ref]
-		if !ok {
-			prof := c.PostgreSQL[ref]
-
-			dir, port, err := config.PostgreSQLSocket(prof.Endpoint)
-			if err != nil {
-				return fmt.Errorf("lookup helper map %s: %w", name, err)
-			}
-
-			pool, err = OpenPostgreSQL(ctx, PostgreSQLConfig{
-				SocketDir: dir, Port: port, Database: prof.Database, User: prof.Username,
-				ConnectTimeout: prof.ConnectTimeout.Std(), StatementTimeout: prof.StatementTimeout.Std(),
-				PoolSize: int32(prof.PoolSize), //nolint:gosec // bounded to 1000
-			})
-			if err != nil {
-				return fmt.Errorf("lookup helper map %s: %w", name, err)
-			}
-
-			pools[ref] = pool
+		m, err := dirs.provider(ctx, pc, int(h.MaxReplyBytes)-len("OK "))
+		if err != nil {
+			return fmt.Errorf("lookup helper map %s: %w", name, err)
 		}
 
-		maps[name] = PostgreSQLMap{DB: pool, Query: pc.Query, Timeout: pc.Timeout.Std(), MaxRows: int(pc.MaxRows), MaxBytes: int(h.MaxReplyBytes) - len("OK ")}
+		maps[name] = m
 	}
 
 	peers := make([]uint32, 0, len(h.PeerUIDs))

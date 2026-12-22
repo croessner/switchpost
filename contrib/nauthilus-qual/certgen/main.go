@@ -1,5 +1,5 @@
 // Command certgen writes a throwaway CA and a server certificate for the
-// isolated Nauthilus qualification network (M3.1 WP-6): ca.pem,
+// isolated qualification networks (nauthilus-qual, lookup-qual): ca.pem,
 // server.pem and server-key.pem in the given directory, and the RSA
 // signing key oidc-signing.pem of its identity provider. The keys exist
 // only for one run; run.sh opens the files to the containers.
@@ -20,18 +20,18 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: certgen <directory> <server name>")
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "usage: certgen <directory> <server name>...")
 		os.Exit(2)
 	}
 
-	if err := run(os.Args[1], os.Args[2]); err != nil {
+	if err := run(os.Args[1], os.Args[2:]); err != nil {
 		fmt.Fprintln(os.Stderr, "certgen:", err)
 		os.Exit(1)
 	}
 }
 
-func run(dir, name string) error {
+func run(dir string, names []string) error {
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
@@ -55,7 +55,7 @@ func run(dir, name string) error {
 	}
 
 	leaf := &x509.Certificate{
-		SerialNumber: serial(), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
+		SerialNumber: serial(), Subject: pkix.Name{CommonName: names[0]}, DNSNames: names,
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}

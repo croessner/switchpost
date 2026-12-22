@@ -1,0 +1,44 @@
+dn: dc=example,dc=test
+objectClass: domain
+dc: example
+
+dn: cn=maps,dc=example,dc=test
+objectClass: person
+cn: maps
+sn: maps
+userPassword: @PASSWORD@
+
+dn: ou=people,dc=example,dc=test
+objectClass: organizationalUnit
+ou: people
+
+dn: cn=Anna,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: Anna
+sn: A
+uid: anna
+mail: anna@example.test
+description: ok
+
+dn: cn=Team,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: Team
+sn: T
+uid: team
+mail: team@example.test
+description: anna@example.test
+description: ben@example.test
+title: second
+
+dn: cn=None,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: None
+sn: N
+mail: nulls@example.test
+
+dn: cn=Star,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: Star
+sn: S
+mail: a*b(c)\d@example.test
+description: literal

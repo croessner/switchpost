@@ -57,7 +57,12 @@ type Config struct {
 
 	// TLS holds the named TLS profiles; listeners reference them (M3.1:
 	// server profiles of the receive role).
-	TLS map[string]TLSProfile `cfg:"tls.profiles,reload=restart,view=receive|deliver|tlsrpt|queue"`
+	TLS map[string]TLSProfile `cfg:"tls.profiles,reload=restart,view=receive|deliver|tlsrpt|queue|lookup"`
+	// LDAP, MySQL and Redis are the directories of the lookup helper
+	// (M10.5); no other role sees them.
+	LDAP  map[string]LDAPProfile  `cfg:"ldap.profiles,reload=restart,view=lookup"`
+	MySQL map[string]MySQLProfile `cfg:"mysql.profiles,reload=restart,view=lookup"`
+	Redis map[string]RedisProfile `cfg:"redis.profiles,reload=restart,view=lookup"`
 
 	// DNS holds the resolver profiles (M3.4 WP-2b); mx routes resolve
 	// through the instance's dns.profile_ref.
@@ -1160,6 +1165,53 @@ type PostgreSQLProfile struct {
 	Durability       string   `cfg:"postgresql.durability,enum=local,later=remote_write|remote_apply,default=local,reload=restart"`
 }
 
+// LDAPProfile is a directory of the lookup helper (M10.5). The endpoints
+// are tried in order; each is host:port or an ldapi socket path.
+type LDAPProfile struct {
+	Endpoints []string `cfg:"ldap.endpoints,required,nonempty,max=8,maxlen=512,reload=restart"`
+	// TLSMode none is for a socket or a loopback address only.
+	TLSMode    string `cfg:"ldap.tls_mode,enum=implicit|starttls|none,default=implicit,reload=restart"`
+	TLSProfile Ref    `cfg:"ldap.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	// Bind external takes the identity from the socket's peer credentials or
+	// the client certificate of the TLS profile (RFC 4513 §5.2.3).
+	Bind           string   `cfg:"ldap.bind,enum=simple|external|anonymous,default=simple,reload=restart"`
+	BindDN         string   `cfg:"ldap.bind_dn,maxlen=1024,reload=restart"`
+	BindPassword   Secret   `cfg:"ldap.bind_password,reload=restart"`
+	ConnectTimeout Duration `cfg:"ldap.connect_timeout,min=100ms,max=1m,default=2s,reload=restart"`
+	IdleTimeout    Duration `cfg:"ldap.idle_timeout,min=1s,max=1h,default=1m,reload=restart"`
+	PoolSize       int64    `cfg:"ldap.pool_size,min=1,max=1000,default=8,reload=restart"`
+}
+
+// MySQLProfile is a MySQL or MariaDB server of the lookup helper (M10.5).
+type MySQLProfile struct {
+	// Endpoint is host:port or the server's socket path.
+	Endpoint string `cfg:"mysql.endpoint,required,maxlen=512,reload=restart"`
+	Database string `cfg:"mysql.database,required,maxlen=64,reload=restart"`
+	Username string `cfg:"mysql.username,required,maxlen=80,reload=restart"`
+	Password Secret `cfg:"mysql.password,reload=restart"`
+	// TLSProfile verifies the server; only a socket or a loopback address
+	// may go without.
+	TLSProfile       Ref      `cfg:"mysql.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	ConnectTimeout   Duration `cfg:"mysql.connect_timeout,min=100ms,max=1m,default=2s,reload=restart"`
+	StatementTimeout Duration `cfg:"mysql.statement_timeout,min=100ms,max=10m,default=3s,reload=restart"`
+	PoolSize         int64    `cfg:"mysql.pool_size,min=1,max=1000,default=8,reload=restart"`
+}
+
+// RedisProfile is one Redis server of the lookup helper (M10.5).
+type RedisProfile struct {
+	Mode      string   `cfg:"redis.mode,enum=standalone,later=cluster|sentinel,default=standalone,reload=restart"`
+	Addresses []string `cfg:"redis.addresses,required,nonempty,max=1,maxlen=512,reload=restart"`
+	Username  string   `cfg:"redis.username,maxlen=128,reload=restart"`
+	Password  Secret   `cfg:"redis.password,reload=restart"`
+	// TLSProfile verifies the server; only a socket or a loopback address
+	// may go without.
+	TLSProfile     Ref      `cfg:"redis.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	Database       int64    `cfg:"redis.database,min=0,max=1000000,default=0,reload=restart"`
+	ConnectTimeout Duration `cfg:"redis.connect_timeout,min=100ms,max=1m,default=2s,reload=restart"`
+	IdleTimeout    Duration `cfg:"redis.idle_timeout,min=1s,max=1h,default=1m,reload=restart"`
+	PoolSize       int64    `cfg:"redis.pool_size,min=1,max=1000,default=8,reload=restart"`
+}
+
 // QueueStore selects and bounds the instance's queue store.
 type QueueStore struct {
 	Type string `cfg:"queue.type,required,enum=file|postgresql,later=redis,reload=restart"`
@@ -1283,12 +1335,20 @@ type LookupHelper struct {
 }
 
 // LookupProvider is one map of the helper: the Socketmap map name is its
-// key. Query is fixed text with the key as its only parameter $1; the
-// non-NULL values of the first column of every row form the result,
-// joined by commas.
+// key. Query is fixed text with the key as its only parameter: $1 for
+// PostgreSQL, ? for MySQL and MariaDB, {key} in an LDAP filter or a Redis
+// command (M10.5). The non-NULL values of the first column of every row, of
+// the LDAP attributes or of the Redis reply form the result, joined by
+// commas.
 type LookupProvider struct {
-	Type       string   `cfg:"lookup.type,required,enum=postgresql,later=ldap|mysql|mariadb|redis,reload=restart"`
-	ProfileRef Ref      `cfg:"lookup.profile_ref,ref=postgresql.profiles,reload=restart"`
+	Type string `cfg:"lookup.type,required,enum=postgresql|ldap|mysql|mariadb|redis,reload=restart"`
+	// ProfileRef names an entry of the type's profiles; mariadb uses
+	// mysql.profiles.
+	ProfileRef string `cfg:"lookup.profile_ref,required,maxlen=64,reload=restart"`
+	// BaseDN, Scope and Attributes belong to an LDAP map.
+	BaseDN     string   `cfg:"lookup.base_dn,maxlen=1024,reload=restart"`
+	Scope      string   `cfg:"lookup.scope,enum=sub|one|base,reload=restart"`
+	Attributes []string `cfg:"lookup.attributes,max=16,maxlen=128,reload=restart"`
 	Query      string   `cfg:"lookup.query,required,maxlen=4096,reload=restart"`
 	Timeout    Duration `cfg:"lookup.timeout,min=10ms,max=1m,default=3s,reload=restart"`
 	MaxRows    int64    `cfg:"lookup.max_rows,min=1,max=10000,default=100,reload=restart"`

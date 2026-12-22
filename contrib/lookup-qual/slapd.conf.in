@@ -1,0 +1,19 @@
+# M10.5: a synthetic directory for the isolated qualification network.
+include /etc/openldap/schema/core.schema
+include /etc/openldap/schema/cosine.schema
+include /etc/openldap/schema/inetorgperson.schema
+modulepath /usr/lib/openldap
+moduleload back_mdb.so
+pidfile /tmp/slapd.pid
+TLSCertificateFile /q/server.pem
+TLSCertificateKeyFile /q/server-key.pem
+# A bind or a search without TLS is refused.
+security ssf=128
+database mdb
+suffix "dc=example,dc=test"
+rootdn "cn=admin,dc=example,dc=test"
+directory /tmp/ldap
+index mail eq
+access to attrs=userPassword by anonymous auth by * none
+access to dn.subtree="ou=people,dc=example,dc=test" by dn.exact="cn=maps,dc=example,dc=test" read by * none
+access to * by dn.exact="cn=maps,dc=example,dc=test" read by * none
