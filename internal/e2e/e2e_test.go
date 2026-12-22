@@ -609,6 +609,9 @@ type peer struct {
 	limits string
 	// note, when set, records the dialogue (content by size only).
 	note func(string)
+	// keep, when set before the first session, reduces the content the peer
+	// remembers: a long run must not hold every message.
+	keep func(string) string
 }
 
 type delivery struct {
@@ -711,6 +714,10 @@ func (p *peer) session(c net.Conn) {
 			d.data = b.String()
 			d.at = time.Now()
 			record(p.note, "C:", fmt.Sprintf("<content, %d octets>", len(d.data)))
+
+			if p.keep != nil {
+				d.data = p.keep(d.data)
+			}
 
 			p.mu.Lock()
 			p.messages = append(p.messages, d)

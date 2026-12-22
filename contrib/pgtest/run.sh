@@ -96,5 +96,6 @@ echo "pgtest: e2e with the PostgreSQL store ($PLATFORM, no network, uid 70${race
 	-e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS="-mod=readonly -buildvcs=false" \
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local -e CGO_ENABLED=1 \
 	-e SWITCHPOST_PG_SOCKET=/v/sock/.s.PGSQL.5432 -e SWITCHPOST_PG_USER=sp_queue -e SWITCHPOST_E2E_STORE=postgresql \
-	-e E2E_RUN="${E2E_RUN:-.}" -e RACE="$race" -e VERBOSE="$verbose" -e SWITCHPOST_LOAD_OUT="$loadout" ${outdir:+-v} ${outdir:+"$outdir:/out"} \
-	-w /src "$PG_GO_IMAGE" sh -c 'exec go test $RACE $VERBOSE -timeout 60m -tags e2e -count=1 -run "$E2E_RUN" ./internal/e2e/...'
+	-e E2E_RUN="${E2E_RUN:-.}" -e RACE="$race" -e VERBOSE="$verbose" -e SWITCHPOST_LOAD_OUT="$loadout" \
+	-e SWITCHPOST_SUSTAIN="${SWITCHPOST_SUSTAIN:-}" -e E2E_TIMEOUT="${E2E_TIMEOUT:-60m}" ${outdir:+-v} ${outdir:+"$outdir:/out"} \
+	-w /src "$PG_GO_IMAGE" sh -c 'exec go test $RACE $VERBOSE -timeout "${E2E_TIMEOUT:-60m}" -tags e2e -count=1 -run "$E2E_RUN" ./internal/e2e/...'
