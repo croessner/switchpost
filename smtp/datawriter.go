@@ -19,6 +19,9 @@ type DataWriter struct {
 	n      int64
 	err    error
 	closed bool
+	// chunked content goes in BDAT chunks (RFC 3030): the same checks,
+	// but no transparency and another end.
+	chunked bool
 }
 
 // NewDataWriter returns a writer for message content.
@@ -49,7 +52,7 @@ func (d *DataWriter) Write(p []byte) (int, error) {
 			return 0, d.fail(KindBareLF, d.n+int64(i))
 		}
 
-		if bol && b == '.' {
+		if bol && b == '.' && !d.chunked {
 			out = append(out, '.')
 		}
 
@@ -70,7 +73,7 @@ func (d *DataWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Close writes the terminator ".CRLF" if the content is empty or ends with
+// Close writes the terminator ".CRLF", or an empty last chunk, if the content is empty or ends with
 // CRLF. Otherwise it fails and writes nothing.
 func (d *DataWriter) Close() error {
 	if d.err != nil {
@@ -87,7 +90,12 @@ func (d *DataWriter) Close() error {
 
 	d.closed = true
 
-	if _, err := io.WriteString(d.w, ".\r\n"); err != nil {
+	end := ".\r\n"
+	if d.chunked {
+		end = lastChunk
+	}
+
+	if _, err := io.WriteString(d.w, end); err != nil {
 		d.err = writeFailure(err)
 
 		return d.err

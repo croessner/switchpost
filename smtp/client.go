@@ -23,6 +23,9 @@ type ClientConfig struct {
 	// LMTP selects RFC 2033: LHLO and one reply per accepted recipient
 	// after the content.
 	LMTP bool
+	// Chunking sends the content with BDAT to a peer that offers CHUNKING
+	// (RFC 3030), and with DATA to any other.
+	Chunking bool
 	// ToASCII converts a domain to its A-label (IDNA) when a message with
 	// SMTPUTF8 goes to a peer without it; nil leaves a non-ASCII domain
 	// unsendable there. The library uses the standard library only.
@@ -287,6 +290,7 @@ type peerExtensions struct {
 	pipelining             bool
 	smtputf8               bool
 	eightBit               bool
+	chunking               bool
 	enhanced               bool
 	size                   bool
 	maxSize                int64
@@ -659,6 +663,8 @@ func parseExtensions(rp Reply) peerExtensions {
 			e.pipelining = true
 		case "8BITMIME":
 			e.eightBit = true
+		case "CHUNKING":
+			e.chunking = true
 		case "REQUIRETLS":
 			e.requireTLS = true
 		case "DSN":
@@ -955,38 +961,17 @@ func (c *client) mailRcptSerial(env Envelope, ext Extensions, skip []bool) ([]in
 	return accepted, true
 }
 
-// data sends DATA, the content and the terminator and reads the final
-// replies.
+// data sends the content with DATA or BDAT, then the terminator, and reads
+// the final replies.
 func (c *client) data(content io.Reader, accepted []int, hooks Hooks, stop func() bool) {
-	rp, err := c.command("DATA", "", c.cfg.DataStartTimeout, c.ext.enhanced)
-	if err != nil {
-		c.failSome(accepted, PhaseData, err)
-
-		return
-	}
-
-	if rp.Code != 354 {
-		// Only 354 starts the content; any other positive reply is a
-		// protocol violation and accepts nothing. The peer may be in
-		// content mode, so no QUIT follows.
-		if rp.Code/100 != 4 && rp.Code/100 != 5 {
-			c.synced = false
-		}
-
-		for _, i := range accepted {
-			if !c.decide(i, PhaseData, rp) {
-				continue
-			}
-
-			c.res.Recipients[i].Outcome = OutcomeTemporary
-		}
-
+	chunked := c.cfg.Chunking && c.ext.chunking
+	if !chunked && !c.dataStart(accepted) {
 		return
 	}
 
 	c.wto = c.cfg.DataBlockTimeout
 
-	dw, ok := c.content(content, accepted)
+	dw, ok := c.content(content, accepted, chunked)
 	if !ok {
 		return
 	}
@@ -1026,11 +1011,50 @@ func (c *client) data(content io.Reader, accepted []int, hooks Hooks, stop func(
 	c.final(accepted)
 }
 
+// dataStart sends DATA and reports the permission to send the content.
+func (c *client) dataStart(accepted []int) bool {
+	rp, err := c.command("DATA", "", c.cfg.DataStartTimeout, c.ext.enhanced)
+	if err != nil {
+		c.failSome(accepted, PhaseData, err)
+
+		return false
+	}
+
+	// Only 354 starts the content.
+	if rp.Code != 354 {
+		c.dataRefused(accepted, rp)
+
+		return false
+	}
+
+	return true
+}
+
+// dataRefused records a reply other than the one that lets the content go
+// on. A positive one is a protocol violation and accepts nothing; the peer
+// may be in content mode, so no QUIT follows.
+func (c *client) dataRefused(accepted []int, rp Reply) {
+	if rp.Code/100 != 4 && rp.Code/100 != 5 {
+		c.synced = false
+	}
+
+	for _, i := range accepted {
+		if c.decide(i, PhaseData, rp) {
+			c.res.Recipients[i].Outcome = OutcomeTemporary
+		}
+	}
+}
+
 // final reads one reply for SMTP or one per accepted recipient for LMTP
 // (RFC 2033 §4.2). A recipient without a reply is uncertain.
 func (c *client) final(accepted []int) {
+	verb := "DATA"
+	if c.cfg.Chunking && c.ext.chunking {
+		verb = "BDAT"
+	}
+
 	if !c.cfg.LMTP {
-		c.expect("DATA", -1, true)
+		c.expect(verb, -1, true)
 
 		rp, err := c.read(c.cfg.DataFinalTimeout, c.ext.enhanced)
 		if err != nil {
@@ -1053,7 +1077,7 @@ func (c *client) final(accepted []int) {
 	}
 
 	for k, i := range accepted {
-		c.expect("DATA", i, true)
+		c.expect(verb, i, true)
 
 		rp, err := c.read(c.cfg.DataFinalTimeout, c.ext.enhanced)
 		if err != nil {
@@ -1082,15 +1106,34 @@ func finalClass(rp Reply) bool {
 
 // content sends the message content without the terminator and flushes
 // it. A missing final CRLF is found here, before the handoff-risk hook.
-func (c *client) content(content io.Reader, accepted []int) (*DataWriter, bool) {
+func (c *client) content(content io.Reader, accepted []int, chunked bool) (*DataWriter, bool) {
 	dw := NewDataWriter(c.w)
+
+	var chunks *chunkWriter
+	if chunked {
+		chunks = &chunkWriter{c: c}
+		dw.w, dw.chunked = chunks, true
+	}
 
 	_, err := io.Copy(dw, content)
 	if err == nil {
 		err = dw.Complete()
 	}
 
+	if err == nil && chunked {
+		// The last content goes before the empty last chunk, so all of the
+		// message is with the peer before the handoff risk is recorded.
+		err = chunks.send()
+		dw.w = c.w
+	}
+
 	if err != nil {
+		if chunked && chunks.refused != nil {
+			c.dataRefused(accepted, *chunks.refused)
+
+			return nil, false
+		}
+
 		// The verdict comes from the writer's own state, never from an
 		// error the content reader returned.
 		if contentDefect(dw.err) {
