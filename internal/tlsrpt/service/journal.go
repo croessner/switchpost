@@ -32,7 +32,7 @@ const (
 	StatusPending   = "pending"   // fixed, not yet delivered
 	StatusDelivered = "delivered" // an endpoint accepted the report
 	StatusNoRecord  = "no_record" // the domain publishes no usable TLSRPT record
-	StatusNoHTTPS   = "no_https"  // no https target on an admitted port (mailto is not implemented yet)
+	StatusNoHTTPS   = "no_https"  // no target of an admitted kind
 	StatusFailed    = "failed"    // the retry window ended
 )
 

@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"crypto/tls"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,11 +56,13 @@ func TestMXTLSOptional(t *testing.T) {
 	required := f.publishEnv(queue.Envelope{From: "a@example.test", TLSOptional: true, RequireTLS: true}, message, "internet", "x@mismatch.test")
 	tagless := f.publish("a@example.test", message, "internet", "x@broken.test")
 
+	got := &findings{}
+
 	f.delivererCfg(map[string]Route{"internet": {MX: true, TLS: unverifiedTLS("", false)}, "strict": {MX: true, DANEOnly: true, TLS: unverifiedTLS("", false)},
 		"encrypt": {MX: true, TLS: unverifiedTLS("", true)}}, func(c *Config) {
 		c.Dial = d.dial
 		c.MX = MXConfig{Resolver: dns, Budget: time.Second, Allow: allowAll, MaxAddresses: 10, MaxSessions: 5,
-			STS: &mtasts.Cache{Source: policies}, STSRoots: ca.Pool()}
+			STS: &mtasts.Cache{Source: policies}, STSRoots: ca.Pool(), Report: got.add}
 	})
 
 	for name, qid := range map[string]queue.QueueID{"failed TLSA lookup": broken, "TLSA mismatch": mismatch, "enforced policy without match": noMatch} {
@@ -80,6 +83,12 @@ func TestMXTLSOptional(t *testing.T) {
 		if j := f.waitFinal(c.qid, func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 }); j.Rcpts[0].State.Final() || j.Rcpts[0].Reason != c.reason {
 			t.Errorf("%s: %+v", name, j.Rcpts[0])
 		}
+	}
+
+	// No TLS report counts a session that consulted no policy (RFC 8460 §3);
+	// the one REQUIRETLS judged is there.
+	if k := strings.Join(got.keys(), "\n"); strings.Contains(k, "no-policy-found") || !strings.Contains(k, "tlsa mismatch.test validation-failure") {
+		t.Errorf("findings:\n%s", k)
 	}
 
 	// STARTTLS was still negotiated with the exchangers that offer it.

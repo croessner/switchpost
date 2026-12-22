@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
+	"github.com/croessner/switchpost/internal/dkimsign"
 	"github.com/croessner/switchpost/internal/dnsprofile"
 	"github.com/croessner/switchpost/internal/dnsres"
 	"github.com/croessner/switchpost/internal/metrics"
@@ -85,7 +87,7 @@ func Run(ctx context.Context, o RoleOptions) error {
 		return fmt.Errorf("tlsrpt service: %w", err)
 	}
 
-	orgs := map[string]*Organization{}
+	orgs, err := openOrganizations(c, log)
 
 	defer func() {
 		for _, o := range orgs {
@@ -93,20 +95,16 @@ func Run(ctx context.Context, o RoleOptions) error {
 		}
 	}()
 
-	for name, oc := range c.TLSRPT {
-		j, err := OpenJournal(oc.Directory, oc.Retention.Std(), nil)
-		if err != nil {
-			return fmt.Errorf("tlsrpt organization %s: %w", name, err)
-		}
-
-		if j.Torn > 0 {
-			log.Warn("tls report journal dropped a torn last line", "organization", name)
-		}
-
-		orgs[name] = &Organization{Name: name, Contact: oc.Sender, Sources: oc.Sources, RetryWindow: oc.RetryWindow.Std(), Journal: j}
+	if err != nil {
+		return err
 	}
 
-	svc := &Service{Telemetry: NewTelemetry(o.Metrics), Orgs: orgs, Resolver: resolver, Client: NewReportClient(resolver, nil, nil), FollowUp: sc.FollowUp.Std(), Log: log, Fatal: make(chan error, 1)}
+	submission, err := newSubmission(c)
+	if err != nil {
+		return fmt.Errorf("tlsrpt service: %w", err)
+	}
+
+	svc := &Service{Submission: submission, Telemetry: NewTelemetry(o.Metrics), Orgs: orgs, Resolver: resolver, Client: NewReportClient(resolver, nil, nil), FollowUp: sc.FollowUp.Std(), Log: log, Fatal: make(chan error, 1)}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -187,6 +185,72 @@ func Run(ctx context.Context, o RoleOptions) error {
 	log.Info("tls reporting service stopped")
 
 	return nil
+}
+
+// openOrganizations opens every organization's state. After an error the
+// caller still closes those returned.
+func openOrganizations(c config.Config, log *slog.Logger) (map[string]*Organization, error) {
+	orgs := map[string]*Organization{}
+
+	for name, oc := range c.TLSRPT {
+		j, err := OpenJournal(oc.Directory, oc.Retention.Std(), nil)
+		if err != nil {
+			return orgs, fmt.Errorf("tlsrpt organization %s: %w", name, err)
+		}
+
+		if j.Torn > 0 {
+			log.Warn("tls report journal dropped a torn last line", "organization", name)
+		}
+
+		orgs[name] = &Organization{Name: name, Contact: oc.Sender, Sources: oc.Sources, RetryWindow: oc.RetryWindow.Std(), Journal: j}
+
+		if err := orgs[name].transports(oc); err != nil {
+			return orgs, fmt.Errorf("tlsrpt organization %s: %w", name, err)
+		}
+	}
+
+	return orgs, nil
+}
+
+// transports sets how the organization's reports go out: https alone unless
+// configured otherwise.
+func (o *Organization) transports(oc config.TLSRPTOrganization) error {
+	o.NoHTTPS = len(oc.Transports) > 0 && !slices.Contains(oc.Transports, "https")
+
+	if !slices.Contains(oc.Transports, "mailto") {
+		return nil
+	}
+
+	key, err := credfile.ReadPEM(oc.DKIMKey.FilePath())
+	if err != nil {
+		return fmt.Errorf("tlsrpt.dkim_key: %w", err)
+	}
+
+	o.DKIM, err = dkimsign.New(o.submitter(), oc.DKIMSelector, key)
+
+	return err
+}
+
+func newSubmission(c config.Config) (*Submission, error) {
+	sc := c.TLSRPTService
+	if sc.Submission == "" {
+		return nil, nil
+	}
+
+	s := &Submission{Endpoint: sc.Submission}
+
+	if sc.SubmissionTLS != "" {
+		host, _, err := net.SplitHostPort(sc.Submission)
+		if err != nil {
+			return nil, err
+		}
+
+		if s.TLS, err = credfile.ClientTLS(c.TLS[string(sc.SubmissionTLS)], host); err != nil {
+			return nil, fmt.Errorf("tlsrpt.submission_tls_profile_ref: %w", err)
+		}
+	}
+
+	return s, nil
 }
 
 // reloadLoop applies candidates on SIGHUP until ctx ends.

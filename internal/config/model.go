@@ -1405,7 +1405,12 @@ type TLSRPTOrganization struct {
 	Directory   string   `cfg:"tlsrpt.directory,format=abspath,reload=restart"`
 	Retention   Duration `cfg:"tlsrpt.retention,min=48h,max=8760h,default=168h,reload=restart"`
 	RetryWindow Duration `cfg:"tlsrpt.retry_window,min=1h,max=72h,default=24h,reload=restart"`
-	Transports  []string `cfg:"tlsrpt.transports,enum=https,later=mailto,max=2,reload=restart"`
+	// Transports are the kinds of targets reports go to; empty is https.
+	// mailto (M12.4) needs a DKIM key of the sender's domain and
+	// tlsrpt.submission of the service.
+	Transports   []string `cfg:"tlsrpt.transports,enum=https|mailto,max=2,reload=restart"`
+	DKIMSelector string   `cfg:"tlsrpt.dkim_selector,format=hostname,maxlen=63,reload=restart"`
+	DKIMKey      Secret   `cfg:"tlsrpt.dkim_key,reload=restart"`
 }
 
 // TLSRPTService is the listener and resolver of the reporting service.
@@ -1423,6 +1428,10 @@ type TLSRPTService struct {
 	// FollowUp waits after a UTC day ends for late batches before the
 	// day's reports are fixed (ARCHITECTURE "Send externally").
 	FollowUp Duration `cfg:"tlsrpt.follow_up,min=1s,max=12h,default=1h,reload=restart"`
+	// Submission is the mail server that takes the reports for mailto
+	// targets, over TLS verified by SubmissionTLS except on loopback.
+	Submission    string `cfg:"tlsrpt.submission,format=hostport,reload=restart"`
+	SubmissionTLS Ref    `cfg:"tlsrpt.submission_tls_profile_ref,ref=tls_profiles,reload=restart"`
 }
 
 // LookupHelper serves Socketmap on a Unix socket. Socket is empty when

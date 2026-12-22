@@ -86,4 +86,22 @@ echo "qual: tests (uid 1000, no network)"
 	status=0 || status=$?
 
 if [ -n "${QUAL_VERBOSE:-}" ]; then cat "$run/test.out"; else grep -E '^(=== RUN|--- |PASS|FAIL|ok|[[:space:]]+[^[:space:]]+_test\.go)' "$run/test.out" || true; fi
-exit "$status"
+[ "$status" -eq 0 ] || exit "$status"
+
+# M12.4: OpenDKIM verifies the signature SwitchPost puts on a TLS report,
+# and refuses the report once a signed field has changed.
+echo "qual: verifying a signed TLS report (no network)"
+mkdir "$run/dkim"
+SWITCHPOST_DKIM_OUT="$run/dkim" go test -count=1 -run '^TestWriteMail$' ./internal/tlsrpt/service/ >/dev/null
+printf 'Mode v\nTestPublicKeys /q/keys\nSyslog no\nRequireSafeKeys no\nSocket inet:8891@localhost\n' >"$run/dkim/conf"
+chmod 0755 "$run/dkim"
+
+verify() {
+	"$DOCKER" run --rm --platform "$IMAGE_PLATFORM" --network none -v "$run/dkim":/q:ro --entrypoint /usr/sbin/opendkim "$IMAGE" \
+		-x /q/conf -vvv -t "/q/$1" 2>&1 | grep -E -o 'dkim=(pass|fail reason="[^"]*")' | head -1
+}
+
+good=$(verify good.eml)
+bad=$(verify bad.eml)
+echo "qual: signed report $good, changed report $bad"
+[ "$good" = dkim=pass ] && [ "$bad" = 'dkim=fail reason="signature verification failed"' ]

@@ -598,7 +598,11 @@ tlsrpt.organizations:  # draft
     tlsrpt.max_entries: 1000
     tlsrpt.retention: "168h"
     tlsrpt.retry_window: "24h"
+    # mailto (M12.4) signs each report with this key of the sender's domain and hands it to tlsrpt.submission below.
+    # Publish it as tlsrpt._domainkey.example.org with "s=tlsrpt:email".
     tlsrpt.transports: [https, mailto]
+    tlsrpt.dkim_selector: tlsrpt
+    tlsrpt.dkim_key: "${file:/run/secrets/tlsrpt-dkim}"
     tlsrpt.receive_reports: false
     tlsrpt.storage: local
     tlsrpt.directory: "/var/lib/switchpost/reports/example"
@@ -608,7 +612,7 @@ tlsrpt.organizations:  # draft
     # Instances allowed to report for it; each one's client certificate names the instance (CN or DNS SAN).
     tlsrpt.sources: [egress]
 # The reporting service itself (switchpost-tlsrpt). It accepts batches over mutual TLS, waits follow_up after each
-# UTC day for late batches and then sends the reports to the https targets of _smtp._tls (mailto needs DKIM, M3.5).
+# UTC day for late batches and then sends the reports to the targets of _smtp._tls.
 tlsrpt.service:
   tlsrpt.listen: "[2001:db8::25]:9443"
   # The service's own Prometheus scrape listener (M4.5 WP-4), with the shared prometheus.scrape settings.
@@ -616,6 +620,9 @@ tlsrpt.service:
   tlsrpt.tls_profile_ref: internal-server
   tlsrpt.dns_profile_ref: validated
   tlsrpt.follow_up: "1h"
+  # The mail server that takes the reports for mailto targets, over verified TLS unless it is on loopback.
+  tlsrpt.submission: "mail.internal.example.org:25"
+  tlsrpt.submission_tls_profile_ref: service-client
 
 # Instances below own separate queues, namespaces, credentials and policy contexts.
 core.instances:

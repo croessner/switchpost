@@ -603,7 +603,7 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 		// Recipients the budget held back were not in the session.
 		sent := a.sent(res, sendIdx)
 
-		m.sessionFinding(env.To[0].Domain, t, local, sent, !reused && reportable(route, t, ct, res))
+		m.sessionFinding(env.To[0].Domain, t, local, sent, !reused && a.reportable(route, env, t, ct, res))
 
 		if unsupported(res) && !luaStopped(res) {
 			continue
@@ -621,8 +621,14 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 }
 
 // reportable reports a session with something to tell the domain: TLS was
-// asked for, and a failure is not one of the operator's own policy alone.
-func reportable(route Route, t target, ct *smtp.ClientTLS, res smtp.Result) bool {
+// asked for, and a failure is not one of the operator's own policy alone. A
+// message tagged "TLS-Required: No", a TLS report above all, consulted no
+// policy of the domain and does not count (RFC 8460 §3).
+func (a *run) reportable(route Route, env smtp.Envelope, t target, ct *smtp.ClientTLS, res smtp.Result) bool {
+	if a.l.TLSOptional && !env.RequireTLS {
+		return false
+	}
+
 	own := authenticates(route.TLS) && len(t.dane.records) == 0 && !t.dane.pkix
 
 	return ct != nil && (!own || smtp.TLSFailure(res.Err) == "")

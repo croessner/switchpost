@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/croessner/switchpost/internal/dkimsign"
 	"github.com/croessner/switchpost/internal/dnsres"
 	"github.com/croessner/switchpost/internal/tlsrpt"
 )
@@ -42,6 +43,10 @@ type Organization struct {
 	Sources     []string
 	RetryWindow time.Duration
 	Journal     *Journal
+	// DKIM signs the reports sent by mail; nil sends none. NoHTTPS leaves
+	// out the https targets.
+	DKIM    *dkimsign.Signer
+	NoHTTPS bool
 }
 
 func (o *Organization) submitter() string {
@@ -69,10 +74,12 @@ type Service struct {
 	Resolver  TXTResolver
 	// Client posts reports; its transport dials through the destination
 	// guard (see NewReportClient).
-	Client   *http.Client
-	FollowUp time.Duration
-	Log      *slog.Logger
-	Now      func() time.Time
+	Client *http.Client
+	// Submission takes the reports for mailto targets; nil sends none.
+	Submission *Submission
+	FollowUp   time.Duration
+	Log        *slog.Logger
+	Now        func() time.Time
 	// Tick paces fixing and sending; default 1m.
 	Tick time.Duration
 	// PostTimeout bounds one report post; default 30s.
@@ -485,8 +492,8 @@ func backoff(attempts int) time.Duration {
 	return min(d, 4*time.Hour)
 }
 
-// attempt discovers the targets and posts the report to each https
-// target that has not accepted it yet; StatusPending means retry.
+// attempt discovers the targets and sends the report to each one of an
+// admitted kind that has not accepted it yet; StatusPending means retry.
 func (s *Service) attempt(ctx context.Context, o *Organization, d Day, down *hostFailures) (string, []string, error) {
 	txt, err := s.Resolver.TXT(ctx, "_smtp._tls."+d.Domain)
 	if err != nil {
@@ -509,30 +516,24 @@ func (s *Service) attempt(ctx context.Context, o *Organization, d Day, down *hos
 	var (
 		delivered []string
 		last      error
-		https     int
+		usable    int
 		open      int
+		name      = tlsrpt.FileName(o.submitter(), d.Domain, day, "")
 	)
 
 	for _, u := range targets {
-		if u.Scheme != "https" || !s.portAllowed(u.Port()) {
+		if !s.admits(o, u) {
 			continue
 		}
 
-		https++
+		usable++
 
 		if d.Delivered[u.String()] {
 			continue
 		}
 
-		if err := down.get(u.Host); err != nil {
+		if err := s.send(ctx, o, d, u, body, name, down); err != nil {
 			open, last = open+1, err
-
-			continue
-		}
-
-		if err := s.post(ctx, u, body, tlsrpt.FileName(o.submitter(), d.Domain, day, "")); err != nil {
-			open, last = open+1, err
-			down.set(u.Host, err)
 
 			continue
 		}
@@ -541,13 +542,50 @@ func (s *Service) attempt(ctx context.Context, o *Organization, d Day, down *hos
 	}
 
 	switch {
-	case https == 0:
-		return StatusNoHTTPS, nil, errors.New("tlsrpt: no https target on an admitted port")
+	case usable == 0:
+		return StatusNoHTTPS, nil, errors.New("tlsrpt: no target of an admitted kind")
 	case open > 0:
 		return StatusPending, delivered, last
 	default:
 		return StatusDelivered, delivered, nil
 	}
+}
+
+// admits reports whether the organization sends reports to such a target.
+func (s *Service) admits(o *Organization, u *url.URL) bool {
+	if u.Scheme == "mailto" {
+		return s.mails(o)
+	}
+
+	return u.Scheme == "https" && !o.NoHTTPS && s.portAllowed(u.Port())
+}
+
+// send hands the report to one target, unless its host failed in this step.
+func (s *Service) send(ctx context.Context, o *Organization, d Day, u *url.URL, body []byte, name string, down *hostFailures) error {
+	host := u.Host
+	if u.Scheme == "mailto" {
+		host = "mailto:" // one server takes them all
+	}
+
+	if err := down.get(host); err != nil {
+		return err
+	}
+
+	if u.Scheme == "mailto" {
+		err := s.mail(ctx, o, d, u, body, name)
+		if errors.Is(err, errUnreachable) {
+			down.set(host, err)
+		}
+
+		return err
+	}
+
+	err := s.post(ctx, u, body, name)
+	if err != nil {
+		down.set(host, err)
+	}
+
+	return err
 }
 
 func (s *Service) post(ctx context.Context, u *url.URL, body []byte, name string) error {

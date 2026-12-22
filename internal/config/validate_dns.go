@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -179,6 +180,8 @@ func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) 
 		fail(CodeRequired, sp.Child("tlsrpt.dns_profile_ref"), "a resolver profile for the report targets")
 	}
 
+	validateTLSRPTSubmission(c, fail)
+
 	dirs := map[string]string{}
 
 	for _, name := range sortedKeys(c.TLSRPT) {
@@ -207,6 +210,45 @@ func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) 
 		default:
 			dirs[o.Directory] = name
 		}
+	}
+}
+
+// validateTLSRPTSubmission checks the reports sent by mail (M12.4): they need
+// a DKIM signature (RFC 8460 §3) and a mail server, reached over verified TLS
+// unless it is on this host.
+func validateTLSRPTSubmission(c *Config, fail func(Code, Path, string, ...Source)) {
+	svc, sp := c.TLSRPTService, Path{"tlsrpt.service"}
+	mailed := false
+
+	for _, name := range sortedKeys(c.TLSRPT) {
+		o, op := c.TLSRPT[name], Path{"tlsrpt.organizations", name}
+
+		if !slices.Contains(o.Transports, "mailto") {
+			if o.DKIMSelector != "" || o.DKIMKey.IsSet() {
+				fail(CodeConflict, op.Child("tlsrpt.transports"), "mailto when tlsrpt.dkim_selector or tlsrpt.dkim_key is set")
+			}
+
+			continue
+		}
+
+		mailed = true
+
+		if o.DKIMSelector == "" {
+			fail(CodeRequired, op.Child("tlsrpt.dkim_selector"), "the selector of the key that signs the reports")
+		}
+
+		if !o.DKIMKey.IsSet() {
+			fail(CodeRequired, op.Child("tlsrpt.dkim_key"), "the private key that signs the reports")
+		}
+	}
+
+	switch _, known := c.TLS[string(svc.SubmissionTLS)]; {
+	case mailed && svc.Submission == "":
+		fail(CodeRequired, sp.Child("tlsrpt.submission"), "the mail server for tlsrpt.transports mailto")
+	case svc.SubmissionTLS != "" && !known:
+		fail(CodeUnknownReference, sp.Child("tlsrpt.submission_tls_profile_ref"), "the name of a tls.profiles entry")
+	case svc.Submission != "" && svc.SubmissionTLS == "" && !LocalEndpoint(svc.Submission):
+		fail(CodeRequired, sp.Child("tlsrpt.submission_tls_profile_ref"), "verified TLS to a server that is not on this host")
 	}
 }
 
