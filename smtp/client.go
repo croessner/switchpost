@@ -350,7 +350,9 @@ type client struct {
 	ready, closing bool
 	// named is the hello name XCLIENT gave the peer.
 	named string
-	mails int
+	// viewUnsent: the peer did not take an optional XCLIENT in full.
+	viewUnsent bool
+	mails      int
 }
 
 // Send runs one transaction on conn: greeting, EHLO (HELO when EHLO is

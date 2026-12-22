@@ -131,7 +131,12 @@ func TestClientOrigin(t *testing.T) {
 			client, Origin{}, []string{ehlo, "550 5.7.0 no\r\n", "250 ok\r\n", "250 ok\r\n", "354 go\r\n", "250 q\r\n", "221 bye\r\n"},
 			"|MAIL FROM:<a@x.test>", "accepted@final", true,
 		},
-		"client refused": {client, Origin{}, []string{ehlo, "554 5.7.1 go away\r\n", "221 bye\r\n"}, "|QUIT", "temporary@hello", false},
+		"client refused":  {client, Origin{}, []string{ehlo, "554 5.7.1 go away\r\n", "221 bye\r\n"}, "|QUIT", "temporary@hello", false},
+		"421 to XFORWARD": {Origin{}, forward, []string{ehlo, "421 busy\r\n"}, "IDENT=Q1|", "temporary@mail", false},
+		"RSET refused as well": {
+			Origin{}, Origin{Attrs: []Attr{{"NAME", long}, {"IDENT", long}}}, []string{ehlo, "250 ok\r\n", "501 no\r\n", "500 no\r\n"},
+			"|RSET|", "temporary@mail", true,
+		},
 		"second XFORWARD refused": {
 			Origin{}, Origin{Attrs: []Attr{{"NAME", long}, {"IDENT", long}}}, []string{ehlo, "250 ok\r\n", "501 no\r\n", "250 reset\r\n", "250 ok\r\n", "250 ok\r\n", "354 go\r\n", "250 q\r\n", "221 bye\r\n"},
 			"|RSET|MAIL FROM:<a@x.test>", "accepted@final", true,
@@ -146,6 +151,10 @@ func TestClientOrigin(t *testing.T) {
 		sent := strings.ReplaceAll(c.out.String(), "\r\n", "|")
 		if !strings.Contains(sent, tc.want) || outcomes(res) != tc.outcome || res.OriginUnsent != tc.unsent {
 			t.Errorf("%s: %s, unsent %v, %s", name, outcomes(res), res.OriginUnsent, sent)
+		}
+
+		if strings.HasPrefix(tc.outcome, "temporary") && strings.Contains(sent, "|MAIL") {
+			t.Errorf("%s: MAIL sent: %s", name, sent)
 		}
 
 		for l := range strings.SplitSeq(sent, "|") {

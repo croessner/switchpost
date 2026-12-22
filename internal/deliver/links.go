@@ -103,13 +103,15 @@ func (p *links) put(l *link, idle time.Duration) {
 
 	var old *link
 	if len(p.free) > p.max {
-		old = p.free[0]
+		old, p.free = p.free[0], p.free[1:]
+		old.idle.Stop()
 	}
 
 	p.mu.Unlock()
 
 	if old != nil {
-		p.expire(old)
+		p.quit(old)
+		p.wg.Done()
 	}
 }
 

@@ -2,6 +2,7 @@ package smtp
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -104,6 +105,8 @@ func (c *client) xclient() bool {
 		return false
 	}
 
+	c.viewUnsent = !all
+
 	for i, arg := range args {
 		rp, err := c.command("XCLIENT", arg, c.cfg.HelloTimeout, false)
 		if err != nil {
@@ -113,6 +116,8 @@ func (c *client) xclient() bool {
 		switch {
 		case rp.Code == 220:
 		case i == 0 && refusesCommand(rp):
+			c.viewUnsent = true
+
 			return c.unsent(o, PhaseHello)
 		default:
 			// The peer refuses the named client, or holds half a view.
@@ -156,6 +161,10 @@ func (c *client) xforward(env Envelope) bool {
 			continue
 		}
 
+		if c.closing {
+			return c.decideAll(PhaseMail, rp)
+		}
+
 		if !c.unsent(o, PhaseMail) {
 			return false
 		}
@@ -172,5 +181,13 @@ func (c *client) clearForward() bool {
 		return c.failAll(PhaseMail, err)
 	}
 
-	return rp.Code == 250 || c.decideAll(PhaseMail, rp)
+	if rp.Code != 250 {
+		// The peer keeps half a record: the session ends here, and the reply
+		// to RSET says nothing about the message.
+		c.synced = false
+
+		return c.failAll(PhaseMail, fmt.Errorf("%w: RSET answered with %d", ErrOriginRefused, rp.Code))
+	}
+
+	return true
 }

@@ -38,7 +38,7 @@ func (s *Session) Send(ctx context.Context, env Envelope, content io.Reader, hoo
 func (s *Session) send(ctx context.Context, env Envelope, content io.Reader, hooks Hooks, quit bool) Result {
 	c := s.c
 	c.hooks, c.committed = hooks, false
-	c.res = Result{TLS: c.res.TLS, Recipients: make([]RecipientResult, len(env.To)), RcptWritten: make([]bool, len(env.To))}
+	c.res = Result{TLS: c.res.TLS, OriginUnsent: c.viewUnsent, Recipients: make([]RecipientResult, len(env.To)), RcptWritten: make([]bool, len(env.To))}
 
 	stop, end := c.watch(ctx)
 	defer end()

@@ -3,6 +3,7 @@ package deliver
 import (
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -408,6 +409,22 @@ func TestLinksBound(t *testing.T) {
 		} else {
 			p.quit(l)
 		}
+	}
+
+	// Many slots return connections at once.
+	var wg sync.WaitGroup
+
+	for i := range 20 {
+		wg.Go(func() {
+			open.Add(1)
+			p.put(&link{conn: &slowClose{open: &open}, key: linkKey{gen: uint64(100 + i)}}, time.Minute)
+		})
+	}
+
+	wg.Wait()
+
+	if n := len(p.free); n > 2 {
+		t.Errorf("%d connections wait", n)
 	}
 
 	p.shut()
