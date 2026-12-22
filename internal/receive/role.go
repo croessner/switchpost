@@ -503,6 +503,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.listener, sess.ingress = l.name, l.cfg.Protocol
 
 	sess.milterService, sess.removeBcc, sess.addMissingHeaders, sess.prepared = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders, lc.Prepared
+	sess.grant.key = g.grantKeys[l.name]
 	sess.redirectAccounts, sess.redirectMarker, sess.redirectRoute = lc.RedirectAccounts, g.redirectMarker, string(ic.RoutingDefaults.RelayHost)
 	sess.srsModes, sess.srsBindings = g.srsModes, g.srsBindings
 
@@ -524,10 +525,11 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
 		OnPanic: func(v any) { r.o.Log.Error("session handler panic", "listener", l.name, "type", fmt.Sprintf("%T", v)) },
 		OnReply: sess.replied, GreetingDelay: lc.GreetingDelay.Std(), ForbidUnauthPipelining: lc.RejectUnauthPipelining,
+		PrivateMailParam: sess.grant.keyword(),
 	}
 
 	// RCPTMAX names the DKIM2 verification ceiling when it applies
-	// (rcptLimit).
+	// (rcptGate).
 	cfg.RcptLimit = func() int {
 		if sess.verifies() {
 			return dkim2.MaxRecipients

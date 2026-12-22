@@ -41,6 +41,8 @@ var (
 	replyTooMany      = smtp.Reply{Code: 452, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 5, Detail: 3}, Lines: []string{"Too many recipients"}}
 	replyHeaderTooBig = smtp.Reply{Code: 552, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 3, Detail: 4}, Lines: []string{"Header section too large"}}
 	replyMalformed    = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 0}, Lines: []string{"Message content malformed"}}
+	replyGrantDenied  = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"No valid grant for this copy"}}
+	replyCopyConflict = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"This copy was accepted with other content"}}
 	replyTooManyHops  = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 4, Detail: 6}, Lines: []string{"Too many hops"}}
 )
 
@@ -175,6 +177,8 @@ type session struct {
 	// forwarding service prepared passes without verification, address
 	// mappings, automatic copies or content rules.
 	prepared bool
+	// grant is the check of a prepared copy's grant (M6.1).
+	grant copyCheck
 	// redirectAccounts is the listener's smtpd.redirect_accounts (M6.1).
 	redirectAccounts []string
 	// redirectMarker is the marker field of the instance's relay host,
@@ -317,7 +321,11 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 		return s.finish(phaseMail, replyLoginRequired)
 	}
 
-	rp := s.mail(ctx, from)
+	rp := s.grant.mail(from, time.Now())
+	if rp.Code == 0 {
+		rp = s.mail(ctx, from)
+	}
+
 	if out, ok := s.dnsReason(phaseMail, rp); ok {
 		return out
 	}
@@ -328,6 +336,7 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 // mail decides MAIL FROM in the generation Mail pinned.
 func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	s.txn++
+
 	s.prepend = &prependSet{log: s.logger(), noBcc: s.removeBcc}
 	// A fresh budget: an observation of the last message still queued
 	// keeps charging its own (PR 3 review).
@@ -440,19 +449,20 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	return rp
 }
 
-// rcptLimit stops RCPT at the most the DKIM2 daemon verifies: later
+// rcptGate stops RCPT at the most the DKIM2 daemon verifies: later
 // ones wait for the next transaction (RFC 5321 §4.5.3.1.10), so the
-// envelope never fails after DATA (M3.5 WP-7c3).
-func (s *session) rcptLimit() smtp.Reply {
+// envelope never fails after DATA (M3.5 WP-7c3). On a prepared input it
+// then binds the copy's grant to the recipient (M6.1).
+func (s *session) rcptGate(to smtp.RcptTo) smtp.Reply {
 	if s.verifies() && s.origins >= dkim2.MaxRecipients {
 		return replyTooMany
 	}
 
-	return smtp.Reply{}
+	return s.grant.rcpt(s.from, to, s.requireTLS)
 }
 
 func (s *session) rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
-	if rp := s.rcptLimit(); rp.Code != 0 {
+	if rp := s.rcptGate(to); rp.Code != 0 {
 		return rp
 	}
 
@@ -742,7 +752,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
 
@@ -911,6 +921,12 @@ func (s *session) data(ctx context.Context, body io.Reader) smtp.DataResult {
 	s.dataBytes = n
 
 	if done {
+		return s.result(rp)
+	}
+
+	if rp := s.grant.content(h.Sum(nil)); rp.Code != 0 {
+		s.cancel()
+
 		return s.result(rp)
 	}
 
@@ -1128,6 +1144,7 @@ var contentRefusals = map[string]smtp.Reply{
 	"cleanup.staging_full":     replyStorageFull,
 	"cleanup.rate_limited":     replyRateLimited,
 	"cleanup.over_limit":       replyOverLimit,
+	"cleanup.copy_conflict":    replyCopyConflict,
 	"cleanup.staging_failed":   replyUnavailable,
 }
 

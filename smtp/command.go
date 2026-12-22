@@ -82,6 +82,9 @@ type Extensions struct {
 	Auth bool
 	// DSN adds 100 octets to MAIL and 530 to RCPT (RFC 3461 §3, §5.4).
 	DSN bool
+	// PrivateMail adds privateMailExtra octets to MAIL for a private
+	// parameter (ServerConfig.PrivateMailParam).
+	PrivateMail bool
 	// XClient allows XCLIENT lines of MaxXClientLine octets: a host name
 	// and a hello name alone may each use 255.
 	XClient bool
@@ -123,6 +126,10 @@ func CheckCommandLength(verb string, n int, ext Extensions) error {
 		if ext.SMTPUTF8 {
 			limit += 10
 		}
+
+		if ext.PrivateMail {
+			limit += privateMailExtra
+		}
 	}
 
 	if n > limit {
@@ -131,6 +138,9 @@ func CheckCommandLength(verb string, n int, ext Extensions) error {
 
 	return nil
 }
+
+// privateMailExtra is the MAIL line allowance of a private parameter.
+const privateMailExtra = 256
 
 // Command line allowances of the DSN extension (RFC 3461 §3).
 const (

@@ -1923,6 +1923,9 @@ core.instances:
       #   smtpd.tls_mode: starttls_required
       #   smtpd.prepared: true
       #   smtpd.prepared_client_ip_in: ["127.0.0.1/32"]  # srsmail's egress; anyone else is refused
+      #   # With a key (at least 32 bytes, shared with srsmail) each copy needs a grant for its bytes and envelope,
+      #   # and one submitted again after a lost reply gets the first queue ID instead of a second job.
+      #   smtpd.prepared_grant_key: "${file:/run/secrets/srsmail-grant}"
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft
     smtpd.timeouts:  # draft
       smtpd.greeting: "30s"

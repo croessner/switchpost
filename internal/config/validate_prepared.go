@@ -82,8 +82,17 @@ func preparedListeners(in Instance, ip Path, fail func(Code, Path, string, ...So
 	}
 
 	for _, name := range sortedKeys(in.Listeners) {
-		if l := in.Listeners[name]; !l.Prepared && len(l.PreparedClients) > 0 {
+		l := in.Listeners[name]
+		if l.Prepared {
+			continue
+		}
+
+		if len(l.PreparedClients) > 0 {
 			fail(CodeConflict, ip.Child("smtpd.listeners").Child(name).Child("smtpd.prepared_client_ip_in"), "smtpd.prepared: true")
+		}
+
+		if l.PreparedGrantKey.IsSet() {
+			fail(CodeConflict, ip.Child("smtpd.listeners").Child(name).Child("smtpd.prepared_grant_key"), "smtpd.prepared: true")
 		}
 	}
 

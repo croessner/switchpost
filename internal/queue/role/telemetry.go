@@ -20,6 +20,7 @@ type telemetry struct {
 	reg *metrics.Registry
 
 	published  *metrics.Counter
+	replays    *metrics.Counter
 	recipients *metrics.Counter
 	outcomes   *metrics.Counter
 	age        *metrics.Histogram
@@ -77,6 +78,7 @@ func newTelemetry(log *slog.Logger, reg *metrics.Registry) *telemetry {
 		log:        log,
 		reg:        reg,
 		published:  reg.Counter("switchpost_queue_published_total", "Messages released durably to the queue."),
+		replays:    reg.Counter("switchpost_queue_copy_replays_total", "Prepared copies submitted again and answered with their first queue ID."),
 		recipients: reg.Counter("switchpost_queue_published_recipients_total", "Recipients of messages released durably."),
 		outcomes:   reg.Counter("switchpost_queue_recipient_outcomes_total", "Reported recipient outcomes by route.", "route", "outcome"),
 		age:        reg.Histogram("switchpost_queue_recipient_age_seconds", "Time from acceptance to a final recipient state.", queueBuckets, "route", "state"),
@@ -221,6 +223,11 @@ func (t *telemetry) onPublish(p service.Published) {
 	t.published.Inc()
 	t.recipients.Add(float64(p.Recipients))
 	t.log.Info("message queued", "queue_id", p.QID, "recipients", p.Recipients, "bytes", p.Length)
+}
+
+func (t *telemetry) onReplay(qid queue.QueueID) {
+	t.replays.Inc()
+	t.log.Info("prepared copy repeated", "queue_id", qid)
 }
 
 func (t *telemetry) onReport(r service.Reported) {

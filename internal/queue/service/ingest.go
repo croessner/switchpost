@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/croessner/switchpost/internal/failpoint"
 	"github.com/croessner/switchpost/internal/ipc"
@@ -179,6 +181,10 @@ func envelope(e queuewire.Envelope) queue.Envelope {
 		out.Report = &queue.ReportOf{QueueID: queue.QueueID(e.Report.QueueID), Recipients: slices.Clone(e.Report.Recipients), Delayed: e.Report.Delayed, Expanded: e.Report.Expanded, Alert: e.Report.Alert, Return: e.Report.Return}
 	}
 
+	if c := e.Copy; c != nil {
+		out.Copy = &queue.Copy{ID: c.ID, Binding: c.Binding, Expires: time.Unix(c.Expires, 0).UTC()}
+	}
+
 	for i, r := range e.Recipients {
 		out.Recipients[i] = queue.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route}
 
@@ -236,7 +242,7 @@ func validEnvelope(e queuewire.Envelope) bool {
 		return false
 	}
 
-	if !queuewire.ValidForwarding(e.RedirectInput, e.RedirectMarker, e.RedirectRoute, e.Account, e.Prepared) {
+	if !validForwarding(e) {
 		return false
 	}
 
@@ -251,6 +257,13 @@ func validEnvelope(e queuewire.Envelope) bool {
 	}
 
 	return true
+}
+
+// validForwarding checks the forwarding marks and a prepared copy's
+// grant (M6.1).
+func validForwarding(e queuewire.Envelope) bool {
+	return queuewire.ValidForwarding(e.RedirectInput, e.RedirectMarker, e.RedirectRoute, e.Account, e.Prepared) &&
+		queuewire.ValidCopy(e.Copy, e.Prepared, len(e.Recipients))
 }
 
 // validPaths checks the reverse-path and the canonical sender, which
@@ -362,6 +375,18 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	if err == nil {
 		failpoint.Hit(failpoint.QueueAfterPublish)
 		s.cfg.OnPublish(Published{QID: qid, Recipients: len(env.Recipients), Length: req.Length})
+	}
+
+	if errors.Is(err, queue.ErrReplayed) {
+		// The copy is queued since its first submission. The content of
+		// this one goes; if the abort is lost, the acceptance expires.
+		if aerr := s.cfg.Store.Abort(ctx, queue.AcceptanceID(req.Acceptance), s.cfg.Clock.Now().Add(time.Hour)); aerr != nil {
+			s.cfg.OnError("ingest", fmt.Errorf("abort of a repeated copy: %w", aerr))
+		}
+
+		s.cfg.OnReplay(qid)
+
+		err = nil
 	}
 
 	return s.reply(c, queuewire.OpReleased, queuewire.Released{QueueID: string(qid)}, err)

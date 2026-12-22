@@ -121,7 +121,10 @@ type Config struct {
 	// durable report, with each reported recipient's new state. Both are
 	// for logs and metrics and never receive tokens or content.
 	OnPublish func(Published)
-	OnReport  func(Reported)
+	// OnReplay is called when a prepared copy was submitted again and
+	// answered with its first queue ID (M6.1).
+	OnReplay func(queue.QueueID)
+	OnReport func(Reported)
 	// OnCopyFailure escalates a durable failure record of an automatic
 	// copy to the operator; the maintenance tick calls it for every
 	// pending record, then marks them escalated, so a record reaches it
@@ -229,6 +232,10 @@ func New(cfg Config) *Service {
 
 	if cfg.OnError == nil {
 		cfg.OnError = func(string, error) {}
+	}
+
+	if cfg.OnReplay == nil {
+		cfg.OnReplay = func(queue.QueueID) {}
 	}
 
 	if cfg.OnPublish == nil {
@@ -600,6 +607,7 @@ func code(err error) string {
 		{queue.ErrFull, queuewire.CodeFull},
 		{queue.ErrRateLimitExceeded, queuewire.CodeOverLimit},
 		{queue.ErrRateLimited, queuewire.CodeRateLimit},
+		{queue.ErrCopyConflict, queuewire.CodeCopyConflict},
 		{queue.ErrStaleToken, queuewire.CodeStale},
 		{queue.ErrNotDue, queuewire.CodeNotDue},
 		{queue.ErrFailed, queuewire.CodeFailed},

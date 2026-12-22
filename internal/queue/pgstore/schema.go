@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 33
+const schemaVersion = 34
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -299,6 +299,18 @@ var schema = []string{
 	// Version 33 (M6.1): DKIM2 fields in the message as received
 	// (queue.Envelope.DKIM2).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS dkim2 boolean NOT NULL DEFAULT false`,
+
+	// Version 34 (M6.1): the receipt of a prepared copy (queue.Copy). It
+	// outlives the job.
+	`CREATE TABLE IF NOT EXISTS sp_copy_receipt (
+		namespace text   NOT NULL,
+		id        text   NOT NULL,
+		binding   text   NOT NULL,
+		qid       text   NOT NULL,
+		expires   bigint NOT NULL,
+		PRIMARY KEY (namespace, id)
+	)`,
+	`CREATE INDEX IF NOT EXISTS sp_copy_receipt_expires ON sp_copy_receipt (namespace, expires)`,
 }
 
 // migrate creates or checks the schema under the migration lock.

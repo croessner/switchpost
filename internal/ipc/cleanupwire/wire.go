@@ -119,6 +119,9 @@ type Begin struct {
 	// Received field. Only an SMTP session without a login sends it; an
 	// older cleanup refuses the field as unknown.
 	Prepared bool `json:"prepared,omitempty"`
+	// Copy is the grant of a prepared copy, which receive verified; an
+	// older cleanup refuses the field as unknown.
+	Copy *queuewire.Copy `json:"copy,omitempty"`
 	// RedirectInput marks a message a redirect account submitted
 	// (smtpd.redirect_accounts, M6.1), recorded with the job; an older
 	// cleanup refuses the field as unknown.

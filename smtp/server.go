@@ -112,6 +112,10 @@ type ServerConfig struct {
 	// SMTPUTF8 advertises SMTPUTF8 (RFC 6531) with 8BITMIME, accepts the
 	// MAIL parameter and then UTF-8 in that transaction's paths.
 	SMTPUTF8 bool
+	// PrivateMailParam names a private extension between two known peers:
+	// it is advertised as an EHLO keyword and accepted as a MAIL parameter
+	// with a value, which the handler checks. Empty offers none.
+	PrivateMailParam string
 	// RcptLimit, when set, returns a lower recipient limit the handler
 	// applies to the session at EHLO time, so LIMITS RCPTMAX advertises
 	// the effective bound (RFC 9422 §4.2).
@@ -770,6 +774,7 @@ func (s *session) cmdHello(cmd Command) error {
 		// AUTH= stays valid on MAIL after a login (RFC 4954 §5).
 		s.ext.Auth = len(s.mechs) > 0 || s.authenticated
 		s.ext.XClient = s.offersXClient()
+		s.ext.PrivateMail = s.cfg.PrivateMailParam != ""
 	}
 
 	if err := s.errorDelay(); err != nil {
@@ -804,6 +809,8 @@ func (s *session) helloReply(extended bool) Reply {
 			lines = append(lines, "REQUIRETLS")
 		}
 
+		lines = append(lines, nonEmpty(s.cfg.PrivateMailParam)...)
+
 		if l := authLine(s.mechs); l != "" {
 			lines = append(lines, l)
 		}
@@ -814,6 +821,15 @@ func (s *session) helloReply(extended bool) Reply {
 	}
 
 	return Reply{Code: 250, Lines: lines}
+}
+
+// nonEmpty is s alone, or nothing for "".
+func nonEmpty(s string) []string {
+	if s == "" {
+		return nil
+	}
+
+	return []string{s}
 }
 
 // rcptMax is the recipient limit in effect for the session.
@@ -922,10 +938,20 @@ func (s *session) checkMailParam(p Param) (Reply, bool) {
 	case p.Keyword == "BODY" && s.cfg.EightBitMIME && s.extended:
 		return bodyParam(p)
 	default:
-		return replyParamUnknown, false
+		return s.privateParam(p)
 	}
 
 	return Reply{}, true
+}
+
+// privateParam accepts the private MAIL parameter with a value; any other
+// keyword is unknown.
+func (s *session) privateParam(p Param) (Reply, bool) {
+	if s.cfg.PrivateMailParam == "" || p.Keyword != s.cfg.PrivateMailParam || !s.extended {
+		return replyParamUnknown, false
+	}
+
+	return replySyntax, p.HasValue
 }
 
 // bodyParam checks BODY (RFC 6152 §2).

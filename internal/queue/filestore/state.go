@@ -179,6 +179,45 @@ type state struct {
 	// rebuilds them; they outlive the job.
 	Copies  []queue.CopyFailure `json:"copies,omitempty"`
 	CopySeq int64               `json:"copy_seq,omitempty"`
+	// Receipts are those of prepared copies by queue.Copy.ID (M6.1); the
+	// release record carries the copy, so a replayed journal rebuilds
+	// them.
+	Receipts map[string]Receipt `json:"receipts,omitempty"`
+}
+
+// Receipt is the first publication of a prepared copy.
+type Receipt struct {
+	Binding string    `json:"binding"`
+	QID     string    `json:"qid"`
+	Expires time.Time `json:"expires"`
+}
+
+// copyReceipt answers a prepared copy that has a receipt with ErrReplayed
+// and the first queue ID, or with ErrCopyConflict.
+func (s *state) copyReceipt(c *queue.Copy, now time.Time) (queue.QueueID, error) {
+	if c == nil {
+		return "", nil
+	}
+
+	r, ok := s.Receipts[c.ID]
+
+	switch {
+	case !ok || !now.Before(r.Expires):
+		return "", nil
+	case r.Binding != c.Binding:
+		return "", queue.ErrCopyConflict
+	default:
+		return queue.QueueID(r.QID), queue.ErrReplayed
+	}
+}
+
+// pruneReceipts drops the receipts that ended.
+func (s *state) pruneReceipts(now time.Time) {
+	for id, r := range s.Receipts {
+		if !now.Before(r.Expires) {
+			delete(s.Receipts, id)
+		}
+	}
 }
 
 // Deletion is released content marked for deletion.
@@ -422,6 +461,15 @@ func (s *state) applyRelease(r *record) error {
 		}
 
 		j.Rcpts[i].ExpandPending = true
+	}
+
+	if c := r.Env.Copy; c != nil {
+		if s.Receipts == nil {
+			s.Receipts = map[string]Receipt{}
+		}
+
+		s.Receipts[c.ID] = Receipt{Binding: c.Binding, QID: r.QID, Expires: c.Expires.Add(queue.CopyReceiptSlack)}
+		j.Env.Copy = nil
 	}
 
 	s.Jobs[r.QID] = j

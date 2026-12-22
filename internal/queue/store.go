@@ -39,6 +39,8 @@ type Store interface {
 	// WriteContent stores the stream in bounded blocks and returns its
 	// length and SHA-256. An identical retry is idempotent.
 	WriteContent(ctx context.Context, acc AcceptanceID, r io.Reader) (int64, string, error)
+	// Publish releases a prepared acceptance as a job. For a prepared copy
+	// it may answer ErrReplayed or ErrCopyConflict (Copy).
 	Publish(ctx context.Context, acc AcceptanceID, env Envelope, length int64, sum string, policy RetryPolicy) (QueueID, error)
 	Abort(ctx context.Context, acc AcceptanceID, deadline time.Time) error
 	Clarify(ctx context.Context, acc AcceptanceID, sum string) (Clarification, QueueID, error)

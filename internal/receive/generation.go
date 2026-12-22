@@ -44,6 +44,8 @@ type generation struct {
 	// srsBindings their egress identities.
 	srsModes    map[string]string
 	srsBindings map[string]string
+	// grantKeys holds the listeners' smtpd.prepared_grant_key.
+	grantKeys map[string][]byte
 
 	closed  func(id uint64) // test hook
 	refs    int             // guarded by gens.mu
@@ -133,6 +135,11 @@ func (s *gens) stop() {
 // buildGeneration builds every client and rule of a configuration; on
 // a failure nothing built so far stays open.
 func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
+	keys, err := grantKeys(o.Config)
+	if err != nil {
+		return nil, err
+	}
+
 	tlsByListener, auth, err := prepare(o)
 	if err != nil {
 		return nil, err
@@ -151,7 +158,7 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 
 	// Load binds a redirect input to an srsmail relay host (M6.1).
 	marker := o.Routes[string(o.Config.RoutingDefaults.RelayHost)].SRSMail.MarkerField
-	g := &generation{id: id, cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config)}
+	g := &generation{id: id, cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), grantKeys: keys}
 
 	if o.built != nil {
 		o.built(g)

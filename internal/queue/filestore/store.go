@@ -550,6 +550,10 @@ func (s *Store) Publish(acc queue.AcceptanceID, env queue.Envelope, length int64
 
 	now := s.now()
 
+	if first, err := s.st.copyReceipt(env.Copy, now); err != nil {
+		return first, err
+	}
+
 	charges, err := s.admit(env, now)
 	if err != nil {
 		return "", err
@@ -896,6 +900,7 @@ func (s *Store) rotate() error {
 	next := s.seq + 1
 
 	s.st.pruneQuota(s.now())
+	s.st.pruneReceipts(s.now())
 
 	snap, err := json.Marshal(struct {
 		Seq   uint64 `json:"seq"`

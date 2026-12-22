@@ -644,6 +644,11 @@ type Listener struct {
 	// egress, required with Prepared: only a client there gets the
 	// exemptions, any other connection is refused at the greeting.
 	PreparedClients []string `cfg:"smtpd.prepared_client_ip_in,format=cidr,max=64,reload=next_session"`
+	// PreparedGrantKey is the key, at least 32 bytes, the forwarding
+	// service signs a grant with for each copy (internal/copygrant): with
+	// it the listener announces XCOPY, takes no copy without a valid grant
+	// and answers a repeated one with the first queue ID.
+	PreparedGrantKey Secret `cfg:"smtpd.prepared_grant_key,reload=next_session"`
 	// RedirectAccounts (M6.1) are the account IDs of mailbox servers that
 	// relay their Sieve redirects on this listener: only a message such
 	// an account submitted after its own login (no PLAIN authorization

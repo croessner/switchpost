@@ -469,15 +469,61 @@ func (s *Store) Publish(ctx context.Context, acc queue.AcceptanceID, env queue.E
 			return queue.ErrConflict
 		}
 
+		if first, err := s.claimCopy(ctx, tx, env.Copy, a.qid); err != nil {
+			qid = first
+
+			return err
+		}
+
 		qid = queue.QueueID(a.qid)
 
 		return s.release(ctx, tx, acc, a.qid, env, length, sum, policy)
 	})
+	if errors.Is(err, queue.ErrReplayed) {
+		return qid, err
+	}
+
 	if err != nil {
 		return "", err
 	}
 
 	return qid, nil
+}
+
+// claimCopy records the receipt of a prepared copy for qid in the release
+// transaction, or answers with the receipt that exists: a concurrent
+// publication of the same copy waits on the row until the first one ends.
+// It also deletes a bounded batch of outlived receipts.
+func (s *Store) claimCopy(ctx context.Context, tx pgx.Tx, c *queue.Copy, qid string) (queue.QueueID, error) {
+	if c == nil {
+		return "", nil
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM sp_copy_receipt WHERE ctid IN (SELECT ctid FROM sp_copy_receipt WHERE namespace = $1 AND expires <= $2 LIMIT 64 FOR UPDATE SKIP LOCKED)`,
+		s.cfg.Namespace, micro(s.now())); err != nil {
+		return "", err
+	}
+
+	tag, err := tx.Exec(ctx, `INSERT INTO sp_copy_receipt (namespace, id, binding, qid, expires) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (namespace, id) DO NOTHING`,
+		s.cfg.Namespace, c.ID, c.Binding, qid, micro(c.Expires.Add(queue.CopyReceiptSlack)))
+	if err != nil {
+		return "", err
+	}
+
+	if tag.RowsAffected() == 1 {
+		return "", nil
+	}
+
+	var binding, first string
+	if err := tx.QueryRow(ctx, `SELECT binding, qid FROM sp_copy_receipt WHERE namespace = $1 AND id = $2`, s.cfg.Namespace, c.ID).Scan(&binding, &first); err != nil {
+		return "", err
+	}
+
+	if binding != c.Binding {
+		return "", queue.ErrCopyConflict
+	}
+
+	return queue.QueueID(first), queue.ErrReplayed
 }
 
 // releasable checks a publication against its prepared acceptance. An

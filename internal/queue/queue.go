@@ -106,6 +106,9 @@ type Envelope struct {
 	// delivery sends it as queued, without delivery headers or
 	// outbound.transmit edits that could break its signatures.
 	Prepared bool `json:"prepared,omitempty"`
+	// Copy is the grant a prepared copy was submitted under (M6.1); nil
+	// without one. A job read back does not carry it.
+	Copy *Copy `json:"copy,omitempty"`
 	// DKIM2 reports DKIM2-Signature or Message-Instance fields in the
 	// message as received, before a Milter, hook or rule changed it: a
 	// classic srsmail return needs their proven absence (M6.1).
@@ -458,12 +461,32 @@ const (
 	ClarifyAborted  Clarification = "aborted"
 )
 
+// Copy identifies the submission of one prepared copy. The first
+// publication under an ID leaves a receipt until CopyReceiptSlack after
+// Expires; one with the same Binding, which condenses the bytes and the
+// envelope, is answered with the first queue ID and publishes nothing.
+type Copy struct {
+	ID      string    `json:"id"`
+	Binding string    `json:"binding"`
+	Expires time.Time `json:"expires"`
+}
+
+// CopyReceiptSlack is how long a receipt outlives its grant.
+const CopyReceiptSlack = time.Hour
+
 // Store errors.
 var (
 	ErrUnknownAcceptance = errors.New("queue: unknown acceptance")
 	ErrAborted           = errors.New("queue: acceptance aborted")
 	ErrReleased          = errors.New("queue: acceptance already released")
 	ErrConflict          = errors.New("queue: different data under the same acceptance")
+	// ErrReplayed answers a publication whose Copy has a receipt with the
+	// same binding: Publish returns the first queue ID with it, and the
+	// acceptance stays prepared, for the caller to abort.
+	ErrReplayed = errors.New("queue: prepared copy already accepted")
+	// ErrCopyConflict refuses a publication whose Copy has a receipt with
+	// another binding; nothing changed.
+	ErrCopyConflict = errors.New("queue: different data under the same copy")
 	// ErrNoReport: the job owes no report (any more) or its content is gone.
 	ErrNoReport = errors.New("queue: no report pending")
 	ErrFull     = errors.New("queue: store capacity reached")

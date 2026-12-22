@@ -340,7 +340,7 @@ func TestVerifyRecipientLimit(t *testing.T) {
 		t.Fatalf("over the limit: %v", rp)
 	}
 
-	if s.auth = (&sessionAuth{account: "a"}); sameReply(s.rcptLimit(), replyTooMany) {
+	if s.auth = (&sessionAuth{account: "a"}); sameReply(s.rcptGate(smtp.RcptTo{}), replyTooMany) {
 		t.Fatal("a submission is limited")
 	}
 }

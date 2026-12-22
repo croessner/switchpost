@@ -58,21 +58,24 @@ const (
 
 // Error codes.
 const (
-	CodeUnknown   = "unknown"     // acceptance ID unknown
-	CodeAborted   = "aborted"     // acceptance aborted for good
-	CodeReleased  = "released"    // acceptance already released
-	CodeConflict  = "conflict"    // data differs from the stored data
-	CodeFull      = "full"        // queue capacity reached
-	CodeRateLimit = "rate_limit"  // an admission quota refused the publication; nothing changed
-	CodeOverLimit = "over_limit"  // the message alone exceeds an admission limit; nothing changed
-	CodeStale     = "stale"       // lease token unknown or expired
-	CodeNotDue    = "not_due"     // work is no longer available
-	CodeFailed    = "failed"      // store stopped after a sync failure
-	CodeUnavail   = "unavailable" // store unreachable; the request had no effect
-	CodeHeld      = "held"        // the recipient is held; the attempt stops before the terminator
-	CodeIntegrity = "integrity"   // stored content does not match its checksum
-	CodeProtocol  = "protocol"    // malformed or unexpected request
-	CodeInternal  = "internal"    // any other failure; the request had no effect or its effect is unknown
+	CodeUnknown   = "unknown"    // acceptance ID unknown
+	CodeAborted   = "aborted"    // acceptance aborted for good
+	CodeReleased  = "released"   // acceptance already released
+	CodeConflict  = "conflict"   // data differs from the stored data
+	CodeFull      = "full"       // queue capacity reached
+	CodeRateLimit = "rate_limit" // an admission quota refused the publication; nothing changed
+	CodeOverLimit = "over_limit" // the message alone exceeds an admission limit; nothing changed
+	// CodeCopyConflict: the prepared copy's branch was accepted with other
+	// bytes or another envelope; nothing changed.
+	CodeCopyConflict = "copy_conflict"
+	CodeStale        = "stale"       // lease token unknown or expired
+	CodeNotDue       = "not_due"     // work is no longer available
+	CodeFailed       = "failed"      // store stopped after a sync failure
+	CodeUnavail      = "unavailable" // store unreachable; the request had no effect
+	CodeHeld         = "held"        // the recipient is held; the attempt stops before the terminator
+	CodeIntegrity    = "integrity"   // stored content does not match its checksum
+	CodeProtocol     = "protocol"    // malformed or unexpected request
+	CodeInternal     = "internal"    // any other failure; the request had no effect or its effect is unknown
 )
 
 // Clarification states.
@@ -396,6 +399,10 @@ type Envelope struct {
 	// Prepared marks a copy srsmail prepared (M6.1); an older queue
 	// refuses it as an unknown field.
 	Prepared bool `json:"prepared,omitempty"`
+	// Copy is the grant of a prepared copy (M6.1); an older queue refuses
+	// it as an unknown field, so a grant is never accepted without its
+	// receipt.
+	Copy *Copy `json:"copy,omitempty"`
 	// DKIM2 reports DKIM2 fields in the message as received, before any
 	// change (M6.1).
 	DKIM2 bool `json:"dkim2,omitempty"`
@@ -419,6 +426,27 @@ type Envelope struct {
 	// job's recipients; publication discharges their report obligation
 	// (M3.5 WP-2). Only cleanup's system path sets it.
 	Report *ReportOf `json:"report_of,omitempty"`
+}
+
+// Copy names a prepared copy's branch and what its submission binds, both
+// SHA-256 in lowercase hexadecimal, and the grant's expiry in Unix
+// seconds.
+type Copy struct {
+	ID      string `json:"id"`
+	Binding string `json:"binding"`
+	Expires int64  `json:"expires"`
+}
+
+// ValidCopy checks a prepared copy's grant: none, or one that belongs to
+// a prepared copy with one recipient.
+func ValidCopy(c *Copy, prepared bool, recipients int) bool {
+	return c == nil || prepared && recipients == 1 && validDigest(c.ID) && validDigest(c.Binding) && c.Expires > 0
+}
+
+func validDigest(s string) bool {
+	b, err := hex.DecodeString(s)
+
+	return err == nil && len(b) == 32 && s == strings.ToLower(s)
 }
 
 // ReportOf names the original job and recipients of a generated report.
