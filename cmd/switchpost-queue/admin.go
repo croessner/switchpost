@@ -20,6 +20,20 @@ import (
 	"github.com/croessner/switchpost/internal/queue/admin"
 )
 
+// writeAnswer writes v as indented JSON or as text does.
+func writeAnswer(w io.Writer, asJSON bool, v any, text func(io.Writer)) error {
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+
+		return enc.Encode(v)
+	}
+
+	text(w)
+
+	return nil
+}
+
 // bareClient asks socket without a configuration: a broken candidate on
 // disk must not lock the operator out of the running queue manager. The
 // socket's owner is still checked.
@@ -82,18 +96,7 @@ func addAdminCommands(root *cobra.Command) {
 		return c, nil
 	}
 
-	write := func(w io.Writer, v any, text func(io.Writer)) error {
-		if asJSON {
-			enc := json.NewEncoder(w)
-			enc.SetIndent("", "  ")
-
-			return enc.Encode(v)
-		}
-
-		text(w)
-
-		return nil
-	}
+	write := func(w io.Writer, v any, text func(io.Writer)) error { return writeAnswer(w, asJSON, v, text) }
 
 	status := statusCommand(client, write)
 
