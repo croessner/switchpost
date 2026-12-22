@@ -772,3 +772,25 @@ func TestDomainMap(t *testing.T) {
 		t.Fatalf("recipients: %+v", j.Env.Recipients)
 	}
 }
+
+// TestAliasItems: a dynamic alias value drops spaces and tabs around each
+// comma-separated target, as Postfix reads a virtual alias result; a
+// static list stays as configured, and an empty element stays invalid.
+func TestAliasItems(t *testing.T) {
+	for _, tc := range []struct {
+		res  lookup.Result
+		want string
+		ok   bool
+	}{
+		{lookup.Result{Kind: lookup.Hit, Value: []byte("a@x.test, b@y.test")}, "a@x.test|b@y.test", true},
+		{lookup.Result{Kind: lookup.Hit, Value: []byte("a@x.test,\tb@y.test ")}, "a@x.test|b@y.test", true},
+		{lookup.Result{Kind: lookup.Hit, Value: []byte("a@x.test")}, "a@x.test", true},
+		{lookup.Result{Kind: lookup.Hit, Value: []byte("a@x.test, ")}, "a@x.test|", false},
+		{lookup.Result{Kind: lookup.Hit, List: []string{" a@x.test"}}, " a@x.test", false},
+	} {
+		got := aliasItems(tc.res)
+		if strings.Join(got, "|") != tc.want || validAliasTargets(got) != tc.ok {
+			t.Errorf("%q %q: got %q valid %v", tc.res.Value, tc.res.List, got, validAliasTargets(got))
+		}
+	}
+}

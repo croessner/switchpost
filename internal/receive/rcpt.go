@@ -346,7 +346,7 @@ func (r *rules) unlistedSender(ctx context.Context, f sessionFacts, sender strin
 			r.lookupFailed("aliases", r.aliases.name, res)
 
 			return "defer"
-		case res.Kind != lookup.Miss && (res.Empty() || !validAliasTargets(res.Items())):
+		case res.Kind != lookup.Miss && (res.Empty() || !validAliasTargets(aliasItems(res))):
 			// The targets an expansion would refuse never list a sender.
 			r.lookupFailed("aliases", r.aliases.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
 

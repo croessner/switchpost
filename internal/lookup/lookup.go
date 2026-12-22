@@ -104,7 +104,8 @@ func (s Static) Lookup(_ context.Context, key string) Result {
 }
 
 // Items returns the elements of a hit: a static list as configured, or
-// a dynamic value split at commas without trimming (docs/lookup.md). An
+// a dynamic value split at commas without trimming (docs/lookup.md; alias
+// targets are trimmed by their consumer). An
 // empty value has no elements.
 func (r Result) Items() []string {
 	if r.List != nil {

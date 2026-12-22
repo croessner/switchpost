@@ -98,7 +98,7 @@ func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, err
 		return nil, errAlias
 	}
 
-	targets := res.Items()
+	targets := aliasItems(res)
 	if int64(len(targets)) > x.a.limits.MaxDirectTargets {
 		x.r.aliasAlarm("limit of direct targets", addr)
 
@@ -118,6 +118,22 @@ func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, err
 	}
 
 	return targets, nil
+}
+
+// aliasItems returns an alias hit's targets. A dynamic value lists them
+// as Postfix reads a virtual alias result, so spaces and tabs around each
+// comma-separated target are dropped ("a@x, b@y").
+func aliasItems(res lookup.Result) []string {
+	items := res.Items()
+	if res.List != nil {
+		return items
+	}
+
+	for i, t := range items {
+		items[i] = strings.Trim(t, " \t")
+	}
+
+	return items
 }
 
 // validTargets checks alias targets as addresses the queue can carry.
