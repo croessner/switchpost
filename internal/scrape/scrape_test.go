@@ -75,11 +75,16 @@ func TestRotating(t *testing.T) {
 
 	serial := func() string {
 		c, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{})
-		if err != nil || len(c.Certificates) != 1 || c.ClientAuth != tls.RequireAndVerifyClientCert {
+		if err != nil || c.ClientAuth != tls.RequireAndVerifyClientCert {
 			t.Fatalf("config: %v", err)
 		}
 
-		return c.Certificates[0].Leaf.SerialNumber.String()
+		cert, err := c.GetCertificate(&tls.ClientHelloInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return cert.Leaf.SerialNumber.String()
 	}
 
 	first := serial()

@@ -452,7 +452,7 @@ type Instance struct {
 	MaxHandshakes int64 `cfg:"smtpd.max_tls_handshakes,min=1,max=1000000,default=1000,reload=restart,view=receive"`
 	// PostmasterTarget takes the mail of Postmaster (RFC 5321 §4.5.1)
 	// where no mailbox of that name answers; empty uses core.postmaster.
-	PostmasterTarget string `cfg:"smtpd.postmaster_target,format=address,maxlen=320,reload=next_session,view=receive"`
+	PostmasterTarget string `cfg:"smtpd.postmaster_target,format=address,maxlen=320,reload=next_transaction,view=receive"`
 	// Extensions is the most the listeners offer at EHLO; empty is
 	// everything this build serves.
 	Extensions []string            `cfg:"smtpd.extensions,enum=SIZE|8BITMIME|PIPELINING|ENHANCEDSTATUSCODES|SMTPUTF8|DSN|STARTTLS|REQUIRETLS|LIMITS|AUTH,later=CHUNKING|BINARYMIME,max=16,reload=next_session,view=receive"`
@@ -945,6 +945,11 @@ type IntrospectionClient struct {
 type TLSProfile struct {
 	MinVersion   string           `cfg:"tls.min_version,enum=1.2|1.3,default=1.2,reload=restart"`
 	Certificates []TLSCertificate `cfg:"tls.certificates,max=8,reload=restart"`
+	// SNI (M10.4) names certificates for the server names clients ask for;
+	// any other name, or none, gets Certificates. It selects certificates
+	// only.
+	SNI    map[string]TLSName `cfg:"tls.sni,max=1000,reload=restart"`
+	Reload TLSReload          `cfg:"tls.reload,reload=restart"`
 	// ClientAuth: verify_if_given requests a certificate and records
 	// whether it verified; only require_and_verify fails the handshake.
 	// request (M5) asks for a certificate without a CA, for
@@ -960,6 +965,17 @@ type TLSProfile struct {
 	CAFile string `cfg:"tls.ca_file,format=abspath,reload=restart"`
 	// VerifyServer must stay true: a client always verifies the server.
 	VerifyServer bool `cfg:"tls.verify_server,default=true,reload=restart"`
+}
+
+// TLSName holds the certificates of one tls.sni name.
+type TLSName struct {
+	Certificates []TLSCertificate `cfg:"tls.certificates,required,nonempty,max=8,reload=restart"`
+}
+
+// TLSReload sets how often the first handshake afterwards looks for changed
+// certificate and key files (M10.4).
+type TLSReload struct {
+	CheckInterval Duration `cfg:"tls.check_interval,min=1s,max=24h,default=5m,reload=restart"`
 }
 
 // TLSCertificate is a certificate chain and its private key.
@@ -1006,20 +1022,20 @@ type SessionLimits struct {
 	// content (RFC 5321 §6.3): cleanup counts them and one more refuses
 	// the message at the end of DATA with 554 5.4.6 (ARCHITECTURE "Loop
 	// detection at the end of the headers on a public MX").
-	MaxReceivedHeaders int64 `cfg:"smtpd.max_received_headers,min=1,max=1000,default=100,reload=next_session"`
+	MaxReceivedHeaders int64 `cfg:"smtpd.max_received_headers,min=1,max=1000,default=100,reload=next_transaction"`
 	// The header section and MIME structure cleanup reads (M10.3);
 	// content beyond a limit is refused at the end of DATA.
-	MaxHeaderBytes  int64 `cfg:"smtpd.max_header_bytes,min=1024,max=1048576,default=1048576,reload=next_session"`
-	MaxHeaderFields int64 `cfg:"smtpd.max_header_fields,min=10,max=100000,default=5000,reload=next_session"`
-	MaxMIMEDepth    int64 `cfg:"smtpd.max_mime_depth,min=1,max=100,default=100,reload=next_session"`
-	MaxMIMEParts    int64 `cfg:"smtpd.max_mime_parts,min=1,max=1000000,default=10000,reload=next_session"`
-	MaxMIMEBoundary int64 `cfg:"smtpd.max_mime_boundary_bytes,min=70,max=4096,default=2048,reload=next_session"`
+	MaxHeaderBytes  int64 `cfg:"smtpd.max_header_bytes,min=1024,max=1048576,default=1048576,reload=next_transaction"`
+	MaxHeaderFields int64 `cfg:"smtpd.max_header_fields,min=10,max=100000,default=5000,reload=next_transaction"`
+	MaxMIMEDepth    int64 `cfg:"smtpd.max_mime_depth,min=1,max=100,default=100,reload=next_transaction"`
+	MaxMIMEParts    int64 `cfg:"smtpd.max_mime_parts,min=1,max=1000000,default=10000,reload=next_transaction"`
+	MaxMIMEBoundary int64 `cfg:"smtpd.max_mime_boundary_bytes,min=70,max=4096,default=2048,reload=next_transaction"`
 	// MaxAddressTokens bounds the pieces of one From or Sender field a
 	// visible sender check reads; a field with more is unreadable.
-	MaxAddressTokens int64 `cfg:"smtpd.max_address_tokens_per_header,min=10,max=1000000,default=10000,reload=next_session"`
+	MaxAddressTokens int64 `cfg:"smtpd.max_address_tokens_per_header,min=10,max=1000000,default=10000,reload=next_transaction"`
 	// MaxPerDomain bounds the accepted recipients of one domain in a
 	// transaction; the next one is for a later transaction (452 4.5.3).
-	MaxPerDomain          int64 `cfg:"smtpd.max_recipients_per_domain,min=1,max=100000,default=100000,reload=next_session"`
+	MaxPerDomain          int64 `cfg:"smtpd.max_recipients_per_domain,min=1,max=100000,default=100000,reload=next_transaction"`
 	MaxDataLineBytes      int64 `cfg:"smtpd.max_data_line_bytes,min=1000,max=65536,default=1000,reload=next_session"`
 	MaxSessionMessages    int64 `cfg:"smtpd.max_session_messages,min=1,max=10000,default=50,reload=next_session"`
 	MaxCommandBufferBytes int64 `cfg:"smtpd.max_command_buffer_bytes,min=512,max=1048576,default=16384,reload=next_session"`

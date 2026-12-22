@@ -425,7 +425,7 @@ func remoteClient(cmd *cobra.Command, f *cli.ClientFlags, remote, profile, serve
 		return nil, err
 	}
 
-	if len(cfg.Certificates) == 0 {
+	if cfg.GetClientCertificate == nil {
 		return nil, cli.UsageError(fmt.Errorf("tls.profiles entry %q has no client certificate", profile))
 	}
 

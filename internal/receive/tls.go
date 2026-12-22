@@ -20,6 +20,7 @@ import (
 // certificate verified.
 type listenerTLS struct {
 	cfg      *tls.Config
+	certs    *credfile.Certificates
 	implicit bool
 	required bool
 	clientCA *x509.CertPool // nil without client certificates
@@ -58,7 +59,7 @@ func buildTLS(ls map[string]config.Listener, profiles map[string]config.TLSProfi
 		}
 
 		built[name] = &listenerTLS{
-			cfg: base.cfg, clientCA: base.clientCA, crl: base.crl,
+			cfg: base.cfg, certs: base.certs, clientCA: base.clientCA, crl: base.crl,
 			implicit: l.TLSMode == "implicit", required: l.TLSMode == "starttls_required",
 		}
 	}
@@ -67,35 +68,17 @@ func buildTLS(ls map[string]config.Listener, profiles map[string]config.TLSProfi
 }
 
 func serverTLS(p config.TLSProfile) (*listenerTLS, error) {
-	if len(p.Certificates) == 0 {
-		return nil, errors.New("no certificate")
+	certs, err := credfile.LoadCertificates(p)
+	if err != nil {
+		return nil, err
 	}
 
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.Get}
 	if p.MinVersion == "1.3" {
 		cfg.MinVersion = tls.VersionTLS13
 	}
 
-	for i, c := range p.Certificates {
-		chain, err := readPEM(c.Chain.FilePath())
-		if err != nil {
-			return nil, fmt.Errorf("certificate %d chain: %w", i, err)
-		}
-
-		key, err := readPEM(c.PrivateKey.FilePath())
-		if err != nil {
-			return nil, fmt.Errorf("certificate %d key: %w", i, err)
-		}
-
-		pair, err := tls.X509KeyPair(chain, key)
-		if err != nil {
-			return nil, fmt.Errorf("certificate %d: chain and key do not form a key pair", i)
-		}
-
-		cfg.Certificates = append(cfg.Certificates, pair)
-	}
-
-	out := &listenerTLS{cfg: cfg}
+	out := &listenerTLS{cfg: cfg, certs: certs}
 
 	switch p.ClientAuth {
 	case "none", "":
@@ -225,13 +208,13 @@ func (t *listenerTLS) clientCert(st tls.ConnectionState) (verified bool, fingerp
 }
 
 // warnCertificates logs server certificates outside their validity period.
-// They still load: replacing them needs a restart, and refusing to start
-// would take the listener down with them.
+// They still load: refusing to start would take the listener down with
+// them, and a renewed file is picked up while the role runs.
 func warnCertificates(ls map[string]*listenerTLS, now time.Time, log *slog.Logger) {
 	seen := map[*x509.Certificate]bool{}
 
 	for _, name := range slices.Sorted(maps.Keys(ls)) {
-		for _, c := range ls[name].cfg.Certificates {
+		for _, c := range ls[name].certs.All() {
 			leaf := c.Leaf
 			if leaf == nil || seen[leaf] {
 				continue

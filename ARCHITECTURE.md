@@ -76,7 +76,7 @@ The start check rejects overlapping bindings including wildcard addresses and du
 
 #### Named instance with three listeners
 
-**Confirmed.** Even in single operation, each instance has a name. Listeners are freely nameable within their instance. Their behavior results from the configuration. Certificate selection by SNI is optional.
+**Confirmed.** Even in single operation, each instance has a name. Listeners are freely nameable within their instance. Their behavior results from the configuration. Certificate selection by SNI is optional (`tls.sni`).
 
 **Proposed syntax.** The three listeners of `frankfurt` use the same global TLS profile.
 
@@ -134,6 +134,8 @@ When directly reading and merging the YAML files, `smtp.kunde.example` must rema
 During the TLS handshake, the SNI name `smtp.kunde.example` selects its own certificate list. If SNI is missing or the name is unknown, the default list for `mail.example.org` applies. SNI exclusively influences the certificate selection. Instance, queue, and permissions remain unchanged. Invalid profile or certificate references prevent activation. In this case, the last valid state remains active during reload.
 
 **Confirmed [certificate change](docs/reload-lua.md#certificate-rotation).** Regular file checking via `stat` and an explicit reload trigger the same local check. The interval of five minutes is an example. Even with a new key, SwitchPost automatically and atomically assumes the valid state from certificate chains, keys, and SNI mappings for the next handshake. In case of error, the previous state remains active and the operation receives an alarm.
+
+**Implementation status (M10.4, December 22, 2026).** Built as described, for server and client certificates in every role. The check runs with the first handshake after the interval, not on a timer, so an idle listener reads nothing. Tests: `TestCertificatesSNI`, `TestCertificatesRotation`, `TestClientCertificateRotation`.
 
 The administrator is responsible for their own DNS and TLSA entries and coordinates their publication with the provision of the files. Local activation requires neither an additional release nor a DNS or TLSA check. The outbound DANE check according to section 4 remains required.
 

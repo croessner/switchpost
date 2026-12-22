@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -65,10 +67,40 @@ func TestListenerCeilings(t *testing.T) {
 		"no enhanced codes":  {at("    smtpd.extensions: [SIZE]\n"), CodeConflict, "smtpd.extensions"},
 		"later":              {at("    smtpd.extensions: [SIZE, ENHANCEDSTATUSCODES, CHUNKING]\n"), CodeValueNotImplemented, "smtpd.extensions/2"},
 		"postmaster":         {at("    smtpd.postmaster_target: ops@example.test\n"), "", ""},
+		"foreign notices":    {strings.Replace(at("    smtpd.postmaster_target: ops@example.test\n"), "core.postmaster: \"postmaster@example.test\"", "core.postmaster: \"postmaster@elsewhere.test\"", 1), CodeConflict, "core.postmaster"},
 		"foreign postmaster": {at("    smtpd.postmaster_target: ops@elsewhere.test\n"), CodeConflict, "smtpd.postmaster_target"},
 		"header too large":   {validWith(t, "      smtpd.max_message_bytes: 1048576\n", "      smtpd.max_header_bytes: 2097152\n"), CodeOutOfRange, "smtpd.max_header_bytes"},
 	} {
 		_, diags := compileBytes("test.yaml", []byte(tc.src), Options{Getenv: noEnv})
+		if ok := tc.code == "" && !diags.HasErrors() || tc.code != "" && hasDiag(diags, tc.code, tc.path); !ok {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
+// TestSNINames (M10.4): the names of tls.sni are host names, unique without
+// case, beside a default certificate.
+func TestSNINames(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "x.pem")
+	if err := os.WriteFile(file, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cert := "tls.certificates: [{tls.chain: \"${file:" + file + "}\", tls.private_key: \"${file:" + file + "}\"}]"
+
+	for name, tc := range map[string]struct {
+		profile string
+		code    Code
+		path    string
+	}{
+		"valid":         {cert + ", tls.reload: {tls.check_interval: 10s}, tls.sni: {smtp.customer.test: {" + cert + "}}", "", ""},
+		"no host name":  {cert + ", tls.sni: {\"*.customer.test\": {" + cert + "}}", CodeInvalidValue, "tls.sni/*.customer.test"},
+		"twice":         {cert + ", tls.sni: {a.test: {" + cert + "}, A.test: {" + cert + "}}", CodeConflict, "tls.sni/a.test"},
+		"no default":    {"tls.sni: {a.test: {" + cert + "}}", CodeConflict, "tls.certificates"},
+		"empty name":    {cert + ", tls.sni: {a.test: {tls.certificates: []}}", CodeEmptyList, "tls.sni/a.test/tls.certificates"},
+		"short recheck": {cert + ", tls.reload: {tls.check_interval: 10ms}", CodeOutOfRange, "tls.check_interval"},
+	} {
+		_, diags := compileBytes("test.yaml", []byte(readFixture(t, "valid.yaml")+"\ntls.profiles:\n  p: {"+tc.profile+"}\n"), Options{Getenv: noEnv})
 		if ok := tc.code == "" && !diags.HasErrors() || tc.code != "" && hasDiag(diags, tc.code, tc.path); !ok {
 			t.Errorf("%s: %v", name, diags)
 		}

@@ -165,7 +165,7 @@ func relayTLS(ic config.Instance, profiles map[string]config.TLSProfile) (*tls.C
 
 	p := profiles[string(ic.GRPCRelay.TLSProfile)]
 
-	cfg, err := credfile.ServerTLS(config.TLSProfile{MinVersion: p.MinVersion, Certificates: p.Certificates})
+	cfg, err := credfile.ServerTLS(config.TLSProfile{MinVersion: p.MinVersion, Certificates: p.Certificates, SNI: p.SNI, Reload: p.Reload})
 	if err != nil {
 		return nil, err
 	}

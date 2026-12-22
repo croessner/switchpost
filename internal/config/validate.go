@@ -160,17 +160,20 @@ func validateExtensions(in Instance, ip Path, fail func(Code, Path, string, ...S
 
 // validatePostmaster requires that the effective postmaster of an
 // instance that serves domains is an address at one of them, so that the
-// bare <Postmaster> has a concrete delivery path (design r2 D8).
+// bare <Postmaster> has a concrete delivery path (design r2 D8). The
+// notices of the instance keep going to core.postmaster, so it needs one
+// beside smtpd.postmaster_target too.
 func validatePostmaster(in Instance, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
-	pm, p := in.PostmasterTarget, ip.Child("smtpd.postmaster_target")
-	if pm == "" {
-		pm, p = in.Postmaster, ip.Child("core.postmaster")
-	}
-
+	pm, p := in.Postmaster, ip.Child("core.postmaster")
 	if pm == "" {
 		pm, p = c.Postmaster, Path{"core.postmaster"}
 	}
 
+	validateServedMailbox(pm, p, in, c, fail)
+	validateServedMailbox(in.PostmasterTarget, ip.Child("smtpd.postmaster_target"), in, c, fail)
+}
+
+func validateServedMailbox(pm string, p Path, in Instance, c *Config, fail func(Code, Path, string, ...Source)) {
 	if pm == "" || len(in.InboundDomains) == 0 {
 		return
 	}
@@ -349,6 +352,8 @@ func validateProfiles(c *Config, fail func(Code, Path, string, ...Source)) {
 			fail(CodeValueNotImplemented, Path{"tls.profiles", name, "tls.verify_server"}, "true; a client always verifies the server")
 		}
 
+		validateSNI(p, Path{"tls.profiles", name}, fail)
+
 		verifies := p.ClientAuth == "verify_if_given" || p.ClientAuth == "require_and_verify"
 
 		switch {
@@ -370,6 +375,29 @@ func validateProfiles(c *Config, fail func(Code, Path, string, ...Source)) {
 		case err != nil:
 			fail(CodeInvalidValue, p, "a Unix socket file such as /run/postgresql/.s.PGSQL.5432")
 		}
+	}
+}
+
+// validateSNI checks the names of tls.sni: a client sends a host name in
+// A-label form, compared without case.
+func validateSNI(p TLSProfile, at Path, fail func(Code, Path, string, ...Source)) {
+	seen := map[string]bool{}
+
+	for _, name := range sortedKeys(p.SNI) {
+		np := at.Child("tls.sni").Child(name)
+
+		switch key := strings.ToLower(name); {
+		case !validHostname(name):
+			fail(CodeInvalidValue, np, "a DNS host name, internationalized ones as A-labels")
+		case seen[key]:
+			fail(CodeConflict, np, "one entry per name, compared without case")
+		default:
+			seen[key] = true
+		}
+	}
+
+	if len(p.SNI) > 0 && len(p.Certificates) == 0 {
+		fail(CodeConflict, at.Child("tls.certificates"), "a certificate for clients that name no server or another one")
 	}
 }
 

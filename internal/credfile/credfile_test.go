@@ -122,11 +122,11 @@ func TestClientTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if cfg.ServerName != "hooks.example.test" || cfg.MinVersion != tls.VersionTLS13 || cfg.RootCAs == nil || len(cfg.Certificates) != 1 || cfg.InsecureSkipVerify {
+	if cfg.ServerName != "hooks.example.test" || cfg.MinVersion != tls.VersionTLS13 || cfg.RootCAs == nil || cfg.GetClientCertificate == nil || cfg.InsecureSkipVerify {
 		t.Fatalf("config %+v", cfg)
 	}
 
-	if cfg, err := ClientTLS(config.TLSProfile{}, "h"); err != nil || cfg.MinVersion != tls.VersionTLS12 || cfg.RootCAs != nil || len(cfg.Certificates) != 0 {
+	if cfg, err := ClientTLS(config.TLSProfile{}, "h"); err != nil || cfg.MinVersion != tls.VersionTLS12 || cfg.RootCAs != nil || cfg.GetClientCertificate != nil {
 		t.Fatalf("empty profile: %+v, %v", cfg, err)
 	}
 

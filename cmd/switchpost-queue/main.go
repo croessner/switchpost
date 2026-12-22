@@ -38,6 +38,7 @@ func main() {
 		level := new(slog.LevelVar)
 		level.Set(cli.Level(l.Config.LogLevel))
 		log := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, level).With("role", "queue")
+		slog.SetDefault(log) // shared packages without a logger of their own
 		// Management audit records pass every logging.level.
 		audit := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, new(slog.LevelVar)).With("role", "queue")
 

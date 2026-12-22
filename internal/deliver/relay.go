@@ -66,7 +66,7 @@ func openRelay(r config.Route, profiles map[string]config.TLSProfile, name strin
 
 	// The login's certificate alone identifies the service: one of the
 	// verification profile is not sent.
-	tc.Certificates = nil
+	tc.GetClientCertificate = nil
 
 	a := r.GRPCAuth
 	c := relay.ClientConfig{
@@ -96,7 +96,7 @@ func openRelay(r config.Route, profiles map[string]config.TLSProfile, name strin
 			return nil, err
 		}
 
-		tc.Certificates = cert.Certificates
+		tc.GetClientCertificate = cert.GetClientCertificate
 	case relay.MethodOAuth2:
 		if out.token, err = relayToken(a, profiles); err != nil {
 			return nil, err

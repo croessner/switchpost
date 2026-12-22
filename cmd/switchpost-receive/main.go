@@ -36,6 +36,7 @@ func main() {
 		level := new(slog.LevelVar)
 		level.Set(cli.Level(l.Config.LogLevel))
 		log := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, level).With("role", "receive")
+		slog.SetDefault(log) // shared packages without a logger of their own
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()

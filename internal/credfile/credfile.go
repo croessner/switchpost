@@ -53,7 +53,8 @@ func ReadSecret(s config.Secret, field string) (string, error) {
 }
 
 // ClientTLS is a client configuration from a profile: its CA file or the
-// system roots, and its first certificate as the client certificate.
+// system roots, and its first certificate as the client certificate, read
+// again when its files change.
 func ClientTLS(p config.TLSProfile, serverName string) (*tls.Config, error) {
 	cfg := &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12}
 	if p.MinVersion == "1.3" {
@@ -75,41 +76,30 @@ func ClientTLS(p config.TLSProfile, serverName string) (*tls.Config, error) {
 	}
 
 	if len(p.Certificates) > 0 {
-		c := p.Certificates[0]
-
-		chain, err := ReadPEM(c.Chain.FilePath())
+		certs, err := LoadCertificates(config.TLSProfile{Certificates: p.Certificates[:1], Reload: p.Reload})
 		if err != nil {
-			return nil, fmt.Errorf("client certificate chain: %w", err)
+			return nil, fmt.Errorf("client %w", err)
 		}
 
-		key, err := ReadPEM(c.PrivateKey.FilePath())
-		if err != nil {
-			return nil, fmt.Errorf("client certificate key: %w", err)
-		}
-
-		pair, err := tls.X509KeyPair(chain, key)
-		if err != nil {
-			return nil, errors.New("client certificate: chain and key do not form a key pair")
-		}
-
-		cfg.Certificates = []tls.Certificate{pair}
+		cfg.GetClientCertificate = certs.GetClient
 	}
 
 	return cfg, nil
 }
 
-// ServerTLS builds a server configuration from a profile: its first
-// certificate, and with tls.client_auth require_and_verify the client CA
+// ServerTLS builds a server configuration from a profile: its certificates,
+// also those by SNI, read again when their files change, and with tls.client_auth require_and_verify the client CA
 // of tls.client_ca_file. Services that authenticate their clients by
 // certificate use it (the TLS reporting service, M3.4 WP-7b).
 func ServerTLS(p config.TLSProfile) (*tls.Config, error) {
-	cfg, err := ClientTLS(config.TLSProfile{MinVersion: p.MinVersion, Certificates: p.Certificates}, "")
+	certs, err := LoadCertificates(p)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("server: %w", err)
 	}
 
-	if len(cfg.Certificates) == 0 {
-		return nil, errors.New("server certificate: none configured")
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.Get}
+	if p.MinVersion == "1.3" {
+		cfg.MinVersion = tls.VersionTLS13
 	}
 
 	if p.ClientAuth == "require_and_verify" {
