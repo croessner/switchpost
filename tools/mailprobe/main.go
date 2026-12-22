@@ -968,7 +968,7 @@ func check(args []string, w io.Writer) error {
 	run := fs.String("run", "", "only messages of this run")
 	_ = fs.Parse(args)
 
-	accepted, err := load(*sent, *run)
+	accepted, err := load(*sent, *run, false)
 	if err != nil {
 		return err
 	}
@@ -976,7 +976,7 @@ func check(args []string, w io.Writer) error {
 	var arrived []record
 
 	for _, path := range fs.Args() {
-		rs, err := load(path, *run)
+		rs, err := load(path, *run, false)
 		if err != nil {
 			return err
 		}
@@ -987,8 +987,9 @@ func check(args []string, w io.Writer) error {
 	return compare(accepted, arrived, w)
 }
 
-// load reads a journal, keeping records of run (all runs if empty).
-func load(path, run string) ([]record, error) {
+// load reads a journal, keeping records of run (all runs if empty) and
+// their message content only if content is set.
+func load(path, run string, content bool) ([]record, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -1006,6 +1007,10 @@ func load(path, run string) ([]record, error) {
 			return out, nil
 		} else if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+
+		if !content {
+			r.Content = nil
 		}
 
 		if run == "" || runOf(r.MessageID) == run {

@@ -83,7 +83,7 @@ func TestSendSinkCheck(t *testing.T) {
 		t.Fatalf("summary %q", out.String())
 	}
 
-	rs, err := load(sent, "t1")
+	rs, err := load(sent, "t1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +670,7 @@ func TestSinkBareLF(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recs, err := load(path, "")
+	recs, err := load(path, "", true)
 	if err != nil || len(recs) != 0 {
 		t.Fatalf("records %d, err %v; want none", len(recs), err)
 	}
@@ -763,7 +763,7 @@ func TestSinkContent(t *testing.T) {
 			}
 		}
 
-		recs, err := load(path, "")
+		recs, err := load(path, "", true)
 		if err != nil || len(recs) != 1 {
 			t.Fatalf("%v %v", recs, err)
 		}
@@ -795,15 +795,19 @@ func TestLoadLargeContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if recs, err := load(path, ""); err != nil || len(recs) != 2 || !bytes.Equal(recs[1].Content, want.Content) {
+	if recs, err := load(path, "", true); err != nil || len(recs) != 2 || !bytes.Equal(recs[1].Content, want.Content) {
 		t.Fatalf("%d records, %v", len(recs), err)
+	}
+
+	if recs, err := load(path, "", false); err != nil || len(recs) != 2 || recs[0].Content != nil {
+		t.Fatalf("%d records, %v; content kept", len(recs), err)
 	}
 
 	if err := os.WriteFile(path, raw[:len(raw)/2], 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := load(path, ""); err == nil {
+	if _, err := load(path, "", true); err == nil {
 		t.Fatal("cut record accepted")
 	}
 }
