@@ -50,6 +50,10 @@ type rules struct {
 	dns                                     dnsChecker      // smtpd.dns_profile_ref, nil without
 	dnsProfile                              string          // its name, which keys the session's DNS answers
 	served                                  map[string]bool // inbound domains, which DNS checks skip
+	// domainSources are the inbound domains given by maps (M5.3) and
+	// domainCache their answers; nil without such an entry.
+	domainSources []domainSource
+	domainCache   *domainCache
 }
 
 type relayRule struct {
@@ -219,8 +223,12 @@ func compileRules(ic config.Instance, lk *lookups, log *slog.Logger) *rules {
 	r := &rules{relayHost: string(ic.RoutingDefaults.RelayHost), mailOK: ic.MailFromDefault != "reject", log: log, obs: newObserver(), dns: lk.dns, dnsProfile: string(ic.DNSCheckProfile), served: map[string]bool{}}
 
 	for _, d := range ic.InboundDomains {
-		r.served[config.DomainKey(d.Domain)] = true
+		if d.Domain != "" {
+			r.served[config.DomainKey(d.Domain)] = true
+		}
 	}
+
+	compileDomainSources(r, ic, lk)
 
 	for i, c := range ic.RelayRules {
 		rr := relayRule{

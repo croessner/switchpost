@@ -886,6 +886,7 @@ core.instances:
       - smtpd.domain: "example.org"
         smtpd.recipients_map_ref: mailboxes
         smtpd.route_ref: mailbox
+      # M5.3: every domain the map answers, like Postfix relay_domains; entries with smtpd.domain win.
       - smtpd.domain_map_ref: relay_domains
         smtpd.recipients_map_ref: relay_recipients
         smtpd.route_ref: customer-server

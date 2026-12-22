@@ -902,8 +902,14 @@ type SessionTimeouts struct {
 
 // InboundDomain is a served domain and the route that owns its recipients.
 type InboundDomain struct {
-	Domain string `cfg:"smtpd.domain,required,format=hostname,reload=next_transaction"`
-	Route  Ref    `cfg:"smtpd.route_ref,required,ref=routes,reload=next_transaction"`
+	Domain string `cfg:"smtpd.domain,format=hostname,reload=next_transaction"`
+	// DomainMap (M5.3) names a keyed lookup.maps entry asked with a
+	// domain instead of one Domain, like a Postfix relay_domains map: a
+	// hit serves the domain, a miss leaves it to the next entry, an
+	// error defers. Entries with smtpd.domain win; the postmaster
+	// address, reports and previews know static domains only.
+	DomainMap string `cfg:"smtpd.domain_map_ref,maxlen=255,reload=next_transaction"`
+	Route     Ref    `cfg:"smtpd.route_ref,required,ref=routes,reload=next_transaction"`
 	// RecipientsMap names the lookup.maps entry that lists the domain's
 	// recipients: a miss rejects with rcpt.unknown, an error defers with
 	// rcpt.lookup_unavailable. Without it every local part is accepted.

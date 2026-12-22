@@ -201,18 +201,13 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 
 	domain := domainOf(addr)
 
-	route, served := x.domains[domain]
+	route, served, err := x.domainRoute(ctx, domain)
+	if err != nil {
+		return err
+	}
+
 	if !served {
-		if !x.a.forwardAny && !slices.Contains(x.a.forward, domain) || x.r.relayHost == "" {
-			// A broken operator mapping: defer and alert.
-			x.r.aliasAlarm("external target outside lookup.alias_forward_domains", addr)
-
-			return errAlias
-		}
-
-		x.add(leaf{address: addr, route: x.r.relayHost, path: path})
-
-		return nil
+		return x.forwardLeaf(addr, domain, path)
 	}
 
 	returns := x.r.dirs[domain].returns
@@ -250,12 +245,44 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 	return nil
 }
 
+// forwardLeaf records an external target, which leaves through the relay
+// host within the forwarding domains; elsewhere it is a broken mapping.
+func (x *expansion) forwardLeaf(addr, domain string, path []string) error {
+	if !x.a.forwardAny && !slices.Contains(x.a.forward, domain) || x.r.relayHost == "" {
+		// A broken operator mapping: defer and alert.
+		x.r.aliasAlarm("external target outside lookup.alias_forward_domains", addr)
+
+		return errAlias
+	}
+
+	x.add(leaf{address: addr, route: x.r.relayHost, path: path})
+
+	return nil
+}
+
+// domainRoute is the route of a served domain, static or resolved by a
+// domain map; a failed domain map defers the expansion.
+func (x *expansion) domainRoute(ctx context.Context, domain string) (string, bool, error) {
+	if route, served := x.domains[domain]; served || x.domains == nil {
+		return route, served, nil
+	}
+
+	sd, failed := x.r.resolveDomain(ctx, domain)
+	if failed {
+		return "", false, errAlias
+	}
+
+	return sd.route, sd.served, nil
+}
+
 // target follows one target of the alias addr reached along path: a
 // target naming addr itself is its own mailbox with
 // lookup.alias_self_target: mailbox, every other target is walked.
 func (x *expansion) target(ctx context.Context, t, addr string, path []string) error {
 	if x.a.self && recipientKey(t) == recipientKey(addr) {
-		return x.selfTarget(ctx, t, x.domains[domainOf(addr)], path)
+		route, _ := x.r.servedRoute(x.domains, domainOf(addr))
+
+		return x.selfTarget(ctx, t, route, path)
 	}
 
 	return x.walk(ctx, t, path)
@@ -292,7 +319,7 @@ func (x *expansion) selfTarget(ctx context.Context, addr, route string, path []s
 // variants of one mailbox are one leaf with the first spelling; external targets compare exactly.
 func (x *expansion) add(l leaf) {
 	key := func(a string) string {
-		if _, served := x.domains[domainOf(a)]; served {
+		if _, served := x.r.servedRoute(x.domains, domainOf(a)); served {
 			return x.r.directoryKey(a)
 		}
 

@@ -502,6 +502,14 @@ func (s *session) route(ctx context.Context, addr string) (string, bool, smtp.Re
 // routeBy is route; static skips external relay entries.
 func (s *session) routeBy(ctx context.Context, addr string, static bool) (string, bool, smtp.Reply) {
 	route, final := s.p.Domains[domainOf(addr)]
+	if !final {
+		sd, failed := s.p.Rules.resolveDomain(ctx, domainOf(addr))
+		if failed {
+			return "", false, replyLookup
+		}
+
+		route, final = sd.route, sd.served
+	}
 
 	// Without relay rules an instance serves its domains only (M1).
 	if s.p.Rules == nil || len(s.p.Rules.relayRules) == 0 {

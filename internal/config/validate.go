@@ -369,17 +369,60 @@ func validateDomains(in Instance, ip Path, c *Config, fail func(Code, Path, stri
 
 	for i, dom := range in.InboundDomains {
 		dp := ip.Child("smtpd.inbound_domains").Index(i)
-		key := strings.ToLower(dom.Domain)
+		key, field := strings.ToLower(dom.Domain), "smtpd.domain"
 
-		if prev, dup := seen[key]; dup {
-			fail(CodeConflict, dp.Child("smtpd.domain"), "each served domain once per instance", at(prev))
+		switch {
+		case (dom.Domain == "") == (dom.DomainMap == ""):
+			fail(CodeConflict, dp.Child("smtpd.domain"), "either smtpd.domain or smtpd.domain_map_ref")
+		case dom.DomainMap != "":
+			key, field = "map "+dom.DomainMap, "smtpd.domain_map_ref"
+			validateDomainMap(in, dom, dp, ip, c, fail)
 		}
 
-		seen[key] = dp.Child("smtpd.domain")
+		if prev, dup := seen[key]; dup {
+			fail(CodeConflict, dp.Child(field), "each served domain and domain map once per instance", at(prev))
+		}
+
+		seen[key] = dp.Child(field)
 
 		if _, ok := c.Routes[string(dom.Route)]; !ok {
 			fail(CodeUnknownReference, dp.Child("smtpd.route_ref"), "the name of a routing.routes entry")
 		}
+	}
+}
+
+// validateDomainMap checks an inbound domain given by a map (M5.3): a
+// keyed map the domain is looked up in, never srsmail's, whose domains
+// deliver locally and are no return domain.
+func validateDomainMap(in Instance, dom InboundDomain, dp, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	p := dp.Child("smtpd.domain_map_ref")
+
+	m, ok := in.Maps[dom.DomainMap]
+	if !ok {
+		fail(CodeUnknownReference, p, "the name of a lookup.maps entry of this instance")
+
+		return
+	}
+
+	members := []LookupMap{m}
+	if m.List() {
+		members = members[:0]
+		for _, ref := range m.MapsRef {
+			members = append(members, in.Maps[ref])
+		}
+	}
+
+	for _, mm := range members {
+		switch {
+		case mm.ConnectionRef != "" && in.Connections[mm.ConnectionRef].Type == "srsmail":
+			fail(CodeConflict, p, "a map that is no srsmail lookup: srsmail's return domain is a static entry")
+		case mm.ConnectionRef != "" && mm.Service != "map":
+			fail(CodeConflict, ip.Child("lookup.maps").Child(dom.DomainMap).Child("lookup.service"), "map for a domain map")
+		}
+	}
+
+	if r := c.Routes[string(dom.Route)]; r.Transport == "srsmail" {
+		fail(CodeConflict, dp.Child("smtpd.route_ref"), "a route that delivers locally, not an srsmail route")
 	}
 }
 

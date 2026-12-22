@@ -696,7 +696,12 @@ func TestUnlistedSender(t *testing.T) {
 		ic.Maps["broken"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^(x)?broken@flaky\.test$`, Values: []string{"$1"}}}}
 		ic.InboundDomains = append(ic.InboundDomains,
 			config.InboundDomain{Domain: "open.test", Route: "mailbox"},
-			config.InboundDomain{Domain: "flaky.test", Route: "mailbox", RecipientsMap: "broken"})
+			config.InboundDomain{Domain: "flaky.test", Route: "mailbox", RecipientsMap: "broken"},
+			config.InboundDomain{DomainMap: "domains", Route: "mailbox", RecipientsMap: "dir"})
+		ic.Maps["domains"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{
+			{Expr: `^dyn\.test$`, Values: []string{"OK"}},
+			{Expr: `^(x)?gone\.test$`, Values: []string{"$1"}},
+		}}
 		ic.RecipientDelimiter = "+"
 		ic.MailFromRules = []config.MailFromRule{{ID: "listed", Mode: "enforce", Use: "unlisted_sender"}}
 	})
@@ -715,6 +720,8 @@ func TestUnlistedSender(t *testing.T) {
 		"ghost+x@other.test":    "553 5.7.1",
 		"broken@flaky.test":     "451 4.7.1",
 		"nobody@flaky.test":     "553 5.7.1",
+		"nobody@dyn.test":       "553 5.7.1",
+		"someone@gone.test":     "451 4.7.1",
 	} {
 		c := dial(t, addr)
 		expect(t, c.cmd("EHLO client.example.test"), "250 ")
@@ -725,5 +732,43 @@ func TestUnlistedSender(t *testing.T) {
 
 		expect(t, c.cmd("QUIT"), "221 ")
 		_ = c.c.Close()
+	}
+}
+
+// TestDomainMap: an inbound domain entry with smtpd.domain_map_ref (M5.3)
+// serves every domain its map answers, with its route and directory, for
+// RCPT and for alias targets; a miss is no served domain and a failed
+// lookup defers.
+func TestDomainMap(t *testing.T) {
+	addr, st := aliasPipeline(t, map[string][]string{"team@example.test": {"ben@other.test"}, "bad@example.test": {"x@broken.test"}}, func(ic *config.Instance) {
+		// Forwarding is open, so only the failed lookup defers bad@.
+		ic.AliasForwardAny, ic.RoutingDefaults.RelayHost = true, "smarthost"
+		ic.Maps["domains"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{
+			{Expr: `^other\.test$`, Values: []string{"OK"}},
+			{Expr: `^(x)?broken\.test$`, Values: []string{"$1"}},
+		}}
+		ic.InboundDomains = []config.InboundDomain{
+			{Domain: "example.test", Route: "mailbox", RecipientsMap: "dir"},
+			{DomainMap: "domains", Route: "lmtp-b", RecipientsMap: "dir"},
+		}
+	})
+
+	c := dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<nobody@other.test>"), "550 5.0.0 Recipient unavailable")
+	expect(t, c.cmd("RCPT TO:<someone@elsewhere.test>"), "5")
+	expect(t, c.cmd("RCPT TO:<someone@broken.test>"), "451 ")
+	expect(t, c.cmd("RCPT TO:<bad@example.test>"), "451 4.3.0")
+	expect(t, c.cmd("RCPT TO:<ben@other.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<team@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354")
+
+	got := c.cmd(content + ".")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+	if len(j.Env.Recipients) != 1 || j.Env.Recipients[0].Effective != "ben@other.test" || j.Env.Recipients[0].Route != "lmtp-b" || len(j.Env.Recipients[0].Via) != 2 {
+		t.Fatalf("recipients: %+v", j.Env.Recipients)
 	}
 }

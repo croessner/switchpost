@@ -1,6 +1,9 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -161,5 +164,58 @@ func TestAliasForwardAnyConfig(t *testing.T) {
 
 	if _, diags := compileString(validWith(t, anchor, anchor+"\n    lookup.alias_forward_any: true\n    lookup.alias_forward_domains: [partner.test]")); !hasDiag(diags, CodeConflict, "lookup.alias_forward_domains") {
 		t.Errorf("forward_any with domains: %v", diags)
+	}
+}
+
+// TestDomainMapConfig: an inbound domain entry names a domain or a
+// domain map, never both or neither; the map exists, is no srsmail
+// lookup and appears once, and its route delivers locally.
+func TestDomainMapConfig(t *testing.T) {
+	const (
+		anchor = "      - smtpd.domain: \"relay.example.test\"\n        smtpd.route_ref: \"relay.example.test\"\n"
+		entry  = "      - smtpd.domain_map_ref: hosted\n        smtpd.route_ref: mailbox\n"
+		maps   = "    lookup.connections:\n      srs: {lookup.type: srsmail, lookup.endpoint: \"unix:/run/srsmail/api.sock\", lookup.token: \"${file:@TOKEN@}\"}\n" +
+			"    lookup.maps:\n      hosted: {lookup.type: static, lookup.entries: {\"dyn.example\": [OK]}}\n      srsmap: {lookup.connection_ref: srs, lookup.name: srs_return}\n"
+	)
+
+	const returnRoute = "  back:\n    routing.transport: srsmail\n    smtp.next_hop: \"unix:/run/srsmail/api.sock\"\n" +
+		"    forwarding.srsmail: {forwarding.mode: return, forwarding.token: \"${file:@TOKEN@}\", forwarding.instance: mx, forwarding.route: return}\n"
+
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ok := strings.Replace(validWith(t, anchor, anchor+entry), "    cleanup.staging:", maps+"    cleanup.staging:", 1)
+
+	ok = strings.ReplaceAll(ok, "@TOKEN@", token)
+
+	g := mustCompile(t, ok)
+	if d := g.model.Instances["mx.Kunde.example"].InboundDomains[2]; d.DomainMap != "hosted" || d.Domain != "" {
+		t.Fatalf("entry %+v", d)
+	}
+
+	in := "core.instances/mx.Kunde.example/smtpd.inbound_domains/2/"
+
+	// Two maps are two entries.
+	mustCompile(t, strings.Replace(strings.Replace(ok, entry, entry+strings.Replace(entry, "hosted", "more", 1), 1),
+		"      hosted: {", "      more: {lookup.type: static, lookup.entries: {\"other.example\": [OK]}}\n      hosted: {", 1))
+
+	for name, c := range map[string]struct{ old, new, path string }{
+		"both":         {"      - smtpd.domain_map_ref: hosted\n", "      - smtpd.domain_map_ref: hosted\n        smtpd.domain: other.example\n", in + "smtpd.domain"},
+		"neither":      {"      - smtpd.domain_map_ref: hosted\n", "      - smtpd.recipients_map_ref: hosted\n", in + "smtpd.domain"},
+		"unknown":      {"smtpd.domain_map_ref: hosted", "smtpd.domain_map_ref: nope", in + "smtpd.domain_map_ref"},
+		"srsmail":      {"smtpd.domain_map_ref: hosted", "smtpd.domain_map_ref: srsmap", in + "smtpd.domain_map_ref"},
+		"twice":        {entry, entry + entry, "core.instances/mx.Kunde.example/smtpd.inbound_domains/3/smtpd.domain_map_ref"},
+		"return route": {entry, "      - smtpd.domain_map_ref: hosted\n        smtpd.route_ref: back\n", in + "smtpd.route_ref"},
+	} {
+		src := strings.Replace(strings.Replace(ok, c.old, c.new, 1), "\ncore.instances:", strings.ReplaceAll(returnRoute, "@TOKEN@", token)+"\ncore.instances:", 1)
+		if !strings.Contains(ok, c.old) {
+			t.Fatalf("%s: fixture lacks %q", name, c.old)
+		}
+
+		if _, diags := compileString(src); len(diags) == 0 || !slices.ContainsFunc(diags, func(d Diagnostic) bool { return d.Path.String() == strings.TrimSuffix(c.path, "/") }) {
+			t.Errorf("%s: %v", name, diags)
+		}
 	}
 }

@@ -672,7 +672,9 @@ func policy(name string, ic config.Instance) *Policy {
 	}
 
 	for _, d := range ic.InboundDomains {
-		p.Domains[config.DomainKey(d.Domain)] = string(d.Route)
+		if d.Domain != "" {
+			p.Domains[config.DomainKey(d.Domain)] = string(d.Route)
+		}
 	}
 
 	p.Footers = map[string]string{}

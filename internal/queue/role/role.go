@@ -336,8 +336,11 @@ func uids(in []int64) ([]uint32, error) {
 // route of a served domain, else the relay host (M3.5 WP-2).
 func reportRoute(ic config.Instance) func(string) (string, bool) {
 	domains := map[string]string{}
+
 	for _, d := range ic.InboundDomains {
-		domains[config.DomainKey(d.Domain)] = string(d.Route)
+		if d.Domain != "" { // a domain map's domains report via the relay host
+			domains[config.DomainKey(d.Domain)] = string(d.Route)
+		}
 	}
 
 	relay := string(ic.RoutingDefaults.RelayHost)

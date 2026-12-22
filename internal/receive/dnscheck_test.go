@@ -88,7 +88,11 @@ func testDNS() *fakeDNS {
 // the client a PTR record.
 func TestDNSChecks(t *testing.T) {
 	r, _ := testRules(t, func(ic *config.Instance) {
-		ic.InboundDomains = []config.InboundDomain{{Domain: "Example.test", Route: "mailbox"}}
+		ic.InboundDomains = []config.InboundDomain{{Domain: "Example.test", Route: "mailbox"}, {DomainMap: "domains", Route: "mailbox"}}
+		ic.Maps = map[string]config.LookupMap{"domains": {Type: "regexp", Patterns: []config.MapPattern{
+			{Expr: `^dyn\.example$`, Values: []string{"OK"}},
+			{Expr: `^(x)?gone\.example$`, Values: []string{"$1"}},
+		}}}
 	})
 	dns := testDNS()
 	r.dns, r.dnsProfile = dns, "local"
@@ -111,6 +115,9 @@ func TestDNSChecks(t *testing.T) {
 		{"unknown_sender_domain", "", "continue"},
 		{"unknown_recipient_domain", "b@bücher.example", "continue"},
 		{"unknown_recipient_domain", "b@nowhere.example", actionUnknownDomain},
+		// A domain map's domain is served; its failed lookup is an error.
+		{"unknown_recipient_domain", "b@dyn.example", "continue"},
+		{"unknown_recipient_domain", "b@gone.example", "error"},
 		{"unknown_helo_hostname", "", "continue"},
 		{"unknown_reverse_client_hostname", "", "continue"},
 	} {
