@@ -113,7 +113,7 @@ Record the revision, component versions, configuration generation, workload, fai
 
 ## Completing the architecture after the cutover
 
-Added on 2026-12-22 from an inventory of the architecture, the configuration fixture and the code at b41c728. M10 to M17 own every architecture item found missing that no earlier checkpoint names. They start after the production cutover, and nothing before the cutover depends on them. Optional items are in scope too: an option may stay off by default, but it is built. Before starting a checkpoint, compare its architecture section with the code again, since the inventory did not test every item. An item may move to another checkpoint; it may not be dropped. M18 closes the sequence with a complete comparison.
+Added on 2026-12-22 from an inventory of the architecture, the configuration fixture and the code at b41c728. M10 to M17 own every architecture item found missing that no earlier checkpoint names. They start after the production cutover, and nothing before the cutover depends on them. Optional items are in scope too, except those recorded below as deliberately deferred: an option may stay off by default, but it is built. Before starting a checkpoint, compare its architecture section with the code again, since the inventory did not test every item. An item may move to another checkpoint; it may not be dropped without a recorded decision. M18 closes the sequence with a complete comparison.
 
 ## M10 Rules and receive completeness
 
@@ -171,15 +171,17 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 ## M15 Scaling and queue storage
 
-**Walkthrough:** [Horizontal scaling](../../ARCHITECTURE.md#horizontal-scaling) · [Overload control](../../ARCHITECTURE.md#delivery-slots-and-overload-control) · [PostgreSQL store](../../ARCHITECTURE.md#postgresqlqueuestore-for-shared-queues) · [Redis store](../../ARCHITECTURE.md#redisqueuestore-as-an-optional-alternative)
+**Walkthrough:** [Horizontal scaling](../../ARCHITECTURE.md#horizontal-scaling) · [Overload control](../../ARCHITECTURE.md#delivery-slots-and-overload-control) · [PostgreSQL store](../../ARCHITECTURE.md#postgresqlqueuestore-for-shared-queues)
 
 - [ ] **M15.1** Overload control: throttle and refuse new transactions at occupancy thresholds with a lower release threshold, and the configurable lease, chunk, reclaim and reserve settings.
 - [ ] **M15.2** Several active queue managers on one logical queue. One owner holds an advisory lock today.
-- [ ] **M15.3** PostgreSQL over TCP with TLS and password, `reserved_dispatch_connections`, and synchronous standby durability (`remote_write`, `remote_apply`) with qualified failover. A production deployment on a single server does not remove this item.
-- [ ] **M15.4** RedisQueueStore including Cluster and Sentinel, the shared content store and recovery after failover.
-- [ ] **M15.5** Tested migration between queue stores.
+- [ ] **M15.3** PostgreSQL over TCP with TLS and password, and `reserved_dispatch_connections`.
+- [ ] **M15.4** **To be decided:** synchronous PostgreSQL standby durability (`remote_write`, `remote_apply`) with qualified failover. Whether it is built is open as of 2026-12-22; do not start it before the decision is recorded here.
+- [ ] **M15.5** Tested migration between the file and PostgreSQL queue stores.
 
-**Exit evidence.** No lost job and no parallel delivery while managers, database and Redis nodes fail under load, admission closing and reopening at its thresholds, and a store migration with every job accounted for.
+**Deliberately deferred (2026-12-22):** [RedisQueueStore](../../ARCHITECTURE.md#redisqueuestore-as-an-optional-alternative) with Cluster and Sentinel, its shared content store and recovery after failover. PostgreSQL is the selected shared queue store; Redis may be taken up later as a separate decision. It has no checkpoint, and M18 does not count it as a gap. Redis as a lookup source in M10.5 is unaffected.
+
+**Exit evidence.** No lost job and no parallel delivery while managers and the database fail under load, admission closing and reopening at its thresholds, and a store migration with every job accounted for.
 
 ## M16 Operations and command line
 
@@ -208,7 +210,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 **Walkthrough:** [Requirements](../../ARCHITECTURE.md#1-requirements) · [Release gates](../../ARCHITECTURE.md#9-implementation-decisions-and-release-gates)
 
-- [ ] **M18.1** After M6 to M17, compare the whole architecture with the code once more, section by section, including every acceptance test paragraph, every key of the [configuration fixture](../switchpost.full.yaml), every Lua row and the interface matrices. Do not rely on earlier check marks: each item needs its code and a passing test. The goal is an architecture implemented in full; only what the architecture itself excludes may be absent. Any gap found is built before this box is checked.
-- [ ] **M18.2** A repository check that every documented setting the loader refuses names an open checkpoint, so that no deferral is lost. Build it early, with M10, and finish here with an empty list.
+- [ ] **M18.1** After M6 to M17, compare the whole architecture with the code once more, section by section, including every acceptance test paragraph, every key of the [configuration fixture](../switchpost.full.yaml), every Lua row and the interface matrices. Do not rely on earlier check marks: each item needs its code and a passing test. The goal is an architecture implemented in full; only what the architecture itself excludes or this document records as deliberately deferred may be absent. Any gap found is built before this box is checked.
+- [ ] **M18.2** A repository check that every documented setting the loader refuses names an open checkpoint or a recorded deferral, so that no deferral is lost. Build it early, with M10, and finish here with recorded deferrals only.
 
-**Exit evidence.** The comparison table with architecture section, code and test per item, no refused documented setting left, and no open item.
+**Exit evidence.** The comparison table with architecture section, code and test per item, no refused documented setting left outside a recorded deferral, and no open item.
