@@ -159,7 +159,9 @@ func (s *Server) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*auth
 	}
 
 	return &authv1.AuthResponse{
-		Decision: authv1.AuthDecision_AUTH_DECISION_OK, Ok: true, AccountField: AccountField,
+		// Both account sources name the same attribute, so a client with
+		// either nauthilus.account_id_source finds the account.
+		Decision: authv1.AuthDecision_AUTH_DECISION_OK, Ok: true, AccountField: AccountField, UniqueUserIdField: AccountField,
 		Attributes: map[string]*commonv1.AttributeValues{AccountField: {Values: []string{id.Account}}},
 	}, nil
 }
