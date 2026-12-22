@@ -299,10 +299,27 @@ func TestSubmissionNeedsLogin(t *testing.T) {
 
 // TestReceiveRequireTLS (M3.4 WP-5): REQUIRETLS is offered and accepted
 // only inside TLS (RFC 8689 §4.1), and the published job keeps it; a
-// message without the parameter does not get it.
+// message without the parameter does not get it. A listener with
+// smtpd.offer_requiretls off neither offers nor accepts it.
 func TestReceiveRequireTLS(t *testing.T) {
 	ca, profiles := tlsProfiles(t, "none")
-	addrs, st := pipelineWith(t, tlsListeners, profiles)
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		tlsListeners(ic)
+
+		l := ic.Listeners["mx"]
+		l.OfferRequireTLS = true
+		ic.Listeners["mx"] = l
+	}, profiles)
+
+	off := dial(t, addrs["required"])
+	expect(t, off.cmd("EHLO client.example.test"), "250")
+	off.startTLS(ca, nil)
+
+	if got := off.cmd("EHLO client.example.test"); strings.Contains(got, "REQUIRETLS") {
+		t.Fatalf("REQUIRETLS offered with offer_requiretls off: %q", got)
+	}
+
+	expect(t, off.cmd("MAIL FROM:<sender@example.org> REQUIRETLS"), "555 ")
 
 	c := dial(t, addrs["mx"])
 	if got := c.cmd("EHLO client.example.test"); strings.Contains(got, "REQUIRETLS") {

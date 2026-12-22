@@ -659,6 +659,9 @@ core.instances:
         # M5: close a session that pipelines a command it may not (554, RFC 2920 §3.1), like Postfix
         # reject_unauth_pipelining.
         smtpd.reject_unauth_pipelining: true
+        # M5: REQUIRETLS (RFC 8689) is offered inside TLS by default. Turn it off where a final
+        # hop cannot carry it (LMTP without verified TLS), so no sender gets a late 5.7.10:
+        # smtpd.offer_requiretls: false
 
     # Capability ceiling only. Advertise only usable features for this listener and TLS state. CHUNKING and BINARYMIME are separate gates.
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]  # draft

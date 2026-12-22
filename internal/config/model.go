@@ -635,6 +635,11 @@ type Listener struct {
 	// alias expansion, automatic blind copies or cleanup content rules,
 	// and only static rules apply to it (validate_prepared.go).
 	Prepared bool `cfg:"smtpd.prepared,reload=restart"`
+	// OfferRequireTLS advertises REQUIRETLS (RFC 8689) inside TLS. A
+	// listener whose recipients sit behind a final hop that cannot meet the
+	// requirement turns it off, so a sender never gets a late 5.7.10 for a
+	// requirement the listener accepted; the MAIL parameter is then unknown.
+	OfferRequireTLS bool `cfg:"smtpd.offer_requiretls,default=true,reload=next_session"`
 	// PreparedClients are the CIDR prefixes of the forwarding service's
 	// egress, required with Prepared: only a client there gets the
 	// exemptions, any other connection is refused at the greeting.

@@ -514,7 +514,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	defer sess.closeCleanup()
 
 	cfg := smtp.ServerConfig{
-		Hostname: ic.Hostname, LMTP: lmtp, EightBitMIME: true, SMTPUTF8: true, RequireTLS: true, DSN: true,
+		Hostname: ic.Hostname, LMTP: lmtp, EightBitMIME: true, SMTPUTF8: true, RequireTLS: lc.OfferRequireTLS, DSN: true,
 		MaxMessageBytes: ic.Limits.MaxMessageBytes, MaxRecipients: int(ic.Limits.MaxAcceptedRecipients),
 		MaxMessages: int(ic.Limits.MaxSessionMessages), MaxDataLine: int(ic.Limits.MaxDataLineBytes),
 		MaxPipelined: int(ic.Limits.MaxPipelinedCommands), CommandDiscard: int(ic.Limits.MaxCommandBufferBytes),
