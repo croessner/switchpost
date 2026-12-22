@@ -31,6 +31,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -530,6 +531,7 @@ func sink(args []string) error {
 	deferFile := fs.String("defer-file", "", "while this file exists, defer every recipient with 451")
 	refuse := fs.String("refuse-local", "", "refuse every recipient with this local part with 550, so the sender gets a report")
 	cert := fs.String("cert", "", "PEM file with the private key and certificate chain; offers STARTTLS")
+	maxSize := fs.Int64("max-size", defaultMaxSize, "message size the peer announces with SIZE")
 	_ = fs.Parse(args)
 
 	var tlsConf *tls.Config
@@ -566,7 +568,7 @@ func sink(args []string) error {
 		_ = os.Chmod(addr, 0o666) // the rehearsal's roles connect as other users
 	}
 
-	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile, refuse: strings.ToLower(*refuse), tls: tlsConf}
+	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile, refuse: strings.ToLower(*refuse), tls: tlsConf, maxSize: *maxSize}
 	fmt.Printf("sink %s listening on %s\n", *name, *listen)
 
 	for {
@@ -619,7 +621,11 @@ type peer struct {
 	deferFile string
 	refuse    string      // local part refused with 550; empty refuses none
 	tls       *tls.Config // offers STARTTLS when set
+	maxSize   int64       // announced with SIZE; 0 announces defaultMaxSize
 }
+
+// defaultMaxSize is the SIZE a sink announces without -max-size.
+const defaultMaxSize = 52428800
 
 // refused reports a recipient whose local part the sink refuses.
 func (p *peer) refused(addr string) bool {
@@ -859,7 +865,12 @@ func (p *peer) other(up string, w func(string), offerTLS bool) bool {
 			w("250-STARTTLS")
 		}
 
-		w("250 SIZE 52428800")
+		size := p.maxSize
+		if size <= 0 {
+			size = defaultMaxSize
+		}
+
+		w("250 SIZE " + strconv.FormatInt(size, 10))
 
 		return true
 	case smtp:

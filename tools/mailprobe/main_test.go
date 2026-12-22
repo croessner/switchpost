@@ -500,6 +500,22 @@ func tlsSink(t *testing.T) (string, *testpki.CA, string) {
 }
 
 // TestSinkStartTLSOffer offers STARTTLS only with a certificate and ends
+// TestSinkMaxSize: the sink announces -max-size with SIZE, and its
+// default without one.
+func TestSinkMaxSize(t *testing.T) {
+	for max, want := range map[int64]string{0: "SIZE 52428800", 104857600: "SIZE 104857600"} {
+		j, err := openJournal(filepath.Join(t.TempDir(), "r.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ps, _ := dialGreeted(t, startSink(t, &peer{j: j, name: "q", maxSize: max}))
+		if reply, err := ps.ehlo(); err != nil || !strings.Contains(reply, want) {
+			t.Errorf("max %d: %q %v", max, reply, err)
+		}
+	}
+}
+
 // the session on a command pipelined after STARTTLS (RFC 3207 §4.2).
 func TestSinkStartTLSOffer(t *testing.T) {
 	j, err := openJournal(filepath.Join(t.TempDir(), "r.jsonl"))

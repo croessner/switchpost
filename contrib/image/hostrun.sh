@@ -54,6 +54,10 @@ sed -e 's/queue.initial_interval: "5m"/queue.initial_interval: "5s"/' \
 	contrib/image/example/switchpost.yaml >"$run/switchpost.yaml"
 grep -q 'initial_interval: "5s"' "$run/switchpost.yaml" || fail "the example has no retry interval to shorten"
 grep -q "max_message_bytes: $SIZE_LIMIT" "$run/switchpost.yaml" || fail "the size limit was not set"
+# The peer announces the same limit, or the messages would fail locally.
+sed "s|\"-defer-file\", \"/out/defer\"\]|\"-defer-file\", \"/out/defer\", \"-max-size\", \"$SIZE_LIMIT\"]|" \
+	contrib/image/example/compose.yaml >"$run/compose.yaml"
+grep -q "max-size" "$run/compose.yaml" || fail "the example's peer takes no size limit"
 mkdir -m 0777 "$run/smoke"
 if [ -n "${MAILPROBE:-}" ]; then
 	cp "$MAILPROBE" "$run/smoke/mailprobe"
