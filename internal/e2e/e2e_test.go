@@ -479,7 +479,11 @@ func (e *env) stop(role string) (time.Duration, error) {
 // stopAll stops the roles in the documented order: receive, cleanup,
 // deliver, queue.
 func (e *env) stopAll() {
-	for _, r := range []string{"receive", "cleanup", "deliver", "queue"} {
+	for _, r := range []string{"receive", "cleanup", "deliver2", "deliver", "queue2", "queue"} {
+		_, _ = e.stop(r)
+	}
+
+	for r := range e.procs {
 		_, _ = e.stop(r)
 	}
 

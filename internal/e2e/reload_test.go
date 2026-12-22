@@ -40,7 +40,13 @@ func (e *env) hup(t *testing.T, role, want string, n int) {
 func (e *env) writeConfig(t *testing.T, cfg string) {
 	t.Helper()
 
-	if err := os.WriteFile(e.config, []byte(cfg), 0o600); err != nil {
+	// In one step: a role may still read the file for an earlier SIGHUP.
+	next := e.config + ".next"
+	if err := os.WriteFile(next, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Rename(next, e.config); err != nil {
 		t.Fatal(err)
 	}
 }
