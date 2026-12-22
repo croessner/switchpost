@@ -522,6 +522,7 @@ func sink(args []string) error {
 	out := fs.String("out", "received.jsonl", "journal of accepted messages")
 	name := fs.String("name", "sink", "peer name in each record")
 	deferFile := fs.String("defer-file", "", "while this file exists, defer every recipient with 451")
+	refuse := fs.String("refuse-local", "", "refuse every recipient with this local part with 550, so the sender gets a report")
 	_ = fs.Parse(args)
 
 	j, err := openJournal(*out)
@@ -547,7 +548,7 @@ func sink(args []string) error {
 		_ = os.Chmod(addr, 0o666) // the rehearsal's roles connect as other users
 	}
 
-	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile}
+	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile, refuse: strings.ToLower(*refuse)}
 	fmt.Printf("sink %s listening on %s\n", *name, *listen)
 
 	for {
@@ -598,6 +599,14 @@ type peer struct {
 	lmtp      bool
 	name      string
 	deferFile string
+	refuse    string // local part refused with 550; empty refuses none
+}
+
+// refused reports a recipient whose local part the sink refuses.
+func (p *peer) refused(addr string) bool {
+	local, _, ok := strings.Cut(addr, "@")
+
+	return ok && p.refuse != "" && strings.ToLower(local) == p.refuse
 }
 
 // deferring reports whether the defer file exists.
@@ -707,6 +716,8 @@ func (ss *sinkSession) rcpt(arg string) {
 		ss.w("503 5.5.1 need MAIL command")
 	case ss.p.deferring():
 		ss.w("451 4.3.0 deferred by the rehearsal")
+	case ss.p.refused(address(arg)):
+		ss.w("550 5.1.1 refused by the rehearsal")
 	default:
 		ss.to = append(ss.to, address(arg))
 		ss.w("250 2.1.5 ok")

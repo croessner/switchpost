@@ -65,4 +65,16 @@ The server keeps `fsync` and `full_page_writes` on; the store checks them every 
 
 The containers, volumes and journals are removed on exit.
 
-`tools/mailprobe` also serves rehearsals on other systems: `send` offers numbered synthetic messages and journals each accepted one, `sink` is an SMTP or LMTP peer that journals each accepted message, and `check` compares the journals. Journals contain Message-IDs, envelopes and sizes, never content. `check` counts each recipient of each message, so a recipient missing from a delivery or delivered twice fails it; `send` never offers a message again after its final reply was lost or unclear.
+## Cutover rehearsal
+
+`make image-rehearsal VERSION=<version>` rehearses a cutover and a rollback between two owners, each a copy of the example with its own PostgreSQL and its own synthetic LMTP peer:
+
+1. The old owner accepts 21 messages while its peer defers, among them one of 8 MB and one to a recipient the peer refuses; an operator holds one job.
+2. Cutover: the old owner's receive stops and refuses connections; new traffic goes to the new owner and arrives there.
+3. The old owner drains: its queue and deliver restart and the peer accepts. Every message arrives exactly once at the old owner's peer, the refused recipient's report reaches its sender once, and the held job stays held across the restart until an operator releases it.
+4. Rollback: the new owner holds deferred work when its receive stops and the old owner's receive starts again. New traffic arrives through the old owner; the new owner drains its work at its own peer.
+5. Neither owner keeps open work, and no message arrived twice or at the other owner.
+
+Accepted mail never changes owner, so the rehearsal moves only the listener. Keys and receipts of a forwarding provider (srsmail) stay with that provider and are outside the rehearsal.
+
+`tools/mailprobe` also serves rehearsals on other systems: `send` offers numbered synthetic messages and journals each accepted one, `sink` is an SMTP or LMTP peer that journals each accepted message (`-defer-file` defers every recipient while the file exists, `-refuse-local` refuses one local part with `550`), and `check` compares the journals. Journals contain Message-IDs, envelopes and sizes, never content. `check` counts each recipient of each message, so a recipient missing from a delivery or delivered twice fails it; `send` never offers a message again after its final reply was lost or unclear.

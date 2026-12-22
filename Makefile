@@ -49,7 +49,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual image image-smoke \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual image image-smoke image-rehearsal \
 	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
@@ -257,6 +257,12 @@ image:
 image-smoke:
 	@test -n "$(VERSION)" || { echo "image-smoke: VERSION is required"; exit 1; }
 	SWITCHPOST_IMAGE="$(IMAGE):$(VERSION)" DOCKER="$(DOCKER)" contrib/image/smoke.sh
+
+## image-rehearsal: rehearse a cutover and a rollback between two owners
+## with synthetic traffic against $(IMAGE):$(VERSION) (contrib/image/rehearsal.sh).
+image-rehearsal:
+	@test -n "$(VERSION)" || { echo "image-rehearsal: VERSION is required"; exit 1; }
+	SWITCHPOST_IMAGE="$(IMAGE):$(VERSION)" DOCKER="$(DOCKER)" contrib/image/rehearsal.sh
 
 ## release-artifacts: build candidate binaries from a clean commit with an explicit VERSION.
 release-artifacts: check-dist-dir

@@ -434,6 +434,29 @@ func TestSinkProtocol(t *testing.T) {
 	}
 }
 
+// TestSinkRefuseLocal refuses the configured local part with 550 in either
+// case and accepts other recipients and local parts that only contain it.
+func TestSinkRefuseLocal(t *testing.T) {
+	j, err := openJournal(filepath.Join(t.TempDir(), "r.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := net.Dial("tcp", startSink(t, &peer{j: j, name: "p", lmtp: true, refuse: "bounce"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer conn.Close()
+
+	s := &session{r: bufio.NewReader(conn), w: conn}
+	for _, step := range [][2]string{{"", "220"}, {"LHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<Bounce@x>", "550"}, {"RCPT TO:<bounced@x>", "250"}, {"RCPT TO:<b@bounce>", "250"}, {"RCPT TO:<bounce>", "250"}} {
+		if err := s.expect(step[0], step[1]); err != nil {
+			t.Errorf("%s: %v", step[0], err)
+		}
+	}
+}
+
 // TestSinkBareLF refuses content with a bare LF line end and journals
 // nothing for it.
 func TestSinkBareLF(t *testing.T) {
