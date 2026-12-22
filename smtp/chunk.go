@@ -24,6 +24,9 @@ type content interface {
 	Terminated() bool
 	// drain skips what the client still sends of its current unit.
 	drain(b *body)
+	// final reports that the outcome ends the message: LMTP answers it for
+	// every recipient, and a refused chunk before the last one once.
+	final() bool
 }
 
 // ParseBdat parses the argument of a BDAT command (RFC 3030 §2): the size of
@@ -75,6 +78,8 @@ func (c *chunkSource) N() int64           { return c.scan.n }
 func (c *chunkSource) ContentError() Kind { return c.scan.errKind }
 func (c *chunkSource) Terminated() bool   { return c.synced && c.left == 0 && (c.last || c.err != nil) }
 
+func (c *chunkSource) final() bool { return c.last }
+
 // drain skips the rest of the current chunk only: a refusal is answered at
 // its end, not after the client sent all the others.
 func (c *chunkSource) drain(*body) {
@@ -119,6 +124,12 @@ func (c *chunkSource) Read(p []byte) (int, error) {
 			c.finish()
 		default:
 			c.between()
+
+			if c.err == nil {
+				// The caller checks the rate before it waits again, so empty
+				// chunks do not evade it.
+				return 0, nil
+			}
 		}
 	}
 }
@@ -160,6 +171,10 @@ func (c *chunkSource) fail() {
 // carry it otherwise, and signatures count it as present (RFC 6376 §3.4.3).
 func (c *chunkSource) finish() {
 	open := c.scan.lineLen > 0
+	if open {
+		c.scan.feed('\r')
+		c.scan.feed('\n')
+	}
 
 	c.scan.finish()
 
@@ -179,6 +194,12 @@ func (c *chunkSource) finish() {
 // between answers the finished chunk and reads commands up to the next one.
 func (c *chunkSource) between() {
 	s := c.s
+
+	if s.cfg.ForbidUnauthPipelining && s.cfg.NoPipelining && s.r.Buffered() > 0 {
+		c.lose(s.closeWith(replyPipelining, ErrUnauthPipeline))
+
+		return
+	}
 
 	err := s.send(Reply{Code: 250, Enhanced: EnhancedCode{2, 0, 0}, Lines: []string{strconv.FormatInt(c.size, 10) + " octets received"}})
 	for err == nil {
@@ -204,9 +225,13 @@ func (c *chunkSource) between() {
 
 			return
 		case "RSET", "QUIT", "EHLO", "HELO", "LHLO":
-			c.next, c.err = &cmd, ErrAbandoned
+			if s.endsMessage(cmd) {
+				c.next, c.err = &cmd, ErrAbandoned
 
-			return
+				return
+			}
+
+			err = s.dispatch(cmd) // refused, and the message goes on
 		case "NOOP":
 			err = s.idleReply(replyOK)
 		case "VRFY", "HELP":
@@ -218,6 +243,25 @@ func (c *chunkSource) between() {
 	}
 
 	c.lose(err)
+}
+
+// endsMessage reports a well-formed RSET, QUIT or hello.
+func (s *session) endsMessage(cmd Command) bool {
+	if cmd.Verb == "RSET" || cmd.Verb == "QUIT" {
+		return NoArgument(cmd) == nil
+	}
+
+	return s.validHello(cmd)
+}
+
+// abandon answers the command that ended a message between two chunks. A
+// hello the handler refuses leaves the transaction open, but its content is
+// gone: only RSET or a new transaction can carry a message again.
+func (s *session) abandon(cmd Command) error {
+	err := s.dispatch(cmd)
+	s.contentLost = s.inMail
+
+	return err
 }
 
 // skip reads n octets of a refused chunk, at most DataDiscard of them.
@@ -257,7 +301,7 @@ func (s *session) cmdBdat(cmd Command) error {
 	switch {
 	case s.needsTLS("BDAT"):
 		return s.refuseChunk(size, replyTLSRequired)
-	case !s.inMail || s.rcpts == 0:
+	case !s.inMail || s.rcpts == 0 || s.contentLost:
 		// Also a chunk pipelined behind a refused one.
 		return s.refuseChunk(size, replySequence)
 	}
@@ -272,9 +316,14 @@ func (s *session) cmdBdat(cmd Command) error {
 	}
 
 	if rp.Code != 0 && rp.Code != 354 {
+		n := 1
+		if s.cfg.LMTP && last {
+			n = s.rcpts
+		}
+
 		s.endTransaction()
 
-		return s.refuseChunk(size, rp)
+		return s.refuseChunk(size, repeat(rp, n)...)
 	}
 
 	return s.receive(newChunkSource(s, size, last))
@@ -282,7 +331,7 @@ func (s *session) cmdBdat(cmd Command) error {
 
 // refuseChunk skips a chunk and answers it. A chunk too large to skip ends
 // the session after the reply.
-func (s *session) refuseChunk(size int64, rp Reply) error {
+func (s *session) refuseChunk(size int64, replies ...Reply) error {
 	if err := s.readDeadline(s.cfg.DataTimeout); err != nil {
 		return s.readError(err)
 	}
@@ -292,12 +341,18 @@ func (s *session) refuseChunk(size int64, rp Reply) error {
 			return s.readError(err)
 		}
 
-		if err := s.send(rp); err != nil {
-			return err
+		for _, rp := range replies {
+			if err := s.send(rp); err != nil {
+				return err
+			}
 		}
 
 		return s.closeNow(ErrSessionLimit)
 	}
 
-	return s.refuse(rp, true)
+	if len(replies) > 1 {
+		return s.sendSet(replies)
+	}
+
+	return s.refuse(replies[0], true)
 }

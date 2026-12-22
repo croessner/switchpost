@@ -3,6 +3,7 @@ package deliver
 import (
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -344,13 +345,87 @@ func TestTimeouts(t *testing.T) {
 		t.Errorf("the greeting timeout took %v", d)
 	}
 
-	g, end := gen{}, time.Now().Add(time.Hour)
-	if !g.attemptEnd(end).Equal(end) {
-		t.Error("smtp.attempt without a value shortens the attempt")
+	g, now := gen{}, time.Now()
+	if !g.attemptEnd(now).IsZero() {
+		t.Error("smtp.attempt without a value ends the attempt")
 	}
 
 	g.timeouts.Attempt = config.Duration(time.Minute)
-	if d := time.Until(g.attemptEnd(end)); d > time.Minute || d < 50*time.Second {
-		t.Errorf("attempt of %v", d)
+	if !g.attemptEnd(now).Equal(now.Add(time.Minute)) {
+		t.Error("smtp.attempt without effect")
 	}
+}
+
+// TestAttemptLimit: smtp.attempt ends a delivery before its terminator and
+// never cuts the wait for the final reply.
+func TestAttemptLimit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rcpt, final time.Duration
+		state       queue.State
+	}{
+		"slow final reply": {0, 1200 * time.Millisecond, queue.StateRelayed},
+		"slow RCPT":        {1200 * time.Millisecond, 0, queue.StateDeferred},
+	} {
+		f := newFixture(t)
+		p := acceptAll()
+		p.rcpt = func(string) string {
+			time.Sleep(tc.rcpt)
+
+			return "250 2.1.5 ok"
+		}
+		p.final = func([]string) []string {
+			time.Sleep(tc.final)
+
+			return []string{"250 2.0.0 queued"}
+		}
+		id := f.publish("a@example.test", message, "relay", "b@remote.test")
+
+		f.delivererCfg(map[string]Route{"relay": {NextHop: p.listen(t, "tcp", "127.0.0.1:0")}}, func(c *Config) {
+			c.Timeouts.Attempt = config.Duration(600 * time.Millisecond)
+		})
+
+		if j := f.waitFinal(id, func(j filestore.Job) bool { return j.Rcpts[0].Attempts == 1 }); j.Rcpts[0].State != tc.state {
+			t.Errorf("%s: %+v", name, j.Rcpts)
+		}
+	}
+}
+
+// TestLinksBound: neither waiting nor ending connections exceed the bound,
+// and a shutdown while idle times run out leaves none behind.
+func TestLinksBound(t *testing.T) {
+	p := newLinks(2)
+
+	var open, most atomic.Int32
+
+	for i := range 40 {
+		if n := open.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+
+		l := &link{conn: &slowClose{open: &open}, key: linkKey{gen: uint64(i)}}
+		if i%2 == 0 {
+			p.put(l, time.Duration(i%5)*time.Millisecond)
+		} else {
+			p.quit(l)
+		}
+	}
+
+	p.shut()
+
+	if open.Load() != 0 || most.Load() > 6 {
+		t.Errorf("%d connections left, %d at once", open.Load(), most.Load())
+	}
+}
+
+type slowClose struct {
+	net.Conn
+
+	open *atomic.Int32
+}
+
+func (c *slowClose) Close() error {
+	time.Sleep(3 * time.Millisecond)
+	c.open.Add(-1)
+
+	return nil
 }

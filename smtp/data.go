@@ -159,6 +159,8 @@ func (d *DataReader) N() int64 { return d.scan.n }
 // Longest returns the longest content line seen, including CRLF.
 func (d *DataReader) Longest() int { return d.scan.longest }
 
+func (d *DataReader) final() bool { return true }
+
 // ContentError returns the kind of the first content error, also when the
 // discard budget ran out afterwards, or KindUnknown.
 func (d *DataReader) ContentError() Kind { return d.scan.errKind }

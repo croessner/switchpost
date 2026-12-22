@@ -39,11 +39,11 @@ func (s *Service) attempt(hard context.Context, l queuewire.Lease, h *hand) erro
 	pin := s.gens.Acquire()
 	defer s.gens.Release(pin)
 
-	a := &run{s: s, g: pin.Value, gen: pin.ID, l: l, ctrl: ctrl, deadline: l.Deadline, hand: h}
+	a := &run{s: s, g: pin.Value, gen: pin.ID, l: l, ctrl: ctrl, deadline: l.Deadline, hand: h, end: pin.Value.attemptEnd(time.Now())}
 
 	// The attempt must end in time to report before the fixed end, and at
 	// the end of the shutdown budget (see Run).
-	ctx, cancel := context.WithDeadline(hard, pin.Value.attemptEnd(l.FixedEnd.Add(-resultReserve)))
+	ctx, cancel := context.WithDeadline(hard, l.FixedEnd.Add(-resultReserve))
 	defer cancel()
 
 	ctx, span := attemptTrace(ctx, l)
@@ -198,6 +198,9 @@ type run struct {
 	// ctx is the attempt's context for outbound.route, which runs
 	// inside the route selection walk.
 	ctx context.Context //nolint:containedctx // one attempt
+	// end is when smtp.attempt stops the delivery before its terminator;
+	// zero without a limit.
+	end time.Time
 
 	// waits holds, per position in the lease, when a recipient the
 	// egress budget refused in the last session may have room (M3.4
@@ -244,7 +247,7 @@ func (a *run) withHooks(ctx context.Context) []queuewire.Result {
 	if len(a.g.hooks) == 0 {
 		a.selectAfter()
 
-		return a.bind(a.deliver(ctx))
+		return a.bind(a.limited(ctx))
 	}
 
 	a.hk = a.hookState()
@@ -260,13 +263,13 @@ func (a *run) withHooks(ctx context.Context) []queuewire.Result {
 		a.stageHooks(ctx, hooks.StageDSN, all)
 		a.selectAfter()
 
-		return a.bind(a.hookResults(a.deliver(ctx)))
+		return a.bind(a.hookResults(a.limited(ctx)))
 	}
 
 	a.stageHooks(ctx, hooks.StageRoute, all)
 	a.selectAfter()
 
-	results := a.deliver(ctx)
+	results := a.limited(ctx)
 
 	a.fromResults(results)
 	a.stageHooks(ctx, hooks.StageDelivery, all)
@@ -328,6 +331,19 @@ func (a *run) envelope() (smtp.Envelope, bool) {
 	from, ok := path(sender, true)
 
 	return smtp.Envelope{From: from, Size: a.l.Length, EightBit: a.l.EightBit, SMTPUTF8: a.l.SMTPUTF8, UTF8Header: a.l.UTF8Header, RequireTLS: a.l.RequireTLS, Ret: a.l.Ret, EnvID: a.l.EnvID}, ok
+}
+
+// limited is deliver within smtp.attempt. After the terminator the limit no
+// longer counts: the final reply has its own time.
+func (a *run) limited(ctx context.Context) []queuewire.Result {
+	if a.end.IsZero() {
+		return a.deliver(ctx)
+	}
+
+	limited, cancel := context.WithDeadline(ctx, a.end)
+	defer cancel()
+
+	return a.deliver(limited)
 }
 
 // deliver runs the client transaction and maps its result.
@@ -478,7 +494,8 @@ func (a *run) transact(ctx context.Context, route Route, ct *smtp.ClientTLS, lk 
 	// the final replies. At the shutdown budget, the fixed end or a lost
 	// lease the connection is closed instead: the outcome is then
 	// uncertain and reported as such (D2).
-	stopPeer := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	// smtp.attempt does not count here.
+	stopPeer := context.AfterFunc(a.ctx, func() { _ = conn.Close() })
 	defer func() {
 		a.finish(route, lk, stopPeer())
 	}()
@@ -502,7 +519,7 @@ func (a *run) transact(ctx context.Context, route Route, ct *smtp.ClientTLS, lk 
 	content := a.copyContent(data)
 
 	return a.budgeted(route, conn, env, sendIdx, func(sub smtp.Envelope, subIdx []int) smtp.Result {
-		sub.DSN = a.dsn(subIdx)
+		sub.DSN, sub.XForward = a.dsn(subIdx), a.xforward(route)
 
 		hooks := a.luaHooks(ctx, route, conn, host, sub, subIdx)
 		hooks.Timed = func(command string, rp smtp.Reply, took time.Duration) {
@@ -520,6 +537,10 @@ func (a *run) transact(ctx context.Context, route Route, ct *smtp.ClientTLS, lk 
 
 		if lk.auth {
 			a.authWarn(res)
+		}
+
+		if res.OriginUnsent {
+			a.s.cfg.Log.Info("the next hop did not take the origin of the message", "queue_id", a.l.QueueID, "route", a.l.Route)
 		}
 
 		return res
@@ -544,7 +565,7 @@ func (a *run) client(ctx context.Context, route Route, ct *smtp.ClientTLS, conn 
 
 	if !route.MX {
 		// Credentials stay with their fixed next hop, never an exchanger.
-		cc.Auth = route.Auth
+		cc.Auth, cc.XClient = route.Auth, a.xclient(route)
 	}
 
 	if a.s.cfg.Client != nil {

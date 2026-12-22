@@ -116,6 +116,9 @@ type Envelope struct {
 	// Trace is the span context of a sampled acceptance (internal/timing);
 	// a repeated publication keeps the first one's.
 	Trace string `json:"trace,omitempty"`
+	// Provenance is the message's origin for a later hop, opaque here
+	// (queuewire.Provenance, M11.3); empty without a record.
+	Provenance string `json:"provenance,omitempty"`
 	// Class is the delivery class accepted at publication (queue.classes,
 	// M7.1); empty without one. It bounds parallel deliveries only, and a
 	// repeated publication keeps the first one's.

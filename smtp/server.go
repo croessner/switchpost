@@ -178,6 +178,9 @@ type ServerConfig struct {
 	// authorized intermediary when the Handler implements XClientHandler;
 	// empty offers none. The caller decides who is authorized.
 	XClient []string
+	// XForward are the XFORWARD attributes the session takes from an
+	// authorized peer; Handler.Mail gets them in MailFrom.Forwarded.
+	XForward []string
 
 	// Refuse replaces the greeting when its code is non-zero: a 421
 	// closes the session, a 554 keeps it open and answers every command
@@ -324,6 +327,9 @@ type session struct {
 	refusedCmds int                  // commands answered 503 after a 554 greeting
 	// mechs are the AUTH mechanisms offered at the last EHLO.
 	mechs         []string
+	forward       map[string]string // XFORWARD attributes for the next MAIL
+	contentLost   bool              // chunks of the open transaction were abandoned
+	paceEnd       time.Time         // when the content's rate allowance ends; zero without one
 	authenticated bool
 	authAttempts  int // verifier calls; survive RSET and a new hello
 	// closing answers the next command with 421: a budget ran out while
@@ -549,6 +555,20 @@ func (s *session) step() error {
 	return s.admit(cmd)
 }
 
+// commandWait is how long the next command may take.
+func (s *session) commandWait() time.Duration {
+	wait := s.cfg.CommandTimeout
+	if s.refused {
+		wait = min(wait, refusedTimeout) // a refused peer holds no slot for long
+	}
+
+	if !s.paceEnd.IsZero() {
+		wait = min(wait, max(s.paceEnd.Sub(s.cfg.Now()), 0))
+	}
+
+	return wait
+}
+
 // command reads one command; ok is false when the line got its reply here.
 func (s *session) command() (cmd Command, ok bool, err error) {
 	if !s.cfg.Now().Before(s.end) {
@@ -556,12 +576,7 @@ func (s *session) command() (cmd Command, ok bool, err error) {
 		return cmd, false, s.timeout()
 	}
 
-	wait := s.cfg.CommandTimeout
-	if s.refused {
-		wait = min(wait, refusedTimeout) // a refused peer holds no slot for long
-	}
-
-	if err := s.readDeadline(wait); err != nil {
+	if err := s.readDeadline(s.commandWait()); err != nil {
 		if errors.Is(err, ErrShutdown) {
 			return cmd, false, s.closeWith(replyUnavailable, ErrShutdown)
 		}
@@ -578,7 +593,7 @@ func (s *session) command() (cmd Command, ok bool, err error) {
 		limit = MaxAuthLine
 	}
 
-	if s.ext.XClient {
+	if s.ext.XClient || s.ext.XForward {
 		limit = max(limit, MaxXClientLine)
 	}
 
@@ -647,7 +662,10 @@ func (s *session) groupEnds(cmd Command) bool {
 	switch cmd.Verb {
 	case "QUIT":
 		return false
-	case "MAIL", "RCPT", "RSET", "BDAT":
+	case "BDAT":
+		// Its content follows at once; between looks behind it.
+		return !s.extended || !s.cfg.Chunking
+	case "MAIL", "RCPT", "RSET":
 		return !s.extended || s.cfg.NoPipelining
 	case "AUTH":
 		mech, _, hasInitial, ok := splitAuth(cmd)
@@ -704,6 +722,8 @@ func (s *session) dispatch(cmd Command) error {
 				s.resetFor(ResetRSET)
 			}
 
+			s.forward = nil
+
 			return replyOK
 		})
 	case "NOOP":
@@ -713,7 +733,7 @@ func (s *session) dispatch(cmd Command) error {
 		return s.cmdQuit(cmd)
 	case "VRFY", "HELP":
 		return s.cmdInfo(cmd)
-	case "STARTTLS", "AUTH", "XCLIENT":
+	case "STARTTLS", "AUTH", "XCLIENT", "XFORWARD":
 		return s.cmdSecurity(cmd)
 	case "EXPN", "TURN", "ETRN", "ATRN", "BURL":
 		return s.refuse(replyNotImplemented, true)
@@ -757,6 +777,11 @@ func (s *session) cmdQuit(cmd Command) error {
 	return errQuit
 }
 
+// validHello reports a hello of this protocol with a valid name.
+func (s *session) validHello(cmd Command) bool {
+	return s.cfg.LMTP == (cmd.Verb == "LHLO") && cmd.HasArg && validHelloName(cmd.Arg)
+}
+
 func (s *session) cmdHello(cmd Command) error {
 	extended := cmd.Verb != "HELO"
 	if s.cfg.LMTP != (cmd.Verb == "LHLO") {
@@ -764,7 +789,7 @@ func (s *session) cmdHello(cmd Command) error {
 		return s.refuse(plain(replyUnknown), true)
 	}
 
-	if !cmd.HasArg || !validHelloName(cmd.Arg) {
+	if !s.validHello(cmd) {
 		return s.refuse(plain(replySyntax), true)
 	}
 
@@ -791,7 +816,7 @@ func (s *session) cmdHello(cmd Command) error {
 		s.resetFor(ResetHello)
 	}
 
-	s.hello = cmd.Verb
+	s.hello, s.forward = cmd.Verb, nil
 	s.extended = extended
 	s.enhanced = extended
 	s.ext = Extensions{Size: extended, DSN: extended && s.cfg.DSN}
@@ -803,7 +828,7 @@ func (s *session) cmdHello(cmd Command) error {
 		s.mechs = s.authMechanisms()
 		// AUTH= stays valid on MAIL after a login (RFC 4954 §5).
 		s.ext.Auth = len(s.mechs) > 0 || s.authenticated
-		s.ext.XClient = s.offersXClient()
+		s.ext.XClient, s.ext.XForward = s.offersXClient(), s.offersXForward()
 		s.ext.PrivateMail = s.cfg.PrivateMailParam != ""
 	}
 
@@ -858,7 +883,11 @@ func (s *session) helloReply(extended bool) Reply {
 		}
 
 		if s.offersXClient() {
-			lines = append(lines, s.xclientLine())
+			lines = append(lines, attrLine("XCLIENT", XClientAttributes, s.cfg.XClient))
+		}
+
+		if s.offersXForward() {
+			lines = append(lines, attrLine("XFORWARD", XForwardAttributes, s.cfg.XForward))
 		}
 	}
 
@@ -928,6 +957,8 @@ func (s *session) cmdMail(cmd Command) error {
 	if rp, ok := s.checkMailParams(from.Params); !ok {
 		return s.refuse(rp, false)
 	}
+
+	from.Forwarded = s.forward
 
 	rp, err := s.call(func() Reply { return s.h.Mail(s.ctx, from) })
 	if err != nil {
@@ -1169,7 +1200,7 @@ func (s *session) cmdData(cmd Command) error {
 		return s.refuse(replySyntax, true)
 	}
 
-	if !s.inMail || s.rcpts == 0 {
+	if !s.inMail || s.rcpts == 0 || s.contentLost {
 		return s.refuse(replySequence, true)
 	}
 
@@ -1228,6 +1259,15 @@ func (b *body) allowance() (time.Duration, bool) {
 }
 
 func (b *body) Read(p []byte) (int, error) {
+	for {
+		// Between two chunks the source returns without content.
+		if n, err := b.read(p); n > 0 || err != nil || len(p) == 0 {
+			return n, err
+		}
+	}
+}
+
+func (b *body) read(p []byte) (int, error) {
 	// After the terminator nothing more is read: a read past io.EOF must
 	// not turn a complete message into a failure.
 	if b.sawEOF {
@@ -1251,8 +1291,11 @@ func (b *body) Read(p []byte) (int, error) {
 		// so a session timeout is not reported as slow content.
 		if left < wait && b.s.cfg.Now().Add(left).Before(b.s.end) {
 			wait, paced = left, true
+			b.s.paceEnd = b.s.cfg.Now().Add(left)
 		}
 	}
+
+	defer func() { b.s.paceEnd = time.Time{} }()
 
 	if err := b.s.readDeadline(wait); err != nil {
 		b.syncErr = err
@@ -1295,7 +1338,7 @@ func (s *session) receive(dr content) error {
 	// An abandoned message was never complete: whatever the handler says,
 	// the client gets the answer to its command.
 	if c, ok := dr.(*chunkSource); ok && c.next != nil {
-		return s.dispatch(*c.next)
+		return s.abandon(*c.next)
 	}
 
 	if res.Close {
@@ -1377,17 +1420,22 @@ func (s *session) dataReplies(b *body, res DataResult) ([]Reply, error) {
 		n = s.rcpts
 	}
 
+	want := n
+	if !b.dr.final() {
+		want = 1
+	}
+
 	if b.syncErr != nil {
 		kind := b.dr.ContentError()
 		if KindOf(b.syncErr) != KindDiscardExhausted || kind == KindUnknown {
 			return nil, s.dataSyncLost(b.syncErr)
 		}
 
-		return repeat(contentReply(kind), n), nil
+		return repeat(contentReply(kind), want), nil
 	}
 
 	if kind := b.dr.ContentError(); kind != KindUnknown {
-		return repeat(contentReply(kind), n), nil
+		return repeat(contentReply(kind), want), nil
 	}
 
 	if len(res.Replies) != n {
@@ -1411,7 +1459,7 @@ func (s *session) dataReplies(b *body, res DataResult) ([]Reply, error) {
 		}
 	}
 
-	return res.Replies, nil
+	return res.Replies[:want], nil
 }
 
 func (s *session) dataSyncLost(err error) error {
@@ -1499,7 +1547,7 @@ func (s *session) resetFor(reason string) {
 // session state is already clean, and writing a reply here could break the
 // order of replies.
 func (s *session) reset() {
-	s.inMail, s.rcpts, s.overflow = false, 0, 0
+	s.inMail, s.rcpts, s.overflow, s.forward, s.contentLost = false, 0, 0, nil, false
 
 	defer func() {
 		if v := recover(); v != nil {

@@ -132,9 +132,9 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 **Walkthrough:** [DATA and BDAT](../../ARCHITECTURE.md#data-and-bdat-at-submission) · [Reusing outbound connections](../../ARCHITECTURE.md#reusing-outbound-smtp-connections) · [Provenance information](../../ARCHITECTURE.md#optional-smtp-provenance-information)
 
-- [ ] **M11.1** CHUNKING with BDAT inbound and outbound, then BINARYMIME after its proof. BDAT ends the session with 421 today.
-- [ ] **M11.2** Reuse of outbound SMTP connections with MAILMAX, idle time and the rules for when a connection may not be shared, configurable outbound timeouts (`smtp.timeouts`) and the minimum start interval (`smtp.min_transaction_interval`).
-- [ ] **M11.3** XFORWARD in both directions, outbound XCLIENT, and XCLIENT PROTO and HELO.
+- [x] **M11.1** CHUNKING with BDAT inbound and outbound, then BINARYMIME after its proof. *Deviation (2026-12-22): BINARYMIME stays off, because no next hop in use offers it and a conversion would break signatures (ARCHITECTURE, "Decision on BINARYMIME").*
+- [x] **M11.2** Reuse of outbound SMTP connections with MAILMAX, idle time and the rules for when a connection may not be shared, configurable outbound timeouts (`smtp.timeouts`) and the minimum start interval (`smtp.min_transaction_interval`).
+- [x] **M11.3** XFORWARD in both directions, outbound XCLIENT, and XCLIENT PROTO and HELO.
 
 **Exit evidence.** Independent byte dialogues for BDAT including pipelining, LAST, size limits and aborts; reuse never crosses a TLS, authentication or source address boundary; provenance accepted only from authorized peers.
 

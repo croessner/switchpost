@@ -744,9 +744,6 @@ core.instances:
         smtpd.trust_individual_results: false
         smtpd.dmarc_quarantine: continue
         smtpd.arc_verify: false
-    smtpd.provenance:  # draft
-      smtpd.xclient: false
-      smtpd.xforward: false
     smtpd.hold_sources: []  # draft
     # M3.5 WP-6c: generic (default) | reason | address.
     smtpd.unknown_recipient_reply: generic
@@ -1907,12 +1904,10 @@ core.instances:
         smtpd.addresses: ["10.20.4.10"]
         smtpd.tls_profile_ref: internal-server
         smtpd.tls_mode: starttls_required
-        smtpd.provenance:  # draft
-          smtpd.xclient: false
-          smtpd.xforward: true
+        # M11.3: the filter hands back where a message came from, for the log and a later hop only.
+        smtpd.xforward:
+          smtpd.trusted_peers: ["10.20.4.0/24"]
           smtpd.attributes: ["NAME", "ADDR", "PORT", "PROTO", "HELO", "IDENT", "SOURCE"]
-          smtpd.peer_ip_in: ["10.20.4.0/24"]
-          smtpd.service: "filter.internal.example.org"
       # Alternative (M6.1): the authenticated input of the mailbox server that relays its Sieve redirects.
       # Only a message one of the redirect accounts submitted after its own login may go through an srsmail
       # redirect route by its marker; from any other client the marker is a client's text and the message
@@ -2649,13 +2644,11 @@ core.instances:
 # smtp.tls_policy: fingerprint
 # smtp.spki_sha256: [bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc]
 
-# H. Replace XFORWARD on the restricted internal listener only after service authentication.
-# smtpd.provenance:  # draft
-#   smtpd.xclient: true
-#   smtpd.xforward: false
+# H. XCLIENT instead of XFORWARD on a restricted internal listener: the peer then sets the client view that
+# access rules, limits and filters use. Keep smtpd.trusted_peers as narrow as the path allows.
+# smtpd.xclient:
+#   smtpd.trusted_peers: ["10.20.4.7/32"]
 #   smtpd.attributes: ["NAME", "ADDR", "PORT", "PROTO", "HELO"]
-#   smtpd.peer_ip_in: ["10.20.4.0/24"]
-#   smtpd.service: "filter.internal.example.org"
 
 # I. Per-registration direct routing grants instead of a named-route grant.
 # Local configuration vocabulary only. Negotiate the actual draft -03 paths and scope.
@@ -2824,7 +2817,8 @@ core.instances:
 # smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "CHUNKING"]
 
 # Y. Optional internal outbound provenance. Negotiate each permitted extension separately before MAIL.
-# smtp.provenance:  # draft
+# Only for a fixed next hop over smtp or lmtp, never mx (M11.3).
+# smtp.provenance:
 #   smtp.xclient: false
 #   smtp.xforward: true
 #   smtp.attributes: ["NAME", "ADDR", "PORT", "PROTO", "HELO", "IDENT", "SOURCE"]

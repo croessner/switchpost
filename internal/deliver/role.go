@@ -97,7 +97,7 @@ func buildRoutes(c config.Config, ic config.Instance, gate *relayGate) (map[stri
 
 		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", Discard: r.Transport == "discard", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
-			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse}
+			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse, Provenance: r.Provenance}
 
 		if r.Transport == "srsmail" {
 			s, err := routeSRSMail(r)

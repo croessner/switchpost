@@ -140,6 +140,10 @@ func (s *Session) Reset(ctx context.Context) error {
 		return c.stale(fmt.Errorf("RSET answered with %d", rp.Code))
 	}
 
+	if c.r.Buffered() > 0 {
+		return c.stale(nil)
+	}
+
 	return nil
 }
 

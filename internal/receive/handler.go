@@ -7,6 +7,7 @@
 package receive
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -141,6 +142,14 @@ type session struct {
 	// clientName is the client host name an intermediary reported with
 	// XCLIENT NAME; empty when unknown.
 	clientName string
+	// namedHelo and namedProto are the XCLIENT HELO and PROTO: they stay
+	// for the session, whatever the intermediary's own hello says.
+	namedHelo, namedProto string
+	// forwarded is the XFORWARD record of the open transaction, and
+	// keepOrigin stores the client view with the job for a route that
+	// passes it on (smtp.provenance).
+	forwarded  *queuewire.Origin
+	keepOrigin bool
 	admNoted   bool // the session logged its first admission refusal
 	clientAddr netip.Addr
 	// peer is the connecting address: the client, or the proxy on a
@@ -301,7 +310,7 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 	// A refused hello leaves the session state unchanged (RFC 5321 §4.1.4): decide on the candidate name.
 	if s.p.Rules != nil {
 		f := s.stageFacts()
-		f.helo, f.heloVerb = h.Name, strings.ToUpper(h.Verb)
+		f.helo, f.heloVerb = cmp.Or(s.namedHelo, h.Name), strings.ToUpper(h.Verb)
 
 		res := s.p.Rules.helo.decide(ctx, s.p.Rules, f, extRequest{})
 		s.noFooterFor(res)
@@ -311,7 +320,7 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 		}
 	}
 
-	s.helo, s.verb, s.mechs = h.Name, strings.ToUpper(h.Verb), nil
+	s.helo, s.verb, s.mechs = cmp.Or(s.namedHelo, h.Name), strings.ToUpper(h.Verb), nil
 
 	switch strings.ToUpper(h.Verb) {
 	case "EHLO":
@@ -321,6 +330,8 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 	default:
 		s.protocol = "SMTP"
 	}
+
+	s.protocol = cmp.Or(s.namedProto, s.protocol)
 
 	return smtp.Reply{}
 }
@@ -436,6 +447,8 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	}
 
 	s.from, s.sender, s.inMail = sender, "", true
+
+	s.forwarded = s.takeForwarded(from.Forwarded)
 	if !sameAddress(effective, sender) {
 		s.sender = effective
 	}
@@ -825,7 +838,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 // beginFrame is the transaction's Begin without its recipients.
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
-		Trace: s.trace.SpanContext().String(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
+		Trace: s.trace.SpanContext().String(), Provenance: s.provenance(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
 		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
@@ -885,9 +898,10 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 
 // crowded reports a Begin whose own fields take the room a recipient
 // batch would have: PREPEND fields (at most maxPrependBytes), the srsmail
-// routes and return bindings (up to 16 of 512 bytes, M6.1) or many findings.
+// routes and return bindings (up to 16 of 512 bytes, M6.1), many findings
+// or the origin of the message.
 func crowded(b cleanupwire.Begin) bool {
-	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0 || len(b.Findings) > 8
+	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0 || len(b.Findings) > 8 || b.Provenance != ""
 }
 
 // splitBegin decides which recipient batches go in their own frames and
@@ -1380,6 +1394,7 @@ func (s *session) pinTransaction() {
 	// The forwarding facts publication records come from the same
 	// generation as the routes RCPT uses (M6.1).
 	s.redirectMarker, s.redirectRoute, s.srsModes, s.srsBindings = g.redirectMarker, string(g.cfg.RoutingDefaults.RelayHost), g.srsModes, g.srsBindings
+	s.keepOrigin = g.keepOrigin
 
 	if g.p.Rules != nil {
 		s.dnsMemo.use(g.p.Rules.dnsProfile)

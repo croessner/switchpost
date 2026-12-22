@@ -1,12 +1,14 @@
 package smtp
 
 import (
+	"context"
 	cryptotls "crypto/tls"
 	"errors"
 	"io"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const bdatStart = "EHLO c.test\r\nMAIL FROM:<a@b.test>\r\nRCPT TO:<x@y.test>\r\n"
@@ -234,4 +236,99 @@ func FuzzServerBdat(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestServerBdatRefusedCommand: a command that is refused between two chunks
+// changes nothing (RFC 5321 §4.1.4); a hello the handler refuses loses the
+// content, so no later chunk passes for the whole message.
+func TestServerBdatRefusedCommand(t *testing.T) {
+	for _, cmd := range []string{"EHLO\r\n", "LHLO x.test\r\n", "RSET now\r\n", "QUIT now\r\n", "XFORWARD NAME=a\r\n", "MAIL FROM:<z@z.test>\r\n"} {
+		h := &recHandler{}
+
+		_, _, err := run(t, bdatConfig(), h, chunks(bdatStart+bdat("first\r\n", false)+cmd+bdat("second\r\n", true)+"QUIT\r\n"))
+		if err != nil || len(h.bodies) != 1 || h.bodies[0] != "first\r\nsecond\r\n" {
+			t.Errorf("%q: messages %q", cmd, h.bodies)
+		}
+	}
+
+	h := &helloRefuser{}
+	out, _, _ := run(t, bdatConfig(), h, chunks(bdatStart+bdat("first\r\n", false)+"EHLO bad.test\r\n"+bdat("second\r\n", true)+"DATA\r\n", "RSET\r\nQUIT\r\n"))
+
+	if len(h.bodies) != 0 || codes(out) != "250 250 250 550 503 503 250 221" {
+		t.Errorf("%s, messages %q", codes(out), h.bodies)
+	}
+}
+
+type helloRefuser struct{ recHandler }
+
+func (h *helloRefuser) Hello(_ context.Context, hl Hello) Reply {
+	if hl.Name == "bad.test" {
+		return Reply{Code: 550, Enhanced: EnhancedCode{5, 7, 1}, Lines: []string{"No"}}
+	}
+
+	return Reply{}
+}
+
+// TestServerBdatLMTPRefusals: LMTP answers for every recipient at the last
+// chunk only (RFC 2033 §4.3).
+func TestServerBdatLMTPRefusals(t *testing.T) {
+	cfg := bdatConfig()
+	cfg.LMTP = true
+	start := strings.Replace(bdatStart, "EHLO", "LHLO", 1) + "RCPT TO:<z@y.test>\r\n"
+	busy := func() Reply { return Reply{Code: 451, Enhanced: EnhancedCode{4, 3, 0}, Lines: []string{"Later"}} }
+
+	for name, tc := range map[string]struct {
+		in, want string
+		start    func() Reply
+	}{
+		"bad content, more to come": {bdat("a\n", false), "554", nil},
+		"bad content, last":         {bdat("a\n", true), "554 554", nil},
+		"refused start, last":       {bdat("a\r\n", true), "451 451", busy},
+		"refused start":             {bdat("a\r\n", false), "451", busy},
+	} {
+		if out, _, _ := run(t, cfg, &recHandler{dataStart: tc.start}, chunks(start+tc.in+"QUIT\r\n")); codes(out) != "250 250 250 "+tc.want+" 221" {
+			t.Errorf("%s: %s", name, codes(out))
+		}
+	}
+}
+
+// TestServerBdatLimits: content behind BDAT is no pipelined command, a
+// command behind it is; an added line end counts; empty chunks do not
+// extend the time the rate allows.
+func TestServerBdatLimits(t *testing.T) {
+	cfg := bdatConfig()
+	cfg.NoPipelining, cfg.ForbidUnauthPipelining = true, true
+	h := &recHandler{}
+
+	out, _, _ := run(t, cfg, h, chunks("EHLO c.test\r\n", "MAIL FROM:<a@b.test>\r\n", "RCPT TO:<x@y.test>\r\n", bdat("a\r\n", false), bdat("b\r\n", true), "QUIT\r\n"))
+	if len(h.bodies) != 1 {
+		t.Errorf("content taken for a command: %s", out)
+	}
+
+	h = &recHandler{}
+	if out, _, err := run(t, cfg, h, chunks("EHLO c.test\r\n", "MAIL FROM:<a@b.test>\r\n", "RCPT TO:<x@y.test>\r\n", bdat("a\r\n", false)+bdat("b\r\n", true))); !errors.Is(err, ErrUnauthPipeline) || len(h.bodies) != 0 {
+		t.Errorf("pipelined chunk: %v %s", err, out)
+	}
+
+	cfg = bdatConfig()
+	cfg.MaxMessageBytes, cfg.MaxDataLine = 10, 6
+
+	for in, want := range map[string]string{"aaaa": "250", "aaaaa": "554", "aaaa\r\naa": "250", "aaaa\r\naaa": "552"} {
+		if out, _, _ := run(t, cfg, &recHandler{}, chunks(bdatStart+bdat(in, true)+"QUIT\r\n")); codes(out) != "250 250 "+want+" 221" {
+			t.Errorf("%q: %s", in, codes(out))
+		}
+	}
+
+	now := testNow
+	cfg = bdatConfig()
+	cfg.Now = func() time.Time {
+		now = now.Add(time.Second)
+
+		return now
+	}
+	cfg.MinDataRate, cfg.ProgressGrace, cfg.SessionTimeout = 100, 20*time.Second, 24*time.Hour
+
+	if _, _, err := run(t, cfg, &recHandler{}, chunks(bdatStart+strings.Repeat("BDAT 0\r\n", 500)+"BDAT 0 LAST\r\n")); !errors.Is(err, ErrSlowData) {
+		t.Errorf("empty chunks: %v", err)
+	}
 }

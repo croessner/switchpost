@@ -561,6 +561,7 @@ func validateListeners(in Instance, ip Path, ports map[int64][]binding, tls map[
 		validateIdentityMap(in, l, lp, ip, tls, fail)
 		validateProxyProtocol(l.ProxyProtocol, lp.Child("smtpd.proxy_protocol"), fail)
 		validateXClient(l, lp.Child("smtpd.xclient"), fail)
+		validateXForward(l, lp.Child("smtpd.xforward"), fail)
 	}
 }
 
@@ -584,11 +585,7 @@ func validateXClient(l Listener, xp Path, fail func(Code, Path, string, ...Sourc
 		fail(CodeConflict, xp, "a listener without smtpd.proxy_protocol: a PROXY header is the listener's source of the client address")
 	}
 
-	for i, a := range x.Attributes {
-		if slices.Contains(x.Attributes[:i], a) {
-			fail(CodeConflict, xp.Child("smtpd.attributes").Index(i), "each attribute once")
-		}
-	}
+	uniqueAttributes(x.Attributes, xp, "smtpd.attributes", fail)
 }
 
 // validateProxyProtocol requires trusted peers for a PROXY listener and
@@ -776,6 +773,8 @@ func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
 // validateRouteSession allows the settings of SMTP sessions only where the
 // route opens one.
 func validateRouteSession(r Route, p Path, fail func(Code, Path, string, ...Source)) {
+	validateRouteProvenance(r, p.Child("smtp.provenance"), fail)
+
 	if r.Transport == "smtp" || r.Transport == "lmtp" {
 		return
 	}
@@ -787,6 +786,60 @@ func validateRouteSession(r Route, p Path, fail func(Code, Path, string, ...Sour
 	if r.ConnectionReuse.Enabled {
 		fail(CodeConflict, p.Child("smtp.connection_reuse"), "routing.transport: smtp or lmtp")
 	}
+}
+
+// validateRouteProvenance keeps the origin of messages within the
+// operator's own systems: a fixed next hop, never the recipients' mail
+// exchangers.
+func validateRouteProvenance(r Route, p Path, fail func(Code, Path, string, ...Source)) {
+	v := r.Provenance
+
+	switch {
+	case !v.XClient && !v.XForward && len(v.Attributes) == 0 && !v.Required:
+		return
+	case !v.XClient && !v.XForward:
+		fail(CodeRequired, p, "smtp.xclient or smtp.xforward")
+	case len(v.Attributes) == 0:
+		fail(CodeRequired, p.Child("smtp.attributes"), "the attributes the next hop may learn")
+	case r.NextHop == "mx" || r.Transport != "smtp" && r.Transport != "lmtp":
+		fail(CodeConflict, p, "a fixed next hop over smtp or lmtp: the origin stays within the own systems")
+	case v.XClient && r.Transport == "lmtp":
+		fail(CodeConflict, p.Child("smtp.xclient"), "routing.transport: smtp")
+	case v.XClient && !slices.Contains(v.Attributes, "ADDR"):
+		fail(CodeRequired, p.Child("smtp.attributes"), "ADDR: XCLIENT without the address leaves the next hop with this server's own")
+	}
+
+	uniqueAttributes(v.Attributes, p, "smtp.attributes", fail)
+}
+
+func uniqueAttributes(list []string, p Path, key string, fail func(Code, Path, string, ...Source)) {
+	for i, a := range list {
+		if slices.Contains(list[:i], a) {
+			fail(CodeConflict, p.Child(key).Index(i), "each attribute once")
+		}
+	}
+}
+
+// validateXForward requires peers and attributes together and refuses LMTP.
+// A PROXY listener is refused as for XCLIENT: the hop must be identified by
+// its own socket address.
+func validateXForward(l Listener, p Path, fail func(Code, Path, string, ...Source)) {
+	x := l.XForward
+
+	switch {
+	case len(x.TrustedPeers) == 0 && len(x.Attributes) == 0:
+		return
+	case len(x.TrustedPeers) == 0:
+		fail(CodeRequired, p.Child("smtpd.trusted_peers"), "the hops allowed to send XFORWARD")
+	case len(x.Attributes) == 0:
+		fail(CodeRequired, p.Child("smtpd.attributes"), "the XFORWARD attributes to offer")
+	case l.Protocol == "lmtp":
+		fail(CodeConflict, p, "an SMTP or submission listener")
+	case l.ProxyProtocol.Version == "v1" || l.ProxyProtocol.Version == "v2":
+		fail(CodeConflict, p, "a listener without smtpd.proxy_protocol: the hop is identified by its socket address")
+	}
+
+	uniqueAttributes(x.Attributes, p, "smtpd.attributes", fail)
 }
 
 // keptFields are the header fields smtp.remove may not name: the

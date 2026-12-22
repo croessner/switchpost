@@ -209,7 +209,7 @@ func (r *rules) noteDNS(f sessionFacts, use, v string) {
 
 	k := foundKey{source: "dns", check: check, client: addrText(f.client)}
 	if check == "helo_hostname" {
-		k.helo = f.heloName
+		k.helo = strings.ToLower(f.heloName)
 	}
 
 	f.dns.note(r.dnsProfile, k, result)
@@ -247,6 +247,8 @@ func (r *rules) dnsCheck(ctx context.Context, use string, f sessionFacts, addr s
 	}
 
 	if v, ok := f.dns.get(r.dnsProfile, key); ok {
+		r.noteDNS(f, use, v)
+
 		return v
 	}
 

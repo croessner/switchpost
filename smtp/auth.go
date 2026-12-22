@@ -603,6 +603,8 @@ func (s *session) cmdSecurity(cmd Command) error {
 		return s.cmdStartTLS(cmd)
 	case "XCLIENT":
 		return s.cmdXClient(cmd)
+	case "XFORWARD":
+		return s.cmdXForward(cmd)
 	}
 
 	return s.cmdAuth(cmd)

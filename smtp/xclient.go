@@ -19,6 +19,12 @@ import (
 // order.
 var XClientAttributes = []string{"NAME", "ADDR", "PORT", "PROTO", "HELO"}
 
+// Special attribute values: the sender does not know the attribute.
+const (
+	Unavailable     = "[UNAVAILABLE]"
+	TempUnavailable = "[TEMPUNAVAIL]"
+)
+
 // XClient is a validated XCLIENT command: the attributes it sets, by
 // upper-case name, after xtext decoding. A value "[UNAVAILABLE]" or
 // "[TEMPUNAVAIL]" says the intermediary does not know it.
@@ -46,16 +52,15 @@ func (s *session) offersXClient() bool {
 	return ok && len(s.cfg.XClient) > 0 && s.extended && !s.authenticated && !s.cfg.LMTP && !s.needsTLS("XCLIENT")
 }
 
-// xclientLine is the EHLO keyword with the offered attributes.
-func (s *session) xclientLine() string {
-	attrs := make([]string, 0, len(s.cfg.XClient))
-	for _, a := range XClientAttributes {
-		if slices.Contains(s.cfg.XClient, a) {
-			attrs = append(attrs, a)
+// attrLine is an EHLO keyword with the offered ones of all attributes.
+func attrLine(keyword string, all, offered []string) string {
+	for _, a := range all {
+		if slices.Contains(offered, a) {
+			keyword += " " + a
 		}
 	}
 
-	return "XCLIENT " + strings.Join(attrs, " ")
+	return keyword
 }
 
 func (s *session) cmdXClient(cmd Command) error {
@@ -72,10 +77,12 @@ func (s *session) cmdXClient(cmd Command) error {
 		return s.refuse(replyXClientDenied, true)
 	}
 
-	x, ok := parseXClient(cmd.Arg, s.cfg.XClient)
+	attrs, ok := parseAttrs(cmd.Arg, s.cfg.XClient, validXClientValue)
 	if !ok {
 		return s.refuse(replySyntax, true)
 	}
+
+	x := XClient{Attrs: attrs}
 
 	if s.nonProgress() {
 		return s.closeWith(replyLimit, ErrSessionLimit)
@@ -110,41 +117,46 @@ func (s *session) cmdXClient(cmd Command) error {
 // restart forgets the hello and its extensions, as a new connection
 // would; TLS and the counters stay.
 func (s *session) restart() {
-	s.hello, s.extended, s.enhanced, s.ext, s.mechs = "", false, false, Extensions{}, nil
+	s.hello, s.extended, s.enhanced, s.ext, s.mechs, s.forward = "", false, false, Extensions{}, nil, nil
 }
 
-// parseXClient parses "attr=xtext ..." (XCLIENT_README): every name
+// parseAttrs parses "attr=xtext ..." of XCLIENT and XFORWARD: every name
 // must be offered, at most once, every value valid; any error refuses the
-// whole command, so nothing changes partly.
-func parseXClient(arg string, offered []string) (XClient, bool) {
-	x := XClient{Attrs: map[string]string{}}
+// whole command, so nothing changes partly. A special value counts in any
+// case (XFORWARD_README note 3) and is returned in capitals.
+func parseAttrs(arg string, offered []string, valid func(name, v string) bool) (map[string]string, bool) {
+	out := map[string]string{}
 
 	fields := strings.Fields(arg)
 	if len(fields) == 0 || strings.Count(arg, " ") != len(fields)-1 || strings.TrimSpace(arg) != arg {
-		return x, false
+		return nil, false
 	}
 
 	for _, f := range fields {
 		name, raw, ok := strings.Cut(f, "=")
 		name = strings.ToUpper(name)
 
-		if !ok || !slices.Contains(offered, name) || x.Attrs[name] != "" {
-			return x, false
+		if !ok || !slices.Contains(offered, name) || out[name] != "" {
+			return nil, false
 		}
 
 		v, ok := DecodeXtext(raw)
-		if !ok || v == "" || !validXClientValue(name, v) {
-			return x, false
+		if up := strings.ToUpper(v); up == Unavailable || up == TempUnavailable {
+			v = up
 		}
 
-		x.Attrs[name] = v
+		if !ok || v == "" || !valid(name, v) {
+			return nil, false
+		}
+
+		out[name] = v
 	}
 
-	return x, true
+	return out, true
 }
 
 func validXClientValue(name, v string) bool {
-	if v == "[UNAVAILABLE]" || (v == "[TEMPUNAVAIL]" && (name == "NAME" || name == "ADDR")) {
+	if v == Unavailable || (v == TempUnavailable && (name == "NAME" || name == "ADDR")) {
 		return true
 	}
 

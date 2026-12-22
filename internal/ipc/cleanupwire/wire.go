@@ -131,6 +131,9 @@ type Begin struct {
 	// Trace is the submission's sampled span context (W3C traceparent,
 	// internal/timing); empty without one. An older cleanup refuses it.
 	Trace string `json:"trace,omitempty"`
+	// Provenance is the message's origin for a later hop (M11.3), a
+	// queuewire.Provenance in its stored form; an older cleanup refuses it.
+	Provenance string `json:"provenance,omitempty"`
 	// Copy is the grant of a prepared copy, which receive verified; an
 	// older cleanup refuses the field as unknown.
 	Copy *queuewire.Copy `json:"copy,omitempty"`

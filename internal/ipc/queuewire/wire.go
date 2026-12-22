@@ -370,6 +370,9 @@ type Envelope struct {
 	From       string      `json:"from"`
 	Recipients []Recipient `json:"recipients"`
 	EightBit   bool        `json:"eight_bit,omitempty"`
+	// Provenance is the message's origin (Provenance.Encode); an older
+	// queue refuses it as an unknown field.
+	Provenance string `json:"provenance,omitempty"`
 	// SMTPUTF8 records the MAIL parameter SMTPUTF8 (RFC 6531 §3.4) and
 	// UTF8Header a header section with non-ASCII octets (RFC 6532); the
 	// client decides the next hop from both. An older peer refuses them
@@ -677,6 +680,9 @@ type Lease struct {
 	Trace   string  `json:"trace,omitempty"`
 	Attempt int64   `json:"attempt,omitempty"`
 	Prior   []int64 `json:"prior,omitempty"`
+	// Provenance is the message's origin (Provenance.Encode), present only
+	// when it was recorded; an older deliver refuses it.
+	Provenance string `json:"provenance,omitempty"`
 	// DKIM2 reports DKIM2 fields in the message as received, before any
 	// change (M6.1): a return never takes srsmail's classic route then.
 	DKIM2 bool `json:"dkim2,omitempty"`

@@ -359,6 +359,11 @@ func TestInvalidConfigurations(t *testing.T) {
 		{"sender null and not null", "    smtpd.limits:\n      smtpd.max_message_bytes: 1048576", "    smtpd.rcpt_rules:\n      - smtpd.when: {smtpd.sender_is_null: true, smtpd.sender_is_not_null: true}\n        smtpd.action: reject\n    smtpd.limits:\n      smtpd.max_message_bytes: 1048576", CodeConflict, "core.instances/mx.Kunde.example/smtpd.rcpt_rules/0/smtpd.when/smtpd.sender_is_not_null", 0},
 		{"mail sender null and not null", "    smtpd.limits:\n      smtpd.max_message_bytes: 1048576", "    smtpd.mail_from_rules:\n      - smtpd.when: {smtpd.sender_is_null: true, smtpd.sender_is_not_null: true}\n        smtpd.action: reject\n    smtpd.limits:\n      smtpd.max_message_bytes: 1048576", CodeConflict, "core.instances/mx.Kunde.example/smtpd.mail_from_rules/0/smtpd.when/smtpd.sender_is_not_null", 0},
 		{"temporary reply not RE2", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.temporary_replies: [\"^final 554 (?=x)\"]", CodeInvalidValue, "routing.routes/relay.example.test/smtp.temporary_replies/0", 0},
+		{"origin to exchangers", "\"[2001:db8::25]:2525\"", "mx\n    smtp.provenance: {smtp.xforward: true, smtp.attributes: [ADDR]}", CodeConflict, "routing.routes/relay.example.test/smtp.provenance", 0},
+		{"origin without attributes", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.provenance: {smtp.xforward: true}", CodeRequired, "routing.routes/relay.example.test/smtp.provenance/smtp.attributes", 0},
+		{"XCLIENT without the address", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.provenance: {smtp.xclient: true, smtp.attributes: [NAME]}", CodeRequired, "routing.routes/relay.example.test/smtp.provenance/smtp.attributes", 0},
+		{"origin attribute twice", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.provenance: {smtp.xforward: true, smtp.attributes: [ADDR, ADDR]}", CodeConflict, "routing.routes/relay.example.test/smtp.provenance/smtp.attributes/1", 0},
+		{"LOGIN as an attribute", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.provenance: {smtp.xforward: true, smtp.attributes: [LOGIN]}", CodeInvalidValue, "routing.routes/relay.example.test/smtp.provenance/smtp.attributes/0", 0},
 		{"chunking without a session", "routing.transport: smtp\n    smtp.next_hop: \"[2001:db8::25]:2525\"", "routing.transport: discard\n    smtp.chunking: true", CodeConflict, "routing.routes/relay.example.test/smtp.chunking", 0},
 		{"reuse without a transaction", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.connection_reuse: {smtp.enabled: true, smtp.max_transactions: 0}", CodeOutOfRange, "routing.routes/relay.example.test/smtp.connection_reuse/smtp.max_transactions", 0},
 		{"negative idle time", "\"[2001:db8::25]:2525\"", "\"[2001:db8::25]:2525\"\n    smtp.connection_reuse: {smtp.enabled: true, smtp.idle_timeout: \"-1s\"}", CodeInvalidValue, "routing.routes/relay.example.test/smtp.connection_reuse/smtp.idle_timeout", 0},
@@ -3150,11 +3155,12 @@ func TestXClientConfig(t *testing.T) {
 		code  Code
 		path  string
 	}{
-		"no peers":      {"        smtpd.xclient:\n          smtpd.attributes: [ADDR]\n", CodeRequired, in + "/smtpd.trusted_peers"},
-		"no attributes": {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n", CodeRequired, in + "/smtpd.attributes"},
-		"LOGIN":         {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [LOGIN]\n", CodeInvalidValue, in + "/smtpd.attributes/0"},
-		"twice":         {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [ADDR, ADDR]\n", CodeConflict, in + "/smtpd.attributes/1"},
-		"HELO":          {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [ADDR, HELO]\n", CodeValueNotImplemented, in + "/smtpd.attributes/1"},
+		"no peers":       {"        smtpd.xclient:\n          smtpd.attributes: [ADDR]\n", CodeRequired, in + "/smtpd.trusted_peers"},
+		"no attributes":  {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n", CodeRequired, in + "/smtpd.attributes"},
+		"LOGIN":          {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [LOGIN]\n", CodeInvalidValue, in + "/smtpd.attributes/0"},
+		"twice":          {"        smtpd.xclient:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [ADDR, ADDR]\n", CodeConflict, in + "/smtpd.attributes/1"},
+		"XFORWARD peers": {"        smtpd.xforward:\n          smtpd.attributes: [ADDR]\n", CodeRequired, strings.Replace(in, "xclient", "xforward", 1) + "/smtpd.trusted_peers"},
+		"XFORWARD LOGIN": {"        smtpd.xforward:\n          smtpd.trusted_peers: [\"10.20.0.5/32\"]\n          smtpd.attributes: [LOGIN]\n", CodeInvalidValue, strings.Replace(in, "xclient", "xforward", 1) + "/smtpd.attributes/0"},
 		"with PROXY": {ok + "        smtpd.proxy_protocol:\n          smtpd.version: v2\n          smtpd.trusted_peers: [\"10.20.0.6/32\"]\n",
 			CodeConflict, in},
 	} {

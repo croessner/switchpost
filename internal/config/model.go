@@ -152,6 +152,16 @@ type ConnectionReuse struct {
 	IdleTimeout     Duration `cfg:"smtp.idle_timeout,max=5m,reload=next_attempt"`
 }
 
+// RouteProvenance chooses XCLIENT, which the next hop's access rules use,
+// and XFORWARD, for its logs, and the attributes it may learn. Required
+// defers a message whose next hop does not take them all.
+type RouteProvenance struct {
+	XClient    bool     `cfg:"smtp.xclient,default=false,reload=next_attempt"`
+	XForward   bool     `cfg:"smtp.xforward,default=false,reload=next_attempt"`
+	Attributes []string `cfg:"smtp.attributes,enum=NAME|ADDR|PORT|PROTO|HELO|IDENT|SOURCE,max=7,reload=next_attempt"`
+	Required   bool     `cfg:"smtp.required,default=false,reload=next_attempt"`
+}
+
 // SMTPTimeouts bound the steps of outbound sessions (M11.2, RFC 5321
 // §4.5.3.2). Attempt bounds a whole attempt up to the terminator; 0 leaves
 // it to the lease.
@@ -212,6 +222,8 @@ type Route struct {
 	// ConnectionReuse lets one connection carry several transactions
 	// (M11.2, ARCHITECTURE "Reusing outbound SMTP connections").
 	ConnectionReuse ConnectionReuse `cfg:"smtp.connection_reuse,reload=next_attempt"`
+	// Provenance tells a fixed next hop where a message came from (M11.3).
+	Provenance RouteProvenance `cfg:"smtp.provenance,reload=next_attempt"`
 	// DeliveryHeaders are the fields deliver adds to the outbound copy
 	// (M4.1 WP-1, ARCHITECTURE "Final delivery and delivery headers per
 	// route").
@@ -862,13 +874,23 @@ type Listener struct {
 	// XClient offers XCLIENT to trusted SMTP intermediaries (ARCHITECTURE
 	// "Optional SMTP provenance information"); never LOGIN.
 	XClient XClient `cfg:"smtpd.xclient,reload=next_session"`
+	// XForward takes the origin of a message from trusted internal hops
+	// (XFORWARD, M11.3), for tracing only.
+	XForward XForward `cfg:"smtpd.xforward,reload=next_session"`
+}
+
+// XForward names the hops whose socket address may forward a message's
+// origin, and the attributes they may set.
+type XForward struct {
+	TrustedPeers []string `cfg:"smtpd.trusted_peers,format=cidr,max=64,reload=next_session"`
+	Attributes   []string `cfg:"smtpd.attributes,enum=NAME|ADDR|PORT|PROTO|HELO|IDENT|SOURCE,max=7,reload=next_session"`
 }
 
 // XClient names the intermediaries whose socket address may replace the
 // client view, and the attributes they may set.
 type XClient struct {
 	TrustedPeers []string `cfg:"smtpd.trusted_peers,format=cidr,max=64,reload=next_session"`
-	Attributes   []string `cfg:"smtpd.attributes,enum=NAME|ADDR|PORT,later=PROTO|HELO,max=3,reload=next_session"`
+	Attributes   []string `cfg:"smtpd.attributes,enum=NAME|ADDR|PORT|PROTO|HELO,max=5,reload=next_session"`
 }
 
 // ProxyProtocol is a listener's PROXY protocol mode: none, or a required

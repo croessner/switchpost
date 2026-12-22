@@ -24,14 +24,14 @@ func (g gen) setTimeouts(cc *smtp.ClientConfig) {
 	}
 }
 
-// attemptEnd is the end of an attempt that starts now: smtp.attempt after
-// it, at the latest when the lease must be reported.
-func (g gen) attemptEnd(lease time.Time) time.Time {
-	if d := g.timeouts.Attempt.Std(); d > 0 && time.Now().Add(d).Before(lease) {
-		return time.Now().Add(d)
+// attemptEnd is when smtp.attempt ends an attempt started at start; zero
+// without a limit.
+func (g gen) attemptEnd(start time.Time) time.Time {
+	if d := g.timeouts.Attempt.Std(); d > 0 {
+		return start.Add(d)
 	}
 
-	return lease
+	return time.Time{}
 }
 
 // link is an outbound connection with its session, nil before the first
@@ -52,10 +52,12 @@ type link struct {
 type linkKey struct {
 	gen                      uint64
 	route, host, addr, trust string
+	// client is the view XCLIENT gave the next hop for the whole session.
+	client string
 }
 
 func (a *run) hopKey(route Route) linkKey {
-	return linkKey{gen: a.gen, route: a.l.Route, addr: route.NextHop}
+	return linkKey{gen: a.gen, route: a.l.Route, addr: route.NextHop, client: fmt.Sprint(a.xclient(route).Attrs)}
 }
 
 func (a *run) exchangerKey(route Route, t target) linkKey {
@@ -67,43 +69,59 @@ func (a *run) exchangerKey(route Route, t target) linkKey {
 }
 
 // links keeps connections between transactions and ends them with QUIT
-// apart from the delivery slots. At most max wait; one more ends the one
-// that waited longest.
+// apart from the delivery slots. At most max wait, and at most max are being
+// ended: a slot that has another one to end waits for room.
 type links struct {
-	max int
+	max  int
+	ends chan struct{}
 
 	mu   sync.Mutex
 	free []*link // the longest waiting one first
 	down bool
-	wg   sync.WaitGroup
+	wg   sync.WaitGroup // the waiting links and those being ended
 }
 
-func newLinks(n int) *links { return &links{max: max(n, 1)} }
+func newLinks(n int) *links {
+	return &links{max: max(n, 1), ends: make(chan struct{}, max(n, 1))}
+}
 
 // put lets l wait up to idle for a delivery with its key.
 func (p *links) put(l *link, idle time.Duration) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 
 	if p.down {
+		p.mu.Unlock()
 		p.quit(l)
 
 		return
 	}
 
-	l.idle = time.AfterFunc(idle, func() {
-		if p.remove(l) {
-			p.quit(l)
-		}
-	})
+	p.wg.Add(1)
+
+	l.idle = time.AfterFunc(idle, func() { p.expire(l) })
 	p.free = append(p.free, l)
 
+	var old *link
 	if len(p.free) > p.max {
-		old := p.free[0]
-		p.free = p.free[1:]
+		old = p.free[0]
+	}
 
-		old.idle.Stop()
-		p.quit(old)
+	p.mu.Unlock()
+
+	if old != nil {
+		p.expire(old)
+	}
+}
+
+// expire ends l unless a delivery took it.
+func (p *links) expire(l *link) {
+	p.ends <- struct{}{}
+	defer func() { <-p.ends }()
+
+	if p.remove(l) {
+		defer p.wg.Done()
+
+		l.end()
 	}
 }
 
@@ -115,6 +133,8 @@ func (p *links) remove(l *link) bool {
 	if i < 0 {
 		return false
 	}
+
+	l.idle.Stop()
 
 	p.free = slices.Delete(p.free, i, i+1)
 
@@ -128,9 +148,10 @@ func (p *links) take(k linkKey) *link {
 
 	for i, l := range slices.Backward(p.free) {
 		if l.key == k {
-			p.free = slices.Delete(p.free, i, i+1)
-
 			l.idle.Stop()
+
+			p.free = slices.Delete(p.free, i, i+1)
+			p.wg.Done()
 
 			return l
 		}
@@ -146,31 +167,47 @@ func (p *links) has(k linkKey) bool {
 	return slices.ContainsFunc(p.free, func(l *link) bool { return l.key == k })
 }
 
-// quit ends l without holding up the caller: its messages are decided, so a
+// quit ends l apart from the caller's slot: its messages are decided, so a
 // missing reply to QUIT changes nothing.
 func (p *links) quit(l *link) {
-	p.wg.Go(func() {
-		defer func() { _ = l.conn.Close() }()
+	p.ends <- struct{}{}
 
-		if l.sess != nil {
-			l.sess.Quit(context.Background())
-		}
+	p.wg.Go(func() {
+		defer func() { <-p.ends }()
+
+		l.end()
 	})
 }
 
+func (l *link) end() {
+	defer func() { _ = l.conn.Close() }()
+
+	if l.sess != nil {
+		l.sess.Quit(context.Background())
+	}
+}
+
 // shut ends the waiting links and waits for every QUIT, each within its own
-// timeout.
+// timeout. The slots have ended before.
 func (p *links) shut() {
 	p.mu.Lock()
-	p.down = true
 
-	for _, l := range p.free {
+	p.down = true
+	free := p.free
+	p.free = nil
+
+	p.mu.Unlock()
+
+	for _, l := range free {
 		l.idle.Stop()
-		p.quit(l)
+
+		go func() {
+			defer p.wg.Done()
+
+			l.end()
+		}()
 	}
 
-	p.free = nil
-	p.mu.Unlock()
 	p.wg.Wait()
 }
 
@@ -212,6 +249,19 @@ func (a *run) reuses(route Route) bool {
 	return route.Reuse.Enabled && !slices.ContainsFunc([]string{"outbound.connect", "outbound.greeting", "outbound.tls", "outbound.auth"}, a.g.lua.has)
 }
 
+// connectKey carries the attempt's own smtp.connect to connectLimit.
+type connectKey struct{}
+
+// connectLimit bounds one connection attempt.
+func connectLimit(ctx context.Context) (context.Context, context.CancelFunc) {
+	d, _ := ctx.Value(connectKey{}).(time.Duration)
+	if d <= 0 {
+		d = connectTime
+	}
+
+	return context.WithTimeout(ctx, d)
+}
+
 // connect takes an open link for k or dials a new one. A waiting link that
 // its peer ended meanwhile counts for nothing: no command of the message
 // was sent on it.
@@ -230,7 +280,7 @@ func (a *run) connect(ctx context.Context, k linkKey, dial func(context.Context)
 	// The attempt goes elsewhere: the slot's link is of no more use.
 	a.hand.release()
 
-	c, err := dial(ctx)
+	c, err := dial(context.WithValue(ctx, connectKey{}, a.g.timeouts.Connect.Std()))
 	if err != nil {
 		return nil, err
 	}

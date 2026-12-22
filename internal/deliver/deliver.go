@@ -87,6 +87,8 @@ type Route struct {
 	// (M11).
 	Chunking bool
 	Reuse    config.ConnectionReuse
+	// Provenance passes the origin of messages to the next hop (M11.3).
+	Provenance config.RouteProvenance
 	// Auth is the service login of a fixed relay host (M4.4 WP-3b); nil
 	// never sends AUTH. The configuration allows it only with a fixed TCP
 	// next hop and verify.
@@ -229,16 +231,6 @@ func connectTimed(ctx context.Context, network string, dial func(context.Context
 	return c, err
 }
 
-// connectLimit bounds one connection attempt by smtp.connect.
-func (s *Service) connectLimit(ctx context.Context) (context.Context, context.CancelFunc) {
-	d := connectTime
-	if _, g := s.gens.Current(); g.timeouts.Connect > 0 {
-		d = g.timeouts.Connect.Std()
-	}
-
-	return context.WithTimeout(ctx, d)
-}
-
 // New returns a service.
 func New(cfg Config) *Service {
 	s := &Service{}
@@ -261,13 +253,13 @@ func New(cfg Config) *Service {
 
 	dial, from := cfg.Dial, cfg.DialFrom
 	cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		ctx, cancel := s.connectLimit(ctx)
+		ctx, cancel := connectLimit(ctx)
 		defer cancel()
 
 		return connectTimed(ctx, network, func(ctx context.Context) (net.Conn, error) { return dial(ctx, network, address) })
 	}
 	cfg.DialFrom = func(ctx context.Context, local netip.Addr, network, address string) (net.Conn, error) {
-		ctx, cancel := s.connectLimit(ctx)
+		ctx, cancel := connectLimit(ctx)
 		defer cancel()
 
 		return connectTimed(ctx, network, func(ctx context.Context) (net.Conn, error) { return from(ctx, local, network, address) })

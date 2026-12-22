@@ -52,6 +52,9 @@ type ClientConfig struct {
 	// Auth logs in to the peer before MAIL; nil never sends AUTH, even
 	// when the peer offers it.
 	Auth *ClientAuth
+	// XClient gives the peer the client view of the message's origin with
+	// XCLIENT, before the login. It stays for the whole session.
+	XClient Origin
 }
 
 // Envelope is what a client transaction sends.
@@ -81,6 +84,9 @@ type Envelope struct {
 	// to a peer that offers the DSN extension (RFC 3461 §4).
 	Ret, EnvID string
 	DSN        []RecipientDSN
+	// XForward gives the peer the message's origin for its logs, before
+	// MAIL.
+	XForward Origin
 }
 
 // RecipientDSN holds the DSN parameters of one recipient.
@@ -177,6 +183,8 @@ type Result struct {
 	// DSN reports a peer that offered the DSN extension, so the DSN
 	// parameters went with the transaction (RFC 3461 §5).
 	DSN bool
+	// OriginUnsent reports an optional Origin the peer did not take.
+	OriginUnsent bool
 }
 
 // Hooks are callbacks into a running transaction.
@@ -305,6 +313,8 @@ type peerExtensions struct {
 	startTLS   bool
 	requireTLS bool
 	dsn        bool
+	// xclient and xforward are the attributes the peer takes.
+	xclient, xforward []string
 	// keywords are the offered extension keywords in capitals.
 	keywords []string
 	// mechanisms are the SASL mechanisms of AUTH, in capitals.
@@ -338,7 +348,9 @@ type client struct {
 	// may follow. closing: the peer announced the end with 421. mails counts
 	// the MAIL commands of the connection.
 	ready, closing bool
-	mails          int
+	// named is the hello name XCLIENT gave the peer.
+	named string
+	mails int
 }
 
 // Send runs one transaction on conn: greeting, EHLO (HELO when EHLO is
@@ -405,7 +417,7 @@ func (c *client) envelope(env Envelope) ([]int, bool) {
 		return nil, c.hookDefer(PhaseMail, c.open())
 	}
 
-	if !c.rcptHooks(env, skip) {
+	if !c.rcptHooks(env, skip) || !c.xforward(env) {
 		return nil, false
 	}
 
@@ -429,7 +441,7 @@ func (c *client) start() bool {
 		return c.hookDefer(PhaseGreeting, c.open())
 	}
 
-	c.ready = c.hello() && c.startTLS() && c.helloHook() && c.auth()
+	c.ready = c.hello() && c.startTLS() && c.xclient() && c.helloHook() && c.auth()
 
 	return c.ready
 }
@@ -488,13 +500,17 @@ func (c *client) expect(verb string, i int, final bool) {
 	c.verb, c.idx, c.fin = verb, i, final
 }
 
+// helloName is the own name or, after XCLIENT, the one it named: Postfix
+// takes the client's name from the new hello, not from the HELO attribute.
+func (c *client) helloName() string { return cmp.Or(c.named, c.cfg.LocalName) }
+
 func (c *client) hello() bool {
 	verb := "EHLO"
 	if c.cfg.LMTP {
 		verb = "LHLO"
 	}
 
-	rp, err := c.command(verb, c.cfg.LocalName, c.cfg.HelloTimeout, false)
+	rp, err := c.command(verb, c.helloName(), c.cfg.HelloTimeout, false)
 	if err != nil {
 		return c.failAll(PhaseHello, err)
 	}
@@ -510,7 +526,7 @@ func (c *client) hello() bool {
 	}
 
 	// RFC 5321 §3.2: a server that refuses EHLO as unknown gets HELO.
-	rp, err = c.command("HELO", c.cfg.LocalName, c.cfg.HelloTimeout, false)
+	rp, err = c.command("HELO", c.helloName(), c.cfg.HelloTimeout, false)
 	if err != nil {
 		return c.failAll(PhaseHello, err)
 	}
@@ -636,23 +652,20 @@ func parseExtensions(rp Reply) peerExtensions {
 
 		e.addKeyword(f[0])
 
-		switch strings.ToUpper(f[0]) {
-		case "PIPELINING":
-			e.pipelining = true
-		case "8BITMIME":
-			e.eightBit = true
-		case "CHUNKING":
-			e.chunking = true
-		case "REQUIRETLS":
-			e.requireTLS = true
-		case "DSN":
-			e.dsn = true
-		case "SMTPUTF8":
-			e.smtputf8 = true
+		kw := strings.ToUpper(f[0])
+		if flag := e.flag(kw); flag != nil {
+			*flag = true
+
+			continue
+		}
+
+		switch kw {
+		case "XCLIENT":
+			e.xclient = attrNames(f[1:])
+		case "XFORWARD":
+			e.xforward = attrNames(f[1:])
 		case "LIMITS":
 			parseLimits(&e, f[1:])
-		case "ENHANCEDSTATUSCODES":
-			e.enhanced = true
 		case "AUTH":
 			e.addMechanisms(f[1:])
 		case "SIZE":
@@ -661,6 +674,14 @@ func parseExtensions(rp Reply) peerExtensions {
 	}
 
 	return e
+}
+
+// flag is the field of an extension without parameters, nil for any other.
+func (e *peerExtensions) flag(kw string) *bool {
+	return map[string]*bool{
+		"PIPELINING": &e.pipelining, "8BITMIME": &e.eightBit, "CHUNKING": &e.chunking, "REQUIRETLS": &e.requireTLS,
+		"DSN": &e.dsn, "SMTPUTF8": &e.smtputf8, "ENHANCEDSTATUSCODES": &e.enhanced,
+	}[kw]
 }
 
 // parseSize reads the SIZE keyword's optional limit (RFC 1870).

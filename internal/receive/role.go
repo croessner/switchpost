@@ -552,7 +552,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.milterService, sess.removeBcc, sess.addMissingHeaders, sess.prepared = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders, lc.Prepared
 	sess.grant.key, sess.grant.log = g.grantKeys[l.name], r.o.Log.With("listener", l.name)
 	sess.redirectAccounts, sess.redirectMarker, sess.redirectRoute = lc.RedirectAccounts, g.redirectMarker, string(ic.RoutingDefaults.RelayHost)
-	sess.srsModes, sess.srsBindings = g.srsModes, g.srsBindings
+	sess.srsModes, sess.srsBindings, sess.keepOrigin = g.srsModes, g.srsBindings, g.keepOrigin
 
 	sess.maxMessage, sess.maxRecipients = ic.Limits.MaxMessageBytes, int(ic.Limits.MaxAcceptedRecipients)
 
@@ -600,7 +600,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	// A trusted XCLIENT intermediary is not counted as a client: it
 	// carries many clients, each counted once XCLIENT names it, and the
 	// listener's connection limit still bounds it.
-	cfg.XClient = xclientOffer(lc.XClient, peer)
+	cfg.XClient, cfg.XForward = xclientOffer(lc.XClient, peer), xforwardOffer(lc.XForward, peer)
 
 	admitted := ic.Admission
 	if cfg.XClient != nil {

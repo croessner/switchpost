@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 37
+const schemaVersion = 38
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -321,6 +321,9 @@ var schema = []string{
 
 	// Version 37 (M8.1): the bytes a source service handed over.
 	`ALTER TABLE sp_quota ADD COLUMN IF NOT EXISTS bytes bigint NOT NULL DEFAULT 0`,
+
+	// Version 38 (M11.3): the origin of a job (queue.Envelope.Provenance).
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS provenance text NOT NULL DEFAULT ''`,
 }
 
 // migrate creates or checks the schema under the migration lock.

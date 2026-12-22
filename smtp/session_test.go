@@ -181,6 +181,13 @@ func TestSessionStale(t *testing.T) {
 	}{
 		"closed":      {polite, func(c net.Conn) { _ = c.Close() }, true},
 		"stray reply": {polite, func(c net.Conn) { _, _ = c.Write([]byte("250 again\r\n")) }, true},
+		"two replies to RSET": {func(k, n int, line string) string {
+			if line == "RSET" {
+				return "250 ok\r\n250 again\r\n"
+			}
+
+			return polite(k, n, line)
+		}, nil, true},
 		"RSET refused": {func(k, n int, line string) string {
 			if line == "RSET" {
 				return "502 no\r\n"

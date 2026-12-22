@@ -256,7 +256,11 @@ type peer struct {
 	messages []string
 	dots     int
 	conns    int
-	quits    int
+	// origins advertises XCLIENT and XFORWARD with these attributes;
+	// origin records the commands.
+	origins string
+	origin  []string
+	quits   int
 }
 
 func (p *peer) listen(t *testing.T, network, addr string) string {
@@ -379,9 +383,30 @@ func (p *peer) session(raw net.Conn) {
 
 			return
 		default:
-			w(map[bool]string{true: "250 2.0.0 ok", false: "500 unknown"}[cmd == "RSET"])
+			w(p.other(line, cmd))
 		}
 	}
+}
+
+// other answers RSET and, where offered, the origin commands.
+func (p *peer) other(line, cmd string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	switch {
+	case cmd == "RSET":
+		return "250 2.0.0 ok"
+	case p.origins != "" && strings.HasPrefix(cmd, "X"):
+		p.origin = append(p.origin, strings.TrimRight(line, "\r\n"))
+
+		if strings.HasPrefix(cmd, "XCLIENT") {
+			return "220 again"
+		}
+
+		return "250 2.0.0 ok"
+	}
+
+	return "500 unknown"
 }
 
 // login answers AUTH PLAIN with an initial response.
@@ -447,6 +472,11 @@ func (p *peer) ehlo(w func(string), upgraded bool, line string) {
 
 	if p.requireTLS && upgraded {
 		w("250-REQUIRETLS")
+	}
+
+	if p.origins != "" {
+		w("250-XCLIENT " + p.origins)
+		w("250-XFORWARD " + p.origins)
 	}
 
 	if p.dsn {

@@ -88,6 +88,8 @@ type Extensions struct {
 	// XClient allows XCLIENT lines of MaxXClientLine octets: a host name
 	// and a hello name alone may each use 255.
 	XClient bool
+	// XForward does the same for XFORWARD.
+	XForward bool
 }
 
 // MaxXClientLine is the longest XCLIENT command line, CRLF included.
@@ -105,7 +107,7 @@ func CheckCommandLength(verb string, n int, ext Extensions) error {
 		limit = MaxAuthLine
 	}
 
-	if verb == "XCLIENT" && ext.XClient {
+	if verb == "XCLIENT" && ext.XClient || verb == "XFORWARD" && ext.XForward {
 		limit = MaxXClientLine
 	}
 
@@ -218,6 +220,10 @@ type MailFrom struct {
 	// SMTPUTF8 reports the SMTPUTF8 parameter; RCPT parsing of the same
 	// transaction depends on it.
 	SMTPUTF8 bool
+	// Forwarded are the XFORWARD attributes an authorized peer sent for
+	// this transaction, by name after xtext decoding; nil without the
+	// command. One not sent is unknown, never the peer's own.
+	Forwarded map[string]string
 }
 
 // ParseMailFrom parses the argument of MAIL: "FROM:" Reverse-path

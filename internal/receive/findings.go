@@ -2,6 +2,7 @@ package receive
 
 import (
 	"net/netip"
+	"strings"
 
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
@@ -45,7 +46,7 @@ func (f sessionFacts) findings() []cleanupwire.Finding {
 		add("identity", "partner", f.partner)
 	}
 
-	for _, x := range f.dns.findings(addrText(f.client), f.heloName) {
+	for _, x := range f.dns.findings(addrText(f.client), strings.ToLower(f.heloName)) {
 		add(x.Source, x.Check, x.Result)
 	}
 

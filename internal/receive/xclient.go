@@ -75,6 +75,14 @@ func (s *session) XClient(ctx context.Context, x smtp.XClient) smtp.Reply {
 	s.admExempt = rcptExempt(client, s.admLimits.RcptExemptClientIPs)
 	s.helo, s.protocol, s.verb, s.mechs = "", "", "", nil
 
+	if v, ok := x.Attrs["HELO"]; ok {
+		s.namedHelo = known(v)
+	}
+
+	if v, ok := x.Attrs["PROTO"]; ok {
+		s.namedProto = known(v)
+	}
+
 	if s.auth != nil {
 		s.auth.facts.ClientIP, s.auth.facts.ClientPort = client, ""
 		if port != 0 {

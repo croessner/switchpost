@@ -100,18 +100,18 @@ func TestXClientRefused(t *testing.T) {
 // TestXClientValues: accepted special values and address forms.
 func TestXClientValues(t *testing.T) {
 	for _, v := range []string{"ADDR=IPV6:2001:db8::7", "ADDR=ipv6:2001:db8::7", "ADDR=[UNAVAILABLE]", "ADDR=[TEMPUNAVAIL]", "NAME=[UNAVAILABLE]", "HELO=[192.0.2.1]", "HELO=[UNAVAILABLE]", "name=a.test"} {
-		if _, ok := parseXClient(v, []string{"ADDR", "NAME", "HELO"}); !ok {
+		if _, ok := parseAttrs(v, []string{"ADDR", "NAME", "HELO"}, validXClientValue); !ok {
 			t.Errorf("refused %s", v)
 		}
 	}
 
 	for _, v := range []string{"ADDR=IPV6:::ffff:198.51.100.7", "ADDR=IPV6:fe80::1%eth0", "PORT=65536", "PORT=025", "PROTO=LMTP"} {
-		if _, ok := parseXClient(v, XClientAttributes); ok {
+		if _, ok := parseAttrs(v, XClientAttributes, validXClientValue); ok {
 			t.Errorf("accepted %s", v)
 		}
 	}
 
-	if _, ok := parseXClient("PORT=25 PROTO=ESMTP", XClientAttributes); !ok {
+	if _, ok := parseAttrs("PORT=25 PROTO=ESMTP", XClientAttributes, validXClientValue); !ok {
 		t.Error("PORT and PROTO refused")
 	}
 }
