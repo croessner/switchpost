@@ -4,7 +4,7 @@
 # (tools/mailprobe), loopback only and removed on exit. Synthetic messages
 # only.
 #
-#   1. Load: LOAD_COUNT messages of 16 KB from 8 senders; every accepted
+#   1. Load: LOAD_COUNT messages of 16 KB from LOAD_WORKERS senders; every accepted
 #      message arrives exactly once. Reports the acceptance rate.
 #   2. Size limit: three messages just below SIZE_LIMIT bytes arrive.
 #   3. Crash: the queue process is killed while messages are offered and
@@ -15,7 +15,9 @@
 # SWITCHPOST_IMAGE names the image under test (default switchpost:dev).
 # MAILPROBE names a prebuilt Linux mailprobe of the server's architecture for
 # a host without Go. SIZE_LIMIT (default 104857600) is the listener's
-# smtpd.max_message_bytes, LOAD_COUNT (default 2000) the load phase's size.
+# smtpd.max_message_bytes, LOAD_COUNT (default 2000) and LOAD_WORKERS (default
+# 8) the load phase's messages and concurrent senders; with one sender the
+# rate is the inverse of the mean acceptance latency.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -23,6 +25,7 @@ DOCKER=${DOCKER:-docker}
 IMAGE=${SWITCHPOST_IMAGE:-switchpost:dev}
 SIZE_LIMIT=${SIZE_LIMIT:-104857600}
 LOAD_COUNT=${LOAD_COUNT:-2000}
+LOAD_WORKERS=${LOAD_WORKERS:-8}
 ARCH=$("$DOCKER" version -f '{{.Server.Arch}}')
 
 "$DOCKER" image inspect "$IMAGE" >/dev/null 2>&1 || { echo "hostrun: FAIL: $IMAGE missing (make image)" >&2; exit 1; }
@@ -113,9 +116,9 @@ openjobs() {
 	printf '%s' "$out" | grep -o '"queue_id"' | wc -l | tr -d ' '
 }
 
-echo "hostrun: load, $LOAD_COUNT messages ($IMAGE, $ARCH)"
+echo "hostrun: load, $LOAD_COUNT messages from $LOAD_WORKERS senders ($IMAGE, $ARCH)"
 start=$(date +%s)
-"$probe" send -server "$addr" -run l1 -to a@example.test -count "$LOAD_COUNT" -workers 8 -size 16000 -out "$run/sent-l1.jsonl" >/dev/null
+"$probe" send -server "$addr" -run l1 -to a@example.test -count "$LOAD_COUNT" -workers "$LOAD_WORKERS" -size 16000 -out "$run/sent-l1.jsonl" >/dev/null
 took=$(($(date +%s) - start))
 accepted=$(wc -l <"$run/sent-l1.jsonl" | tr -d ' ')
 [ "$accepted" = "$LOAD_COUNT" ] || fail "accepted $accepted of $LOAD_COUNT"
