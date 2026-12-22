@@ -91,6 +91,10 @@ func TestSendSinkCheck(t *testing.T) {
 
 	for _, r := range rs {
 		retried = retried || r.Attempts > 1
+
+		if r.Millis <= 0 {
+			t.Errorf("%s: no transaction time", r.MessageID)
+		}
 	}
 
 	if !retried {

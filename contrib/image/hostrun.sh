@@ -4,8 +4,9 @@
 # (tools/mailprobe), loopback only and removed on exit. Synthetic messages
 # only.
 #
-#   1. Load: LOAD_COUNT messages of 16 KB from LOAD_WORKERS senders; every accepted
-#      message arrives exactly once. Reports the acceptance rate.
+#   1. Load: LOAD_COUNT messages of 16 KB from LOAD_WORKERS senders, each
+#      accepted at its first offer and arriving exactly once. Reports the
+#      acceptance rate and the transaction times (p50, p99, max).
 #   2. Size limit: three messages just below SIZE_LIMIT bytes arrive.
 #   3. Crash: the queue process is killed while messages are offered and
 #      restarts; every accepted message arrives exactly once and the queue
@@ -38,6 +39,7 @@ fail() { echo "hostrun: FAIL: $*" >&2; exit 1; }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
 	[ -z "${sampler:-}" ] || kill "$sampler" 2>/dev/null || true
+	[ -z "${sender:-}" ] || kill "$sender" 2>/dev/null || true
 	if [ "${ok:-}" != 1 ]; then
 		compose logs --no-color --tail 20 >&2 2>/dev/null || true
 	fi
@@ -128,7 +130,14 @@ start=$(date +%s)
 took=$(($(date +%s) - start))
 accepted=$(wc -l <"$run/sent-l1.jsonl" | tr -d ' ')
 [ "$accepted" = "$LOAD_COUNT" ] || fail "accepted $accepted of $LOAD_COUNT"
-echo "hostrun: accepted $accepted in ${took}s"
+# Sustained acceptance means no refusals: every message at its first offer.
+retried=$(grep -cE '"attempts":([02-9]|1[0-9])' "$run/sent-l1.jsonl" || true)
+[ "$retried" = 0 ] || fail "$retried messages of the load phase were refused at first and offered again"
+# Transaction times from the connection to the final reply, in ms.
+lat=$(grep -o '"ms":[0-9.]*' "$run/sent-l1.jsonl" | cut -d: -f2 | sort -n | awk '{ v[NR] = $1 } END {
+	p50 = int(NR * 0.50); p99 = int(NR * 0.99); if (p50 < 1) p50 = 1; if (p99 < 1) p99 = 1
+	printf "p50 %.0f ms, p99 %.0f ms, max %.0f ms", v[p50], v[p99], v[NR] }')
+echo "hostrun: accepted $accepted in ${took}s at the first offer; $lat"
 arrived l1 300
 
 echo "hostrun: three messages just below $SIZE_LIMIT bytes"
@@ -153,6 +162,7 @@ kill -0 "$sender" 2>/dev/null || fail "the sender finished before the crash"
 sleep 2
 compose start queue >/dev/null 2>&1
 wait "$sender" || true
+sender=""
 after=$(wc -l <"$run/sent-c1.jsonl" | tr -d ' ')
 [ "$after" -gt "$before" ] || fail "no message was accepted after the restart"
 arrived c1 300

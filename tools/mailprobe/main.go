@@ -80,8 +80,11 @@ type record struct {
 	To        []string  `json:"to,omitempty"`
 	Size      int       `json:"size,omitempty"`
 	Attempts  int       `json:"attempts,omitempty"`
-	Reply     string    `json:"reply,omitempty"`
-	Peer      string    `json:"peer,omitempty"`
+	// Millis is the accepting transaction's time from the connection to
+	// the final reply, in milliseconds.
+	Millis float64 `json:"ms,omitempty"`
+	Reply  string  `json:"reply,omitempty"`
+	Peer   string  `json:"peer,omitempty"`
 	// TLS records that the sink received the message over STARTTLS.
 	TLS bool `json:"tls,omitempty"`
 }
@@ -283,9 +286,13 @@ func offer(cfg sendConfig, n int64) (record, error) {
 	deadline := time.Now().Add(cfg.retryFor)
 
 	for attempt := 1; ; attempt++ {
+		start := time.Now()
+
 		reply, err := transaction(cfg, id)
 		if err == nil {
-			return record{Time: time.Now().UTC(), MessageID: id, From: cfg.from, To: cfg.to, Size: cfg.size, Attempts: attempt, Reply: reply}, nil
+			ms := float64(time.Since(start).Microseconds()) / 1000
+
+			return record{Time: time.Now().UTC(), MessageID: id, From: cfg.from, To: cfg.to, Size: cfg.size, Attempts: attempt, Millis: ms, Reply: reply}, nil
 		}
 
 		var p *permanent
