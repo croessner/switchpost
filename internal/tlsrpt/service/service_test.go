@@ -535,6 +535,27 @@ func TestPartialDelivery(t *testing.T) {
 	}
 }
 
+// loseReply passes requests on and drops the first lose answers, as a
+// connection does that breaks after the server acted.
+type loseReply struct {
+	next   http.RoundTripper
+	lose   int
+	status int // of the last dropped answer
+}
+
+func (l *loseReply) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := l.next.RoundTrip(r)
+	if err != nil || l.lose == 0 {
+		return resp, err
+	}
+
+	l.lose--
+	l.status = resp.StatusCode
+	_ = resp.Body.Close()
+
+	return nil, io.ErrUnexpectedEOF
+}
+
 // TestSinkToService: the deliver side's sink and queue hand a batch to
 // the service; a resend after a lost acknowledgment is acknowledged
 // again without counting twice.
@@ -559,10 +580,22 @@ func TestSinkToService(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for range 2 {
-		if err := sink.Handoff(context.Background(), got[0], body); err != nil {
-			t.Fatal(err)
-		}
+	// The first acknowledgment is lost: the service has recorded the batch
+	// and answered, and the producer's connection breaks before it reads
+	// the answer.
+	lossy := &loseReply{next: client.Transport, lose: 1}
+	sink.Client = &http.Client{Transport: lossy}
+
+	if err := sink.Handoff(context.Background(), got[0], body); err == nil || lossy.status != http.StatusOK && lossy.status != http.StatusCreated {
+		t.Fatalf("lost acknowledgment: error %v, service answered %d", err, lossy.status)
+	}
+
+	if d, _ := f.svc.Orgs["example"].Journal.Get(got[0].Day, "example.net"); successes(d) != 1 {
+		t.Fatalf("day before the resend: %+v", d)
+	}
+
+	if err := sink.Handoff(context.Background(), got[0], body); err != nil {
+		t.Fatal(err)
 	}
 
 	if d, _ := f.svc.Orgs["example"].Journal.Get(got[0].Day, "example.net"); successes(d) != 1 {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/luareg"
 	"github.com/croessner/switchpost/internal/yamlsrc"
 )
 
@@ -1030,6 +1031,7 @@ func TestRelayAndSenderRules(t *testing.T) {
 		"not an address":                     {`"anna@example.test": ["u-anna"]`, `"anna": ["u-anna"]`, CodeInvalidValue, in + "lookup.maps/logins/lookup.entries/anna"},
 		"no accounts":                        {`"anna@example.test": ["u-anna"]`, `"anna@example.test": []`, CodeRequired, in + "lookup.maps/logins/lookup.entries/anna@example.test"},
 		"other map type":                     {"      logins:\n        lookup.entries:", "      logins:\n        lookup.type: lmdb\n        lookup.entries:", CodeValueNotImplemented, in + "lookup.maps/logins/lookup.type"},
+		"cdb map":                            {"      logins:\n        lookup.entries:", "      logins:\n        lookup.type: cdb\n        lookup.entries:", CodeValueNotImplemented, in + "lookup.maps/logins/lookup.type"},
 		"unconditioned external permit": {"      - smtpd.when:\n          smtpd.authenticated: true\n        smtpd.action: permit", "      - smtpd.action: permit",
 			CodeConflict, in + "smtpd.relay_rules/1/smtpd.when"},
 		"listener-only external permit": {"          smtpd.authenticated: true\n        smtpd.action: permit", "          smtpd.listener_in_ref: [test]\n        smtpd.action: permit",
@@ -2004,6 +2006,32 @@ func TestHookRegistrations(t *testing.T) {
 	}
 }
 
+// refusesDisabledStages: every registry row without an execution is
+// refused, so no disabled stage can be bound by mistake (release gate
+// review, excluded paths). fx binds inbound.rcpt at bp.
+func refusesDisabledStages(t *testing.T, fx, bp string) {
+	t.Helper()
+
+	disabled := 0
+
+	for _, row := range luareg.Registry {
+		if row.Executed {
+			continue
+		}
+
+		disabled++
+
+		_, diags := compileString(strings.Replace(fx, "lua.stage: inbound.rcpt", "lua.stage: "+row.Stage, 1))
+		if !hasDiag(diags, CodeValueNotImplemented, bp+"lua.stage") {
+			t.Errorf("disabled stage %s: %v", row.Stage, diags)
+		}
+	}
+
+	if disabled == 0 {
+		t.Error("the registry names no disabled stage: drop this check")
+	}
+}
+
 func TestLuaBindings(t *testing.T) {
 	dir := t.TempDir()
 	in := "core.instances/mx.Kunde.example/"
@@ -2067,13 +2095,14 @@ func TestLuaBindings(t *testing.T) {
 
 	bp := in + "lua.bindings/gate_rcpt/"
 
+	refusesDisabledStages(t, fx, bp)
+
 	for name, tc := range map[string]struct {
 		old, new string
 		code     Code
 		path     string
 	}{
 		"unknown stage":     {"lua.stage: inbound.rcpt", "lua.stage: inbound.nope", CodeInvalidValue, bp + "lua.stage"},
-		"stage not run":     {"lua.stage: inbound.rcpt", "lua.stage: submission.jmap", CodeValueNotImplemented, bp + "lua.stage"},
 		"escaping file":     {`"inbound/rcpt.lua"`, `"../rcpt.lua"`, CodeInvalidValue, bp + "lua.file"},
 		"absolute file":     {`"inbound/rcpt.lua"`, `"/etc/rcpt.lua"`, CodeInvalidValue, bp + "lua.file"},
 		"bad digest":        {`        lua.stage: inbound.rcpt`, "        lua.sha256: abc\n        lua.stage: inbound.rcpt", CodeInvalidValue, bp + "lua.sha256"},

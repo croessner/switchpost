@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -109,9 +111,24 @@ func TestPoolCall(t *testing.T) {
 	}
 }
 
-func TestPoolTimeoutReplacesWorker(t *testing.T) {
-	p, b := testPool(t, testPolicy, 1)
+// workerPIDs are the processes of the pool's workers.
+func workerPIDs(p *Pool) []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
+	var out []int
+	for w := range p.procs {
+		out = append(out, w.cmd.Process.Pid)
+	}
+
+	return out
+}
+
+// TestPoolTimeoutEndsLoop: the interpreter itself ends an endless loop at
+// the deadline, so the worker answers within the grace period and stays.
+func TestPoolTimeoutEndsLoop(t *testing.T) {
+	p, b := testPool(t, testPolicy, 1)
+	before := workerPIDs(p)
 	start := time.Now()
 
 	_, _, err := p.Call(context.Background(), b, map[string]any{"recipient_domain": "loop.example"}, health)
@@ -121,12 +138,57 @@ func TestPoolTimeoutReplacesWorker(t *testing.T) {
 		t.Fatalf("endless loop: %v after %v", err, time.Since(start))
 	}
 
-	// The next call runs (on the same or a replacement worker).
+	callAfterFailure(t, p, b)
+
+	if after := workerPIDs(p); !slices.Equal(before, after) {
+		t.Fatalf("workers before %v, after %v", before, after)
+	}
+}
+
+// TestPoolReplacesStuckWorker (release gate 15): a worker that answers
+// nothing, here a stopped process, is killed after the timeout and the
+// grace period, and the next call runs on a new one.
+func TestPoolReplacesStuckWorker(t *testing.T) {
+	p, b := testPool(t, testPolicy, 1)
+
+	before := workerPIDs(p)
+	if len(before) != 1 {
+		t.Fatalf("workers: %v", before)
+	}
+
+	if err := syscall.Kill(before[0], syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+
+	_, _, err := p.Call(context.Background(), b, map[string]any{"recipient_domain": "other.example"}, health)
+
+	var ce *CallError
+	if !errors.As(err, &ce) || ce.Class != FailTimeout || time.Since(start) > 2*time.Second {
+		t.Fatalf("stuck worker: %v after %v", err, time.Since(start))
+	}
+
+	callAfterFailure(t, p, b)
+
+	if after := workerPIDs(p); len(after) != 1 || after[0] == before[0] {
+		t.Fatalf("workers before %v, after %v", before, after)
+	}
+
+	if err := syscall.Kill(before[0], 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("stuck worker %d still exists: %v", before[0], err)
+	}
+}
+
+// callAfterFailure makes one ordinary call that must succeed.
+func callAfterFailure(t *testing.T, p *Pool, b Binding) {
+	t.Helper()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	if _, _, err := p.Call(ctx, b, map[string]any{"recipient_domain": "other.example"}, health); err != nil {
-		t.Fatalf("after timeout: %v", err)
+		t.Fatalf("next call: %v", err)
 	}
 }
 
