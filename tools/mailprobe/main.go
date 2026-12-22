@@ -77,6 +77,8 @@ type record struct {
 	Attempts  int       `json:"attempts,omitempty"`
 	Reply     string    `json:"reply,omitempty"`
 	Peer      string    `json:"peer,omitempty"`
+	// TLS records that the sink received the message over STARTTLS.
+	TLS bool `json:"tls,omitempty"`
 }
 
 // journal appends records to a file, one synced line each.
@@ -523,7 +525,19 @@ func sink(args []string) error {
 	name := fs.String("name", "sink", "peer name in each record")
 	deferFile := fs.String("defer-file", "", "while this file exists, defer every recipient with 451")
 	refuse := fs.String("refuse-local", "", "refuse every recipient with this local part with 550, so the sender gets a report")
+	cert := fs.String("cert", "", "PEM file with the private key and certificate chain; offers STARTTLS")
 	_ = fs.Parse(args)
+
+	var tlsConf *tls.Config
+
+	if *cert != "" {
+		c, err := tls.LoadX509KeyPair(*cert, *cert)
+		if err != nil {
+			return fmt.Errorf("sink: %w", err)
+		}
+
+		tlsConf = &tls.Config{Certificates: []tls.Certificate{c}, MinVersion: tls.VersionTLS12}
+	}
 
 	j, err := openJournal(*out)
 	if err != nil {
@@ -548,7 +562,7 @@ func sink(args []string) error {
 		_ = os.Chmod(addr, 0o666) // the rehearsal's roles connect as other users
 	}
 
-	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile, refuse: strings.ToLower(*refuse)}
+	p := &peer{j: j, lmtp: *lmtp, name: *name, deferFile: *deferFile, refuse: strings.ToLower(*refuse), tls: tlsConf}
 	fmt.Printf("sink %s listening on %s\n", *name, *listen)
 
 	for {
@@ -599,7 +613,8 @@ type peer struct {
 	lmtp      bool
 	name      string
 	deferFile string
-	refuse    string // local part refused with 550; empty refuses none
+	refuse    string      // local part refused with 550; empty refuses none
+	tls       *tls.Config // offers STARTTLS when set
 }
 
 // refused reports a recipient whose local part the sink refuses.
@@ -625,16 +640,59 @@ func (p *peer) serve(c net.Conn) {
 	defer c.Close()
 
 	_ = c.SetDeadline(time.Now().Add(10 * time.Minute))
-	ss := &sinkSession{p: p, r: bufio.NewReader(c), w: func(s string) { _, _ = io.WriteString(c, s+"\r\n") }}
+	ss := &sinkSession{p: p}
+	ss.use(c)
 
 	ss.w("220 " + p.name + " mailprobe ready")
 
 	for {
 		line, err := ss.r.ReadString('\n')
 		if err != nil || !ss.command(strings.TrimRight(line, "\r\n")) {
+			_ = ss.conn.Close()
+
 			return
 		}
 	}
+}
+
+// use makes c the session's connection.
+func (ss *sinkSession) use(c net.Conn) {
+	ss.conn = c
+	ss.r = bufio.NewReader(c)
+	ss.w = func(s string) { _, _ = io.WriteString(c, s+"\r\n") }
+}
+
+// starttls switches the session to TLS (RFC 3207 §4). It reports false when
+// the session ends. The client must greet again, and nothing it pipelined
+// after the command counts (RFC 3207 §4.2).
+func (ss *sinkSession) starttls() bool {
+	switch {
+	case ss.p.tls == nil:
+		ss.w("502 5.5.1 STARTTLS not offered")
+
+		return true
+	case ss.tls:
+		ss.w("503 5.5.1 TLS already active")
+
+		return true
+	case ss.r.Buffered() > 0:
+		ss.w("554 5.5.1 command pipelined after STARTTLS")
+
+		return false
+	}
+
+	ss.w("220 2.0.0 ready to start TLS")
+
+	tc := tls.Server(ss.conn, ss.p.tls)
+	if err := tc.Handshake(); err != nil {
+		return false
+	}
+
+	ss.use(tc)
+	ss.tls, ss.greeted = true, false
+	ss.reset()
+
+	return true
 }
 
 // sinkSession is the state of one sink dialogue. A transaction runs from an
@@ -642,12 +700,14 @@ func (p *peer) serve(c net.Conn) {
 // reverse path is a valid sender, so inTx is kept apart from from.
 type sinkSession struct {
 	p       *peer
+	conn    net.Conn
 	r       *bufio.Reader
 	w       func(string)
 	from    string
 	to      []string
 	greeted bool
 	inTx    bool
+	tls     bool
 }
 
 // command answers one command line and reports whether the session goes on.
@@ -661,6 +721,8 @@ func (ss *sinkSession) command(line string) bool {
 		ss.rcpt(line[8:])
 	case up == "DATA":
 		return ss.data()
+	case up == "STARTTLS":
+		return ss.starttls()
 	case up == "RSET":
 		ss.reset()
 		ss.w("250 2.0.0 ok")
@@ -671,7 +733,7 @@ func (ss *sinkSession) command(line string) bool {
 	default:
 		// An accepted greeting clears the transaction like RSET
 		// (RFC 5321 §4.1.1.1).
-		if ss.p.other(up, ss.w) {
+		if ss.p.other(up, ss.w, ss.p.tls != nil && !ss.tls) {
 			ss.greeted = true
 			ss.reset()
 		}
@@ -757,7 +819,7 @@ func (ss *sinkSession) data() bool {
 
 	reply := "250 2.0.0 stored"
 
-	if err := ss.p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: ss.from, To: ss.to, Size: size, Peer: ss.p.name}); err != nil {
+	if err := ss.p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: ss.from, To: ss.to, Size: size, Peer: ss.p.name, TLS: ss.tls}); err != nil {
 		// Without its record the message is not taken over.
 		fmt.Fprintln(os.Stderr, "mailprobe: journal:", err)
 
@@ -777,7 +839,7 @@ func (ss *sinkSession) data() bool {
 // reports whether the command was an accepted greeting. An LMTP sink takes
 // only LHLO and an SMTP sink never LHLO (RFC 2033 §4.1), so a client routed
 // to the wrong protocol fails instead of delivering.
-func (p *peer) other(up string, w func(string)) bool {
+func (p *peer) other(up string, w func(string), offerTLS bool) bool {
 	lhlo := strings.HasPrefix(up, "LHLO ")
 	smtp := strings.HasPrefix(up, "EHLO ") || strings.HasPrefix(up, "HELO ")
 
@@ -788,6 +850,11 @@ func (p *peer) other(up string, w func(string)) bool {
 		w("250-" + p.name)
 		w("250-8BITMIME")
 		w("250-ENHANCEDSTATUSCODES")
+
+		if offerTLS {
+			w("250-STARTTLS")
+		}
+
 		w("250 SIZE 52428800")
 
 		return true

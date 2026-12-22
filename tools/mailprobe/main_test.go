@@ -6,6 +6,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -14,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/croessner/switchpost/internal/testpki"
 )
 
 // startSink serves a peer on a loopback port and returns its address.
@@ -455,6 +459,115 @@ func TestSinkRefuseLocal(t *testing.T) {
 			t.Errorf("%s: %v", step[0], err)
 		}
 	}
+}
+
+// dialGreeted connects to a sink and reads its greeting.
+func dialGreeted(t *testing.T, addr string) (*session, net.Conn) {
+	t.Helper()
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = conn.Close() })
+
+	s := &session{r: bufio.NewReader(conn), w: conn}
+	if err := s.expect("", "220"); err != nil {
+		t.Fatal(err)
+	}
+
+	return s, conn
+}
+
+// tlsSink starts a sink that offers STARTTLS with a certificate for
+// sink.test; it returns the address, the CA and the journal path.
+func tlsSink(t *testing.T) (string, *testpki.CA, string) {
+	t.Helper()
+
+	ca := testpki.NewCA(t, "sink-ca")
+	leaf := ca.Server(t, "sink.test")
+	path := filepath.Join(t.TempDir(), "r.jsonl")
+
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conf := &tls.Config{Certificates: []tls.Certificate{leaf.Cert}, MinVersion: tls.VersionTLS12}
+
+	return startSink(t, &peer{j: j, name: "p", tls: conf}), ca, path
+}
+
+// TestSinkStartTLSOffer offers STARTTLS only with a certificate and ends
+// the session on a command pipelined after STARTTLS (RFC 3207 §4.2).
+func TestSinkStartTLSOffer(t *testing.T) {
+	j, err := openJournal(filepath.Join(t.TempDir(), "r.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ps, _ := dialGreeted(t, startSink(t, &peer{j: j, name: "q"}))
+	if reply, err := ps.ehlo(); err != nil || strings.Contains(reply, "STARTTLS") {
+		t.Fatalf("EHLO without a certificate: %q %v", reply, err)
+	}
+
+	if err := ps.expect("STARTTLS", "502"); err != nil {
+		t.Fatal(err)
+	}
+
+	addr, _, _ := tlsSink(t)
+
+	pp, _ := dialGreeted(t, addr)
+	if err := pp.expect("STARTTLS\r\nNOOP", "554"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSinkStartTLS requires a new greeting after the handshake, refuses a
+// second STARTTLS and journals a message received over TLS as such.
+func TestSinkStartTLS(t *testing.T) {
+	addr, ca, path := tlsSink(t)
+
+	s, conn := dialGreeted(t, addr)
+	if reply, err := s.ehlo(); err != nil || !strings.Contains(reply, "STARTTLS") {
+		t.Fatalf("EHLO with a certificate: %q %v", reply, err)
+	}
+
+	if err := s.expect("STARTTLS", "220"); err != nil {
+		t.Fatal(err)
+	}
+
+	tc := tls.Client(conn, &tls.Config{RootCAs: ca.Pool(), ServerName: "sink.test", MinVersion: tls.VersionTLS12})
+	if err := tc.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+
+	s = &session{r: bufio.NewReader(tc), w: tc}
+	for _, step := range [][2]string{{"MAIL FROM:<a@x>", "503"}, {"EHLO x", "250"}, {"STARTTLS", "503"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@x>", "250"}, {"DATA", "354"}, {"Message-ID: <tls@x>\r\n\r\nbody\r\n.", "250"}} {
+		if err := s.expect(step[0], step[1]); err != nil {
+			t.Fatalf("%s: %v", step[0], err)
+		}
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rec record
+	if err := json.Unmarshal(data, &rec); err != nil || !rec.TLS || rec.MessageID != "<tls@x>" {
+		t.Fatalf("journal %s: %v", data, err)
+	}
+}
+
+// ehlo sends EHLO and returns the whole reply.
+func (s *session) ehlo() (string, error) {
+	if _, err := io.WriteString(s.w, "EHLO x\r\n"); err != nil {
+		return "", err
+	}
+
+	return s.read()
 }
 
 // TestSinkBareLF refuses content with a bare LF line end and journals
