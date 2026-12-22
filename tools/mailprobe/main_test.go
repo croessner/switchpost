@@ -294,6 +294,25 @@ func TestStaleSocket(t *testing.T) {
 		t.Fatal("a socket in use was accepted")
 	}
 
+	// A dial refused for lack of permission may hide a live peer.
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(sock, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := staleSocket(sock); err == nil {
+			t.Fatal("a socket without permission was taken as stale")
+		}
+
+		if _, err := os.Lstat(sock); err != nil {
+			t.Fatal("a socket without permission was removed")
+		}
+
+		if err := os.Chmod(sock, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	ul, ok := l.(*net.UnixListener)
 	if !ok {
 		t.Fatal("no unix listener")
@@ -343,7 +362,7 @@ func TestRunOf(t *testing.T) {
 
 // TestMalformedFinalReply keeps a final reply without CRLF framing open.
 func TestMalformedFinalReply(t *testing.T) {
-	for _, raw := range []string{"451 deferred\n", "451 de\rferred\r\n", "250-a\n250 b\r\n"} {
+	for _, raw := range []string{"499 unclear\r\n", "461 x\r\n", "451 deferred\n", "451 de\rferred\r\n", "250-a\n250 b\r\n"} {
 		s := &session{r: bufio.NewReader(strings.NewReader(raw))}
 		if _, err := final(s); !errors.Is(err, errUnknown) {
 			t.Errorf("%q: err = %v, want unknown", raw, err)
@@ -370,6 +389,7 @@ func TestSinkProtocol(t *testing.T) {
 	}{
 		{true, [][2]string{{"", "220"}, {"EHLO x", "500"}, {"HELO x", "500"}, {"MAIL FROM:<a@x>", "503"}, {"LHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}}},
 		{false, [][2]string{{"", "220"}, {"LHLO x", "500"}, {"MAIL FROM:<a@x>", "503"}, {"HELO x", "250"}, {"MAIL FROM:<a@x>", "250"}}},
+		{false, [][2]string{{"", "220"}, {"EHLO x", "250"}, {"RCPT TO:<b@x>", "503"}, {"DATA", "503"}, {"MAIL FROM:<>", "250"}, {"MAIL FROM:<>", "503"}, {"RCPT TO:<b@x>", "250"}, {"RSET", "250"}, {"RCPT TO:<b@x>", "503"}}},
 	} {
 		conn, err := net.Dial("tcp", startSink(t, &peer{j: j, name: "p", lmtp: c.lmtp}))
 		if err != nil {
@@ -384,5 +404,42 @@ func TestSinkProtocol(t *testing.T) {
 		}
 
 		_ = conn.Close()
+	}
+}
+
+// TestSinkBareLF refuses content with a bare LF line end and journals
+// nothing for it.
+func TestSinkBareLF(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.jsonl")
+
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := net.Dial("tcp", startSink(t, &peer{j: j, name: "p"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	s := &session{r: bufio.NewReader(conn), w: conn}
+	for _, step := range [][2]string{{"", "220"}, {"EHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@x>", "250"}, {"DATA", "354"}} {
+		if err := s.expect(step[0], step[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := io.WriteString(conn, "Message-ID: <r.1@mailprobe.invalid>\r\n\r\nbody\n.\n.\r\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.expect("", "554"); err != nil {
+		t.Fatal(err)
+	}
+
+	recs, err := load(path, "")
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("records %d, err %v; want none", len(recs), err)
 	}
 }

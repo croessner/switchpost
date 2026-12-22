@@ -265,6 +265,9 @@ type permanent struct{ reply string }
 // Error returns the reply.
 func (p *permanent) Error() string { return "refused: " + p.reply }
 
+// errBareLF is content with a line that does not end in CRLF.
+var errBareLF = errors.New("bare LF in content")
+
 // errMalformed is a reply line without proper CRLF framing.
 var errMalformed = errors.New("malformed reply line")
 
@@ -451,9 +454,10 @@ func wellFormed(reply string) bool {
 	return true
 }
 
-// replyCode returns the three-digit code from 2xx to 5xx a line starts with.
+// replyCode returns the three-digit code a line starts with: the first digit
+// 2 to 5, the second 0 to 5 (RFC 5321 §4.2.1).
 func replyCode(l string) (string, bool) {
-	if len(l) < 3 || l[0] < '2' || l[0] > '5' || l[1] < '0' || l[1] > '9' || l[2] < '0' || l[2] > '9' {
+	if len(l) < 3 || l[0] < '2' || l[0] > '5' || l[1] < '0' || l[1] > '5' || l[2] < '0' || l[2] > '9' {
 		return "", false
 	}
 
@@ -578,86 +582,118 @@ func (p *peer) serve(c net.Conn) {
 	defer c.Close()
 
 	_ = c.SetDeadline(time.Now().Add(10 * time.Minute))
-	r := bufio.NewReader(c)
-	w := func(s string) { _, _ = io.WriteString(c, s+"\r\n") }
+	ss := &sinkSession{p: p, r: bufio.NewReader(c), w: func(s string) { _, _ = io.WriteString(c, s+"\r\n") }}
 
-	w("220 " + p.name + " mailprobe ready")
-
-	var from string
-
-	var to []string
-
-	greeted := false
+	ss.w("220 " + p.name + " mailprobe ready")
 
 	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
+		line, err := ss.r.ReadString('\n')
+		if err != nil || !ss.command(strings.TrimRight(line, "\r\n")) {
 			return
-		}
-
-		line = strings.TrimRight(line, "\r\n")
-		up := strings.ToUpper(line)
-
-		switch {
-		case strings.HasPrefix(up, "MAIL FROM:"):
-			from, to = address(line[10:]), nil
-
-			if !greeted {
-				w("503 5.5.1 greet first")
-
-				continue
-			}
-
-			w("250 2.1.0 ok")
-		case strings.HasPrefix(up, "RCPT TO:"):
-			if p.deferring() {
-				w("451 4.3.0 deferred by the rehearsal")
-
-				continue
-			}
-
-			to = append(to, address(line[8:]))
-
-			w("250 2.1.5 ok")
-		case up == "DATA":
-			if len(to) == 0 {
-				w("554 5.5.1 no valid recipients")
-
-				continue
-			}
-
-			if !p.data(r, w, from, to) {
-				return
-			}
-
-			from, to = "", nil
-		case up == "RSET":
-			from, to = "", nil
-
-			w("250 2.0.0 ok")
-		case up == "QUIT":
-			w("221 2.0.0 bye")
-
-			return
-		default:
-			greeted = p.other(up, w) || greeted
 		}
 	}
 }
 
-// data reads one message after DATA, journals it and replies once (SMTP)
-// or once per recipient (LMTP). It reports false when the session broke.
-func (p *peer) data(r *bufio.Reader, w func(string), from string, to []string) bool {
-	w("354 go ahead")
+// sinkSession is the state of one sink dialogue. A transaction runs from an
+// accepted MAIL to the end of its DATA or to RSET (RFC 5321 §3.3); the null
+// reverse path is a valid sender, so inTx is kept apart from from.
+type sinkSession struct {
+	p       *peer
+	r       *bufio.Reader
+	w       func(string)
+	from    string
+	to      []string
+	greeted bool
+	inTx    bool
+}
 
-	id, size, err := readContent(r)
+// command answers one command line and reports whether the session goes on.
+func (ss *sinkSession) command(line string) bool {
+	up := strings.ToUpper(line)
+
+	switch {
+	case strings.HasPrefix(up, "MAIL FROM:"):
+		ss.mail(line[10:])
+	case strings.HasPrefix(up, "RCPT TO:"):
+		ss.rcpt(line[8:])
+	case up == "DATA":
+		return ss.data()
+	case up == "RSET":
+		ss.reset()
+		ss.w("250 2.0.0 ok")
+	case up == "QUIT":
+		ss.w("221 2.0.0 bye")
+
+		return false
+	default:
+		ss.greeted = ss.p.other(up, ss.w) || ss.greeted
+	}
+
+	return true
+}
+
+// reset ends the transaction.
+func (ss *sinkSession) reset() {
+	ss.from, ss.to, ss.inTx = "", nil, false
+}
+
+// mail starts a transaction after a greeting.
+func (ss *sinkSession) mail(arg string) {
+	switch {
+	case !ss.greeted:
+		ss.w("503 5.5.1 greet first")
+	case ss.inTx:
+		ss.w("503 5.5.1 nested MAIL command")
+	default:
+		ss.from, ss.to, ss.inTx = address(arg), nil, true
+		ss.w("250 2.1.0 ok")
+	}
+}
+
+// rcpt adds a recipient to the transaction, or defers it while the defer
+// file exists.
+func (ss *sinkSession) rcpt(arg string) {
+	switch {
+	case !ss.inTx:
+		ss.w("503 5.5.1 need MAIL command")
+	case ss.p.deferring():
+		ss.w("451 4.3.0 deferred by the rehearsal")
+	default:
+		ss.to = append(ss.to, address(arg))
+		ss.w("250 2.1.5 ok")
+	}
+}
+
+// data reads one message, journals it and replies once (SMTP) or once per
+// recipient (LMTP). It reports false when the session ends.
+func (ss *sinkSession) data() bool {
+	switch {
+	case !ss.inTx:
+		ss.w("503 5.5.1 need MAIL command")
+
+		return true
+	case len(ss.to) == 0:
+		ss.w("554 5.5.1 no valid recipients")
+
+		return true
+	}
+
+	ss.w("354 go ahead")
+
+	id, size, err := readContent(ss.r)
+	if errors.Is(err, errBareLF) {
+		ss.w("554 5.6.0 bare LF in the content")
+
+		return false
+	}
+
 	if err != nil {
 		return false
 	}
 
 	reply := "250 2.0.0 stored"
 
-	if err := p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: from, To: to, Size: size, Peer: p.name}); err != nil {
+	if err := ss.p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: ss.from, To: ss.to, Size: size, Peer: ss.p.name}); err != nil {
 		// Without its record the message is not taken over.
 		fmt.Fprintln(os.Stderr, "mailprobe: journal:", err)
 
@@ -665,13 +701,15 @@ func (p *peer) data(r *bufio.Reader, w func(string), from string, to []string) b
 	}
 
 	n := 1
-	if p.lmtp {
-		n = len(to)
+	if ss.p.lmtp {
+		n = len(ss.to)
 	}
 
 	for range n {
-		w(reply)
+		ss.w(reply)
 	}
+
+	ss.reset()
 
 	return true
 }
@@ -735,7 +773,13 @@ func readContent(r *bufio.Reader) (string, int, error) {
 			return "", 0, err
 		}
 
-		if l == ".\r\n" || l == ".\n" {
+		// Content lines end with CRLF; a bare LF is no line end and no
+		// terminator (RFC 5321 §4.1.1.4, §2.3.8).
+		if !strings.HasSuffix(l, "\r\n") {
+			return "", 0, errBareLF
+		}
+
+		if l == ".\r\n" {
 			return id, size, nil
 		}
 
