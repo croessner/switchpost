@@ -59,7 +59,7 @@ sed -e "s/@SERVICE_PASSWORD@/$service/" -e "s/@PASSWORD_NONCE@/$(secret)/" -e "s
 	-e "s/@FRONTEND_SECRET@/$(secret)/" -e "s/@INTROSPECT_SECRET@/$introspect/" \
 	contrib/nauthilus-qual/nauthilus.yml.in >"$run/q/nauthilus.yml.tmp"
 # Every OIDC client of the run has its own secret (client-<id>).
-for c in mail jwt short other service; do
+for c in mail jwt short other service login; do
 	v=$(secret)
 	sed -i.bak "s/@SECRET_$(echo "$c" | tr '[:lower:]' '[:upper:]')@/$v/" "$run/q/nauthilus.yml.tmp"
 	printf %s "$v" >"$run/q/client-qual-$c"

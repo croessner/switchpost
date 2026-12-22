@@ -84,69 +84,98 @@ func startTokens(t *testing.T, f *fakeTokens) ClientCredentials {
 	}
 }
 
+// clock is a settable time source.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.now
+}
+
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.now = c.now.Add(d)
+}
+
+// fail makes every further call end with err; nil answers again.
+func (f *fakeAuth) fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.err = err
+}
+
 // TestClientCredentials: the token is requested once, sent with every
 // call, renewed before it expires and after Nauthilus refused it.
 func TestClientCredentials(t *testing.T) {
+	tokens := &fakeTokens{status: http.StatusOK, body: tokenBody}
+	cc := startTokens(t, tokens)
+	now := &clock{now: testNow}
+	cc.Now = now.Now
+
+	auth := &fakeAuth{resp: &authv1.AuthResponse{Ok: true, Decision: authv1.AuthDecision_AUTH_DECISION_OK, AccountField: "uid", Attributes: attrs("uid", "a1")}}
+	addr, ca := startAuth(t, auth)
+	p := newPassword(t, addr, ca, func(c *PasswordConfig) { c.BasicUser, c.BasicPassword, c.Client = "", "", &cc })
+
+	for i, step := range []struct {
+		before   func()
+		result   Result
+		requests int
+	}{
+		{func() {}, OK, 1},
+		{func() {}, OK, 1},
+		{func() { now.add(300*time.Second - tokenSkew) }, OK, 2},
+		{func() { auth.fail(status.Error(codes.Unauthenticated, "key changed")) }, Unavailable, 2},
+		{func() { auth.fail(nil) }, OK, 3},
+	} {
+		step.before()
+
+		if v := check(p, 5*time.Second); v.Result != step.result || tokens.count() != step.requests {
+			t.Fatalf("step %d: %+v after %d token requests", i, v, tokens.count())
+		}
+	}
+
+	if want := []string{"Bearer t1", "Bearer t1", "Bearer t2", "Bearer t2", "Bearer t3"}; !slices.Equal(auth.auth, want) {
+		t.Fatalf("sent %v", auth.auth)
+	}
+}
+
+// TestClientCredentialForms: the client credential goes in the header or
+// the body, never both (RFC 6749 §2.3.1).
+func TestClientCredentialForms(t *testing.T) {
 	for _, post := range []bool{false, true} {
 		tokens := &fakeTokens{status: http.StatusOK, body: tokenBody}
 		cc := startTokens(t, tokens)
 		cc.Post = post
 
-		var (
-			mu  sync.Mutex
-			now = testNow
-		)
-
-		cc.Now = func() time.Time {
-			mu.Lock()
-			defer mu.Unlock()
-
-			return now
+		s, err := newTokenSource(cc)
+		if err != nil {
+			t.Fatal(err)
 		}
 
-		auth := &fakeAuth{resp: &authv1.AuthResponse{Ok: true, Decision: authv1.AuthDecision_AUTH_DECISION_OK, AccountField: "uid", Attributes: attrs("uid", "a1")}}
-		addr, ca := startAuth(t, auth)
-		p := newPassword(t, addr, ca, func(c *PasswordConfig) { c.BasicUser, c.BasicPassword, c.Client = "", "", &cc })
-
-		for range 2 {
-			if v := check(p, 5*time.Second); v.Result != OK || v.Account != "a1" {
-				t.Fatalf("post=%v: %+v", post, v)
-			}
+		if tok, err := s.get(t.Context()); err != nil || tok != "t1" {
+			t.Fatalf("%q %v", tok, err)
 		}
 
-		f := tokens.forms[0]
-		if tokens.count() != 1 || f.Get("grant_type") != "client_credentials" || f.Get("scope") != "nauthilus:authenticate nauthilus:lookup_identity" ||
-			(f.Get("client_secret") == "s:ecret") != post || (tokens.basic[0] == "Basic c3dpdGNoK3Bvc3Q6cyUzQWVjcmV0") == post {
-			t.Fatalf("post=%v: %d requests, form %v", post, tokens.count(), f)
+		want := url.Values{"grant_type": {"client_credentials"}, "scope": {"nauthilus:authenticate nauthilus:lookup_identity"}}
+		header := "Basic c3dpdGNoK3Bvc3Q6cyUzQWVjcmV0"
+
+		if post {
+			want.Set("client_id", "switch post")
+			want.Set("client_secret", "s:ecret")
+
+			header = ""
 		}
 
-		mu.Lock()
-		now = now.Add(300*time.Second - tokenSkew)
-		mu.Unlock()
-
-		if v := check(p, 5*time.Second); v.Result != OK || tokens.count() != 2 {
-			t.Fatalf("post=%v: %+v after %d requests", post, v, tokens.count())
-		}
-
-		auth.mu.Lock()
-		auth.err = status.Error(codes.Unauthenticated, "key changed")
-		auth.mu.Unlock()
-
-		if v := check(p, 5*time.Second); v != (Verdict{Unavailable, "", CauseServiceAuth}) {
-			t.Fatalf("refused: %+v", v)
-		}
-
-		auth.mu.Lock()
-		auth.err = nil
-		sent := slices.Clone(auth.auth)
-		auth.mu.Unlock()
-
-		if v := check(p, 5*time.Second); v.Result != OK || tokens.count() != 3 {
-			t.Fatalf("after the refusal: %+v, %d requests", v, tokens.count())
-		}
-
-		if !slices.Equal(sent, []string{"Bearer t1", "Bearer t1", "Bearer t2", "Bearer t2"}) {
-			t.Fatalf("sent %v", sent)
+		if tokens.forms[0].Encode() != want.Encode() || tokens.basic[0] != header {
+			t.Errorf("post=%v: form %v, header %q", post, tokens.forms[0], tokens.basic[0])
 		}
 	}
 }
@@ -200,13 +229,19 @@ func TestClientCredentialsSlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var wg sync.WaitGroup
+	var (
+		wg  sync.WaitGroup
+		got = make([]string, 4)
+	)
 
-	for range 4 {
+	for i := range got {
 		wg.Go(func() {
-			if tok, err := s.get(t.Context()); err != nil || tok != "t1" {
-				t.Errorf("%q %v", tok, err)
+			tok, err := s.get(t.Context())
+			if err != nil {
+				t.Error(err)
 			}
+
+			got[i] = tok
 		})
 	}
 
@@ -220,8 +255,8 @@ func TestClientCredentialsSlow(t *testing.T) {
 	wg.Wait()
 
 	// The call that gave up may have been the first one.
-	if n := tokens.count(); n > 2 {
-		t.Fatalf("%d token requests", n)
+	if n := tokens.count(); n > 2 || len(slices.Compact(got)) != 1 {
+		t.Fatalf("%d token requests, tokens %v", n, got)
 	}
 }
 

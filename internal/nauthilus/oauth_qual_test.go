@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -139,5 +140,69 @@ func TestRealNauthilusOAuthLifetime(t *testing.T) {
 
 	if v := qualCheck(plain, short, ""); v.Result != Invalid {
 		t.Errorf("expired token: %+v", v)
+	}
+}
+
+// TestRealNauthilusClientCredentials: SwitchPost logs itself in with the
+// client credentials grant, checks passwords, resolves an identity and
+// renews the short-lived token; a wrong secret or a client without the
+// scope never decides on a user.
+func TestRealNauthilusClientCredentials(t *testing.T) {
+	q := nauthilustest.StartIDP(t)
+	anna := q.Read(t, "anna-pass")
+
+	login := func(client, secret string, post bool, scopes ...string) *Password {
+		tc := &tls.Config{RootCAs: q.Pool, ServerName: "nauthilus", MinVersion: tls.VersionTLS12}
+
+		p, err := NewPassword(PasswordConfig{Endpoint: os.Getenv("SWITCHPOST_QUAL_ENDPOINT"), TLS: tc,
+			Client: &ClientCredentials{TokenURL: q.Metadata.Token, TLS: tc, ClientID: client, ClientSecret: secret, Post: post, Scopes: scopes}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = p.Close() })
+
+		return p
+	}
+
+	verify := func(p *Password, password string) Verdict {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		return p.Check(ctx, qualLogin, password, Facts{ClientIP: "192.0.2.7", ClientPort: "50123", LocalIP: "127.0.0.1", LocalPort: "587", SessionID: "Q1", Method: "plain", TLSProtocol: "TLSv1.3"})
+	}
+
+	p := login("qual-login", q.Read(t, "client-qual-login"), true, "nauthilus:authenticate", "nauthilus:lookup_identity")
+
+	if v := verify(p, anna); v.Result != OK || v.Account != qualAccount {
+		t.Fatalf("password: %+v", v)
+	}
+
+	if v := verify(p, "wrong"); v.Result != Invalid {
+		t.Errorf("wrong password: %+v", v)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if v := p.Lookup(ctx, qualLogin, Facts{ClientIP: "192.0.2.7", SessionID: "Q2", Method: "plain"}); v.Result != OK || v.Account != qualAccount {
+		t.Errorf("lookup: %+v", v)
+	}
+
+	first := p.tokens.token
+
+	time.Sleep(5 * time.Second)
+
+	if v := verify(p, anna); v.Result != OK || p.tokens.token == first {
+		t.Errorf("after the token's life: %+v, renewed %v", v, p.tokens.token != first)
+	}
+
+	for name, bad := range map[string]*Password{
+		"wrong secret":  login("qual-login", "not-the-secret", true, "nauthilus:authenticate"),
+		"missing scope": login("qual-service", q.Read(t, "client-qual-service"), false, "qual:service"),
+	} {
+		if v := verify(bad, anna); v != (Verdict{Unavailable, "", CauseServiceAuth}) {
+			t.Errorf("%s: %+v", name, v)
+		}
 	}
 }

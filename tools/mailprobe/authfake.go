@@ -11,8 +11,10 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/croessner/switchpost/internal/nauthilus/nauthilustest"
 )
@@ -27,6 +29,7 @@ func authfake(args []string) error {
 	cert := fs.String("cert", "", "PEM file with the private key and certificate chain (required)")
 	service := fs.String("service", "", "file with the service credential as user:password (required)")
 	users := fs.String("users", "", `JSON file of test identities: {"login": {"password": "...", "account": "..."}} (required)`)
+	tokens := fs.String("token-listen", "", "address of an HTTPS token endpoint (/oidc/token) that gives the service credential, as client ID and secret, an access token; empty serves none")
 	_ = fs.Parse(args)
 
 	if *cert == "" || *service == "" || *users == "" {
@@ -55,9 +58,33 @@ func authfake(args []string) error {
 
 	s := nauthilustest.New(user, pass, ids, c)
 	s.Serve(l)
+
+	if *tokens != "" {
+		if err := serveTokens(*tokens, c, s); err != nil {
+			return err
+		}
+	}
+
 	fmt.Printf("authfake listening on %s with %d identities\n", l.Addr(), len(ids))
 
 	select {}
+}
+
+// serveTokens serves the token endpoint of s in the background.
+func serveTokens(addr string, cert tls.Certificate, s *nauthilustest.Server) error {
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oidc/token", s.Token)
+
+	h := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}}
+
+	go func() { fmt.Fprintln(os.Stderr, "authfake: token endpoint:", h.ServeTLS(l, "", "")) }()
+
+	return nil
 }
 
 // serviceCredential reads "user:password" from the first line of path.

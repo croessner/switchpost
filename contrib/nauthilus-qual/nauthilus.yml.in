@@ -44,6 +44,9 @@ auth:
             - "nauthilus:authenticate"
             # M4.2 WP-2: delegated identity (smtpd.auth_proxy_accounts).
             - "nauthilus:lookup_identity"
+    # The client credentials login (nauthilus.method: client_credentials).
+    oidc_bearer:
+      enabled: true
   backends:
     order: [lua]
     lua:
@@ -89,9 +92,9 @@ identity:
     response_types_supported: [code]
     subject_types_supported: [public]
     id_token_signing_alg_values_supported: [RS256]
-    token_endpoint_auth_methods_supported: [client_secret_basic]
+    token_endpoint_auth_methods_supported: [client_secret_basic, client_secret_post]
     code_challenge_methods_supported: [S256]
-    scopes_supported: [openid, email, mail.submit, qual:service]
+    scopes_supported: [openid, email, mail.submit, qual:service, "nauthilus:authenticate", "nauthilus:lookup_identity"]
     signing_keys:
       - id: "qual-rs256"
         key_file: "/q/oidc-signing.pem"
@@ -155,6 +158,13 @@ identity:
         token_endpoint_auth_method: client_secret_basic
         grant_types: [client_credentials]
         scopes: [qual:service]
+      # SwitchPost's own login: short tokens, so that a run renews one.
+      - client_id: "qual-login"
+        client_secret: "@SECRET_LOGIN@"
+        token_endpoint_auth_method: client_secret_post
+        grant_types: [client_credentials]
+        scopes: ["nauthilus:authenticate", "nauthilus:lookup_identity"]
+        access_token_lifetime: 4s
     custom_scopes:
       - name: "mail.submit"
         description: "Submit mail as the signed-in account"

@@ -3,11 +3,15 @@ package receive
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/nauthilus"
+	"github.com/croessner/switchpost/internal/nauthilus/nauthilustest"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/testpki"
@@ -456,33 +461,65 @@ func TestBuildAuth(t *testing.T) {
 		}
 	}
 
-	// Client credentials: each secret is read, and a server name replaces
-	// the endpoint's host (the connection itself is tested in nauthilus).
-	grant := func(id config.Secret) map[string]config.NauthilusProfile {
-		p := profile(write("user", "switchpost\n"))
-		a := p["auth"]
-		a.Password.ServerName = "login.example.test"
-		a.Password.ServiceAuth = config.NauthilusServiceAuth{Method: "client_credentials", TokenURL: "https://id.example.test/token", ClientID: id, ClientSecret: write("cs", "s")}
-		p["auth"] = a
-
-		return p
-	}
-
-	a, err = buildAuth(ic, grant(write("cid", "c")), tlsp, quiet)
-	if err != nil || a.password == nil {
-		t.Fatalf("client credentials: %v", err)
-	}
-
-	a.close()
-
-	if _, err := buildAuth(ic, grant(config.SecretFile(dir+"/none")), tlsp, quiet); err == nil || !strings.Contains(err.Error(), "nauthilus.client_id") || strings.Contains(err.Error(), dir) {
-		t.Errorf("missing client ID: %v", err)
-	}
-
 	// No listener offers AUTH: no service.
 	ic.Listeners = map[string]config.Listener{"mx": {Protocol: "smtp"}}
 	if a, err := buildAuth(ic, nil, nil, quiet); a != nil || err != nil {
 		t.Fatalf("without AUTH: %v %v", a, err)
+	}
+}
+
+// TestBuildClientCredentials: the grant's secrets are read at role
+// start, and nauthilus.server_name replaces the endpoint's host.
+func TestBuildClientCredentials(t *testing.T) {
+	dir := t.TempDir()
+	srv := nauthilustest.Start(t, "switchpost", "service-secret", map[string]nauthilustest.Identity{"anna@example.test": {Password: "p", Account: "a1"}})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oidc/token", srv.Token)
+
+	leaf := srv.CA.Server(t, "127.0.0.1")
+	id := httptest.NewUnstartedServer(mux)
+	id.TLS = &tls.Config{Certificates: []tls.Certificate{leaf.Cert}, MinVersion: tls.VersionTLS12}
+	id.StartTLS()
+	t.Cleanup(id.Close)
+
+	for name, v := range map[string]string{"ca.pem": string(srv.CA.PEM), "id": "switchpost\n", "secret": "service-secret\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ic := instance(dir)
+	ic.Listeners = map[string]config.Listener{"s": {Protocol: "submission", AuthMechanisms: []string{"PLAIN"}}}
+	ic.Authentication = config.Authentication{ProfileRef: "auth", Timeout: config.Duration(5 * time.Second), MaxAttempts: 3}
+	_, port, _ := net.SplitHostPort(srv.Addr)
+
+	build := func(serverName, idFile string) (*authService, error) {
+		return buildAuth(ic, map[string]config.NauthilusProfile{"auth": {Password: config.NauthilusPassword{
+			Endpoint: "localhost:" + port, ServerName: serverName, TLSProfile: "client",
+			ServiceAuth: config.NauthilusServiceAuth{Method: "client_credentials", TokenURL: id.URL + "/oidc/token", ClientAuth: "client_secret_post",
+				ClientID: config.SecretFile(filepath.Join(dir, idFile)), ClientSecret: config.SecretFile(filepath.Join(dir, "secret"))},
+		}}}, map[string]config.TLSProfile{"client": {CAFile: filepath.Join(dir, "ca.pem")}}, quiet)
+	}
+
+	// The certificate names 127.0.0.1, not localhost.
+	for serverName, want := range map[string]nauthilus.Result{"127.0.0.1": nauthilus.OK, "": nauthilus.Unavailable} {
+		a, err := build(serverName, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		if v := a.password.Check(ctx, "anna@example.test", "p", nauthilus.Facts{Method: "plain"}); v.Result != want {
+			t.Errorf("server name %q: %+v", serverName, v)
+		}
+
+		cancel()
+		a.close()
+	}
+
+	if _, err := build("127.0.0.1", "none"); err == nil || !strings.Contains(err.Error(), "nauthilus.client_id") || strings.Contains(err.Error(), dir) {
+		t.Errorf("missing client ID: %v", err)
 	}
 }
 

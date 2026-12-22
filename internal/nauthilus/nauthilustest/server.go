@@ -5,12 +5,18 @@ package nauthilustest
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
+	"fmt"
+	"maps"
 	"net"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -54,6 +60,7 @@ type Server struct {
 	record bool // keep each request for Requests; tests only
 	reqs   []Request
 	down   bool
+	tokens map[string]time.Time // issued access tokens and their end
 }
 
 // Start serves on a loopback port until the test ends. serviceUser and
@@ -155,7 +162,7 @@ func (s *Server) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*auth
 		return nil, status.Error(codes.Unavailable, "synthetic outage")
 	}
 
-	if len(got) != 1 || subtle.ConstantTimeCompare([]byte(got[0]), []byte(s.header)) != 1 {
+	if len(got) != 1 || !s.admits(got[0]) {
 		return nil, status.Error(codes.Unauthenticated, "service credential")
 	}
 
@@ -170,6 +177,64 @@ func (s *Server) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*auth
 		Decision: authv1.AuthDecision_AUTH_DECISION_OK, Ok: true, AccountField: AccountField, UniqueUserIdField: AccountField,
 		Attributes: map[string]*commonv1.AttributeValues{AccountField: {Values: []string{id.Account}}},
 	}, nil
+}
+
+// admits accepts the Basic service credential and an issued token.
+func (s *Server) admits(header string) bool {
+	if subtle.ConstantTimeCompare([]byte(header), []byte(s.header)) == 1 {
+		return true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return time.Now().Before(s.tokens[strings.TrimPrefix(header, "Bearer ")])
+}
+
+// tokenLife is what an issued token lives.
+const tokenLife = 5 * time.Minute
+
+// Token is the token endpoint of the client credentials grant: the
+// service credential, as client_secret_basic or client_secret_post, gets
+// an access token Authenticate admits.
+func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+
+	header := r.Header.Get("Authorization")
+	if header == "" {
+		header = basicHeader(r.PostFormValue("client_id"), r.PostFormValue("client_secret"))
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if r.Method != http.MethodPost || r.PostFormValue("grant_type") != "client_credentials" {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"unsupported_grant_type"}`))
+
+		return
+	}
+
+	if subtle.ConstantTimeCompare([]byte(header), []byte(s.header)) != 1 {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+
+		return
+	}
+
+	token, now := rand.Text(), time.Now()
+
+	s.mu.Lock()
+
+	maps.DeleteFunc(s.tokens, func(_ string, end time.Time) bool { return now.After(end) })
+
+	if s.tokens == nil {
+		s.tokens = map[string]time.Time{}
+	}
+
+	s.tokens[token] = now.Add(tokenLife)
+	s.mu.Unlock()
+
+	_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":%d}`, token, int(tokenLife/time.Second))
 }
 
 func basicHeader(user, password string) string {
