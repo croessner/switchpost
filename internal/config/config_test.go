@@ -666,6 +666,20 @@ func TestProtectedValueForms(t *testing.T) {
 	}
 }
 
+// checkDeliverPath: the deliver view splits free names like the file does
+// and has of a listener only where it is, so that no route leads there.
+func checkDeliverPath(t *testing.T, p Path) {
+	t.Helper()
+
+	if p[0] == "core.instances" && p[1] != "mx.Kunde.example" {
+		t.Fatalf("free name split: %v", p)
+	}
+
+	if len(p) > 4 && p[2] == "smtpd.listeners" && p[4] != "smtpd.port" && p[4] != "smtpd.addresses" {
+		t.Fatalf("deliver view shows listener settings: %v", p)
+	}
+}
+
 func TestJSONOutput(t *testing.T) {
 	g, diags := compileString(readFixture(t, "valid.yaml"))
 
@@ -684,13 +698,7 @@ func TestJSONOutput(t *testing.T) {
 	}
 
 	for _, v := range out.Values {
-		if v.Path[0] == "core.instances" && v.Path[1] != "mx.Kunde.example" {
-			t.Fatalf("free name split: %v", v.Path)
-		}
-
-		if v.Path[len(v.Path)-1] == "smtpd.port" {
-			t.Fatalf("deliver view shows listener: %v", v.Path)
-		}
+		checkDeliverPath(t, v.Path)
 	}
 
 	_, bad := compileString("logging.format: xml\n")

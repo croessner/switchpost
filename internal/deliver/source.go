@@ -105,6 +105,10 @@ func (s *Service) dialAddr(ctx context.Context, src Source, remote netip.AddrPor
 // here and its addresses are tried IPv6 first, each from its family's
 // source, skipping a disabled family.
 func (s *Service) dialHop(ctx context.Context, src Source, network, addr string) (net.Conn, error) {
+	if network == "tcp" && s.cfg.Own.named(addr) {
+		return nil, errOwnEndpoint
+	}
+
 	if network != "tcp" || !src.bound() {
 		return s.cfg.Dial(ctx, network, addr)
 	}
@@ -159,13 +163,6 @@ func (s *Service) lookupHost(ctx context.Context, host string) ([]netip.Addr, er
 	}
 
 	return s.cfg.LookupHost(ctx, host)
-}
-
-// dialFrom is the default DialFrom: a TCP connection from local.
-func dialFrom(ctx context.Context, local netip.Addr, network, address string) (net.Conn, error) {
-	d := net.Dialer{Timeout: connectTime, LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(local, 0))}
-
-	return d.DialContext(ctx, network, address)
 }
 
 // lookupHost is the default LookupHost.

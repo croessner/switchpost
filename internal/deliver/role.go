@@ -69,7 +69,7 @@ func buildRoutes(c config.Config, ic config.Instance, gate *relayGate) (map[stri
 	for name, r := range c.Routes {
 		if r.Transport == "grpc" {
 			// A handoff has its own channel instead of a next hop.
-			rl, err := openRelay(r, c.TLS, gate.calls(name))
+			rl, err := openRelay(r, c.TLS, name, gate)
 			if err != nil {
 				closeRelays(routes)
 
@@ -267,6 +267,12 @@ func mxConfig(c config.Config, ic config.Instance) (MXConfig, error) {
 		}
 	}
 
+	for a := range ownEndpoints(ic).addrs {
+		if a.Port() == 25 {
+			m.Self.Addrs[a.Addr()] = true
+		}
+	}
+
 	if ic.DNSProfile == "" {
 		return m, nil
 	}
@@ -417,7 +423,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: sel, SelectionMaps: maps, Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate,
+		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: sel, SelectionMaps: maps, Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},

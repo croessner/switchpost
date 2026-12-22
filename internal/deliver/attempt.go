@@ -401,6 +401,10 @@ func (a *run) viaHop(ctx context.Context, route Route, env smtp.Envelope, sendId
 
 	conn, err := a.s.dialHop(ctx, route.Source, nw, addr)
 	if err != nil {
+		if errors.Is(err, errOwnEndpoint) {
+			a.s.cfg.Log.Error("the route leads back to this instance", "route", a.l.Route, "next_hop", route.NextHop)
+		}
+
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, dialReason(ctx, err))
 	}
 
@@ -893,6 +897,8 @@ func dialReason(ctx context.Context, err error) string {
 		return queuewire.ReasonCancelled
 	case errors.As(err, &bind):
 		return reasonBind
+	case errors.Is(err, errOwnEndpoint):
+		return reasonOwnEndpoint
 	case errors.Is(err, errFamilyDisabled):
 		return reasonFamilyNoTarget
 	case errors.As(err, &dns):

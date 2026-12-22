@@ -80,12 +80,17 @@ func compareRun(t *testing.T, transport string, parallel, size, n int) relayRun 
 		if transport == "grpc" {
 			hub = startConfig(t, "1m", relayHost(t, ca, addr, ""))
 		} else {
-			hub = startConfig(t, "1m", tlsHop(t, ca, nil))
+			// One client with a new TLS session per message is what the
+			// admission limits are there to slow down.
+			hub = startConfig(t, "1m", func(cfg, dir string) string {
+				return mustReplace(tlsHop(t, ca, nil)(cfg, dir), "      smtpd.max_connection_starts: 100000\n", "      smtpd.max_connection_starts: 100000\n      smtpd.max_tls_starts: 100000\n")
+			})
 		}
 
 		src := startConfig(t, "1m", func(cfg, dir string) string {
 			if transport == "grpc" {
-				return limits(relaySource(t, ca, addr)(cfg, dir))
+				// The default call window would be what is measured.
+				return limits(mustReplace(relaySource(t, ca, addr)(cfg, dir), "    grpc.destination_instance: mx1\n", "    grpc.destination_instance: mx1\n    grpc.max_rpc_attempts: 1000000\n"))
 			}
 
 			cfg = tlsHop(t, ca, map[string]string{"hub": hub.smtp})(cfg, dir)
@@ -107,6 +112,19 @@ func compareRun(t *testing.T, transport string, parallel, size, n int) relayRun 
 			time.Sleep(20 * time.Millisecond)
 		}
 
+		// A handoff that had to wait for its retry would spoil the figure.
+		reasons := map[string]int{}
+
+		for _, l := range src.logLines("queue", "recipient outcome") {
+			if o := l["outcome"]; o != "delivered" && o != "relayed" {
+				reasons[fmt.Sprint(o, " ", l["reason"], " ", l["code"])]++
+			}
+		}
+
+		if len(reasons) > 0 {
+			t.Errorf("handoffs that did not succeed at once: %v", reasons)
+		}
+
 		r.Seconds = time.Since(start).Seconds()
 		r.PerSecond = float64(n) / r.Seconds
 		r.MeanMillis = r.Seconds * 1000 * float64(parallel) / float64(n)
@@ -125,9 +143,18 @@ func fillQueue(t *testing.T, e *env, n, size int) {
 
 	for w := range 8 {
 		wg.Go(func() {
-			c := e.dialWhenReady()
+			var c *client
 
 			for i := w; i < n; i += 8 {
+				// A session takes a limited number of commands.
+				if i/8%20 == 0 {
+					if c != nil {
+						_ = c.c.Close()
+					}
+
+					c = e.dialWhenReady()
+				}
+
 				if rp := send(t, c, "sender@example.org", []string{"a@example.test"}, content); !strings.HasPrefix(rp, "250 ") {
 					t.Errorf("reply %q", rp)
 

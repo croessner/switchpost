@@ -53,7 +53,7 @@ func closeRelays(routes map[string]Route) {
 
 // openRelay reads a route's credentials again at every activation, so a
 // reload switches to a rotated key; nothing connects yet.
-func openRelay(r config.Route, profiles map[string]config.TLSProfile, calls *relay.Calls) (*Relay, error) {
+func openRelay(r config.Route, profiles map[string]config.TLSProfile, name string, gate *relayGate) (*Relay, error) {
 	host, _, err := net.SplitHostPort(r.GRPCEndpoint)
 	if err != nil {
 		return nil, errors.New("grpc.endpoint: not host:port")
@@ -72,7 +72,11 @@ func openRelay(r config.Route, profiles map[string]config.TLSProfile, calls *rel
 	c := relay.ClientConfig{
 		Endpoint: r.GRPCEndpoint, TLS: tc, Method: a.Method, Service: a.ServiceID, Timeout: r.GRPCTimeout.Std(), Idle: r.GRPCIdle.Std(),
 		PingEvery: r.GRPCKeepalive.Interval.Std(), PingTimeout: r.GRPCKeepalive.Timeout.Std(), PingIdle: r.GRPCKeepalive.Idle,
-		Window: r.GRPCWindow.Std(), MaxCalls: int(r.GRPCMaxCalls), Calls: calls,
+		Window: r.GRPCWindow.Std(), MaxCalls: int(r.GRPCMaxCalls), Calls: gate.calls(name),
+	}
+
+	if gate != nil {
+		c.Dial = func(ctx context.Context, address string) (net.Conn, error) { return gate.own.dial(ctx, "tcp", address) }
 	}
 
 	out := &Relay{Destination: r.GRPCDestination, Service: a.ServiceID}
@@ -136,6 +140,7 @@ type relayGate struct {
 	// windows are the started calls by route; every generation's client of
 	// the route counts in the same one.
 	windows map[string]*relay.Calls
+	own     own
 
 	mu     sync.Mutex
 	active int
@@ -147,8 +152,8 @@ type relayGate struct {
 func newRelayGate(ic config.Instance) *relayGate {
 	return &relayGate{
 		total: int(ic.GRPCMaxActive), perHost: int(ic.GRPCMaxPerEgress), waiting: int(ic.GRPCMaxWaiting), wait: ic.GRPCWait.Std(),
-		windows: map[string]*relay.Calls{},
-		hosts:   map[string]int{}, freed: make(chan struct{}),
+		windows: map[string]*relay.Calls{}, own: ownEndpoints(ic),
+		hosts: map[string]int{}, freed: make(chan struct{}),
 	}
 }
 
@@ -256,6 +261,12 @@ const (
 func (a *run) viaRelay(ctx context.Context, route Route, env smtp.Envelope, sendIdx []int, data *queueConn, results []queuewire.Result) []queuewire.Result {
 	if a.luaHandoff(ctx, route, sendIdx) {
 		return luaDeferFill(results, sendIdx)
+	}
+
+	if a.s.cfg.Own.named(route.NextHop) {
+		a.s.cfg.Log.Error("the route leads back to this instance", "route", a.l.Route, "next_hop", route.NextHop)
+
+		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reasonOwnEndpoint)
 	}
 
 	release, ok := a.s.cfg.RelayGate.acquire(ctx, route.Relay.Destination)

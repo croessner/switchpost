@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,8 @@ type ClientConfig struct {
 	// reload share one, so a reload opens no new window.
 	Calls *Calls
 	Now   func() time.Time
+	// Dial connects to a resolved address; nil uses the system's dialer.
+	Dial func(ctx context.Context, address string) (net.Conn, error)
 }
 
 // Client hands messages to one relay host over a shared channel, which
@@ -91,6 +94,10 @@ func NewClient(c ClientConfig) (*Client, error) {
 		// repeats an RPC, and no resolver changes that.
 		grpc.WithDisableRetry(), grpc.WithDisableServiceConfig(), grpc.WithNoProxy(),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(4 << 20)),
+	}
+
+	if c.Dial != nil {
+		opts = append(opts, grpc.WithContextDialer(c.Dial))
 	}
 
 	if c.PingEvery > 0 {

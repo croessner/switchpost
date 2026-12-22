@@ -114,6 +114,8 @@ type Config struct {
 	// net.Dialer with LocalAddr and the system resolver (M3.4 WP-6).
 	DialFrom   func(ctx context.Context, local netip.Addr, network, address string) (net.Conn, error)
 	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
+	// Own are the instance's own inputs, never a target.
+	Own own
 	// RelayGate bounds the running handoffs to relay hosts; nil sets no
 	// bound (M8.1).
 	RelayGate *relayGate
@@ -211,8 +213,7 @@ func connectTimed(ctx context.Context, network string, dial func(context.Context
 // New returns a service.
 func New(cfg Config) *Service {
 	if cfg.Dial == nil {
-		d := &net.Dialer{Timeout: connectTime}
-		cfg.Dial = d.DialContext
+		cfg.Dial = cfg.Own.dial
 	}
 
 	if cfg.OnError == nil {
@@ -220,7 +221,9 @@ func New(cfg Config) *Service {
 	}
 
 	if cfg.DialFrom == nil {
-		cfg.DialFrom = dialFrom
+		cfg.DialFrom = func(ctx context.Context, local netip.Addr, network, address string) (net.Conn, error) {
+			return cfg.Own.dialer(local).DialContext(ctx, network, address)
+		}
 	}
 
 	dial, from := cfg.Dial, cfg.DialFrom

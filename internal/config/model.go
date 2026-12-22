@@ -243,7 +243,7 @@ type GRPCKeepalive struct {
 
 // GRPCRelay is the receiving side of an instance (grpc.relay, M8.1).
 type GRPCRelay struct {
-	Listen     string                 `cfg:"grpc.listen,format=hostport,reload=restart"`
+	Listen     string                 `cfg:"grpc.listen,format=hostport,reload=restart,view=receive|deliver"`
 	TLSProfile Ref                    `cfg:"grpc.tls_profile_ref,ref=tls_profiles,reload=restart"`
 	Methods    []string               `cfg:"grpc.allowed_methods,enum=shared_secret|mtls|oauth2,max=3,reload=next_session"`
 	Services   map[string]GRPCService `cfg:"grpc.services,max=256,reload=next_session"`
@@ -643,8 +643,9 @@ type Instance struct {
 	TLSRPTOrganization Ref `cfg:"tlsrpt.organization_ref,ref=tlsrpt_organizations,reload=restart,view=deliver"`
 	// SelfEndpoints name this instance as a mail exchanger by host name
 	// or address; with core.hostname they prune the
-	// own MX level and every worse one (M3.4 WP-2b). Only port 25
-	// entries apply to mx routes.
+	// own MX level and every worse one (M3.4 WP-2b; only port 25 entries
+	// apply to mx routes). No fixed route connects to one of them or to a
+	// listener (M10.1).
 	SelfEndpoints []string `cfg:"smtp.self_endpoints,format=hostport,max=64,reload=restart,view=deliver"`
 	// MXLimits bound one delivery pass over the mail exchangers.
 	MXLimits MXLimits `cfg:"smtp.mx_limits,reload=restart,view=deliver"`
@@ -714,8 +715,8 @@ type IPCPeers struct {
 // Listener is one SMTP, submission or LMTP listener of an instance.
 type Listener struct {
 	Protocol  string   `cfg:"smtpd.protocol,required,enum=smtp|submission|lmtp,reload=restart"`
-	Addresses []string `cfg:"smtpd.addresses,required,nonempty,max=16,format=ip,reload=restart"`
-	Port      int64    `cfg:"smtpd.port,required,min=1,max=65535,reload=restart"`
+	Addresses []string `cfg:"smtpd.addresses,required,nonempty,max=16,format=ip,reload=restart,view=receive|deliver"`
+	Port      int64    `cfg:"smtpd.port,required,min=1,max=65535,reload=restart,view=receive|deliver"`
 	// MaxConnections defaults to the instance smtpd.max_connections.
 	MaxConnections int64 `cfg:"smtpd.max_connections,min=1,max=1000000,reload=restart"`
 	// TLSProfile names a tls.profiles entry; TLSMode selects how it is
