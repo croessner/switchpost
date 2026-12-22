@@ -136,7 +136,7 @@ func TestDeliverReload(t *testing.T) {
 	refused := func(what, want string) {
 		t.Helper()
 
-		err := r.reload()
+		err := r.reload(t.Context())
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: %v", what, err)
 		}
@@ -200,7 +200,7 @@ func TestDeliverReload(t *testing.T) {
 		c.Routes["relay"] = config.Route{NextHop: "hub.example.test:587", TLSPolicy: "none"}
 	})
 
-	if err := r.reload(); err != nil || svc.Generation() != 2 {
+	if err := r.reload(t.Context()); err != nil || svc.Generation() != 2 {
 		t.Fatalf("next hop change: %v, generation %d", err, svc.Generation())
 	}
 

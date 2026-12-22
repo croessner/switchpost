@@ -146,7 +146,7 @@ func addAdminCommands(root *cobra.Command) {
 
 	history.Flags().IntVar(&hfrom, "from", 0, "first recipient index of the page (the previous page's next)")
 	history.Flags().IntVar(&hlimit, "limit", 0, "recipients per page (1 to 100, default 50)")
-	adm.AddCommand(listCommand(client, write), configCommand("check", client, write), configCommand("activate", client, write), history, explainCommand(client, write))
+	adm.AddCommand(listCommand(client, write), configCommand("check", client, write), configCommand("activate", client, write), history, explainCommand(client, write), copyFailuresCommand(client, write))
 	adm.AddCommand(status, inspect, mutateCommand("hold", "Hold recipients of a job (all when none is named)", client, write),
 		mutateCommand("release", "Release the operator hold of recipients of a job (all when none is named)", client, write))
 	root.AddCommand(adm)
@@ -272,6 +272,50 @@ func listCommand(client func(*cobra.Command) (*admin.Client, error), write func(
 	cmd.Flags().IntVar(&o.Limit, "limit", 0, "jobs to scan (1 to 100, default 50)")
 	cmd.Flags().StringVar(&o.State, "state", "", "keep jobs with a recipient in this state")
 	cmd.Flags().StringVar(&o.Held, "held", "", "true or false: keep held or unheld jobs")
+
+	return cmd
+}
+
+func copyFailuresCommand(client func(*cobra.Command) (*admin.Client, error), write func(io.Writer, any, func(io.Writer)) error) *cobra.Command {
+	var (
+		after   int64
+		limit   int
+		pending bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "copy-failures",
+		Short: "List one page of the durable failure records of automatic copies",
+		Args:  noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if after < 0 || cmd.Flags().Changed("limit") && (limit < 1 || limit > admin.MaxPage) {
+				return cli.UsageError(fmt.Errorf("--after must not be negative and --limit must be 1 to %d", admin.MaxPage))
+			}
+
+			c, err := client(cmd)
+			if err != nil {
+				return err
+			}
+
+			l, err := c.CopyFailures(cmd.Context(), after, limit, pending)
+			if err != nil {
+				return err
+			}
+
+			return write(cmd.OutOrStdout(), l, func(w io.Writer) {
+				for _, f := range l.Failures {
+					_, _ = fmt.Fprintf(w, "%d %s recipient %d route %s at %s reason %s code %d %s escalated %t\n", f.Sequence, f.QueueID, f.Recipient, f.Route, f.At.Format("2006-01-02T15:04:05Z"), f.Reason, f.Code, f.Enhanced, f.Escalated)
+				}
+
+				if l.Next != 0 {
+					_, _ = fmt.Fprintf(w, "more: --after %d\n", l.Next)
+				}
+			})
+		},
+	}
+	cmd.Flags().Int64Var(&after, "after", 0, "continue after this sequence number")
+	cmd.Flags().IntVar(&limit, "limit", 0, "records per page (1 to 100, default 50)")
+	cmd.Flags().BoolVar(&pending, "pending", false, "only records the queue manager has not yet escalated")
 
 	return cmd
 }

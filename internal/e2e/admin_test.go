@@ -458,6 +458,26 @@ func TestAdminLua(t *testing.T) {
 
 	e.adminOK(`"generation": "2"`, "status")
 
+	// Every other role reviews what it activates on its own SIGHUP, with
+	// its active generation's script (M7.1): a finding is a warning, a
+	// failed review keeps the generation.
+	broken, err := os.ReadFile(e.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, role := range []string{"receive", "cleanup", "deliver"} {
+		e.writeConfig(t, string(soft))
+		e.hup(t, role, "configuration finding", 1)
+		e.hup(t, role, "reload activated", 1)
+		e.writeConfig(t, string(broken))
+		e.hup(t, role, "reload refused, keeping the active generation", 1)
+
+		if l := e.logLines(role, "reload refused, keeping the active generation")[0]; !strings.Contains(fmt.Sprint(l["error"]), "config.check failed") {
+			t.Fatalf("%s: %v", role, l)
+		}
+	}
+
 	// A changed script under the same binding is visible to the active
 	// review, which refuses it here; the candidate's script never reviews
 	// itself.
@@ -534,4 +554,54 @@ func TestDiagnosticsAgree(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestAdminCopyFailures (M7.1): a refused automatic copy is listed by its
+// job and position, without the hidden address, also after the queue's
+// restart; the visible recipient is delivered and the sender hears nothing.
+func TestAdminCopyFailures(t *testing.T) {
+	e := startConfig(t, "1m", func(cfg, _ string) string {
+		cfg = mustReplace(cfg, "    smtpd.limits:\n", `    bcc.rules:
+      - bcc.id: journal
+        bcc.source: always
+        bcc.target: "journal@example.org"
+        bcc.allowed_domains: ["example.org"]
+        bcc.route_ref: relay
+    smtpd.limits:
+`)
+
+		return cfg + fmt.Sprintf("admin.roles:\n  ops:\n    admin.permissions: [inspect]\n    admin.users: [\"%d\"]\n", os.Getuid())
+	})
+
+	e.relay.mu.Lock()
+	e.relay.rcpt = func(string) string { return "550 5.7.1 no copies here" }
+	e.relay.mu.Unlock()
+
+	e.adminOK(`"failures": []`, "copy-failures")
+
+	reply := send(t, e.dial(), "sender@example.test", []string{"user@example.test"}, message)
+	expect(t, reply, "250 2.0.0 Queued as ")
+	qid := strings.TrimPrefix(reply, "250 2.0.0 Queued as ")
+
+	eventually(t, "the failure escalated", func() bool { return len(e.logLines("queue", "automatic copy failed")) == 1 })
+
+	for range 2 {
+		out, errOut, err := e.admin("copy-failures", "--limit", "10")
+		if err != nil || !strings.Contains(out, fmt.Sprintf("%q: %q", "queue_id", qid)) || !strings.Contains(out, `"code": 550`) {
+			t.Fatalf("listing: %v %s %s", err, out, errOut)
+		}
+
+		if strings.Contains(out, "journal@") {
+			t.Fatalf("the hidden address is listed: %s", out)
+		}
+
+		if _, err := e.stop("queue"); err != nil {
+			t.Fatal(err)
+		}
+
+		e.restart("queue")
+		e.waitSocket("admin.sock")
+	}
+
+	e.adminOK(`"failures": []`, "copy-failures", "--pending")
 }

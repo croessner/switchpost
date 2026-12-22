@@ -715,7 +715,7 @@ func (b *Budgets) Reserve(src netip.Addr, claims []Claim) ([]bool, []time.Time, 
 		domain := budgetDomain(c.Domain)
 		b.lastSrc[domain] = src
 		pair := pairKey(src, domain)
-		checks := []check{{ipKey, b.ip[src]}, {pair, b.braked(pair, c.Limits, now)}}
+		checks := []check{{ipKey, b.ip[src]}, {pair, c.Limits}}
 
 		if len(c.Limits) > 0 {
 			b.pairLimits[pair] = c.Limits
@@ -727,10 +727,8 @@ func (b *Budgets) Reserve(src netip.Addr, claims []Claim) ([]bool, []time.Time, 
 		)
 
 		for _, ch := range checks {
-			for _, l := range ch.limits {
-				if t, full := b.full(ch.key, l, pending[ch.key], now); full && t.After(wait) {
-					wait, scope = t, limitScope(ch.key)
-				}
+			if t, full := b.room(ch.key, ch.limits, pending[ch.key], now); full && t.After(wait) {
+				wait, scope = t, limitScope(ch.key)
 			}
 		}
 
@@ -770,6 +768,40 @@ func (b *Budgets) hold(now time.Time, pending map[string]int64) (uint64, error) 
 	id := b.nextID + 1
 
 	return id, b.write(budgetRecord{T: now, Keys: pending, ID: id})
+}
+
+// room reports whether one more command exceeds a limit under key, and if
+// so the earliest time it fits: when enough events have aged out, or once
+// a brake that ends sooner lifts the limit it lowered.
+func (b *Budgets) room(key string, limits []Limit, pending int64, now time.Time) (time.Time, bool) {
+	for at := now; ; {
+		var wait time.Time
+
+		for _, l := range b.braked(key, limits, at) {
+			if t, full := b.full(key, l, pending, at); full && t.After(wait) {
+				wait = t
+			}
+		}
+
+		if wait.IsZero() {
+			return at, at.After(now)
+		}
+
+		// The first brake to end before that time may bring room.
+		end := wait
+
+		for _, k := range b.brakes[key] {
+			if k.Until.After(at) && k.Until.Before(end) {
+				end = k.Until
+			}
+		}
+
+		if end.Equal(wait) {
+			return wait, true
+		}
+
+		at = end
+	}
 }
 
 // full reports whether one more command exceeds l under key, and if so
@@ -901,11 +933,9 @@ func (b *Budgets) Peek(src netip.Addr, claims []Claim) ([]time.Time, bool) {
 
 		s = s.Unmap()
 
-		for key, limits := range map[string][]Limit{"ip " + s.String(): b.ip[s], pairKey(s, domain): b.braked(pairKey(s, domain), c.Limits, now)} {
-			for _, l := range limits {
-				if t, full := b.full(key, l, 0, now); full && t.After(waits[i]) {
-					waits[i], scopes[i] = t, limitScope(key)
-				}
+		for key, limits := range map[string][]Limit{"ip " + s.String(): b.ip[s], pairKey(s, domain): c.Limits} {
+			if t, full := b.room(key, limits, 0, now); full && t.After(waits[i]) {
+				waits[i], scopes[i] = t, limitScope(key)
 			}
 		}
 

@@ -33,6 +33,25 @@ type fakeStore struct {
 	err    error
 }
 
+func (f *fakeStore) CopyFailures(_ context.Context, after int64, limit int, pending bool) ([]queue.CopyFailure, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	var out []queue.CopyFailure
+
+	for seq := after + 1; seq <= 3 && len(out) < limit; seq++ {
+		if c := (queue.CopyFailure{Seq: seq, QID: "Q1", Recipient: 1, Route: "archive", Code: 550, Enhanced: "5.7.1", Reason: "smtp.rcpt", At: time.Unix(1700000000, 0), Escalated: seq < 3}); !pending || !c.Escalated {
+			out = append(out, c)
+		}
+	}
+
+	return out, nil
+}
+
 func (f *fakeStore) Events(_ context.Context, qid queue.QueueID, from, count int) ([]queue.Event, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -495,6 +514,8 @@ func TestSocket(t *testing.T) {
 		t.Fatalf("unknown job: %v", err)
 	}
 
+	checkCopyFailures(t, c)
+
 	other := &Client{Socket: path, Server: self + 1, Timeout: 5 * time.Second, Hint: "check core.queue_uid"}
 	if _, err := other.Status(context.Background()); err == nil || !errors.Is(err, ipc.ErrServerRefused) || !strings.Contains(err.Error(), "check core.queue_uid") {
 		t.Fatalf("socket of another user accepted: %v", err)
@@ -508,6 +529,26 @@ func TestSocket(t *testing.T) {
 
 	if _, err := net.Dial("unix", path); err == nil {
 		t.Fatal("socket still served after stop")
+	}
+}
+
+// checkCopyFailures pages the three records of fakeStore and filters the
+// pending one.
+func checkCopyFailures(t *testing.T, c *Client) {
+	t.Helper()
+
+	first, err := c.CopyFailures(context.Background(), 0, 2, false)
+	if err != nil || len(first.Failures) != 2 || first.Next != 2 || first.Failures[0].QueueID != "Q1" || first.Failures[0].Code != 550 || !first.Failures[0].Escalated {
+		t.Fatalf("first page %+v %v", first, err)
+	}
+
+	rest, err := c.CopyFailures(context.Background(), first.Next, 2, false)
+	if err != nil || len(rest.Failures) != 1 || rest.Failures[0].Sequence != 3 || rest.Next != 0 {
+		t.Fatalf("second page %+v %v", rest, err)
+	}
+
+	if p, err := c.CopyFailures(context.Background(), 0, 0, true); err != nil || len(p.Failures) != 1 || p.Failures[0].Escalated {
+		t.Fatalf("pending %+v %v", p, err)
 	}
 }
 

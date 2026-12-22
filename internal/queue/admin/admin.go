@@ -79,6 +79,29 @@ type JobList struct {
 	Next string       `json:"next,omitempty"`
 }
 
+// CopyFailureList is GET /v1/copy-failures (M7.1): the durable records of
+// failed automatic copies in sequence order and, when more may follow, the
+// sequence number to continue after.
+type CopyFailureList struct {
+	Failures []CopyFailure `json:"failures"`
+	Next     int64         `json:"next,omitempty"`
+}
+
+// CopyFailure is one failed automatic copy: the job and the position of
+// its hidden recipient, never the address. Escalated reports that the
+// queue manager logged it for the operator.
+type CopyFailure struct {
+	Sequence  int64     `json:"sequence"`
+	QueueID   string    `json:"queue_id"`
+	Recipient int       `json:"recipient"`
+	Route     string    `json:"route"`
+	At        time.Time `json:"at,omitzero"`
+	Code      int       `json:"code,omitempty"`
+	Enhanced  string    `json:"enhanced,omitempty"`
+	Reason    string    `json:"reason"`
+	Escalated bool      `json:"escalated"`
+}
+
 // ConfigPlan answers POST /v1/config/check and /v1/config/activate: the
 // paths of the queue view that differ from the active generation, the
 // values that need a restart (any refuses activation) and whether the

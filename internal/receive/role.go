@@ -21,6 +21,7 @@ import (
 	"github.com/croessner/switchpost/internal/dkim2"
 	"github.com/croessner/switchpost/internal/dnsprofile"
 	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/nauthilus"
 	"github.com/croessner/switchpost/internal/worker"
@@ -206,6 +207,12 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	r := &role{o: o, tel: NewTelemetry(o.Metrics), adm: newAdmission(), gens: &gens{cur: first}, instance: make(chan struct{}, ic.MaxConnections)}
 	defer r.gens.stop()
 
+	if r.review, err = luahost.NewReviewer(o.Instance, ic, o.Gen, o.Log); err != nil {
+		return fmt.Errorf("receive: lua: %w", err)
+	}
+
+	defer func() { r.review.Close() }()
+
 	if waitForCleanup(ctx, first.p, o.Log); ctx.Err() != nil {
 		return nil // stopped before cleanup became ready
 	}
@@ -283,6 +290,9 @@ type role struct {
 	o        RoleOptions
 	gens     *gens
 	instance chan struct{}
+	// review runs the active generation's config.check bindings over a
+	// candidate (M7.1).
+	review *luahost.Reviewer
 }
 
 // reloadLoop serves reload requests until ctx ends.
@@ -294,7 +304,7 @@ func (r *role) reloadLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-r.o.Reload:
-			err := r.reload(next)
+			err := r.reload(ctx, next)
 			if err == nil {
 				next++
 			}
@@ -315,7 +325,7 @@ func (r *role) reloadLoop(ctx context.Context) {
 
 // reload builds and activates a candidate; the active generation stays
 // on any failure (POLICY "Preserve the last valid generation").
-func (r *role) reload(id uint64) error {
+func (r *role) reload(ctx context.Context, id uint64) error {
 	if r.o.Candidates == nil {
 		return errors.New("no configuration source for reload")
 	}
@@ -337,12 +347,21 @@ func (r *role) reload(id uint64) error {
 	o := r.o
 	o.Config, o.TLS, o.Nauthilus, o.Routes, o.DNS = c.Config, c.TLS, c.Nauthilus, c.Routes, c.DNS
 
-	g, err := buildGeneration(o, id)
+	review, err := r.review.Next(ctx, c.Config, c.Gen, r.gens.current())
 	if err != nil {
 		return err
 	}
 
+	g, err := buildGeneration(o, id)
+	if err != nil {
+		review.Close()
+
+		return err
+	}
+
 	r.gens.swap(g)
+	r.review.Close()
+	r.review = review
 
 	if r.o.Activated != nil {
 		r.o.Activated(c)

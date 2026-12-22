@@ -187,7 +187,7 @@ func TestQueueRows(t *testing.T) {
 		t.Fatalf("profile %+v at the first failure", p)
 	}
 
-	if !h.Paces() {
+	if !h.Has("queue.pace") {
 		t.Fatal("the pace binding is not seen")
 	}
 
@@ -237,7 +237,7 @@ func TestQueueRowsObserved(t *testing.T) {
 	}
 
 	var none luaHolder
-	if none.Classify(ctx, submitted, 1) != "" || none.Retry(ctx, repeated) != nil || none.Pace(ctx, repeated) != nil || none.DeferReport(ctx, delayed) || none.Paces() {
+	if none.Classify(ctx, submitted, 1) != "" || none.Retry(ctx, repeated) != nil || none.Pace(ctx, repeated) != nil || none.DeferReport(ctx, delayed) || none.Has("queue.pace") {
 		t.Fatal("advice without a runtime")
 	}
 

@@ -66,7 +66,9 @@ func (a *fakeAdvice) ReportResult(r ReportFacts) {
 	a.done = append(a.done, r)
 }
 
-func (a *fakeAdvice) Paces() bool { return a.brake != nil }
+func (a *fakeAdvice) Has(stage string) bool {
+	return stage == "queue.pace" && a.brake != nil || stage == "queue.retry" && a.profile != nil
+}
 
 func adviseFixture(t *testing.T, a *fakeAdvice, classes map[string]int) *fixture {
 	t.Helper()

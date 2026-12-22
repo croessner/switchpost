@@ -95,8 +95,8 @@ func TestContract(t *testing.T) {
 		}
 	}
 
-	if documented != 9 {
-		t.Errorf("%d documented operations, the server has 9", documented)
+	if documented != 10 {
+		t.Errorf("%d documented operations, the server has 10", documented)
 	}
 }
 
@@ -120,6 +120,7 @@ func TestContractSchemas(t *testing.T) {
 		"Status": Status{}, "Job": Job{}, "Recipient": Recipient{}, "Mutation": Mutation{}, "Result": Result{},
 		"JobSummary": JobSummary{}, "JobList": JobList{}, "ConfigPlan": ConfigPlan{}, "Activation": Activation{},
 		"History": History{}, "Event": Event{}, "ConfigFinding": ConfigFinding{}, "Explained": Explained{}, "Explanation": Explanation{},
+		"CopyFailureList": CopyFailureList{}, "CopyFailure": CopyFailure{},
 	} {
 		got := keys(get(get(schemas, name), "properties"))
 		want := jsonFields(reflect.TypeOf(v))
@@ -196,6 +197,10 @@ func TestContractResponses(t *testing.T) {
 			"200": {uid: 100, path: "/v1/jobs?limit=1"}, "400": {uid: 100, path: "/v1/jobs?limit=0"}, "403": {uid: 300, path: "/v1/jobs"},
 			"503": {uid: 100, path: "/v1/jobs", broken: true},
 		},
+		"/v1/copy-failures get": {
+			"200": {uid: 100, path: "/v1/copy-failures?limit=1"}, "400": {uid: 100, path: "/v1/copy-failures?after=x"}, "403": {uid: 300, path: "/v1/copy-failures"},
+			"503": {uid: 100, path: "/v1/copy-failures", broken: true},
+		},
 		"/v1/config/check post": {
 			"200": {uid: 400, path: "/v1/config/check"}, "403": {uid: 500, path: "/v1/config/check"},
 			"409": {uid: 400, path: "/v1/config/check", refuse: errors.New("candidate does not compile")},
@@ -265,8 +270,8 @@ func TestContractResponses(t *testing.T) {
 		}
 	}
 
-	if seen != 2+5+5+5+6+6+4+4+5 {
-		t.Errorf("%d statuses driven, want 42", seen)
+	if seen != 2+5+5+5+6+6+4+4+4+5 {
+		t.Errorf("%d statuses driven, want 46", seen)
 	}
 }
 

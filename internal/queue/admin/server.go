@@ -33,6 +33,7 @@ type Store interface {
 	HoldChecked(ctx context.Context, qid queue.QueueID, rcpts []int, lock string, release bool, version string) ([]int, string, error)
 	Jobs(ctx context.Context, after queue.QueueID, limit int) ([]queue.QueueID, error)
 	Events(ctx context.Context, qid queue.QueueID, from, count int) ([]queue.Event, error)
+	CopyFailures(ctx context.Context, after int64, limit int, pending bool) ([]queue.CopyFailure, error)
 }
 
 // ConfigControl plans (Check) and activates (Activate) the configuration
@@ -348,6 +349,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/jobs/{qid}", s.guard(PermInspect, s.job))
 	mux.HandleFunc("GET /v1/jobs/{qid}/events", s.guard(PermInspect, s.events))
 	mux.HandleFunc("GET /v1/jobs/{qid}/explain", s.guard(PermInspect, s.explain))
+	mux.HandleFunc("GET /v1/copy-failures", s.guard(PermInspect, s.copyFailures))
 	mux.HandleFunc("POST /v1/config/check", s.guard(PermSimulate, s.configCheck))
 	mux.HandleFunc("POST /v1/config/activate", s.guard(PermActivate, s.configActivate))
 	mux.HandleFunc("POST /v1/jobs/{qid}/hold", s.guard(PermMutate, s.mutate(false)))
@@ -604,6 +606,67 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, p Peer) {
 	}
 
 	s.Log.Debug("admin query", p.attr(), "operation", "list", "scanned", len(qids), "matched", len(out.Jobs))
+	answer(w, http.StatusOK, out)
+}
+
+// copyFailures lists the durable failure records of automatic copies.
+func (s *Server) copyFailures(w http.ResponseWriter, r *http.Request, p Peer) {
+	q := r.URL.Query()
+	after, limit := int64(0), DefaultPage
+
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > MaxPage {
+			problem(w, http.StatusBadRequest, CodeInvalid, "limit must be 1 to "+strconv.Itoa(MaxPage))
+
+			return
+		}
+
+		limit = n
+	}
+
+	if v := q.Get("after"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			problem(w, http.StatusBadRequest, CodeInvalid, "after must be a sequence number")
+
+			return
+		}
+
+		after = n
+	}
+
+	pending := q.Get("pending")
+	if pending != "" && pending != "true" && pending != "false" {
+		problem(w, http.StatusBadRequest, CodeInvalid, "pending must be true or false")
+
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), s.timeout())
+	defer cancel()
+
+	list, err := s.Store.CopyFailures(ctx, after, limit, pending == "true")
+	if err != nil {
+		problem(w, http.StatusServiceUnavailable, CodeUnavailable, "the queue store did not answer")
+
+		return
+	}
+
+	out := CopyFailureList{Failures: []CopyFailure{}}
+
+	for _, f := range list {
+		out.Failures = append(out.Failures, CopyFailure{
+			Sequence: f.Seq, QueueID: f.QID, Recipient: f.Recipient, Route: f.Route, At: f.At.UTC(),
+			Code: f.Code, Enhanced: f.Enhanced, Reason: f.Reason, Escalated: f.Escalated,
+		})
+	}
+
+	if len(list) == limit {
+		out.Next = list[len(list)-1].Seq
+	}
+
+	s.Log.Debug("admin query", p.attr(), "operation", "copy_failures", "listed", len(out.Failures))
 	answer(w, http.StatusOK, out)
 }
 

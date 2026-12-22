@@ -663,3 +663,57 @@ func TestBudgetBrake(t *testing.T) {
 
 	_ = b.Close()
 }
+
+// TestBudgetBrakeWait (M7.1): a recipient held back by a rate reduction
+// waits for the window or the reduction's end, whichever brings room
+// first, also behind a second one, never for the reduced window beyond it.
+func TestBudgetBrakeWait(t *testing.T) {
+	clk := &budgetClock{t: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)}
+	hourly := []Limit{{Window: time.Hour, Max: 10}}
+
+	b, err := OpenBudgets(budgetDir(t), map[netip.Addr][]Limit{}, time.Hour, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	_, _, r, err := b.Reserve(egressIP, claims("slow.example", 5, hourly))
+	if err != nil || b.Settle(r, nil) != nil {
+		t.Fatal(err)
+	}
+
+	lower := func(percent int64, d time.Duration) {
+		t.Helper()
+
+		if _, _, err := b.Brake(egressIP, "slow.example", hourly, percent, d, "pace", "busy"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wait := func(want time.Duration) {
+		t.Helper()
+
+		at := clk.now().Add(want)
+
+		g, waits, _, err := b.Reserve(egressIP, claims("slow.example", 1, hourly))
+		if err != nil || g[0] || !waits[0].Equal(at) {
+			t.Fatalf("granted %v until %v (%v), want %v", g, waits, err, at)
+		}
+
+		if waits, blocked := b.Peek(egressIP, claims("slow.example", 1, hourly)); !blocked || !waits[0].Equal(at) {
+			t.Fatalf("peek %v until %v, want %v", blocked, waits, at)
+		}
+	}
+
+	lower(50, 5*time.Minute)
+	wait(5 * time.Minute)
+
+	// The lower one ends first, but the other still holds.
+	lower(10, time.Minute)
+	wait(5 * time.Minute)
+
+	// Past the window the age of the events decides.
+	lower(20, 2*time.Hour)
+	wait(time.Hour)
+}

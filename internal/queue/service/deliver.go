@@ -84,7 +84,7 @@ func (s *Service) report(c *ipc.Conn, m ipc.Message) error {
 
 		var job queue.Job
 
-		if known && ierr == nil && s.cfg.Advice != nil {
+		if known && ierr == nil && s.advised(stored) {
 			// Read before the report: the advice sees the attempt's own
 			// counts. Without the job it is left out.
 			if j, ok, jerr := s.cfg.Store.Job(ctx, info.QID); ok && jerr == nil {

@@ -169,9 +169,17 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	defer reloads.Wait()
 
 	if o.Reload != nil {
-		r := &reloader{o: o, svc: svc}
+		review, err := luahost.NewReviewer(o.Instance, ic, o.Gen, o.Log)
+		if err != nil {
+			return fmt.Errorf("cleanup: lua: %w", err)
+		}
 
-		reloads.Go(func() { r.loop(ctx) })
+		r := &reloader{o: o, svc: svc, review: review}
+
+		reloads.Go(func() {
+			r.loop(ctx)
+			r.review.Close()
+		})
 	}
 
 	err = svc.Run(ctx, l)
@@ -187,6 +195,9 @@ type reloader struct {
 	o    RoleOptions
 	svc  *Service
 	next uint64
+	// review runs the active generation's config.check bindings over a
+	// candidate (M7.1).
+	review *luahost.Reviewer
 }
 
 func (r *reloader) loop(ctx context.Context) {
@@ -197,7 +208,7 @@ func (r *reloader) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-r.o.Reload:
-			err := r.reload()
+			err := r.reload(ctx)
 			if err == nil {
 				r.next++
 			}
@@ -216,7 +227,7 @@ func (r *reloader) loop(ctx context.Context) {
 	}
 }
 
-func (r *reloader) reload() error {
+func (r *reloader) reload(ctx context.Context) error {
 	if r.o.Candidates == nil {
 		return errors.New("no configuration source for reload")
 	}
@@ -245,8 +256,15 @@ func (r *reloader) reload() error {
 		return fmt.Errorf("changes need a restart: %s", strings.Join(slices.Compact(bound), ", "))
 	}
 
+	review, err := r.review.Next(ctx, c.Config, c.Gen, r.svc.Generation())
+	if err != nil {
+		return err
+	}
+
 	rt, err := luahost.Open(r.o.Instance, c.Config, luareg.RoleCleanup)
 	if err != nil {
+		review.Close()
+
 		return fmt.Errorf("cleanup: %w", err)
 	}
 
@@ -256,6 +274,9 @@ func (r *reloader) reload() error {
 	}
 
 	r.svc.Activate(Update{ID: r.next, Policy: policy, MaxRecipients: int(c.Config.MaxFinalRecipient), StagingMax: c.Config.Staging.MaxBytes, Handoff: c.Config.HandoffTimeout.Std()})
+
+	r.review.Close()
+	r.review = review
 
 	if r.o.Activated != nil {
 		r.o.Activated(c)

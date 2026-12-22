@@ -26,9 +26,9 @@ type Advisor interface {
 	DeferReport(ctx context.Context, r ReportFacts) bool
 	// ReportResult observes a recorded report outcome.
 	ReportResult(r ReportFacts)
-	// Paces reports whether Pace has a binding, so failures are counted
-	// only then.
-	Paces() bool
+	// Has reports whether a row has a binding, so what only the advice
+	// needs is read or counted only then.
+	Has(stage string) bool
 }
 
 // Failure is a recorded or reported temporary failure of one recipient.
@@ -125,6 +125,11 @@ func temporary(r queue.Result) bool {
 	return r.Outcome == queue.OutcomeDeferred && !queue.NoAttempt(r.Reason) && r.Reason != queue.ReasonHeld
 }
 
+// advised reports results the retry or pace row would see.
+func (s *Service) advised(res []queue.Result) bool {
+	return s.cfg.Advice != nil && slices.ContainsFunc(res, temporary) && (s.cfg.Advice.Has("queue.retry") || s.cfg.Advice.Has("queue.pace"))
+}
+
 // failures describes the temporary failures among res, one per distinct
 // diagnostic, domain and count, with the results each stands for; skip
 // leaves one out.
@@ -176,7 +181,7 @@ func (s *Service) failures(j queue.Job, route string, res []queue.Result, skip f
 // spaced returns res with the retry profiles the advice named. A failure
 // soft bounce made temporary is the queue's own decision and takes none.
 func (s *Service) spaced(ctx context.Context, j queue.Job, route string, res []queue.Result, soft []bool) []queue.Result {
-	if s.cfg.Advice == nil {
+	if s.cfg.Advice == nil || !s.cfg.Advice.Has("queue.retry") {
 		return res
 	}
 
@@ -213,7 +218,7 @@ func (s *Service) spaced(ctx context.Context, j queue.Job, route string, res []q
 // brakes asks for a rate reduction once per failing domain, after the
 // failure is recorded.
 func (s *Service) brakes(ctx context.Context, j queue.Job, route string, res []queue.Result) []queuewire.Brake {
-	if s.cfg.Advice == nil || !s.cfg.Advice.Paces() {
+	if s.cfg.Advice == nil || !s.cfg.Advice.Has("queue.pace") {
 		return nil
 	}
 

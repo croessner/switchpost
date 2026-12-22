@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/luahost"
 )
 
 // reloader builds and activates candidates; the active generation stays
@@ -20,6 +21,9 @@ type reloader struct {
 	// active are the routes of the active generation.
 	active map[string]Route
 	next   uint64
+	// review runs the active generation's config.check bindings over a
+	// candidate (M7.1).
+	review *luahost.Reviewer
 }
 
 func (r *reloader) loop(ctx context.Context) {
@@ -30,7 +34,7 @@ func (r *reloader) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-r.o.Reload:
-			err := r.reload()
+			err := r.reload(ctx)
 			if err == nil {
 				r.next++
 			}
@@ -49,7 +53,7 @@ func (r *reloader) loop(ctx context.Context) {
 	}
 }
 
-func (r *reloader) reload() error {
+func (r *reloader) reload(ctx context.Context) error {
 	if r.o.Candidates == nil {
 		return errors.New("no configuration source for reload")
 	}
@@ -94,14 +98,22 @@ func (r *reloader) reload() error {
 		return fmt.Errorf("changes need a restart: %s", strings.Join(slices.Compact(bound), ", "))
 	}
 
+	review, err := r.review.Next(ctx, ic, c.Gen, r.svc.Generation())
+	if err != nil {
+		return err
+	}
+
 	regs, err := openHooks(ic, c.Config.TLS)
 	if err != nil {
+		review.Close()
+
 		return err
 	}
 
 	lua, sel, maps, err := openPlans(r.o.Instance, ic, r.o.Log)
 	if err != nil {
 		closeHooks(0, gen{hooks: regs})
+		review.Close()
 
 		return err
 	}
@@ -109,6 +121,9 @@ func (r *reloader) reload() error {
 	r.svc.cfg.Telemetry.prime(routes)
 	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: sel, Maps: maps, Hooks: regs, LocalName: localName(ic), Lua: lua})
 	r.active = routes
+
+	r.review.Close()
+	r.review = review
 
 	if r.o.Activated != nil {
 		r.o.Activated(c)

@@ -205,6 +205,34 @@ func (c *Client) List(ctx context.Context, o ListOptions) (JobList, error) {
 	return l, c.call(ctx, http.MethodGet, path, nil, &l)
 }
 
+// CopyFailures reads one page of the failure records of automatic copies
+// after a sequence number (limit 0: the server's default); pending keeps
+// those not yet escalated.
+func (c *Client) CopyFailures(ctx context.Context, after int64, limit int, pending bool) (CopyFailureList, error) {
+	q := url.Values{}
+
+	if after > 0 {
+		q.Set("after", strconv.FormatInt(after, 10))
+	}
+
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+
+	if pending {
+		q.Set("pending", "true")
+	}
+
+	path := "/v1/copy-failures"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+
+	var l CopyFailureList
+
+	return l, c.call(ctx, http.MethodGet, path, nil, &l)
+}
+
 // CheckConfig plans the configuration candidate on disk without
 // activating it.
 func (c *Client) CheckConfig(ctx context.Context) (ConfigPlan, error) {

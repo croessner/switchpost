@@ -208,7 +208,7 @@ func (r *reloader) reload(ctx context.Context, dry bool) (admin.ConfigPlan, erro
 // candidate; a candidate never reviews itself (ARCHITECTURE "Reports and
 // additional advisory functions").
 func (r *reloader) review(ctx context.Context, c Candidate, digests map[string]string, plan *admin.ConfigPlan) error {
-	fields, known := candidateFields(r.cur, c.Gen, r.o.Instance, plan.Generation, r.digests, digests)
+	fields, known := luahost.CandidateFields(r.cur, c.Gen, r.o.Instance, plan.Generation, r.digests, digests)
 
 	findings, err := r.lua.checkConfig(ctx, fields, known)
 	plan.Findings = findings

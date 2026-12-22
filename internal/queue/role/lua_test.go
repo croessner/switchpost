@@ -172,11 +172,11 @@ func TestLuaConfigCheck(t *testing.T) {
 	}
 
 	_, err = h.checkConfig(context.Background(), map[string]any{"candidate": map[string]any{}, "changed_paths": []any{"bogus"}, "previous_generation": "1"}, known)
-	if !errors.Is(err, errCheckBlocked) || strings.Contains(err.Error(), "no/such/path") {
+	if !errors.Is(err, luahost.ErrCheckBlocked) || strings.Contains(err.Error(), "no/such/path") {
 		t.Fatalf("unverifiable path: %v", err)
 	}
 
-	if _, err := h.checkConfig(context.Background(), map[string]any{"candidate": map[string]any{}, "changed_paths": []any{}}, known); !errors.Is(err, errCheckBlocked) {
+	if _, err := h.checkConfig(context.Background(), map[string]any{"candidate": map[string]any{}, "changed_paths": []any{}}, known); !errors.Is(err, luahost.ErrCheckBlocked) {
 		t.Fatalf("script error: %v", err)
 	}
 
@@ -302,7 +302,7 @@ func TestCandidateFields(t *testing.T) {
 	host := "core.instances/" + inst + "/core.hostname"
 	src := "core.instances/" + inst + "/lua.bindings/review/lua.source_sha256"
 
-	fields, known := candidateFields(cur, next, inst, "4", map[string]string{"review": "aa", "same": "bb"}, map[string]string{"review": "cc", "same": "bb"})
+	fields, known := luahost.CandidateFields(cur, next, inst, "4", map[string]string{"review": "aa", "same": "bb"}, map[string]string{"review": "cc", "same": "bb"})
 
 	// The changed key file is listed, its value never offered.
 	if got := fields["changed_paths"]; !slices.Equal(got.([]any), []any{host, src, key}) {
@@ -327,7 +327,7 @@ func TestCandidateFields(t *testing.T) {
 		}
 	}
 
-	if f, _ := candidateFields(cur, cur, inst, "4", nil, nil); len(f["changed_paths"].([]any)) != 0 {
+	if f, _ := luahost.CandidateFields(cur, cur, inst, "4", nil, nil); len(f["changed_paths"].([]any)) != 0 {
 		t.Fatalf("no change: %v", f["changed_paths"])
 	}
 }
@@ -406,7 +406,7 @@ func TestLuaReviewOutOfTime(t *testing.T) {
 	defer cancel()
 
 	_, err := h.checkConfig(ctx, map[string]any{"candidate": map[string]any{}, "changed_paths": []any{}, "previous_generation": "1"}, func(string) bool { return false })
-	if !errors.Is(err, admin.ErrReloaderBusy) || errors.Is(err, errCheckBlocked) {
+	if !errors.Is(err, admin.ErrReloaderBusy) || errors.Is(err, luahost.ErrCheckBlocked) {
 		t.Fatalf("review out of time: %v", err)
 	}
 }

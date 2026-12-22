@@ -112,14 +112,14 @@ func TestReloadRefused(t *testing.T) {
 
 	loadErr = io.ErrUnexpectedEOF
 
-	if err := r.reload(); err == nil {
+	if err := r.reload(t.Context()); err == nil {
 		t.Fatal("a failed load activated")
 	}
 
 	loadErr = nil
 	next.Staging.MaxConcurrent = 8
 
-	if err := r.reload(); err == nil || !strings.Contains(err.Error(), "cleanup.max_concurrent_messages") {
+	if err := r.reload(t.Context()); err == nil || !strings.Contains(err.Error(), "cleanup.max_concurrent_messages") {
 		t.Fatalf("limiter change: %v", err)
 	}
 
@@ -127,7 +127,7 @@ func TestReloadRefused(t *testing.T) {
 	next.BeforeQueueRules = []config.CleanupRule{{LuaRef: "missing"}}
 	next.LuaBindings = map[string]config.LuaBinding{"missing": {APIVersion: 1, Language: "lua51", File: "nope.lua", Stage: "cleanup.before_queue"}}
 
-	if err := r.reload(); err == nil {
+	if err := r.reload(t.Context()); err == nil {
 		t.Fatal("a binding without its script activated")
 	}
 
@@ -143,7 +143,7 @@ func TestReloadRefused(t *testing.T) {
 		t.Fatalf("start handoff %v", g.handoff)
 	}
 
-	if err := r.reload(); err != nil || svc.Generation() != 2 || svc.limit() != 3 {
+	if err := r.reload(t.Context()); err != nil || svc.Generation() != 2 || svc.limit() != 3 {
 		t.Fatalf("valid candidate: %v, generation %d", err, svc.Generation())
 	}
 

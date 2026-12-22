@@ -181,6 +181,30 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/copy-failures:
+    get:
+      operationId: copyFailures
+      summary: One page of the durable failure records of automatic copies, in sequence order.
+      description: |
+        A record names the job and the position of its hidden recipient, never the address,
+        and outlives the job. The newest 1000 escalated records are kept, a pending one
+        always. A record with a lower number can be committed after a higher one was listed,
+        so only a listing with `pending=true` from 0 is sure to show every record that
+        waits; `next` continues a page.
+      x-permission: inspect
+      parameters:
+        - {name: after, in: query, description: "Sequence number to continue after.", schema: {type: integer, minimum: 0, default: 0}}
+        - {name: limit, in: query, description: "Records per page.", schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {name: pending, in: query, description: "true keeps records the queue manager has not yet escalated.", schema: {type: boolean, default: false}}
+      responses:
+        "200":
+          description: The page.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CopyFailureList"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /v1/config/check:
     post:
       operationId: configCheck
@@ -377,6 +401,29 @@ components:
           type: array
           items: {$ref: "#/components/schemas/JobSummary"}
         next: {type: string}
+    CopyFailureList:
+      type: object
+      additionalProperties: false
+      required: [failures]
+      properties:
+        failures:
+          type: array
+          items: {$ref: "#/components/schemas/CopyFailure"}
+        next: {type: integer}
+    CopyFailure:
+      type: object
+      additionalProperties: false
+      required: [sequence, queue_id, recipient, route, reason, escalated]
+      properties:
+        sequence: {type: integer}
+        queue_id: {type: string}
+        recipient: {type: integer, description: "The hidden recipient's index in the job."}
+        route: {type: string}
+        at: {type: string, format: date-time}
+        code: {type: integer, description: "The deciding SMTP reply, if any."}
+        enhanced: {type: string}
+        reason: {type: string, description: "A fixed diagnostic key."}
+        escalated: {type: boolean, description: "The queue manager logged it for the operator."}
     ConfigPlan:
       type: object
       additionalProperties: false

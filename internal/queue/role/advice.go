@@ -232,12 +232,12 @@ func (h *luaHolder) Pace(ctx context.Context, f service.Failure) *queuewire.Brak
 	return out
 }
 
-// Paces implements service.Advisor.
-func (h *luaHolder) Paces() bool {
+// Has implements service.Advisor.
+func (h *luaHolder) Has(stage string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return h.cur != nil && len(h.cur.rows["queue.pace"]) > 0
+	return h.cur != nil && len(h.cur.rows[stage]) > 0
 }
 
 // DeferReport implements service.Advisor.

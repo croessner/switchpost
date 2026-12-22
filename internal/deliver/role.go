@@ -20,6 +20,7 @@ import (
 	"github.com/croessner/switchpost/internal/dnsprofile"
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/mtasts"
 	"github.com/croessner/switchpost/smtp"
@@ -406,10 +407,8 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	var reloads sync.WaitGroup
 	defer reloads.Wait()
 
-	if o.Reload != nil {
-		r := &reloader{o: o, svc: svc, budgets: budgets, active: routes}
-
-		reloads.Go(func() { r.loop(ctx) })
+	if err := startReloads(ctx, &reloads, &reloader{o: o, svc: svc, budgets: budgets, active: routes}, ic); err != nil {
+		return err
 	}
 
 	hard, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -432,6 +431,27 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	}
 
 	return err
+}
+
+// startReloads serves the role's reload requests until ctx ends.
+func startReloads(ctx context.Context, wg *sync.WaitGroup, r *reloader, ic config.Instance) error {
+	if r.o.Reload == nil {
+		return nil
+	}
+
+	review, err := luahost.NewReviewer(r.o.Instance, ic, r.o.Gen, r.o.Log)
+	if err != nil {
+		return fmt.Errorf("deliver: lua: %w", err)
+	}
+
+	r.review = review
+
+	wg.Go(func() {
+		r.loop(ctx)
+		r.review.Close()
+	})
+
+	return nil
 }
 
 // watchBudgets ends the role's context when the counters break: that

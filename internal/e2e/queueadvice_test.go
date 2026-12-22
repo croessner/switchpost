@@ -32,32 +32,29 @@ end
 return p
 `
 
-// TestQueueAdvice (M7.1): the queue manager's advice across the real role
-// processes: a class is stored with the job, a 451 is retried after the
-// profile's interval instead of the instance's, and the worker lowers its
-// own rate for the failing domain, still after its restart, so the second
-// of two recipients there waits for room.
-func TestQueueAdvice(t *testing.T) {
-	var journal string
+// queueAdviceConfig binds queueAdviceLua to the three advice rows, limits
+// the relay route to four commands per hour and domain and returns the
+// counter journal's path with the configuration.
+func queueAdviceConfig(t *testing.T, cfg, dir string) (string, string) {
+	t.Helper()
 
-	e := startConfig(t, "1m", func(cfg, dir string) string {
-		root, rates := filepath.Join(dir, "lua"), filepath.Join(dir, "rates")
-		journal = filepath.Join(rates, "counters.jsonl")
+	root, rates := filepath.Join(dir, "lua"), filepath.Join(dir, "rates")
+	journal := filepath.Join(rates, "counters.jsonl")
 
-		for _, d := range []string{root, rates} {
-			if err := os.Mkdir(d, 0o700); err != nil {
-				t.Fatal(err)
-			}
+	for _, d := range []string{root, rates} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
 		}
+	}
 
-		for f, text := range map[string]string{filepath.Join(root, "queue.lua"): queueAdviceLua, journal: ""} {
-			if err := os.WriteFile(f, []byte(text), 0o600); err != nil {
-				t.Fatal(err)
-			}
+	for f, text := range map[string]string{filepath.Join(root, "queue.lua"): queueAdviceLua, journal: ""} {
+		if err := os.WriteFile(f, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
 		}
+	}
 
-		bind := func(name, extra string) string {
-			return fmt.Sprintf(`      %[1]s:
+	bind := func(name, extra string) string {
+		return fmt.Sprintf(`      %[1]s:
         lua.api_version: 1
         lua.language: lua51
         lua.file: queue.lua
@@ -67,9 +64,9 @@ func TestQueueAdvice(t *testing.T) {
         lua.actions: [suggest]
         lua.reason_keys: [known, busy]
 %[2]s`, name, extra)
-		}
+	}
 
-		cfg = mustReplace(cfg, "    smtp.ehlo_name: \"mx.example.test\"\n", fmt.Sprintf(`    smtp.ehlo_name: "mx.example.test"
+	cfg = mustReplace(cfg, "    smtp.ehlo_name: \"mx.example.test\"\n", fmt.Sprintf(`    smtp.ehlo_name: "mx.example.test"
     smtp.rate_state_directory: %q
     queue.classes:
       bulk:
@@ -91,13 +88,57 @@ func TestQueueAdvice(t *testing.T) {
       - lua.stage: queue.pace
         lua.binding_ref: pace
 `, rates, root,
-			bind("classify", "        lua.class_allowlist_ref: [bulk]\n")+
-				bind("retry", "        lua.read: [last_result]\n        lua.required: [last_result]\n        lua.retry_profile_allowlist_ref: [slow]\n        lua.categories: [overload]\n")+
-				bind("pace", "")))
+		bind("classify", "        lua.class_allowlist_ref: [bulk]\n")+
+			bind("retry", "        lua.read: [last_result]\n        lua.required: [last_result]\n        lua.retry_profile_allowlist_ref: [slow]\n        lua.categories: [overload]\n")+
+			bind("pace", "")))
 
-		cfg = mustReplace(cfg, "  relay:\n    routing.transport: smtp\n", "  relay:\n    routing.transport: smtp\n    smtp.default_destination_limit_ref: small\n")
+	cfg = mustReplace(cfg, "  relay:\n    routing.transport: smtp\n", "  relay:\n    routing.transport: smtp\n    smtp.default_destination_limit_ref: small\n")
 
-		return cfg + fmt.Sprintf("smtp.rate_limits:\n  small:\n    smtp.windows:\n      - smtp.window: \"1h\"\n        smtp.max_recipient_attempts: 4\nadmin.roles:\n  ops:\n    admin.permissions: [inspect]\n    admin.users: [\"%d\"]\n", os.Getuid())
+	return cfg + fmt.Sprintf("smtp.rate_limits:\n  small:\n    smtp.windows:\n      - smtp.window: \"1h\"\n        smtp.max_recipient_attempts: 4\nadmin.roles:\n  ops:\n    admin.permissions: [inspect]\n    admin.users: [\"%d\"]\n", os.Getuid()), journal
+}
+
+// checkAdviceLogged checks each accepted suggestion's log, and that the
+// first failure is due after the profile's interval.
+func checkAdviceLogged(t *testing.T, e *env) {
+	t.Helper()
+
+	if l := e.logLines("deliver", "rate reduced")[0]; l["previous"] != "4/1h0m0s" || l["limit"] != "2/1h0m0s" || l["domain"] != "example.org" {
+		t.Fatalf("reduction %v", l)
+	}
+
+	for _, msg := range []string{"delivery class accepted", "retry profile accepted"} {
+		if len(e.logLines("queue", msg)) != 1 {
+			t.Fatalf("no log line %q", msg)
+		}
+	}
+
+	if l := e.logLines("queue", "rate reduction accepted"); len(l) != 1 || l[0]["duration"] != float64(30*time.Minute) {
+		t.Fatalf("the suggested duration is not capped: %v", l)
+	}
+
+	out := e.logLines("queue", "recipient outcome")
+	if len(out) != 1 {
+		t.Fatalf("outcomes %v", out)
+	}
+
+	due, err := time.Parse(time.RFC3339Nano, fmt.Sprint(out[0]["next_attempt"]))
+	if err != nil || time.Until(due) < 115*time.Minute {
+		t.Fatalf("next attempt %v (%v), want two hours", out[0], err)
+	}
+}
+
+// TestQueueAdvice (M7.1): the queue manager's advice across the real role
+// processes: a class is stored with the job, a 451 is retried after the
+// profile's interval instead of the instance's, and the worker lowers its
+// own rate for the failing domain, still after its restart, so the second
+// of two recipients there waits for room.
+func TestQueueAdvice(t *testing.T) {
+	var journal string
+
+	e := startConfig(t, "1m", func(cfg, dir string) string {
+		cfg, journal = queueAdviceConfig(t, cfg, dir)
+
+		return cfg
 	})
 
 	e.relay.mu.Lock()
@@ -116,27 +157,7 @@ func TestQueueAdvice(t *testing.T) {
 	queued("first@example.org")
 	eventually(t, "the rate reduced", func() bool { return len(e.logLines("deliver", "rate reduced")) == 1 })
 
-	if l := e.logLines("deliver", "rate reduced")[0]; l["previous"] != "4/1h0m0s" || l["limit"] != "2/1h0m0s" || l["domain"] != "example.org" {
-		t.Fatalf("reduction %v", l)
-	}
-
-	if len(e.logLines("queue", "delivery class accepted")) != 1 || len(e.logLines("queue", "retry profile accepted")) != 1 {
-		t.Fatal("class or profile not logged")
-	}
-
-	if l := e.logLines("queue", "rate reduction accepted"); len(l) != 1 || l[0]["duration"] != float64(30*time.Minute) {
-		t.Fatalf("the suggested duration is not capped: %v", l)
-	}
-
-	out := e.logLines("queue", "recipient outcome")
-	if len(out) != 1 {
-		t.Fatalf("outcomes %v", out)
-	}
-
-	due, err := time.Parse(time.RFC3339Nano, fmt.Sprint(out[0]["next_attempt"]))
-	if err != nil || time.Until(due) < 115*time.Minute {
-		t.Fatalf("next attempt %v (%v), want two hours", out[0], err)
-	}
+	checkAdviceLogged(t, e)
 
 	// The reduction outlives the worker: one of the two is left.
 	if _, err := e.stop("deliver"); err != nil {
