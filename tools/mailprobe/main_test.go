@@ -311,3 +311,78 @@ func TestStaleSocket(t *testing.T) {
 		t.Fatal("the stale socket stayed")
 	}
 }
+
+// TestRunOf takes the whole run name of a probe's Message-ID only.
+func TestRunOf(t *testing.T) {
+	for id, want := range map[string]string{"<a.1@mailprobe.invalid>": "a", "<a.b.12@mailprobe.invalid>": "a.b", "<a.@mailprobe.invalid>": "", "<a.x@mailprobe.invalid>": "", "<a.1@other.invalid>": "", "a.1@mailprobe.invalid": "", "<.1@mailprobe.invalid>": ""} {
+		if got := runOf(id); got != want {
+			t.Errorf("runOf(%q) = %q, want %q", id, got, want)
+		}
+	}
+
+	dir := t.TempDir()
+	sent := filepath.Join(dir, "sent.jsonl")
+
+	j, err := openJournal(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := j.add(record{MessageID: "<a.b.1@mailprobe.invalid>", To: []string{"x@y"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := check([]string{"-sent", sent, "-run", "a", sent}, io.Discard); err == nil {
+		t.Fatal("run a selected a message of run a.b, or an empty selection passed")
+	}
+
+	if err := send([]string{"-run", "a b", "-to", "x@y", "-out", filepath.Join(dir, "s")}); err == nil {
+		t.Fatal("a run name with a space was accepted")
+	}
+}
+
+// TestMalformedFinalReply keeps a final reply without CRLF framing open.
+func TestMalformedFinalReply(t *testing.T) {
+	for _, raw := range []string{"451 deferred\n", "451 de\rferred\r\n", "250-a\n250 b\r\n"} {
+		s := &session{r: bufio.NewReader(strings.NewReader(raw))}
+		if _, err := final(s); !errors.Is(err, errUnknown) {
+			t.Errorf("%q: err = %v, want unknown", raw, err)
+		}
+	}
+
+	s := &session{r: bufio.NewReader(strings.NewReader("451 4.3.0 later\r\n"))}
+	if _, err := final(s); err == nil || errors.Is(err, errUnknown) {
+		t.Errorf("a framed 451 was not a temporary refusal: %v", err)
+	}
+}
+
+// TestSinkProtocol refuses EHLO and HELO on an LMTP sink, LHLO on an SMTP
+// sink, and MAIL before a greeting.
+func TestSinkProtocol(t *testing.T) {
+	j, err := openJournal(filepath.Join(t.TempDir(), "r.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		lmtp  bool
+		steps [][2]string
+	}{
+		{true, [][2]string{{"", "220"}, {"EHLO x", "500"}, {"HELO x", "500"}, {"MAIL FROM:<a@x>", "503"}, {"LHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}}},
+		{false, [][2]string{{"", "220"}, {"LHLO x", "500"}, {"MAIL FROM:<a@x>", "503"}, {"HELO x", "250"}, {"MAIL FROM:<a@x>", "250"}}},
+	} {
+		conn, err := net.Dial("tcp", startSink(t, &peer{j: j, name: "p", lmtp: c.lmtp}))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s := &session{r: bufio.NewReader(conn), w: conn}
+		for _, step := range c.steps {
+			if err := s.expect(step[0], step[1]); err != nil {
+				t.Errorf("lmtp=%v %s: %v", c.lmtp, step[0], err)
+			}
+		}
+
+		_ = conn.Close()
+	}
+}

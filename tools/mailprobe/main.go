@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -199,6 +200,10 @@ func sendFlags(args []string) (sendConfig, string, error) {
 		return cfg, "", errors.New("send: -run and -to are required")
 	}
 
+	if strings.Trim(cfg.run, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != "" {
+		return cfg, "", errors.New("send: -run takes letters, digits, '-', '_' and '.' only")
+	}
+
 	if cfg.count < 1 || cfg.workers < 1 {
 		return cfg, "", errors.New("send: -count and -workers must be positive")
 	}
@@ -206,18 +211,30 @@ func sendFlags(args []string) (sendConfig, string, error) {
 	cfg.to = strings.Split(*to, ",")
 
 	if *ca != "" {
-		pem, err := os.ReadFile(*ca)
+		roots, err := loadRoots(*ca)
 		if err != nil {
 			return cfg, "", err
 		}
 
-		cfg.roots = x509.NewCertPool()
-		if !cfg.roots.AppendCertsFromPEM(pem) {
-			return cfg, "", fmt.Errorf("send: no certificate in %s", *ca)
-		}
+		cfg.roots = roots
 	}
 
 	return cfg, *out, nil
+}
+
+// loadRoots reads the PEM certificates of a CA file.
+func loadRoots(path string) (*x509.CertPool, error) {
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("send: no certificate in %s", path)
+	}
+
+	return roots, nil
 }
 
 // offer sends message n, offering it again after a temporary refusal or a
@@ -247,6 +264,9 @@ type permanent struct{ reply string }
 
 // Error returns the reply.
 func (p *permanent) Error() string { return "refused: " + p.reply }
+
+// errMalformed is a reply line without proper CRLF framing.
+var errMalformed = errors.New("malformed reply line")
 
 // errUnknown marks a transaction whose final reply was lost: the server may
 // have accepted the message.
@@ -387,7 +407,13 @@ func (s *session) read() (string, error) {
 			return "", err
 		}
 
-		l = strings.TrimRight(l, "\r\n")
+		// A reply line ends with CRLF and holds no other CR or LF; anything
+		// else is not a reply (RFC 5321 §4.2), so its outcome stays open.
+		l, ok := strings.CutSuffix(l, "\r\n")
+		if !ok || strings.ContainsAny(l, "\r\n") {
+			return "", errMalformed
+		}
+
 		lines = append(lines, l)
 
 		if len(l) < 4 || l[3] != '-' {
@@ -512,10 +538,17 @@ func staleSocket(path string) error {
 		return fmt.Errorf("sink: %s exists and is no socket", path)
 	}
 
-	if c, err := net.Dial("unix", path); err == nil {
+	c, err := net.Dial("unix", path)
+	if err == nil {
 		_ = c.Close()
 
 		return fmt.Errorf("sink: %s is in use", path)
+	}
+
+	// Only a refused connection proves that nobody serves the socket; a
+	// permission or resource error may hide a live peer.
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("sink: %s: %w", path, err)
 	}
 
 	return os.Remove(path)
@@ -554,6 +587,8 @@ func (p *peer) serve(c net.Conn) {
 
 	var to []string
 
+	greeted := false
+
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
@@ -566,6 +601,12 @@ func (p *peer) serve(c net.Conn) {
 		switch {
 		case strings.HasPrefix(up, "MAIL FROM:"):
 			from, to = address(line[10:]), nil
+
+			if !greeted {
+				w("503 5.5.1 greet first")
+
+				continue
+			}
 
 			w("250 2.1.0 ok")
 		case strings.HasPrefix(up, "RCPT TO:"):
@@ -599,7 +640,7 @@ func (p *peer) serve(c net.Conn) {
 
 			return
 		default:
-			p.other(up, w)
+			greeted = p.other(up, w) || greeted
 		}
 	}
 }
@@ -635,21 +676,35 @@ func (p *peer) data(r *bufio.Reader, w func(string), from string, to []string) b
 	return true
 }
 
-// other answers the greeting commands, NOOP and anything unknown.
-func (p *peer) other(up string, w func(string)) {
+// other answers the greeting commands, NOOP and anything unknown, and
+// reports whether the command was an accepted greeting. An LMTP sink takes
+// only LHLO and an SMTP sink never LHLO (RFC 2033 §4.1), so a client routed
+// to the wrong protocol fails instead of delivering.
+func (p *peer) other(up string, w func(string)) bool {
+	lhlo := strings.HasPrefix(up, "LHLO ")
+	smtp := strings.HasPrefix(up, "EHLO ") || strings.HasPrefix(up, "HELO ")
+
 	switch {
-	case strings.HasPrefix(up, "EHLO "), strings.HasPrefix(up, "LHLO "):
+	case lhlo != p.lmtp && (lhlo || smtp):
+		w("500 5.5.1 wrong protocol for this peer")
+	case lhlo || strings.HasPrefix(up, "EHLO "):
 		w("250-" + p.name)
 		w("250-8BITMIME")
 		w("250-ENHANCEDSTATUSCODES")
 		w("250 SIZE 52428800")
-	case strings.HasPrefix(up, "HELO "):
+
+		return true
+	case smtp:
 		w("250 " + p.name)
+
+		return true
 	case up == "NOOP":
 		w("250 2.0.0 ok")
 	default:
 		w("502 5.5.2 not implemented")
 	}
+
+	return false
 }
 
 // address extracts the path from a MAIL or RCPT argument.
@@ -741,12 +796,43 @@ func load(path, run string) ([]record, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 
-		if run == "" || strings.HasPrefix(r.MessageID, "<"+run+".") {
+		if run == "" || runOf(r.MessageID) == run {
 			out = append(out, r)
 		}
 	}
 
 	return out, sc.Err()
+}
+
+// runOf returns the run name of a probe's Message-ID
+// <run.sequence@mailprobe.invalid>, or "" for any other Message-ID.
+func runOf(id string) string {
+	inner, ok := strings.CutPrefix(id, "<")
+	if !ok {
+		return ""
+	}
+
+	inner, ok = strings.CutSuffix(inner, "@mailprobe.invalid>")
+	if !ok {
+		return ""
+	}
+
+	i := strings.LastIndexByte(inner, '.')
+	if i <= 0 {
+		return ""
+	}
+
+	for _, c := range inner[i+1:] {
+		if c < '0' || c > '9' {
+			return ""
+		}
+	}
+
+	if i == len(inner)-1 {
+		return ""
+	}
+
+	return inner[:i]
 }
 
 // delivery is one recipient of one message.
@@ -797,6 +883,10 @@ func compare(accepted, arrived []record, w io.Writer) error {
 				dup = append(dup, fmt.Sprintf("%s to %s at %s", d.id, d.rcpt, strings.Join(got[d], ",")))
 			}
 		}
+	}
+
+	if len(want) == 0 {
+		return errors.New("check: no accepted delivery selected; check -sent and -run")
 	}
 
 	var extra []string
