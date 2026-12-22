@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -72,7 +73,7 @@ func TestSendSinkCheck(t *testing.T) {
 		t.Fatalf("%v: %s", err, out.String())
 	}
 
-	if !strings.HasPrefix(out.String(), "accepted=20 arrived=20 missing=0 duplicated=0") {
+	if !strings.HasPrefix(out.String(), "accepted=40 arrived=40 missing=0 duplicated=0") {
 		t.Fatalf("summary %q", out.String())
 	}
 
@@ -92,29 +93,128 @@ func TestSendSinkCheck(t *testing.T) {
 	}
 }
 
-// TestCompare covers missing, duplicated and unexpected messages.
+// TestCompare counts per recipient of each message: missing, duplicated
+// and unexpected deliveries, and recipients split over transactions.
 func TestCompare(t *testing.T) {
-	accepted := []record{{MessageID: "<r.1@x>"}, {MessageID: "<r.2@x>"}, {MessageID: "<r.3@x>"}}
+	ab := []string{"a@x", "b@x"}
+	accepted := []record{{MessageID: "<r.1@x>", To: ab}, {MessageID: "<r.2@x>", To: ab}}
 
-	var out strings.Builder
-
-	err := compare(accepted, map[string][]string{"<r.1@x>": {"a"}, "<r.2@x>": {"a", "b"}, "<r.9@x>": {"a"}}, &out)
-	if err == nil {
-		t.Fatal("check passed with a missing and a duplicated message")
+	cases := []struct {
+		name    string
+		arrived []record
+		summary string
+		ok      bool
+	}{
+		{"exact", []record{{MessageID: "<r.1@x>", To: ab}, {MessageID: "<r.2@x>", To: ab}}, "accepted=4 arrived=4 missing=0 duplicated=0 unexpected=0", true},
+		{"split", []record{{MessageID: "<r.1@x>", To: ab[:1]}, {MessageID: "<r.1@x>", To: ab[1:]}, {MessageID: "<r.2@x>", To: ab}}, "accepted=4 arrived=4 missing=0", true},
+		{"one recipient missing", []record{{MessageID: "<r.1@x>", To: ab[:1]}, {MessageID: "<r.2@x>", To: ab}}, "accepted=4 arrived=3 missing=1 duplicated=0", false},
+		{"duplicate only", []record{{MessageID: "<r.1@x>", To: ab}, {MessageID: "<r.2@x>", To: ab}, {MessageID: "<r.2@x>", To: ab[1:]}}, "accepted=4 arrived=4 missing=0 duplicated=1", false},
+		{"unexpected only", []record{{MessageID: "<r.1@x>", To: ab}, {MessageID: "<r.2@x>", To: ab}, {MessageID: "<r.9@x>", To: ab[:1]}}, "accepted=4 arrived=5 missing=0 duplicated=0 unexpected=1", true},
 	}
 
-	if !strings.HasPrefix(out.String(), "accepted=3 arrived=3 missing=1 duplicated=1 unexpected=1") {
-		t.Fatalf("summary %q", out.String())
+	for _, c := range cases {
+		var out strings.Builder
+
+		err := compare(accepted, c.arrived, &out)
+		if (err == nil) != c.ok || !strings.HasPrefix(out.String(), c.summary) {
+			t.Errorf("%s: err %v, summary %q", c.name, err, out.String())
+		}
+	}
+}
+
+// TestWellFormed accepts only a three-digit code from 2xx to 5xx.
+func TestWellFormed(t *testing.T) {
+	for reply, want := range map[string]bool{"250 ok": true, "250": true, "451-x\n451 y": true, "550 no": true, "25": false, "2500 x": false, "650 x": false, "1xx": false, "x50 ok": false} {
+		if got := wellFormed(reply); got != want {
+			t.Errorf("wellFormed(%q) = %v", reply, got)
+		}
+	}
+}
+
+// TestSinkJournalFailure defers a message whose record cannot be written.
+func TestSinkJournalFailure(t *testing.T) {
+	j, err := openJournal(filepath.Join(t.TempDir(), "r.jsonl"))
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if err := compare(accepted[:1], map[string][]string{"<r.1@x>": {"a", "a"}}, &out); err == nil {
-		t.Fatal("check passed with a duplicated message")
+	_ = j.f.Close()
+
+	c, err := net.Dial("tcp", startSink(t, &peer{j: j, name: "sink"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	s := &session{r: bufio.NewReader(c), w: c}
+	for _, step := range [][2]string{{"", "220"}, {"EHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@x>", "250"}, {"DATA", "354"}, {"Message-ID: <m@x>\r\n\r\nbody\r\n.", "451"}} {
+		if err := s.expect(step[0], step[1]); err != nil {
+			t.Fatal(step[0], err)
+		}
+	}
+}
+
+// TestSendFlags refuses a run that would send nothing.
+func TestSendFlags(t *testing.T) {
+	for _, args := range [][]string{{"-count", "0"}, {"-workers", "0"}, {"-workers", "-1"}} {
+		if err := send(append([]string{"-run", "x", "-to", "a@x", "-out", filepath.Join(t.TempDir(), "s")}, args...)); err == nil {
+			t.Errorf("%v accepted", args)
+		}
+	}
+}
+
+// TestUnclearFinalReply never offers a message again after a final reply
+// that is neither 250 nor a well-formed refusal.
+func TestUnclearFinalReply(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	sessions := make(chan struct{}, 10)
+
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+
+			sessions <- struct{}{}
+
+			go func() {
+				defer c.Close()
+
+				r := bufio.NewReader(c)
+				_, _ = c.Write([]byte("220 x\r\n"))
+
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+
+					switch {
+					case strings.HasPrefix(line, "DATA"):
+						_, _ = c.Write([]byte("354 go\r\n"))
+					case line == ".\r\n":
+						_, _ = c.Write([]byte("299 odd\r\n"))
+					case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "MAIL"), strings.HasPrefix(line, "RCPT"):
+						_, _ = c.Write([]byte("250 ok\r\n"))
+					}
+				}
+			}()
+		}
+	}()
+
+	_, err = offer(sendConfig{server: l.Addr().String(), helo: "x", from: "a@x", to: []string{"b@x"}, size: 10, retryFor: 10 * time.Second}, 1)
+	if !errors.Is(err, errUnknown) {
+		t.Fatalf("err = %v, want the lost final reply", err)
 	}
 
-	out.Reset()
-
-	if err := compare(accepted[:1], map[string][]string{"<r.1@x>": {"a"}, "<r.9@x>": {"a"}}, &out); err != nil {
-		t.Fatalf("an unexpected message alone failed the check: %v", err)
+	if n := len(sessions); n != 1 {
+		t.Fatalf("%d sessions, want one", n)
 	}
 }
 

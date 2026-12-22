@@ -9,6 +9,12 @@ postgresql.profiles:
     postgresql.database: switchpost
     postgresql.username: sp-queue
     postgresql.durability: local
+# docker compose exec queue switchpost-queue admin ... runs as the queue's
+# user; it may inspect the queue (the smoke test reads the open jobs).
+admin.roles:
+  operations:
+    admin.permissions: [inspect]
+    admin.users: ["2003"]
 routing.routes:
   mailbox:
     routing.transport: lmtp

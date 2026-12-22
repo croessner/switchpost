@@ -122,47 +122,17 @@ type sendConfig struct {
 
 // send offers cfg.count messages and journals every accepted one.
 func send(args []string) error {
-	fs := flag.NewFlagSet("send", flag.ExitOnError)
-	cfg := sendConfig{}
-	to := fs.String("to", "", "comma-separated recipients")
-	out := fs.String("out", "sent.jsonl", "journal of accepted messages")
-	fs.StringVar(&cfg.server, "server", "127.0.0.1:25", "SMTP server host:port")
-	fs.StringVar(&cfg.helo, "helo", "probe.invalid", "EHLO name")
-	fs.StringVar(&cfg.from, "from", "probe@mailprobe.invalid", "envelope sender")
-	fs.StringVar(&cfg.run, "run", "", "run name in every Message-ID (required)")
-	fs.IntVar(&cfg.count, "count", 100, "messages to send")
-	fs.IntVar(&cfg.size, "size", 1024, "approximate message size in bytes")
-	fs.IntVar(&cfg.workers, "workers", 4, "concurrent senders")
-	fs.BoolVar(&cfg.starttls, "starttls", false, "require STARTTLS")
-	ca := fs.String("ca", "", "PEM file of the CA that signed the server's certificate (default: system roots)")
-	fs.DurationVar(&cfg.retryFor, "retry-for", 2*time.Minute, "keep offering a refused message this long")
-	fs.DurationVar(&cfg.pause, "pause", 0, "pause between messages of one sender")
-	_ = fs.Parse(args)
-
-	if cfg.run == "" || *to == "" {
-		return errors.New("send: -run and -to are required")
-	}
-
-	cfg.to = strings.Split(*to, ",")
-
-	if *ca != "" {
-		pem, err := os.ReadFile(*ca)
-		if err != nil {
-			return err
-		}
-
-		cfg.roots = x509.NewCertPool()
-		if !cfg.roots.AppendCertsFromPEM(pem) {
-			return fmt.Errorf("send: no certificate in %s", *ca)
-		}
-	}
-
-	j, err := openJournal(*out)
+	cfg, out, err := sendFlags(args)
 	if err != nil {
 		return err
 	}
 
-	var next, accepted, failed atomic.Int64
+	j, err := openJournal(out)
+	if err != nil {
+		return err
+	}
+
+	var next, accepted, failed, unjournaled atomic.Int64
 
 	var wg sync.WaitGroup
 
@@ -185,6 +155,9 @@ func send(args []string) error {
 				accepted.Add(1)
 
 				if err := j.add(r); err != nil {
+					// The server has the message; without its record the
+					// check cannot account for it, so the run fails.
+					unjournaled.Add(1)
 					fmt.Fprintln(os.Stderr, "mailprobe: journal:", err)
 				}
 
@@ -196,11 +169,55 @@ func send(args []string) error {
 	wg.Wait()
 	fmt.Printf("sent run=%s accepted=%d failed=%d\n", cfg.run, accepted.Load(), failed.Load())
 
-	if failed.Load() > 0 {
-		return fmt.Errorf("%d messages not accepted", failed.Load())
+	if failed.Load() > 0 || unjournaled.Load() > 0 {
+		return fmt.Errorf("%d messages not accepted, %d accepted without a record", failed.Load(), unjournaled.Load())
 	}
 
 	return nil
+}
+
+// sendFlags parses the flags of send and returns the journal's path.
+func sendFlags(args []string) (sendConfig, string, error) {
+	fs := flag.NewFlagSet("send", flag.ExitOnError)
+	cfg := sendConfig{}
+	to := fs.String("to", "", "comma-separated recipients")
+	out := fs.String("out", "sent.jsonl", "journal of accepted messages")
+	fs.StringVar(&cfg.server, "server", "127.0.0.1:25", "SMTP server host:port")
+	fs.StringVar(&cfg.helo, "helo", "probe.invalid", "EHLO name")
+	fs.StringVar(&cfg.from, "from", "probe@mailprobe.invalid", "envelope sender")
+	fs.StringVar(&cfg.run, "run", "", "run name in every Message-ID (required)")
+	fs.IntVar(&cfg.count, "count", 100, "messages to send")
+	fs.IntVar(&cfg.size, "size", 1024, "approximate message size in bytes")
+	fs.IntVar(&cfg.workers, "workers", 4, "concurrent senders")
+	fs.BoolVar(&cfg.starttls, "starttls", false, "require STARTTLS")
+	ca := fs.String("ca", "", "PEM file of the CA that signed the server's certificate (default: system roots)")
+	fs.DurationVar(&cfg.retryFor, "retry-for", 2*time.Minute, "keep offering a refused message this long")
+	fs.DurationVar(&cfg.pause, "pause", 0, "pause between messages of one sender")
+	_ = fs.Parse(args)
+
+	if cfg.run == "" || *to == "" {
+		return cfg, "", errors.New("send: -run and -to are required")
+	}
+
+	if cfg.count < 1 || cfg.workers < 1 {
+		return cfg, "", errors.New("send: -count and -workers must be positive")
+	}
+
+	cfg.to = strings.Split(*to, ",")
+
+	if *ca != "" {
+		pem, err := os.ReadFile(*ca)
+		if err != nil {
+			return cfg, "", err
+		}
+
+		cfg.roots = x509.NewCertPool()
+		if !cfg.roots.AppendCertsFromPEM(pem) {
+			return cfg, "", fmt.Errorf("send: no certificate in %s", *ca)
+		}
+	}
+
+	return cfg, *out, nil
 }
 
 // offer sends message n, offering it again after a temporary refusal or a
@@ -255,15 +272,7 @@ func transaction(cfg sendConfig, id string) (string, error) {
 	}
 
 	if cfg.starttls {
-		if err := s.expect("STARTTLS", "220"); err != nil {
-			return "", err
-		}
-
-		host, _, _ := net.SplitHostPort(cfg.server)
-		tc := tls.Client(c, &tls.Config{ServerName: host, RootCAs: cfg.roots, MinVersion: tls.VersionTLS13})
-		s = &session{r: bufio.NewReader(tc), w: tc}
-
-		if err := s.expect("EHLO "+cfg.helo, "250"); err != nil {
+		if s, err = startTLS(cfg, c, s); err != nil {
 			return "", err
 		}
 	}
@@ -286,18 +295,45 @@ func transaction(cfg sendConfig, id string) (string, error) {
 		return "", errUnknown
 	}
 
-	reply, err := s.read()
+	reply, err := final(s)
 	if err != nil {
-		return "", errUnknown
-	}
-
-	if !strings.HasPrefix(reply, "250") {
-		return "", classify(reply)
+		return "", err
 	}
 
 	_ = s.expect("QUIT", "221")
 
-	return firstLine(reply), nil
+	return reply, nil
+}
+
+// startTLS upgrades the session and repeats EHLO.
+func startTLS(cfg sendConfig, c net.Conn, s *session) (*session, error) {
+	if err := s.expect("STARTTLS", "220"); err != nil {
+		return nil, err
+	}
+
+	host, _, _ := net.SplitHostPort(cfg.server)
+	tc := tls.Client(c, &tls.Config{ServerName: host, RootCAs: cfg.roots, MinVersion: tls.VersionTLS13})
+	s = &session{r: bufio.NewReader(tc), w: tc}
+
+	return s, s.expect("EHLO "+cfg.helo, "250")
+}
+
+// final reads the reply after the content. Only a well-formed 250 is
+// success, and only a well-formed 4xx or 5xx is a refusal; a lost or any
+// other final reply leaves the outcome open (errUnknown).
+func final(s *session) (string, error) {
+	reply, err := s.read()
+
+	switch {
+	case err != nil:
+		return "", errUnknown
+	case wellFormed(reply) && strings.HasPrefix(reply, "250"):
+		return firstLine(reply), nil
+	case wellFormed(reply) && (reply[0] == '4' || reply[0] == '5'):
+		return "", classify(reply)
+	default:
+		return "", errUnknown
+	}
 }
 
 // content builds a synthetic message of about cfg.size bytes.
@@ -358,6 +394,17 @@ func (s *session) read() (string, error) {
 			return strings.Join(lines, "\n"), nil
 		}
 	}
+}
+
+// wellFormed reports whether a reply's first line starts with a three-digit
+// code from 2xx to 5xx followed by a space, a hyphen or its end.
+func wellFormed(reply string) bool {
+	l := firstLine(reply)
+	if len(l) < 3 || l[0] < '2' || l[0] > '5' || l[1] < '0' || l[1] > '9' || l[2] < '0' || l[2] > '9' {
+		return false
+	}
+
+	return len(l) == 3 || l[3] == ' ' || l[3] == '-'
 }
 
 // classify turns a refusal into a permanent error or a temporary one.
@@ -512,7 +559,14 @@ func (p *peer) data(r *bufio.Reader, w func(string), from string, to []string) b
 		return false
 	}
 
-	_ = p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: from, To: to, Size: size, Peer: p.name})
+	reply := "250 2.0.0 stored"
+
+	if err := p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: from, To: to, Size: size, Peer: p.name}); err != nil {
+		// Without its record the message is not taken over.
+		fmt.Fprintln(os.Stderr, "mailprobe: journal:", err)
+
+		reply = "451 4.3.0 journal unavailable"
+	}
 
 	n := 1
 	if p.lmtp {
@@ -520,7 +574,7 @@ func (p *peer) data(r *bufio.Reader, w func(string), from string, to []string) b
 	}
 
 	for range n {
-		w("250 2.0.0 stored")
+		w(reply)
 	}
 
 	return true
@@ -601,7 +655,7 @@ func check(args []string, w io.Writer) error {
 		return err
 	}
 
-	arrived := map[string][]string{}
+	var arrived []record
 
 	for _, path := range fs.Args() {
 		rs, err := load(path, *run)
@@ -609,9 +663,7 @@ func check(args []string, w io.Writer) error {
 			return err
 		}
 
-		for _, r := range rs {
-			arrived[r.MessageID] = append(arrived[r.MessageID], r.Peer)
-		}
+		arrived = append(arrived, rs...)
 	}
 
 	return compare(accepted, arrived, w)
@@ -642,29 +694,46 @@ func load(path, run string) ([]record, error) {
 	return out, sc.Err()
 }
 
-// compare reports missing, duplicated and unexpected messages and fails
-// unless every accepted message arrived exactly once.
-func compare(accepted []record, arrived map[string][]string, w io.Writer) error {
+// delivery is one recipient of one message.
+type delivery struct{ id, rcpt string }
+
+// compare reports missing, duplicated and unexpected deliveries, counted
+// per recipient of each message (an LMTP peer may receive the recipients
+// of one message in separate transactions), and fails unless every
+// recipient of every accepted message arrived exactly once.
+func compare(accepted, arrived []record, w io.Writer) error {
+	got := map[delivery][]string{}
+
+	for _, r := range arrived {
+		for _, rcpt := range r.To {
+			d := delivery{r.MessageID, strings.ToLower(rcpt)}
+			got[d] = append(got[d], r.Peer)
+		}
+	}
+
 	var missing, dup []string
 
-	want := map[string]bool{}
+	want := map[delivery]bool{}
 
 	for _, r := range accepted {
-		want[r.MessageID] = true
+		for _, rcpt := range r.To {
+			d := delivery{r.MessageID, strings.ToLower(rcpt)}
+			want[d] = true
 
-		switch n := len(arrived[r.MessageID]); {
-		case n == 0:
-			missing = append(missing, r.MessageID)
-		case n > 1:
-			dup = append(dup, fmt.Sprintf("%s at %s", r.MessageID, strings.Join(arrived[r.MessageID], ",")))
+			switch n := len(got[d]); {
+			case n == 0:
+				missing = append(missing, d.id+" to "+d.rcpt)
+			case n > 1:
+				dup = append(dup, fmt.Sprintf("%s to %s at %s", d.id, d.rcpt, strings.Join(got[d], ",")))
+			}
 		}
 	}
 
 	var extra []string
 
-	for id := range arrived {
-		if !want[id] {
-			extra = append(extra, id)
+	for d := range got {
+		if !want[d] {
+			extra = append(extra, d.id+" to "+d.rcpt)
 		}
 	}
 
@@ -672,7 +741,7 @@ func compare(accepted []record, arrived map[string][]string, w io.Writer) error 
 	sort.Strings(dup)
 	sort.Strings(extra)
 
-	fmt.Fprintf(w, "accepted=%d arrived=%d missing=%d duplicated=%d unexpected=%d\n", len(accepted), len(arrived), len(missing), len(dup), len(extra))
+	fmt.Fprintf(w, "accepted=%d arrived=%d missing=%d duplicated=%d unexpected=%d\n", len(want), len(got), len(missing), len(dup), len(extra))
 
 	for _, l := range [][]string{missing, dup, extra} {
 		for _, s := range l {

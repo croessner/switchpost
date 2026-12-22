@@ -7,7 +7,8 @@
 #   1. 200 messages arrive exactly once.
 #   2. Drain: with the peer deferring, 40 messages are accepted; receive is
 #      stopped (new work goes elsewhere), queue and deliver restart, and once
-#      the peer accepts again every one of them arrives exactly once.
+#      the peer accepts again every one of them arrives exactly once, no
+#      open work remains, and no message of either step arrived twice.
 #
 # SWITCHPOST_IMAGE names the image under test (default switchpost:dev).
 set -eu
@@ -76,6 +77,18 @@ compose restart queue deliver >/dev/null 2>&1
 sleep 3
 rm "$run/smoke/defer"
 waitfor s2 120
+
+# No open work may remain, and after the restart every recipient of both
+# runs must still have arrived exactly once: a replay would show here.
+i=0
+until jobs=$(compose exec -T queue switchpost-queue admin list --json --config /etc/switchpost/switchpost.yaml --instance mx 2>&1) &&
+	printf '%s' "$jobs" | grep -q '"jobs": *\(\[\]\|null\)'; do
+	i=$((i + 1))
+	[ "$i" -lt 30 ] || { echo "image-smoke: FAIL: open work remains: $jobs" >&2; exit 1; }
+	sleep 1
+done
+echo "image-smoke: no open work; all runs"
+"$probe" check -sent "$run/sent.jsonl" "$run/smoke/received.jsonl"
 
 ok=1
 echo "image-smoke: PASS"

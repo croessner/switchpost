@@ -43,7 +43,7 @@ Each role of an instance runs in a container of its own, as its own user, with t
 The store connects over the server's Unix socket only, with peer authentication. In the example the server runs in a container without network and puts its socket in a volume that the queue container mounts:
 
 - the server's start command sets `listen_addresses=` and adds the shared socket directory to `unix_socket_directories`;
-- `hba_file` names a rule file with `peer` rules only, for the server's own user and for `sp-queue` on the database `switchpost`;
+- `hba_file` names a rule file with `peer` rules only, for the server's own user and for `sp-queue` on the database `switchpost`; `ident_file` lets root of the server's container connect as the server's user, for the health check;
 - peer authentication resolves the client's UID in the server's container, so the server's container defines `sp-queue` with UID 2003 too;
 - a one-time initialization script creates the role `sp-queue` with `LOGIN` and grants `USAGE` and `CREATE` on the schema `public`. The store creates and migrates its tables itself.
 
@@ -61,7 +61,8 @@ The server keeps `fsync` and `full_page_writes` on; the store checks them every 
 
 1. 200 messages of 20 KB to two recipients each arrive exactly once.
 2. With the peer deferring, 40 messages are accepted. Receive stops and refuses further connections. The queue and deliver restart. When the peer accepts again, each of the 40 messages arrives exactly once.
+3. The queue lists no open job (`switchpost-queue admin list`), and no recipient of either step arrived twice.
 
 The containers, volumes and journals are removed on exit.
 
-`tools/mailprobe` also serves rehearsals on other systems: `send` offers numbered synthetic messages and journals each accepted one, `sink` is an SMTP or LMTP peer that journals each accepted message, and `check` compares the journals. Journals contain Message-IDs, envelopes and sizes, never content.
+`tools/mailprobe` also serves rehearsals on other systems: `send` offers numbered synthetic messages and journals each accepted one, `sink` is an SMTP or LMTP peer that journals each accepted message, and `check` compares the journals. Journals contain Message-IDs, envelopes and sizes, never content. `check` counts each recipient of each message, so a recipient missing from a delivery or delivered twice fails it; `send` never offers a message again after its final reply was lost or unclear.

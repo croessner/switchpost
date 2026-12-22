@@ -21,7 +21,7 @@ services:
     # Peer authentication maps the client's user ID to a name in this
     # container, so the queue role's user must exist here too.
     entrypoint: ["/bin/sh", "-euc", "adduser -D -H -s /sbin/nologin -u 2003 sp-queue 2>/dev/null || true; install -d -o 70 -g 70 -m 0755 /run/pgsock; exec docker-entrypoint.sh \"$$@\"", "--"]
-    command: ["postgres", "-c", "listen_addresses=", "-c", "unix_socket_directories=/run/postgresql,/run/pgsock", "-c", "hba_file=/etc/switchpost-pg/pg_hba.conf"]
+    command: ["postgres", "-c", "listen_addresses=", "-c", "unix_socket_directories=/run/postgresql,/run/pgsock", "-c", "hba_file=/etc/switchpost-pg/pg_hba.conf", "-c", "ident_file=/etc/switchpost-pg/pg_ident.conf"]
     environment:
       POSTGRES_DB: switchpost
       # Only the initialization's own server uses it: hba_file replaces the
@@ -31,6 +31,7 @@ services:
       - pgdata:/var/lib/postgresql
       - pgsock:/run/pgsock
       - ./pg_hba.conf:/etc/switchpost-pg/pg_hba.conf:ro
+      - ./pg_ident.conf:/etc/switchpost-pg/pg_ident.conf:ro
       - ./init.sql:/docker-entrypoint-initdb.d/10-switchpost.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-q", "-h", "/run/pgsock", "-U", "postgres"]
