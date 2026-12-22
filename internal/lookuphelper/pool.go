@@ -49,17 +49,43 @@ func (p *pool[T]) use(ctx context.Context, fn func(T) (keep, retry bool, err err
 
 		keep, retry, err := fn(c)
 		if keep {
-			select {
-			case p.free <- pooled[T]{c: c, since: time.Now()}:
-			default:
-				_ = c.Close()
-			}
+			p.put(c)
 		} else {
 			_ = c.Close()
 		}
 
 		if err == nil || !retry || !reused || ctx.Err() != nil {
 			return err
+		}
+	}
+}
+
+// put keeps a connection and closes it when nobody took it in time.
+func (p *pool[T]) put(c T) {
+	select {
+	case p.free <- pooled[T]{c: c, since: time.Now()}:
+		time.AfterFunc(p.idle+time.Millisecond, p.expire)
+	default:
+		_ = c.Close()
+	}
+}
+
+// expire closes the connections that are idle too long.
+func (p *pool[T]) expire() {
+	for range len(p.free) {
+		select {
+		case e := <-p.free:
+			if time.Since(e.since) < p.idle {
+				select {
+				case p.free <- e:
+					continue
+				default:
+				}
+			}
+
+			_ = e.c.Close()
+		default:
+			return
 		}
 	}
 }

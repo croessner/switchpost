@@ -75,6 +75,7 @@ func TestCanonicalHeaders(t *testing.T) {
 		"submission":       {"s587", message, "both", "250 ", false, true},
 		"new form foreign": {"s587", message, "old", "550 5.7.1", false, false},
 		"old form foreign": {"s587", message, "new", "550 5.7.1", false, false},
+		"header only":      {"s587", "From: Anna <anna@old.example>\r\nTo: desk@old.example\r\n", "both", "250 ", false, true},
 		"signed":           {"s587", "DKIM-Signature: v=1\r\n" + message, "both", "250 ", false, false},
 		"public MX":        {"mx", message, "both", "250 ", false, false},
 		"redirect":         {"s587", message, "both", "250 ", true, false},
@@ -129,7 +130,7 @@ func TestCanonicalHeaders(t *testing.T) {
 		}
 
 		b := readStored(t, st, strings.TrimPrefix(got, "250 2.0.0 Queued as "))
-		if want := strings.Contains(b, "From: Anna <a.smith@example.test>\r\nTo: support@example.test\r\n"); want != tc.rewritten || !strings.HasSuffix(b, "\r\n\r\nFrom: anna@old.example\r\n") {
+		if want := strings.Contains(b, "From: Anna <a.smith@example.test>\r\nTo: support@example.test\r\n"); want != tc.rewritten || !strings.HasSuffix(b, "\r\n\r\nFrom: anna@old.example\r\n") && name != "header only" || name == "header only" && strings.Contains(b, "\r\n\r\n") {
 			t.Errorf("%s: rewritten %t\n%s", name, want, b)
 		}
 	}

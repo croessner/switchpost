@@ -69,10 +69,11 @@ func isBcc(name string) bool {
 // headerEnded reports a header section that ends with the empty line,
 // or a message that is all header.
 func headerEnded(sp *spool, bodyAt int64) bool {
-	if bodyAt == sp.n {
-		return true
-	}
+	return bodyAt == sp.n || endsHeader(sp, bodyAt)
+}
 
+// endsHeader reports the empty line in front of bodyAt.
+func endsHeader(sp *spool, bodyAt int64) bool {
 	var b [4]byte
 
 	if bodyAt == 2 {

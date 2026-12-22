@@ -131,7 +131,10 @@ func (sp *spool) applyEdits(edits []milterEdits) error {
 		_, _ = w.Write(h.raw)
 	}
 
-	_, _ = w.WriteString("\r\n")
+	// A message that is all header stays so.
+	if bodyAt < sp.n || body != nil || endsHeader(sp, bodyAt) {
+		_, _ = w.WriteString("\r\n")
+	}
 
 	if body == nil {
 		_, err = io.Copy(w, io.NewSectionReader(sp.f, bodyAt, sp.n-bodyAt))

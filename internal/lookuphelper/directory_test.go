@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	ber "github.com/go-asn1-ber/asn1-ber"
+	"github.com/go-ldap/ldap/v3"
+
 	"github.com/croessner/switchpost/internal/config"
 )
 
@@ -77,7 +80,7 @@ func TestRedisMap(t *testing.T) {
 		"GET ok": "$2\r\nok\r\n", "GET none": "$-1\r\n", "GET empty": "$0\r\n\r\n", "GET number": ":7\r\n",
 		"GET long": "$11\r\n12345678901\r\n", "GET huge": "$99999999999999999999\r\n", "GET negative": "$-2\r\n", "GET cut": "$5\r\nok\r\n",
 		"GET kind": "!2\r\nok\r\n", "GET line": strings.Repeat("x", 5000) + "\r\n", "GET nested": "*1\r\n*1\r\n$1\r\na\r\n",
-		"GET rows": "*4\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n$1\r\nd\r\n", "GET nulls": "*2\r\n$-1\r\n$1\r\nb\r\n", "GET many": "*2000000000\r\n",
+		"GET rows": "*4\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n$1\r\nd\r\n", "GET element": "*2\r\n-ERR x\r\n$1\r\nb\r\n", "GET nulls": "*2\r\n$-1\r\n$1\r\nb\r\n", "GET many": "*2000000000\r\n",
 		"GET type": "-WRONGTYPE secret@example.test\r\n", "GET busy": "-LOADING Redis is loading\r\n", "GET odd": "-secret@example.test x\r\n", "GET slow": "hang",
 	})
 
@@ -89,7 +92,7 @@ func TestRedisMap(t *testing.T) {
 	for key, want := range map[string]Answer{
 		"ok": {Outcome: Found, Value: []byte("ok")}, "none": {Outcome: NotFound}, "empty": {Outcome: Found}, "number": {Outcome: Found, Value: []byte("7")},
 		"long": tooLong, "huge": {Outcome: Temporary}, "negative": {Outcome: Temporary}, "cut": {Outcome: TimedOut}, "kind": {Outcome: Temporary}, "line": {Outcome: Temporary}, "nested": {Outcome: Temporary},
-		"rows": tooManyRows, "nulls": {Outcome: Found, Value: []byte("b")}, "many": {Outcome: TimedOut}, "type": {Outcome: Permanent}, "busy": {Outcome: Temporary}, "odd": {Outcome: Permanent},
+		"rows": tooManyRows, "element": {Outcome: Temporary}, "nulls": {Outcome: Found, Value: []byte("b")}, "many": {Outcome: TimedOut}, "type": {Outcome: Permanent}, "busy": {Outcome: Temporary}, "odd": {Outcome: Permanent},
 		"slow": {Outcome: TimedOut}, "gone": {Outcome: Temporary},
 	} {
 		got := m.Lookup(t.Context(), key)
@@ -116,13 +119,15 @@ func TestRedisMap(t *testing.T) {
 	}
 }
 
-type fakeConn struct{ closed bool }
+type fakeConn struct{ closed atomic.Bool }
 
 func (c *fakeConn) Close() error {
-	c.closed = true
+	c.closed.Store(true)
 
 	return nil
 }
+
+func (c *fakeConn) isClosed() bool { return c.closed.Load() }
 
 // TestPool: an idle connection past its time is closed, the size holds, and
 // a full pool answers the deadline.
@@ -153,9 +158,14 @@ func TestPool(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	time.Sleep(60 * time.Millisecond)
+	// Nobody needs it any more: it closes without another use.
+	for deadline := time.Now().Add(5 * time.Second); !first.isClosed(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("an idle connection stays open")
+		}
+	}
 
-	if err := p.use(t.Context(), func(c *fakeConn) (bool, bool, error) { return c != first, false, nil }); err != nil || dials != 2 || !first.closed {
+	if err := p.use(t.Context(), func(c *fakeConn) (bool, bool, error) { return c != first, false, nil }); err != nil || dials != 2 || !first.isClosed() {
 		t.Errorf("idle connection reused: %v, %d dials", err, dials)
 	}
 
@@ -219,5 +229,111 @@ func TestDirectoriesOpen(t *testing.T) {
 		if got := m.Lookup(t.Context(), "a@b"); got.Outcome != Temporary {
 			t.Errorf("%s: %+v", name, got)
 		}
+	}
+}
+
+// ldapPeer speaks just enough LDAP: it accepts any bind and then answers a
+// search as told: "hang" stays silent, "close" ends the connection, "entry"
+// sends one entry without a result.
+func ldapPeer(t *testing.T, mode *atomic.Value) string {
+	t.Helper()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = l.Close() })
+
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+
+			go func() {
+				defer c.Close()
+
+				for {
+					p, err := ber.ReadPacket(c)
+					if err != nil {
+						return
+					}
+
+					id := p.Children[0].Value.(int64)
+					reply := func(op *ber.Packet) {
+						m := ber.Encode(ber.ClassUniversal, ber.TypeConstructed, ber.TagSequence, nil, "")
+						m.AppendChild(ber.NewInteger(ber.ClassUniversal, ber.TypePrimitive, ber.TagInteger, id, ""))
+						m.AppendChild(op)
+						_, _ = c.Write(m.Bytes())
+					}
+					result := func(tag ber.Tag) *ber.Packet {
+						r := ber.Encode(ber.ClassApplication, ber.TypeConstructed, tag, nil, "")
+						r.AppendChild(ber.NewInteger(ber.ClassUniversal, ber.TypePrimitive, ber.TagEnumerated, 0, ""))
+						r.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, "", ""))
+						r.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, "", ""))
+
+						return r
+					}
+
+					switch op := p.Children[1].Tag; {
+					case op == ldap.ApplicationBindRequest:
+						reply(result(ldap.ApplicationBindResponse))
+					case op != ldap.ApplicationSearchRequest:
+					case mode.Load() == "close":
+						return
+					case mode.Load() == "miss":
+						reply(result(ldap.ApplicationSearchResultDone))
+					case mode.Load() == "entry":
+						e := ber.Encode(ber.ClassApplication, ber.TypeConstructed, ldap.ApplicationSearchResultEntry, nil, "")
+						e.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, "cn=a", ""))
+						e.AppendChild(ber.Encode(ber.ClassUniversal, ber.TypeConstructed, ber.TagSequence, nil, ""))
+						reply(e)
+					}
+				}
+			}()
+		}
+	}()
+
+	return l.Addr().String()
+}
+
+// TestLDAPInterrupted: a search that times out, one cut after an entry and a
+// connection the server closed while it was idle are errors or a new try,
+// never a genuine miss or a partial hit.
+func TestLDAPInterrupted(t *testing.T) {
+	var mode atomic.Value
+
+	mode.Store("miss")
+
+	db := OpenLDAP(LDAPConfig{Endpoints: []string{ldapPeer(t, &mode)}, ConnectTimeout: time.Second, IdleTimeout: time.Minute, PoolSize: 1})
+	defer db.Close()
+
+	m := LDAPMap{DB: db, BaseDN: "dc=test", Filter: "(mail={key})", Attributes: []string{"cn"}, Timeout: 300 * time.Millisecond, MaxRows: 5, MaxBytes: 100}
+
+	for _, tc := range []struct {
+		mode string
+		want Outcome
+	}{{"miss", NotFound}, {"hang", TimedOut}, {"entry", TimedOut}, {"miss", NotFound}, {"close", Temporary}, {"miss", NotFound}} {
+		mode.Store(tc.mode)
+
+		if got := m.Lookup(t.Context(), "a@b.test"); got.Outcome != tc.want {
+			t.Errorf("%s: %+v, want %v", tc.mode, got, tc.want)
+		}
+	}
+
+	// The pooled connection ends unnoticed; the next lookup opens another.
+	e := <-db.free
+
+	_ = e.c.Close()
+	db.free <- e
+
+	if got := m.Lookup(t.Context(), "a@b.test"); got.Outcome != NotFound {
+		t.Errorf("after a closed idle connection: %+v", got)
+	}
+
+	if len(db.free) != 1 || (<-db.free).c.IsClosing() {
+		t.Error("a closed connection went back to the pool")
 	}
 }

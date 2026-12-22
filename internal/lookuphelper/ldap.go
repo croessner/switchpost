@@ -164,14 +164,12 @@ func (m LDAPMap) Lookup(ctx context.Context, key string) Answer {
 		v = values{maxRows: m.MaxRows, maxBytes: m.MaxBytes}
 		a, err = m.search(ctx, c, filter, &v)
 
-		// A search stopped early leaves replies on the connection.
+		// A result, also a refusal, leaves the connection usable.
 		var le *ldap.Error
 
-		result := errors.As(err, &le) && le.ResultCode < ldap.ErrorNetwork
+		result := err == nil || errors.As(err, &le) && le.ResultCode < ldap.ErrorNetwork
 
-		done := err == nil && (a.Outcome == Found || a.Outcome == NotFound)
-
-		return done || result, !result, err
+		return result, !result, err
 	})
 	if err != nil {
 		return ldapFailed(ctx, err)
@@ -180,20 +178,25 @@ func (m LDAPMap) Lookup(ctx context.Context, key string) Answer {
 	return a
 }
 
+// search waits for the whole result: the library's streaming search ends
+// without an error when its context or its connection does, which would read
+// as a genuine miss.
 func (m LDAPMap) search(ctx context.Context, c *ldap.Conn, filter string, v *values) (Answer, error) {
-	left := time.Until(deadlineOf(ctx))
-	c.SetTimeout(max(left, time.Millisecond))
+	left := max(time.Until(deadlineOf(ctx)), time.Millisecond)
+	c.SetTimeout(left)
 
-	// One entry more than allowed tells a full result from a cut one.
-	res := c.SearchAsync(ctx, ldap.NewSearchRequest(m.BaseDN, ldapScopes[m.Scope], ldap.NeverDerefAliases,
-		min(m.MaxRows+1, math.MaxInt32), int(math.Ceil(left.Seconds())), false, filter, m.Attributes, nil), 0)
+	// One entry more than allowed tells a full result from a cut one; a
+	// server that sends more ends the search.
+	req := ldap.NewSearchRequest(m.BaseDN, ldapScopes[m.Scope], ldap.NeverDerefAliases,
+		min(m.MaxRows+1, math.MaxInt32), int(math.Ceil(left.Seconds())), false, filter, m.Attributes, nil)
+	req.EnforceSizeLimit = true
 
-	for res.Next() {
-		e := res.Entry()
-		if e == nil {
-			continue // a referral is not followed
-		}
+	res, err := c.Search(req)
+	if err != nil {
+		return Answer{}, err
+	}
 
+	for _, e := range res.Entries { // referrals are not followed
 		if !v.row() {
 			return tooManyRows, nil
 		}
@@ -207,11 +210,13 @@ func (m LDAPMap) search(ctx context.Context, c *ldap.Conn, filter string, v *val
 		}
 	}
 
-	if err := res.Err(); err != nil {
-		return Answer{}, err
-	}
-
 	return v.answer(), nil
+}
+
+// expired reports a context at its end; the library's own timer may fire a
+// moment before the context's.
+func expired(ctx context.Context) bool {
+	return ctx.Err() != nil || time.Until(deadlineOf(ctx)) < 5*time.Millisecond
 }
 
 func deadlineOf(ctx context.Context) time.Time {
@@ -229,7 +234,7 @@ func ldapFailed(ctx context.Context, err error) Answer {
 	var le *ldap.Error
 
 	switch {
-	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errNoSlot):
+	case expired(ctx) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errNoSlot):
 		return Answer{Outcome: TimedOut, Reason: "search deadline"}
 	case !errors.As(err, &le) || le.ResultCode >= ldap.ErrorNetwork:
 		return Answer{Outcome: Temporary, Reason: "directory unavailable"}

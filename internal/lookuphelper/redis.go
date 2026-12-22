@@ -125,7 +125,11 @@ func (c *redisConn) do(ctx context.Context, args []string, v *values) error {
 			return errRedisRows
 		}
 
+		var re redisError
+
 		switch kind, _, err := c.header(v); {
+		case errors.As(err, &re):
+			return errRedisFrame // the elements behind it are still to come
 		case err != nil:
 			return err
 		case kind == '*':

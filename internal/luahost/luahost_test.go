@@ -123,6 +123,8 @@ func TestLookupPatterns(t *testing.T) {
 			{Expr: `^abuse@`, Values: []string{"never"}},
 		}},
 		"plain": {Type: "static", Entries: map[string][]string{"k": {"v"}}},
+		"empty": {Type: "regexp", Patterns: []config.MapPattern{{Expr: `^(x)?k$`, Values: []string{"$1"}}}},
+		"after": {Type: "list", MapsRef: []string{"empty", "plain"}},
 		"bad":   {Type: "regexp", Patterns: []config.MapPattern{{Expr: `(`, Values: []string{"x"}}}},
 	}
 
@@ -149,6 +151,7 @@ func TestLookupPatterns(t *testing.T) {
 		{"roles", "user@example.test", "miss", ""},
 		{"plain", "k", "hit", "v"},
 		{"bad", "x", "error", ""},
+		{"after", "k", "error", ""},
 		{"file", "k", "hit", "a,b"},
 		{"file", "x", "miss", ""},
 		{"closed", "k", "error", ""},

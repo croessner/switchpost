@@ -227,6 +227,20 @@ func (rt *Runtime) Call(ctx context.Context, b luaapi.Binding, in map[string]any
 	return raw, spent, err
 }
 
+func (rt *Runtime) lookupList(m config.LookupMap, key string) (string, string, string) {
+	for _, ref := range m.MapsRef {
+		if rt.maps[ref].List() {
+			return "error", "", "unavailable"
+		}
+
+		if outcome, value, code := rt.lookup(ref, key); outcome != "miss" {
+			return outcome, value, code
+		}
+	}
+
+	return "miss", "", ""
+}
+
 // lookup answers lookup.get from the instance's static maps; the pool
 // has already refused a map the binding does not list. Several values
 // are joined with a comma.
@@ -238,17 +252,7 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 
 	// The first member that does not miss answers; no member is a list.
 	if m.List() {
-		for _, ref := range m.MapsRef {
-			if rt.maps[ref].List() {
-				return "error", "", "unavailable"
-			}
-
-			if outcome, value, code := rt.lookup(ref, key); outcome != "miss" {
-				return outcome, value, code
-			}
-		}
-
-		return "miss", "", ""
+		return rt.lookupList(m, key)
 	}
 
 	if m.LMDB() {
@@ -273,12 +277,14 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 			return "error", "", "unavailable"
 		}
 
-		res := re.Lookup(context.Background(), key)
-		if res.Kind != lookup.Hit {
+		switch res := re.Lookup(context.Background(), key); res.Kind {
+		case lookup.Hit:
+			return "hit", strings.Join(res.List, ","), ""
+		case lookup.Miss:
 			return "miss", "", ""
+		default: // a substitution that yields no value
+			return "error", "", "unavailable"
 		}
-
-		return "hit", strings.Join(res.List, ","), ""
 	}
 
 	v, ok := m.Entries[key]

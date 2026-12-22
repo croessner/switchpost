@@ -66,7 +66,7 @@ var thirdParty = map[string][]string{
 	"internal/e2e":           {"github.com/jackc/pgx/v5"},
 	"internal/queue/pgstore": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
 	// The lookup helper's maps (M4.4 WP-1).
-	"internal/lookuphelper": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool", "github.com/go-ldap/ldap/v3", "github.com/go-sql-driver/mysql"},
+	"internal/lookuphelper": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool", "github.com/go-ldap/ldap/v3", "github.com/go-asn1-ber/asn1-ber", "github.com/go-sql-driver/mysql"}, // asn1-ber: the tests' LDAP peer
 	// Only the Nauthilus and lookup clients and their generated code talk
 	// gRPC.
 	"internal/lookup": {
