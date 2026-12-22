@@ -1206,6 +1206,8 @@ func TestPublicationCrashes(t *testing.T) {
 		{"queue stays down after its commit", crashQueueStaysDownAfterItsCommit},
 		{"queue dies before its release record", crashQueueDiesBeforeItsReleaseRecord},
 		{"client cancels during content", crashClientCancelsDuringContent},
+		{"queue dies during content", crashQueueDiesDuringContent},
+		{"queue dies after a delivery", crashQueueDiesAfterADelivery},
 		{"receive dies during content", crashReceiveDiesDuringContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(t, rcpt) })
@@ -1237,6 +1239,8 @@ func crashCleanupDiesBeforePublication(t *testing.T, rcpt []string) {
 	if receivedID(t, got[0].data) != id {
 		t.Fatal("the crashed submission was delivered")
 	}
+
+	checkAccounting(t, e)
 }
 
 func crashCleanupDiesAfterPublication(t *testing.T, rcpt []string) {
@@ -1266,6 +1270,8 @@ func crashCleanupDiesAfterPublication(t *testing.T, rcpt []string) {
 	if n := e.lmtp.count(); n != 2 {
 		t.Fatalf("deliveries %d, want 2", n)
 	}
+
+	checkAccounting(t, e)
 }
 
 func crashQueueDiesAfterItsCommit(t *testing.T, rcpt []string) {
@@ -1290,6 +1296,8 @@ func crashQueueDiesAfterItsCommit(t *testing.T, rcpt []string) {
 	if n := e.lmtp.count(); n != 1 || receivedID(t, d[0].data) != id {
 		t.Fatalf("deliveries %d, id %s, want 1 of %s", n, receivedID(t, d[0].data), id)
 	}
+
+	checkAccounting(t, e)
 }
 
 func crashQueueStaysDownAfterItsCommit(t *testing.T, rcpt []string) {
@@ -1327,6 +1335,8 @@ func crashQueueStaysDownAfterItsCommit(t *testing.T, rcpt []string) {
 	if n := e.lmtp.count(); n != 1 {
 		t.Fatalf("deliveries %d, want 1", n)
 	}
+
+	checkAccounting(t, e)
 }
 
 func crashQueueDiesBeforeItsReleaseRecord(t *testing.T, rcpt []string) {
@@ -1352,6 +1362,8 @@ func crashQueueDiesBeforeItsReleaseRecord(t *testing.T, rcpt []string) {
 	if !strings.HasPrefix(reply, "451 4.3.0") || n != 0 || len(e.spool()) != 0 {
 		t.Fatalf("reply %q, deliveries %d, spool %v", reply, n, e.spool())
 	}
+
+	checkAccounting(t, e)
 }
 
 func crashClientCancelsDuringContent(t *testing.T, _ []string) {
@@ -1374,6 +1386,72 @@ func crashClientCancelsDuringContent(t *testing.T, _ []string) {
 
 	if n := e.lmtp.count(); n != 0 {
 		t.Fatalf("cancelled message delivered: %d", n)
+	}
+
+	checkAccounting(t, e)
+}
+
+// crashQueueDiesDuringContent: the queue goes while content still
+// arrives. The end of data gets a temporary refusal, never a 250, and
+// nothing of the message stays or is delivered.
+func crashQueueDiesDuringContent(t *testing.T, rcpt []string) {
+	t.Helper()
+
+	e := start(t)
+	c := e.dial()
+
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<crash@example.test>"), "250 ")
+	expect(t, c.cmd("DATA"), "354")
+	c.write("Subject: cut\r\n\r\npartial")
+
+	eventually(t, "a prepared part", func() bool { return len(e.spool()) == 1 })
+	e.kill("queue")
+	e.restart("queue")
+
+	expect(t, c.cmd("rest\r\n."), "451 4.3.0")
+	eventually(t, "the abort", func() bool { return len(e.spool()) == 0 })
+
+	id := queuedID(t, send(t, e.dialWhenReady(), "a@example.org", rcpt, message))
+	if got := e.lmtp.wait(t, 1); receivedID(t, got[0].data) != id {
+		t.Fatal("the cut message was delivered")
+	}
+
+	checkAccounting(t, e)
+}
+
+// crashQueueDiesAfterADelivery: a completed recipient stays completed
+// across the queue's crash and restart.
+func crashQueueDiesAfterADelivery(t *testing.T, rcpt []string) {
+	t.Helper()
+
+	e := start(t)
+	id := queuedID(t, send(t, e.dialWhenReady(), "a@example.org", rcpt, message))
+
+	e.lmtp.wait(t, 1)
+	eventually(t, "the result", func() bool { return len(e.spool()) == 0 })
+	e.kill("queue")
+	e.restart("queue")
+
+	next := queuedID(t, send(t, e.dialWhenReady(), "a@example.org", rcpt, message))
+	got := e.lmtp.wait(t, 2)
+
+	time.Sleep(2 * time.Second)
+
+	if n := e.lmtp.count(); n != 2 || receivedID(t, got[0].data) != id || receivedID(t, got[1].data) != next {
+		t.Fatalf("deliveries %d, want %s and %s once each", n, id, next)
+	}
+
+	checkAccounting(t, e)
+}
+
+// checkAccounting compares the stored counters with a recount once the
+// queue is idle; the file store counts anew at every start.
+func checkAccounting(t *testing.T, e *env) {
+	t.Helper()
+
+	if e.store.pg != nil {
+		eventually(t, "counters that match the rows", func() bool { return countersMatch(t, e) })
 	}
 }
 
@@ -1398,6 +1476,8 @@ func crashReceiveDiesDuringContent(t *testing.T, _ []string) {
 	if n := e.lmtp.count(); n != 0 {
 		t.Fatalf("message delivered without its end: %d", n)
 	}
+
+	checkAccounting(t, e)
 }
 
 // Role programs built without the failpoints tag carry no failpoint: the

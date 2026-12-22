@@ -80,10 +80,13 @@ func startWriter(t *testing.T, dir string, w int, start time.Time) (*exec.Cmd, *
 	}
 
 	out := &strings.Builder{}
+
 	cmd := exec.Command(self, "-test.run=^TestStoreWriterProcess$", "-test.v")
 	cmd.Dir = dir
+
 	cmd.Env = append(os.Environ(), writerEnv+"="+strconv.Itoa(w), writerStartEnv+"="+strconv.FormatInt(start.Unix(), 10))
-	cmd.Stdout, cmd.Stderr = out, out
+	cmd.Stdout = out
+	cmd.Stderr = out
 
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
