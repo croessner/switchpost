@@ -124,7 +124,14 @@ at() {
 	fi
 }
 
-touch "$run/old/smoke/received.jsonl" "$run/new/smoke/received.jsonl"
+# Each sink creates its own journal when it starts: on Linux bind mounts the
+# file belongs to the sink's user, so the host only reads it.
+i=0
+until [ -r "$run/old/smoke/received.jsonl" ] && [ -r "$run/new/smoke/received.jsonl" ]; do
+	i=$((i + 1))
+	[ "$i" -lt 30 ] || fail "the peers did not create their journals"
+	sleep 1
+done
 
 echo "rehearsal: work at the old owner ($IMAGE, $ARCH)"
 "$probe" send -server "$oldaddr" -run o1 -to a@example.test,b@example.test -count 18 -workers 4 -size 20000 -out "$run/sent-o1.jsonl" >/dev/null
@@ -179,6 +186,7 @@ grep -q '"<o4\.' "$run/old/smoke/received.jsonl" && fail "the held job was deliv
 version=$(admin old inspect "$held" | grep -o '"version": *"[0-9a-f]*"' | head -1 | cut -d'"' -f4)
 admin old release "$held" --reason "rehearsal release after the drain" --version "$version" >/dev/null || fail "the release was refused"
 arrived o4 60
+at o4 old new
 drained old 0 60
 
 echo "rehearsal: rollback"
@@ -207,6 +215,11 @@ drained new 0 60
 drained old 0 30
 
 echo "rehearsal: no open work; every run exactly once"
+# After both drains: the refused recipient arrived nowhere, and its sender
+# got exactly one report, at the old owner's peer.
+grep -q '"<o3\.' "$run/old/smoke/received.jsonl" "$run/new/smoke/received.jsonl" && fail "the refused recipient arrived"
+[ "$(grep -c '"to":\["sender@example.test"\]' "$run/old/smoke/received.jsonl")" = 1 ] || fail "the sender got other than one report at the old owner"
+grep -q '"to":\["sender@example.test"\]' "$run/new/smoke/received.jsonl" && fail "a report arrived at the new owner"
 for r in o1 o2 o4 n1 n2 r1; do
 	"$probe" check -sent "$run/sent-$r.jsonl" -run "$r" "$run/old/smoke/received.jsonl" "$run/new/smoke/received.jsonl" >/dev/null || fail "run $r"
 done
