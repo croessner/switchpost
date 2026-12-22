@@ -20,6 +20,16 @@ import (
 	"github.com/croessner/switchpost/internal/queue/admin"
 )
 
+// bareClient asks socket without a configuration: a broken candidate on
+// disk must not lock the operator out of the running queue manager. The
+// socket's owner is still checked.
+func bareClient(cmd *cobra.Command, socket string, uid int64, instance string) *admin.Client {
+	_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "switchpost-queue: the configuration on disk cannot be used; asking --socket without it")
+
+	return &admin.Client{Socket: socket, Server: ipc.ServerUID(uid), Instance: instance,
+		Hint: "without a usable configuration the socket must belong to your own user or to --queue-uid"}
+}
+
 // addAdminCommands adds the "admin" client commands to the queue program. They
 // talk to the running queue manager of the selected instance over its
 // management socket and start nothing.
@@ -27,6 +37,7 @@ func addAdminCommands(root *cobra.Command) {
 	var (
 		socket, remote, tlsProfile, serverName string
 		asJSON                                 bool
+		queueUID                               int64
 	)
 
 	adm := &cobra.Command{
@@ -36,6 +47,7 @@ func addAdminCommands(root *cobra.Command) {
 	}
 	f := cli.AddClientFlags(adm)
 	adm.PersistentFlags().StringVar(&socket, "socket", "", "management socket (default: admin.sock in the instance's runtime directory)")
+	adm.PersistentFlags().Int64Var(&queueUID, "queue-uid", -1, "with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own)")
 	adm.PersistentFlags().BoolVar(&asJSON, "json", false, "write the API's JSON answer")
 	adm.PersistentFlags().StringVar(&remote, "remote", "", "host:port of an admin.remote listener, called over mutual TLS instead of the socket")
 	adm.PersistentFlags().StringVar(&tlsProfile, "tls-profile", "", "with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server")
@@ -47,6 +59,10 @@ func addAdminCommands(root *cobra.Command) {
 		}
 
 		name, ic, err := f.Instance(cmd, "queue")
+		if err != nil && socket != "" {
+			return bareClient(cmd, socket, queueUID, f.Selected()), nil
+		}
+
 		if err != nil {
 			return nil, err
 		}

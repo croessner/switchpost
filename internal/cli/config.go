@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -15,6 +16,49 @@ const DefaultConfigPath = "/etc/switchpost/switchpost.yaml"
 // errInvalidConfig ends config check or show with the failure exit code
 // after the diagnostics were printed.
 var errInvalidConfig = errors.New("configuration invalid")
+
+// invalidConfig is errInvalidConfig with its diagnostics, which the
+// command has written to stderr already.
+type invalidConfig struct{ diags config.Diagnostics }
+
+func (invalidConfig) Error() string { return errInvalidConfig.Error() }
+func (invalidConfig) Unwrap() error { return errInvalidConfig }
+
+// maxDetails bounds the diagnostics Detailed names.
+const maxDetails = 5
+
+// Detailed names the first errors of an invalid configuration in the
+// error itself, for a caller that does not see the role's stderr: the
+// management API. A diagnostic holds a position, a code and a path, never
+// a configured value.
+func Detailed(err error) error {
+	var ic invalidConfig
+	if !errors.As(err, &ic) {
+		return err
+	}
+
+	var (
+		named []string
+		more  int
+	)
+
+	for _, d := range ic.diags {
+		switch {
+		case d.Level != config.LevelError:
+		case len(named) == maxDetails:
+			more++
+		default:
+			named = append(named, d.String())
+		}
+	}
+
+	text := strings.Join(named, "; ")
+	if more > 0 {
+		text += fmt.Sprintf("; and %d more", more)
+	}
+
+	return fmt.Errorf("%w: %s", err, text)
+}
 
 type configFlags struct {
 	path       string

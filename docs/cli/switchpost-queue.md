@@ -34,6 +34,7 @@ Flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -61,6 +62,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -81,6 +83,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -109,6 +112,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -136,6 +140,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -163,6 +168,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -183,6 +189,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -212,6 +219,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -239,6 +247,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
@@ -259,6 +268,7 @@ Inherited flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance to address (required when the configuration has more than one) |
 | `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
 | `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
 | `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |

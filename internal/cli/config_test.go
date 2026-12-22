@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +145,43 @@ func TestConfigKeepsRootHook(t *testing.T) {
 	code := Run(root, []string{"config", "show", "--config", fixture, "--log-format", "text", "logging.format"}, &stdout, &stderr)
 	if code != ExitOK || !hooked || !strings.Contains(stdout.String(), `logging.format = "text"`) {
 		t.Fatalf("code %d hooked %v out %q", code, hooked, stdout.String())
+	}
+}
+
+// TestDetailed: the error a caller without the role's stderr gets names
+// the first diagnostics by code and path, bounded, never a configured
+// value; any other error passes unchanged.
+func TestDetailed(t *testing.T) {
+	const value = "very-secret-value"
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "broken.yaml")
+
+	src := "core.postmaster: \"" + value + "\"\n"
+	for i := range 7 {
+		src += fmt.Sprintf("unknown%d.field: %s\n", i, value)
+	}
+
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := &cobra.Command{}
+	cmd.SetErr(io.Discard)
+
+	sf := &ServeFlags{flags: configFlags{path: path, offline: true}}
+
+	_, err := sf.Load(cmd, "queue")
+	if err == nil || err.Error() != "configuration invalid" {
+		t.Fatalf("load: %v", err)
+	}
+
+	text := Detailed(err).Error()
+	if !strings.Contains(text, "unknown_module at unknown0.field") || !strings.Contains(text, " more") || strings.Contains(text, value) || !errors.Is(Detailed(err), errInvalidConfig) {
+		t.Fatalf("detailed: %q", text)
+	}
+
+	if other := errors.New("other"); !errors.Is(Detailed(other), other) || Detailed(other).Error() != "other" {
+		t.Fatal("another error changed")
 	}
 }

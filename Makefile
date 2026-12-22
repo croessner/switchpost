@@ -49,7 +49,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual image image-smoke image-rehearsal image-hostrun \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual image image-smoke image-rehearsal image-hostrun \
 	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
@@ -155,6 +155,13 @@ pfxhttp-qual:
 milter-qual:
 	@[ -x contrib/milter-qual/run.sh ] || { echo "milter-qual: FAIL: contrib/milter-qual/run.sh is missing or not executable"; exit 1; }
 	contrib/milter-qual/run.sh
+
+## skew-qual: release gate 10, the management program and the roles of
+## this checkout against those of SKEW_REV. On demand, not part of
+## guardrails.
+skew-qual:
+	@[ -x contrib/skew-qual/run.sh ] || { echo "skew-qual: FAIL: contrib/skew-qual/run.sh is missing or not executable"; exit 1; }
+	contrib/skew-qual/run.sh
 
 ## dkim2-qual: M3.5 WP-7c5a, the dkim2d client against dkim2d DKIM2_REV
 ## (default v0.5.0) built from DKIM2_SRC without network. On demand, not

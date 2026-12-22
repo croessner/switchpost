@@ -33,11 +33,23 @@ func (e *env) admin(args ...string) (string, string, error) {
 
 	var out, errOut bytes.Buffer
 
-	cmd := exec.Command(filepath.Join(build(e.t), "switchpost-queue"), append([]string{"admin"}, append(args, "--config", e.config, "--instance", "mx1", "--json")...)...)
+	cmd := exec.Command(adminClient(e.t), append([]string{"admin"}, append(args, "--config", e.config, "--instance", "mx1", "--json")...)...)
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
 
 	return out.String(), errOut.String(), err
+}
+
+// adminClient is the program the management commands run with: this
+// build's, or the one SWITCHPOST_E2E_CLIENT names (contrib/skew-qual).
+func adminClient(t *testing.T) string {
+	t.Helper()
+
+	if p := os.Getenv("SWITCHPOST_E2E_CLIENT"); p != "" {
+		return p
+	}
+
+	return filepath.Join(build(t), "switchpost-queue")
 }
 
 // adminOK runs an admin command that must succeed and contain want.
@@ -464,4 +476,62 @@ func TestAdminLua(t *testing.T) {
 	}
 
 	e.adminOK(`"generation": "2"`, "config-check")
+}
+
+// TestDiagnosticsAgree (release gate 10): the offline check and the
+// running queue manager report the same code at the same path for a broken
+// candidate, and the generation stays.
+func TestDiagnosticsAgree(t *testing.T) {
+	e := startConfig(t, "2s", func(cfg, _ string) string {
+		return cfg + fmt.Sprintf("admin.roles:\n  ops:\n    admin.permissions: [inspect, simulate, activate]\n    admin.users: [\"%d\"]\n", os.Getuid())
+	})
+
+	orig, err := os.ReadFile(e.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	socket := filepath.Join(e.dir, "run", "admin.sock")
+
+	for name, tc := range map[string]struct{ old, with string }{
+		"unknown field":     {"    smtp.max_parallel: 4\n", "    smtp.max_parallel: 4\n    smtp.max_attempt: 4\n"},
+		"unknown reference": {"        smtpd.route_ref: mailbox\n", "        smtpd.route_ref: mailbax\n"},
+		"invalid value":     {"    smtp.max_parallel: 4\n", "    smtp.max_parallel: -4\n"},
+		"not implemented":   {"  mailbox:\n    routing.transport: lmtp\n", "  mailbox:\n    routing.transport: grpc\n"},
+	} {
+		e.writeConfig(t, mustReplace(string(orig), tc.old, tc.with))
+
+		out, err := exec.Command(filepath.Join(build(t), "switchpost-queue"), "config", "check", "--config", e.config, "--json").Output()
+
+		var report struct {
+			Diagnostics []struct {
+				Level string   `json:"level"`
+				Code  string   `json:"code"`
+				Path  []string `json:"path"`
+			} `json:"diagnostics"`
+		}
+
+		if err == nil || json.Unmarshal(out, &report) != nil || len(report.Diagnostics) == 0 {
+			t.Fatalf("%s: offline check: %v %s", name, err, out)
+		}
+
+		// The program needs no configuration of its own with --socket, so
+		// what it prints is the queue manager's answer.
+		_, errOut, err := e.admin("config-check", "--socket", socket)
+		if err == nil || !strings.Contains(errOut, "reload_refused: ") {
+			t.Fatalf("%s: the queue manager answered %v %s", name, err, errOut)
+		}
+
+		_, errOut, _ = strings.Cut(errOut, "reload_refused: ")
+
+		// A broken candidate does not lock the operator out.
+		e.adminOK(`"generation": "1"`, "status", "--socket", socket)
+
+		for _, d := range report.Diagnostics {
+			at := strings.Join(d.Path, "/")
+			if d.Level == "error" && (!strings.Contains(errOut, d.Code) || !strings.Contains(errOut, at)) {
+				t.Errorf("%s: offline %s at %s, queue manager: %s", name, d.Code, at, errOut)
+			}
+		}
+	}
 }

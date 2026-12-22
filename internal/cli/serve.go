@@ -86,7 +86,7 @@ func (sf *ServeFlags) Load(cmd *cobra.Command, role string) (Loaded, error) {
 	}
 
 	if g == nil {
-		return Loaded{}, errInvalidConfig
+		return Loaded{}, invalidConfig{diags}
 	}
 
 	view := g.View(role)
@@ -193,6 +193,9 @@ func (f *ClientFlags) Instance(cmd *cobra.Command, role string) (string, config.
 
 	return l.Name, l.Instance, nil
 }
+
+// Selected is the value of --instance.
+func (f *ClientFlags) Selected() string { return f.instance }
 
 // TLSProfile compiles the configuration offline and returns the selected
 // instance and the named TLS profile of role's view, for a client that

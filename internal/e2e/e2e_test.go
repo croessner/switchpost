@@ -260,7 +260,12 @@ func startWith(t *testing.T, interval string) *env {
 func startConfig(t *testing.T, interval string, edit func(cfg, dir string) string) *env {
 	t.Helper()
 
-	bin := build(t)
+	// SWITCHPOST_E2E_ROLES names another build's programs
+	// (contrib/skew-qual).
+	bin := os.Getenv("SWITCHPOST_E2E_ROLES")
+	if bin == "" {
+		bin = build(t)
+	}
 
 	dir, err := os.MkdirTemp("/tmp", "spe")
 	if err != nil {

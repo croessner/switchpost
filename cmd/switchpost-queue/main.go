@@ -53,7 +53,7 @@ func main() {
 		candidates := func() (role.Candidate, error) {
 			n, err := sf.Load(cmd, "queue")
 			if err != nil {
-				return role.Candidate{}, err
+				return role.Candidate{}, cli.Detailed(err)
 			}
 
 			if n.Name != l.Name {
