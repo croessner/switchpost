@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../.."
 
 DOCKER=${DOCKER:-docker}
 IMAGE=${MILTER_QUAL_IMAGE:?set MILTER_QUAL_IMAGE to a local OpenDKIM 2.11 image}
-IMAGE_ID=${MILTER_QUAL_IMAGE_ID:?set MILTER_QUAL_IMAGE_ID to that image's ID}
+IMAGE_ID=${MILTER_QUAL_IMAGE_ID:?set MILTER_QUAL_IMAGE_ID to the ID of that image}
 # The OpenDKIM image exists for linux/amd64 only; the tests run natively.
 IMAGE_PLATFORM=${MILTER_QUAL_IMAGE_PLATFORM:-linux/amd64}
 GO_IMAGE=${QUAL_GO_IMAGE:-golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c}

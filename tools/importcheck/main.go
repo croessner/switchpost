@@ -39,14 +39,17 @@ import (
 const module = "github.com/croessner/switchpost"
 
 // shared lists module packages any role program may import.
-var shared = []string{"internal/buildinfo", "internal/cli", "internal/clock", "internal/config", "internal/failpoint", "internal/generation", "internal/luareg", "internal/worker", "internal/yamlsrc"}
+// The configuration compiler checks address syntax with the smtp package and
+// frame bounds with queuewire's constants, so every role links both.
+var shared = []string{"internal/buildinfo", "internal/cli", "internal/clock", "internal/config", "internal/failpoint", "internal/generation", "internal/luareg", "internal/worker", "internal/yamlsrc", "internal/ipc/queuewire", "smtp"}
 
 // thirdParty maps module package prefixes (relative to the module) to the
 // third-party import paths their packages may import directly. Test
 // variants are checked under the package they test.
 var thirdParty = map[string][]string{
-	"cmd":              {"github.com/spf13/cobra"},
-	"internal/cli":     {"github.com/spf13/cobra"},
+	"cmd": {"github.com/spf13/cobra"},
+	// The generated command reference reads the flag sets.
+	"internal/cli":     {"github.com/spf13/cobra", "github.com/spf13/pflag"},
 	"internal/yamlsrc": {"go.yaml.in/yaml/v4"},
 	// Only the Lua VM wrapper, run by switchpost-lua alone, imports the
 	// interpreter (ARCHITECTURE "Isolation and failure contract").
@@ -55,6 +58,8 @@ var thirdParty = map[string][]string{
 	// Only the PostgreSQL store talks to the database driver.
 	"internal/dnsres":  {"golang.org/x/net/dns/dnsmessage"},
 	"internal/deliver": {"golang.org/x/net/idna"},
+	// Receive's DNS checks of the client (reverse names, DNS lists).
+	"internal/receive": {"golang.org/x/net/dns/dnsmessage", "golang.org/x/net/idna"},
 	// Destination budget maps compare domains as deliver counts them.
 	"internal/config":        {"golang.org/x/net/idna"},
 	"internal/e2e":           {"github.com/jackc/pgx/v5"},
@@ -87,10 +92,11 @@ var testOnly = []string{"internal/queue/storetest", "internal/testpki", "interna
 // import (prefixes, relative to the module). Roles absent from the
 // repository are reported as not applicable.
 var allowed = map[string][]string{
-	"receive": {"internal/scrape", "internal/metrics", "internal/receive", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
-	"cleanup": {"internal/scrape", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost"},
-	"queue":   {"internal/scrape", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost"},
-	"deliver": {"internal/scrape", "internal/metrics", "internal/deliver", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/dnsres", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
+	"receive": {"internal/scrape", "internal/metrics", "internal/receive", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
+	// A Lua host resolves the scripts' map lookups (internal/lookup).
+	"cleanup": {"internal/scrape", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
+	"queue":   {"internal/scrape", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
+	"deliver": {"internal/scrape", "internal/metrics", "internal/deliver", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
 	"lua":     {"internal/luaapi", "internal/luavm"},
 	"tlsrpt":  {"internal/scrape", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnsprofile"},
 	"lookup":  {"internal/lookuphelper", "internal/ipc"},

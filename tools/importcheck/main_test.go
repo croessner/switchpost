@@ -77,8 +77,8 @@ func TestSharedAndThirdPartyAllowed(t *testing.T) {
 	}
 }
 
-func TestQueueMayNotImportSMTP(t *testing.T) {
-	pkgs := append(graph(), Package{Path: module + "/cmd/switchpost-queue", Deps: []string{module + "/smtp"}})
+func TestQueueMayNotImportDeliver(t *testing.T) {
+	pkgs := append(graph(), Package{Path: module + "/cmd/switchpost-queue", Deps: []string{module + "/internal/deliver"}})
 
 	if r := resultFor(t, Evaluate(pkgs), "switchpost-queue"); len(r.Violations) != 1 {
 		t.Fatalf("violations = %+v", r.Violations)
