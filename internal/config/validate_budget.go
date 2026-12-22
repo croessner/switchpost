@@ -111,15 +111,13 @@ func validateRouteBudgets(c *Config, fail func(Code, Path, string, ...Source)) m
 			fail(CodeRequired, rp.Child("smtp.default_destination_limit_ref"), "the profile for domains the destination map does not list")
 		}
 
-		found := false
-
-		for _, in := range c.Instances {
-			_, ok := in.Maps[r.DestinationLimitMap]
-			found = found || ok
-		}
-
-		if !found {
-			fail(CodeUnknownReference, rp.Child("smtp.destination_limit_map_ref"), "the name of a lookup.maps entry of the instances that use the route")
+		// Every instance's deliver role compiles every route, so each
+		// instance needs the map; a missing one would stop that role at
+		// start instead of at load.
+		for _, in := range sortedKeys(c.Instances) {
+			if _, ok := c.Instances[in].Maps[r.DestinationLimitMap]; !ok {
+				fail(CodeUnknownReference, rp.Child("smtp.destination_limit_map_ref"), "the name of a lookup.maps entry of every instance, since every instance delivers on every route; instance "+in+" lacks it")
+			}
 		}
 	}
 
