@@ -29,6 +29,9 @@ import (
 //	format=F        hostname, address, ip, abspath, nexthop, hostport,
 //	                httpsurl, cidr, text (a string that may contain LF)
 //	ref=T           a Ref naming a key of the free-name map T (see refTargets)
+//	set=T           a selector list that may name a set of the type T
+//	                (network or string) of core.condition_sets instead of
+//	                its values, also under the key with the suffix _ref
 //	reload=R        restart, next_session, next_transaction or next_attempt;
 //	                parent takes the class of the containing field, for a
 //	                type that several lists with different classes share
@@ -77,15 +80,17 @@ type spec struct {
 	def      *string
 	format   string
 	ref      string
+	set      string // type of the condition sets a list may name
 	reload   string
 	views    []string
 	elem     *spec   // list and map elements
 	fields   []*spec // struct fields in declaration order
 	byKey    map[string]*spec
-	modules  map[string]bool // modules with fields in this struct
-	goType   reflect.Type    // the type this spec decodes into
-	env      bool            // overridable by SWITCHPOST_<KEY>
-	flag     string          // overridable by --<flag>
+	refKey   map[string]*spec // the _ref spelling of selector lists
+	modules  map[string]bool  // modules with fields in this struct
+	goType   reflect.Type     // the type this spec decodes into
+	env      bool             // overridable by SWITCHPOST_<KEY>
+	flag     string           // overridable by --<flag>
 }
 
 // knownModules lists every module of the configuration format, implemented
@@ -161,6 +166,7 @@ func checkOverrideNames(root *spec) {
 
 func fillStruct(sp *spec, t reflect.Type, inherited []string) {
 	sp.byKey = map[string]*spec{}
+	sp.refKey = map[string]*spec{}
 	sp.modules = map[string]bool{}
 
 	for i := range t.NumField() {
@@ -201,6 +207,12 @@ func fillStruct(sp *spec, t reflect.Type, inherited []string) {
 
 		sp.fields = append(sp.fields, fs)
 		sp.byKey[fs.key] = fs
+
+		// smtpd.client_ip_in: [...] or smtpd.client_ip_in_ref: "@network.x".
+		if fs.set != "" && !strings.HasSuffix(fs.key, "_ref") {
+			sp.refKey[fs.key+"_ref"] = fs
+		}
+
 		sp.modules[fs.module] = true
 	}
 }
@@ -281,6 +293,8 @@ func parseTag(tag string, inherited []string) *spec {
 			sp.ref = val
 		case "flag":
 			sp.flag = val
+		case "set":
+			sp.set = val
 		case "reload":
 			sp.reload = reloadClass(val)
 		case "view":

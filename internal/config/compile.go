@@ -102,6 +102,7 @@ func compileFrom(path string, data []byte, opts Options) (*Generation, Diagnosti
 
 	var model Config
 
+	d.loadSets(merged)
 	d.decodeStruct(sp, merged, reflect.ValueOf(&model).Elem(), nil, merged)
 
 	if !d.diags.HasErrors() {

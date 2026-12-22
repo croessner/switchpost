@@ -44,6 +44,10 @@ type decoder struct {
 	// partial checks one file before merging: present values only, no
 	// defaults and no required fields.
 	partial bool
+	// global and local are the condition sets of the file and of each
+	// instance (sets.go).
+	global sets
+	local  map[string]sets
 }
 
 func (d *decoder) src(n *cnode) Source {
@@ -169,6 +173,12 @@ func (d *decoder) decodeValue(sp *spec, n *cnode, v reflect.Value, path Path) {
 func (d *decoder) decodeList(sp *spec, n *cnode, v reflect.Value, path Path) {
 	if sp.scalar && n.Kind == yamlsrc.Scalar {
 		n = &cnode{Kind: yamlsrc.Sequence, Src: n.Src, Items: []*cnode{n}}
+	}
+
+	if isSetRef(sp, n) {
+		if n = d.expandSet(sp, n, path); n == nil {
+			return
+		}
 	}
 
 	if n.Kind != yamlsrc.Sequence {

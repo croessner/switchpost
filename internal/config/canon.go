@@ -133,6 +133,17 @@ func (c *canonicalizer) structNode(sp *spec, n *yamlsrc.Node, path Path, root bo
 		}
 
 		fs, ok := sp.byKey[key]
+
+		if rs := sp.refKey[key]; rs != nil {
+			if v == nil || v.Kind != yamlsrc.Scalar || !strings.HasPrefix(v.Value, "@") {
+				c.report(CodeInvalidValue, path.Child(key), k, `the reference "@`+rs.set+`.NAME" of a set in core.condition_sets; `+rs.key+" takes a list")
+
+				return
+			}
+
+			fs, ok, key = rs, true, rs.key
+		}
+
 		if !ok {
 			c.unknownKey(path, key, k)
 
