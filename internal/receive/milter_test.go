@@ -500,7 +500,7 @@ func TestMilterLeadingSpace(t *testing.T) {
 	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
 	expect(t, c.cmd("RCPT TO:<good@example.test>"), "250 ")
 
-	got := sendMessage(t, c, "From: a@example.org\r\nSubject:none\r\nX-Two:  two\r\nX-Fold: a\r\n b\r\n"+
+	got := sendMessage(t, c, "From: a@example.org\r\nSubject:none\r\nX-Two:  two\r\nX-Fold: a\r\n b\r\nX-Obs \t: o\r\n"+
 		"Exact-Old: 1\r\nPlain-Old: 1\r\nExact-Gone: 1\r\nPlain-Gone: 1\r\n\r\nbody\r\n")
 
 	qid := strings.TrimPrefix(got, "250 2.0.0 Queued as ")
@@ -529,8 +529,8 @@ func TestMilterLeadingSpace(t *testing.T) {
 		events [][]miltertest.Event
 		want   []string
 	}{
-		"exact": {exact.Events(), []string{" a@example.org", "none", "  two", " a\n b"}},
-		"plain": {plain.Events(), []string{"a@example.org", "none", " two", "a\n b"}},
+		"exact": {exact.Events(), []string{" a@example.org", "none", "  two", " a\n b", " o"}},
+		"plain": {plain.Events(), []string{"a@example.org", "none", " two", "a\n b", "o"}},
 	} {
 		values := map[string]string{}
 
@@ -540,7 +540,7 @@ func TestMilterLeadingSpace(t *testing.T) {
 			}
 		}
 
-		if got := []string{values["From"], values["Subject"], values["X-Two"], values["X-Fold"]}; !slices.Equal(got, tc.want) {
+		if got := []string{values["From"], values["Subject"], values["X-Two"], values["X-Fold"], values["X-Obs"]}; !slices.Equal(got, tc.want) {
 			t.Errorf("%s saw %q, want %q", name, got, tc.want)
 		}
 	}

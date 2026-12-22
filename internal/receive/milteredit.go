@@ -32,7 +32,8 @@ type headerField struct {
 // colon and, unless the filter negotiated the leading space, without
 // one leading space; folded lines joined by LF, no last line end.
 func (h headerField) milterValue(leadingSpace bool) string {
-	v := h.raw[len(h.name)+1:]
+	// Obsolete syntax allows space before the colon (RFC 5322 §4.5).
+	v := h.raw[bytes.IndexByte(h.raw, ':')+1:]
 	v = bytes.TrimSuffix(v, []byte("\r\n"))
 
 	if !leadingSpace {
