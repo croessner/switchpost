@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -137,9 +138,11 @@ func (p *Password) Check(ctx context.Context, username, password string, f Facts
 		req.Ssl = "on"
 	}
 
+	ctx, used := withUsedToken(ctx)
+
 	resp, err := p.client.Authenticate(ctx, req)
 	if err != nil {
-		return p.failed(ctx, err)
+		return p.failed(ctx, err, used)
 	}
 
 	return p.decide(resp)
@@ -160,18 +163,27 @@ func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict
 		req.Ssl = "on"
 	}
 
+	ctx, used := withUsedToken(ctx)
+
 	resp, err := p.client.LookupIdentity(ctx, req)
 	if err != nil {
-		return p.failed(ctx, err)
+		return p.failed(ctx, err, used)
 	}
 
 	return p.decide(resp)
 }
 
+// withUsedToken lets the token source name the token it gives a call.
+func withUsedToken(ctx context.Context) (context.Context, *atomic.Pointer[string]) {
+	used := &atomic.Pointer[string]{}
+
+	return context.WithValue(ctx, usedToken{}, used), used
+}
+
 // failed maps a failed call and gives up a token Nauthilus refused.
-func (p *Password) failed(ctx context.Context, err error) Verdict {
-	if p.tokens != nil && status.Code(err) == codes.Unauthenticated {
-		p.tokens.refused(ctx)
+func (p *Password) failed(ctx context.Context, err error, used *atomic.Pointer[string]) Verdict {
+	if token := used.Load(); p.tokens != nil && token != nil && status.Code(err) == codes.Unauthenticated {
+		p.tokens.refused(ctx, *token)
 	}
 
 	return callError(ctx, err)

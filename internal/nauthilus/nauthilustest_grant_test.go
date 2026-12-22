@@ -14,7 +14,9 @@ import (
 // own token endpoint, for either form of the client credential, and no
 // other.
 func TestSyntheticServerGrant(t *testing.T) {
-	s := nauthilustest.Start(t, "switchpost", "service-secret", map[string]nauthilustest.Identity{"anna@example.test": {Password: "user-secret", Account: "a1"}})
+	const secret = "s+e:c%72 ret"
+
+	s := nauthilustest.Start(t, "switchpost", secret, map[string]nauthilustest.Identity{"anna@example.test": {Password: "user-secret", Account: "a1"}})
 
 	id := httptest.NewTLSServer(http.HandlerFunc(s.Token))
 	t.Cleanup(id.Close)
@@ -32,8 +34,8 @@ func TestSyntheticServerGrant(t *testing.T) {
 		post   bool
 		want   Result
 	}{
-		"basic": {"service-secret", false, OK},
-		"post":  {"service-secret", true, OK},
+		"basic": {secret, false, OK},
+		"post":  {secret, true, OK},
 		"wrong": {"other", true, Unavailable},
 	} {
 		p := newPassword(t, s.Addr, s.CA, func(c *PasswordConfig) {

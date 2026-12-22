@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -200,9 +201,12 @@ const tokenLife = 5 * time.Minute
 func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 
-	header := r.Header.Get("Authorization")
-	if header == "" {
-		header = basicHeader(r.PostFormValue("client_id"), r.PostFormValue("client_secret"))
+	id, secret := r.PostFormValue("client_id"), r.PostFormValue("client_secret")
+
+	// RFC 6749 §2.3.1: both Basic parts are form-encoded.
+	if user, pass, ok := r.BasicAuth(); ok {
+		id, _ = url.QueryUnescape(user)
+		secret, _ = url.QueryUnescape(pass)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -214,7 +218,7 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if subtle.ConstantTimeCompare([]byte(header), []byte(s.header)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(basicHeader(id, secret)), []byte(s.header)) != 1 {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
 

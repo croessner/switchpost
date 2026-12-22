@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -90,8 +91,16 @@ func (s *tokenSource) GetRequestMetadata(ctx context.Context, _ ...string) (map[
 		return nil, err
 	}
 
+	if used, ok := ctx.Value(usedToken{}).(*atomic.Pointer[string]); ok {
+		used.Store(&token)
+	}
+
 	return map[string]string{"authorization": "Bearer " + token}, nil
 }
+
+// usedToken is the context key under which a call learns the token it
+// sent.
+type usedToken struct{}
 
 // RequireTransportSecurity keeps the token off plaintext connections.
 func (s *tokenSource) RequireTransportSecurity() bool { return true }
@@ -117,27 +126,36 @@ func (s *tokenSource) get(ctx context.Context) (string, error) {
 		return s.token, nil
 	}
 
+	// The life counts from the response (RFC 6749 §5.1), which came no
+	// earlier than the request.
+	start := s.c.Now()
+	s.token = ""
+
 	token, life, err := s.request(ctx)
 	if err != nil {
-		s.token = ""
-
 		return "", err
 	}
 
-	s.token, s.until = token, s.c.Now().Add(max(life-tokenSkew, life/2))
+	if !s.c.Now().Before(start.Add(life)) {
+		return "", status.Error(codes.Unavailable, "token expired on arrival")
+	}
+
+	s.token, s.until = token, start.Add(max(life-tokenSkew, life/2))
 
 	return token, nil
 }
 
-// refused drops the cached token after Nauthilus refused it, such as
-// after a key change; the next call requests a new one.
-func (s *tokenSource) refused(ctx context.Context) {
+// refused drops token after Nauthilus refused it, such as after a key
+// change; the next call requests a new one. A newer token stays.
+func (s *tokenSource) refused(ctx context.Context, token string) {
 	if s.lock(ctx) != nil {
 		return
 	}
 	defer s.unlock()
 
-	s.token = ""
+	if s.token == token {
+		s.token = ""
+	}
 }
 
 // request performs the grant. Its errors carry no remote text: a refused

@@ -27,6 +27,8 @@ type fakeTokens struct {
 	delay  time.Duration
 	forms  []url.Values
 	basic  []string
+
+	onRequest func()
 }
 
 func (f *fakeTokens) set(status int, body string) {
@@ -53,6 +55,10 @@ func (f *fakeTokens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	time.Sleep(delay)
+
+	if f.onRequest != nil {
+		f.onRequest()
+	}
 
 	if code == http.StatusFound {
 		http.Redirect(w, r, "/elsewhere", code)
@@ -278,6 +284,71 @@ func TestClientCredentialsShortLife(t *testing.T) {
 
 		if tok, err := s.get(t.Context()); err != nil || (tok == "t1") != (i < 2) {
 			t.Fatalf("step %d: %q %v", i, tok, err)
+		}
+	}
+}
+
+// TestClientCredentialsLateRefusal: a refusal of an old token that
+// arrives after a renewal leaves the newer token in use.
+func TestClientCredentialsLateRefusal(t *testing.T) {
+	tokens := &fakeTokens{status: http.StatusOK, body: tokenBody}
+	cc := startTokens(t, tokens)
+	now := &clock{now: testNow}
+	cc.Now = now.Now
+
+	auth := &fakeAuth{err: status.Error(codes.Unauthenticated, "key changed"), delay: 300 * time.Millisecond}
+	addr, ca := startAuth(t, auth)
+	p := newPassword(t, addr, ca, func(c *PasswordConfig) { c.BasicUser, c.BasicPassword, c.Client = "", "", &cc })
+
+	late := make(chan Verdict)
+
+	go func() { late <- check(p, 5*time.Second) }()
+
+	for auth.calls() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+
+	now.add(300 * time.Second)
+
+	if tok, err := p.tokens.get(t.Context()); err != nil || tok != "t2" {
+		t.Fatalf("renewal: %q %v", tok, err)
+	}
+
+	if v := <-late; v.Cause != CauseServiceAuth {
+		t.Fatalf("refused call: %+v", v)
+	}
+
+	if tok, err := p.tokens.get(t.Context()); err != nil || tok != "t2" || tokens.count() != 2 {
+		t.Fatalf("after the late refusal: %q %v, %d requests", tok, err, tokens.count())
+	}
+}
+
+// TestClientCredentialsSlowResponse: the life counts from the request, so
+// a slow response shortens the use of its token, and one that outlived
+// its token gives none.
+func TestClientCredentialsSlowResponse(t *testing.T) {
+	for _, test := range []struct {
+		took time.Duration
+		use  time.Duration // from the response
+		err  bool
+	}{{10 * time.Second, 260 * time.Second, false}, {300 * time.Second, 0, true}} {
+		tokens := &fakeTokens{status: http.StatusOK, body: tokenBody}
+		cc := startTokens(t, tokens)
+		now := &clock{now: testNow}
+		cc.Now = now.Now
+		tokens.onRequest = func() { now.add(test.took) }
+
+		s, err := newTokenSource(cc)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := s.get(t.Context()); (err != nil) != test.err {
+			t.Fatalf("took %v: %v", test.took, err)
+		}
+
+		if left := s.until.Sub(now.Now()); !test.err && left != test.use {
+			t.Errorf("took %v: used for %v, want %v", test.took, left, test.use)
 		}
 	}
 }
