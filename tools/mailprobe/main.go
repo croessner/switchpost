@@ -671,6 +671,16 @@ func (ss *sinkSession) command(line string) bool {
 	return true
 }
 
+// replies is the number of final replies DATA owes: one for SMTP, one per
+// accepted recipient for LMTP.
+func (ss *sinkSession) replies() int {
+	if ss.p.lmtp {
+		return len(ss.to)
+	}
+
+	return 1
+}
+
 // reset ends the transaction.
 func (ss *sinkSession) reset() {
 	ss.from, ss.to, ss.inTx = "", nil, false
@@ -721,7 +731,11 @@ func (ss *sinkSession) data() bool {
 
 	id, size, err := readContent(ss.r)
 	if errors.Is(err, errBareLF) {
-		ss.w("554 5.6.0 bare LF in the content")
+		// The rest of the content is unread, so the session ends; LMTP
+		// still owes one reply per accepted recipient (RFC 2033 §4.2).
+		for range ss.replies() {
+			ss.w("554 5.6.0 bare LF in the content")
+		}
 
 		return false
 	}
@@ -739,12 +753,7 @@ func (ss *sinkSession) data() bool {
 		reply = "451 4.3.0 journal unavailable"
 	}
 
-	n := 1
-	if ss.p.lmtp {
-		n = len(ss.to)
-	}
-
-	for range n {
+	for range ss.replies() {
 		ss.w(reply)
 	}
 

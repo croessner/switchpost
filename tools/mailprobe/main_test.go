@@ -506,3 +506,35 @@ func TestJournalSyncFailure(t *testing.T) {
 		t.Fatalf("journal = %q, want only the synced record, unescaped", b)
 	}
 }
+
+// TestSinkBareLFLMTP refuses malformed content once per accepted LMTP
+// recipient.
+func TestSinkBareLFLMTP(t *testing.T) {
+	j, err := openJournal(filepath.Join(t.TempDir(), "r.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := net.Dial("tcp", startSink(t, &peer{j: j, name: "p", lmtp: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	s := &session{r: bufio.NewReader(conn), w: conn}
+	for _, step := range [][2]string{{"", "220"}, {"LHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@x>", "250"}, {"RCPT TO:<c@x>", "250"}, {"DATA", "354"}} {
+		if err := s.expect(step[0], step[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := io.WriteString(conn, "Subject: x\nbody\r\n.\r\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 2 {
+		if err := s.expect("", "554"); err != nil {
+			t.Fatalf("reply %d: %v", i+1, err)
+		}
+	}
+}
