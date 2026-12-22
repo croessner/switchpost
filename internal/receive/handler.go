@@ -68,9 +68,6 @@ type Policy struct {
 	Parse       *cleanupwire.ParseLimits
 	// MaxPerDomain bounds the accepted recipients of one domain (0: none).
 	MaxPerDomain int
-	// MaxMessage and MaxRecipients are smtpd.limits a Lua binding may read.
-	MaxMessage    int64
-	MaxRecipients int
 	// OriginalTo names the routes whose copies carry X-Original-To: a
 	// mailbox reached from two received addresses stays two recipients
 	// there, one copy each (ARCHITECTURE "Isolated copies", M4.1 WP-3).
@@ -192,6 +189,11 @@ type session struct {
 	prepared bool
 	// refusedID is the queue ID of the message cleanup just refused.
 	refusedID string
+	// receiving: Data reads the content, perhaps chunk by chunk.
+	receiving bool
+	// maxMessage and maxRecipients are the limits the connection began with.
+	maxMessage    int64
+	maxRecipients int
 	// rcptOptions are the parameter names of the RCPT being decided.
 	rcptOptions []string
 	// handshakes are the instance's slots of smtpd.max_tls_handshakes, and
@@ -882,10 +884,10 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 }
 
 // crowded reports a Begin whose own fields take the room a recipient
-// batch would have: PREPEND fields (at most maxPrependBytes) or the
-// srsmail routes and return bindings (up to 16 of 512 bytes, M6.1).
+// batch would have: PREPEND fields (at most maxPrependBytes), the srsmail
+// routes and return bindings (up to 16 of 512 bytes, M6.1) or many findings.
 func crowded(b cleanupwire.Begin) bool {
-	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0
+	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0 || len(b.Findings) > 8
 }
 
 // splitBegin decides which recipient batches go in their own frames and
@@ -953,7 +955,8 @@ func (s *session) send(op string, body any, deadline time.Time) error {
 func (s *session) Data(ctx context.Context, body io.Reader) smtp.DataResult {
 	// The final reply is recorded when written (replied), after the
 	// SMTP layer may have replaced it.
-	s.dataStart, s.dataBytes = time.Now(), 0
+	s.dataStart, s.dataBytes, s.receiving = time.Now(), 0, true
+	defer func() { s.receiving = false }()
 
 	return s.data(timing.With(ctx, s.trace), body)
 }
@@ -972,7 +975,8 @@ func (s *session) replied(verb string, code int, took time.Duration) {
 		s.opened = time.Time{}
 	}
 
-	if (verb == "DATA" || verb == "BDAT") && code != 354 && !s.dataStart.IsZero() {
+	// The reply to a chunk before the last one comes while Data still runs.
+	if (verb == "DATA" || verb == "BDAT") && code != 354 && !s.dataStart.IsZero() && !s.receiving {
 		s.tel.data(s.listener, time.Since(s.dataStart), code, s.dataBytes)
 		s.dataStart = time.Time{}
 		s.trace.Set("switchpost.reply_class", replyClass(code))
@@ -1399,7 +1403,7 @@ func (s *session) stageFacts() stageFacts {
 	f := stageFacts{
 		sessionFacts: s.facts(), helo: s.helo, inMail: s.inMail, sender: s.from, effSender: s.sender, rcpts: s.origins,
 		proto: s.protocol, instance: s.sid + "." + strconv.Itoa(s.txn), heloVerb: s.verb, size: s.size,
-		sid: s.sid, hostname: s.p.Hostname, rcptOptions: s.rcptOptions, limits: s.p.luaLimits(),
+		sid: s.sid, hostname: s.p.Hostname, rcptOptions: s.rcptOptions, limits: s.luaLimits(),
 	}
 
 	if s.auth != nil && s.auth.account != "" {

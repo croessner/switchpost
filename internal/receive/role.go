@@ -554,6 +554,8 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.redirectAccounts, sess.redirectMarker, sess.redirectRoute = lc.RedirectAccounts, g.redirectMarker, string(ic.RoutingDefaults.RelayHost)
 	sess.srsModes, sess.srsBindings = g.srsModes, g.srsBindings
 
+	sess.maxMessage, sess.maxRecipients = ic.Limits.MaxMessageBytes, int(ic.Limits.MaxAcceptedRecipients)
+
 	sess.connAddrs(c)
 
 	defer sess.milters.close()
@@ -567,7 +569,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 
 	cfg := smtp.ServerConfig{
 		Hostname: ic.Hostname, LMTP: lmtp, EightBitMIME: offers(ic, "8BITMIME"), SMTPUTF8: offers(ic, "SMTPUTF8"), RequireTLS: lc.OfferRequireTLS && offers(ic, "REQUIRETLS"), DSN: offers(ic, "DSN"),
-		NoPipelining: !offers(ic, "PIPELINING"), NoLimits: !offers(ic, "LIMITS"), HandshakeTimeout: ic.Timeouts.Handshake.Std(),
+		NoPipelining: !offers(ic, "PIPELINING"), Chunking: slices.Contains(ic.Extensions, "CHUNKING"), NoLimits: !offers(ic, "LIMITS"), HandshakeTimeout: ic.Timeouts.Handshake.Std(),
 		MaxMessageBytes: ic.Limits.MaxMessageBytes, MaxRecipients: int(ic.Limits.MaxAcceptedRecipients),
 		MaxMessages: int(ic.Limits.MaxSessionMessages), MaxDataLine: int(ic.Limits.MaxDataLineBytes),
 		MaxPipelined: int(ic.Limits.MaxPipelinedCommands), CommandDiscard: int(ic.Limits.MaxCommandBufferBytes),
@@ -742,7 +744,6 @@ func policy(name string, ic config.Instance) *Policy {
 	}
 
 	p.MaxPerDomain = int(ic.Limits.MaxPerDomain)
-	p.MaxMessage, p.MaxRecipients = ic.Limits.MaxMessageBytes, int(ic.Limits.MaxAcceptedRecipients)
 	// Instances built by hand, as in tests, take cleanup's defaults.
 	if l := ic.Limits; l.MaxHeaderBytes > 0 {
 		p.Parse = &cleanupwire.ParseLimits{HeaderBytes: int(l.MaxHeaderBytes), HeaderFields: int(l.MaxHeaderFields), MIMEDepth: int(l.MaxMIMEDepth), MIMEParts: int(l.MaxMIMEParts), BoundaryBytes: int(l.MaxMIMEBoundary)}

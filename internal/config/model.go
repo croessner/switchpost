@@ -459,8 +459,9 @@ type Instance struct {
 	// where no mailbox of that name answers; empty uses core.postmaster.
 	PostmasterTarget string `cfg:"smtpd.postmaster_target,format=address,maxlen=320,reload=next_transaction,view=receive"`
 	// Extensions is the most the listeners offer at EHLO; empty is
-	// everything this build serves.
-	Extensions []string            `cfg:"smtpd.extensions,enum=SIZE|8BITMIME|PIPELINING|ENHANCEDSTATUSCODES|SMTPUTF8|DSN|STARTTLS|REQUIRETLS|LIMITS|AUTH,later=CHUNKING|BINARYMIME,max=16,reload=next_session,view=receive"`
+	// everything this build serves but CHUNKING (M11.1), which is offered
+	// only where it is listed.
+	Extensions []string            `cfg:"smtpd.extensions,enum=SIZE|8BITMIME|PIPELINING|ENHANCEDSTATUSCODES|SMTPUTF8|DSN|STARTTLS|REQUIRETLS|LIMITS|AUTH|CHUNKING,later=BINARYMIME,max=16,reload=next_session,view=receive"`
 	Listeners  map[string]Listener `cfg:"smtpd.listeners,required,nonempty,reload=restart,view=receive"`
 	Limits     SessionLimits       `cfg:"smtpd.limits,reload=next_session,view=receive"`
 	// Admission bounds what one client may try across its sessions and

@@ -75,9 +75,9 @@ func (r *rules) dnsblCheck(ctx context.Context, c *rcptRule, f sessionFacts) str
 
 			switch v {
 			case actionListed:
-				f.dns.note(addrText(f.client), "dnsbl", zone, "listed")
+				f.dns.note(r.dnsProfile, foundKey{source: "dnsbl", check: zone, client: addrText(f.client)}, "listed")
 			case "continue":
-				f.dns.note(addrText(f.client), "dnsbl", zone, "not_listed")
+				f.dns.note(r.dnsProfile, foundKey{source: "dnsbl", check: zone, client: addrText(f.client)}, "not_listed")
 			}
 		}
 

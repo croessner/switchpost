@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -14,8 +15,12 @@ import (
 type pool[T io.Closer] struct {
 	dial  func(ctx context.Context) (T, error)
 	idle  time.Duration
-	slots chan struct{}
-	free  chan pooled[T]
+	slots chan struct{} // connections in use
+
+	mu     sync.Mutex
+	free   []pooled[T] // the longest idle one first
+	timer  *time.Timer // closes free[0] when its time is over
+	closed bool
 }
 
 type pooled[T io.Closer] struct {
@@ -24,7 +29,7 @@ type pooled[T io.Closer] struct {
 }
 
 func newPool[T io.Closer](size int, idle time.Duration, dial func(ctx context.Context) (T, error)) *pool[T] {
-	return &pool[T]{dial: dial, idle: idle, slots: make(chan struct{}, size), free: make(chan pooled[T], size)}
+	return &pool[T]{dial: dial, idle: idle, slots: make(chan struct{}, size)}
 }
 
 // errNoSlot: every connection is busy until the deadline.
@@ -60,63 +65,85 @@ func (p *pool[T]) use(ctx context.Context, fn func(T) (keep, retry bool, err err
 	}
 }
 
-// put keeps a connection and closes it when nobody took it in time.
-func (p *pool[T]) put(c T) {
-	select {
-	case p.free <- pooled[T]{c: c, since: time.Now()}:
-		time.AfterFunc(p.idle+time.Millisecond, p.expire)
-	default:
-		_ = c.Close()
-	}
-}
-
-// expire closes the connections that are idle too long.
-func (p *pool[T]) expire() {
-	for range len(p.free) {
-		select {
-		case e := <-p.free:
-			if time.Since(e.since) < p.idle {
-				select {
-				case p.free <- e:
-					continue
-				default:
-				}
-			}
-
-			_ = e.c.Close()
-		default:
-			return
-		}
-	}
-}
-
+// get takes the connection used last, or opens one. A slot is held, so the
+// connections in use and the idle ones never exceed the pool's size.
 func (p *pool[T]) get(ctx context.Context) (c T, reused bool, err error) {
-	for {
-		select {
-		case e := <-p.free:
-			if time.Since(e.since) < p.idle {
-				return e.c, true, nil
-			}
+	p.mu.Lock()
+	p.expireLocked()
 
-			_ = e.c.Close()
-		default:
-			c, err = p.dial(ctx)
+	if n := len(p.free); n > 0 {
+		c = p.free[n-1].c
+		p.free = p.free[:n-1]
+		p.mu.Unlock()
 
-			return c, false, err
-		}
+		return c, true, nil
+	}
+
+	p.mu.Unlock()
+
+	c, err = p.dial(ctx)
+
+	return c, false, err
+}
+
+func (p *pool[T]) put(c T) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		_ = c.Close()
+
+		return
+	}
+
+	p.free = append(p.free, pooled[T]{c: c, since: time.Now()})
+	p.expireLocked()
+}
+
+// expireLocked closes the connections that are idle too long and sets the
+// timer for the next one.
+func (p *pool[T]) expireLocked() {
+	for len(p.free) > 0 && time.Since(p.free[0].since) >= p.idle {
+		_ = p.free[0].c.Close()
+		p.free = p.free[1:]
+	}
+
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+
+	if len(p.free) > 0 {
+		p.timer = time.AfterFunc(p.idle-time.Since(p.free[0].since), func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+
+			p.expireLocked()
+		})
 	}
 }
 
-// Close ends the idle connections.
+// size is the number of idle connections.
+func (p *pool[T]) size() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return len(p.free)
+}
+
+// Close ends the idle connections; one in use closes when it comes back.
 func (p *pool[T]) Close() {
-	for {
-		select {
-		case e := <-p.free:
-			_ = e.c.Close()
-		default:
-			return
-		}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.closed = true
+
+	for _, e := range p.free {
+		_ = e.c.Close()
 	}
+
+	p.free = nil
+	p.expireLocked()
 }
 
 // dialEndpoint connects to host:port or a socket path.

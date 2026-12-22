@@ -65,7 +65,7 @@ func TestListenerCeilings(t *testing.T) {
 		"small ceiling":      {at("    smtpd.extensions: [SIZE, ENHANCEDSTATUSCODES]\n"), "", ""},
 		"no SIZE":            {at("    smtpd.extensions: [PIPELINING, ENHANCEDSTATUSCODES]\n"), CodeConflict, "smtpd.extensions"},
 		"no enhanced codes":  {at("    smtpd.extensions: [SIZE]\n"), CodeConflict, "smtpd.extensions"},
-		"later":              {at("    smtpd.extensions: [SIZE, ENHANCEDSTATUSCODES, CHUNKING]\n"), CodeValueNotImplemented, "smtpd.extensions/2"},
+		"later":              {at("    smtpd.extensions: [SIZE, ENHANCEDSTATUSCODES, CHUNKING, BINARYMIME]\n"), CodeValueNotImplemented, "smtpd.extensions/3"},
 		"postmaster":         {at("    smtpd.postmaster_target: ops@example.test\n"), "", ""},
 		"foreign notices":    {strings.Replace(at("    smtpd.postmaster_target: ops@example.test\n"), "core.postmaster: \"postmaster@example.test\"", "core.postmaster: \"postmaster@elsewhere.test\"", 1), CodeConflict, "core.postmaster"},
 		"foreign postmaster": {at("    smtpd.postmaster_target: ops@elsewhere.test\n"), CodeConflict, "smtpd.postmaster_target"},

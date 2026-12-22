@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,6 +171,50 @@ func TestPool(t *testing.T) {
 	}
 
 	p.Close()
+
+	if p.size() != 0 {
+		t.Error("idle connections survive the close")
+	}
+
+	// Many users never hold more connections than the pool's size.
+	var open, most atomic.Int32
+
+	busy := newPool(3, time.Millisecond, func(context.Context) (*countedConn, error) {
+		if n := open.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+
+		return &countedConn{open: &open}, nil
+	})
+
+	var wg sync.WaitGroup
+
+	for range 20 {
+		wg.Go(func() {
+			for range 50 {
+				_ = busy.use(t.Context(), func(*countedConn) (bool, bool, error) {
+					time.Sleep(100 * time.Microsecond)
+
+					return true, false, nil
+				})
+			}
+		})
+	}
+
+	wg.Wait()
+	busy.Close()
+
+	if most.Load() > 3 || open.Load() != 0 {
+		t.Errorf("%d connections at once, %d left", most.Load(), open.Load())
+	}
+}
+
+type countedConn struct{ open *atomic.Int32 }
+
+func (c *countedConn) Close() error {
+	c.open.Add(-1)
+
+	return nil
 }
 
 // TestSubstitute: the parts of an address, escaped in place, and a key that
@@ -285,6 +330,15 @@ func ldapPeer(t *testing.T, mode *atomic.Value) string {
 						return
 					case mode.Load() == "miss":
 						reply(result(ldap.ApplicationSearchResultDone))
+					case mode.Load() == "many":
+						for range 9 {
+							e := ber.Encode(ber.ClassApplication, ber.TypeConstructed, ldap.ApplicationSearchResultEntry, nil, "")
+							e.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, "cn=a", ""))
+							e.AppendChild(ber.Encode(ber.ClassUniversal, ber.TypeConstructed, ber.TagSequence, nil, ""))
+							reply(e)
+						}
+
+						reply(result(ldap.ApplicationSearchResultDone))
 					case mode.Load() == "entry":
 						e := ber.Encode(ber.ClassApplication, ber.TypeConstructed, ldap.ApplicationSearchResultEntry, nil, "")
 						e.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, "cn=a", ""))
@@ -315,7 +369,7 @@ func TestLDAPInterrupted(t *testing.T) {
 	for _, tc := range []struct {
 		mode string
 		want Outcome
-	}{{"miss", NotFound}, {"hang", TimedOut}, {"entry", TimedOut}, {"miss", NotFound}, {"close", Temporary}, {"miss", NotFound}} {
+	}{{"miss", NotFound}, {"hang", TimedOut}, {"entry", TimedOut}, {"many", Permanent}, {"miss", NotFound}, {"close", Temporary}, {"miss", NotFound}} {
 		mode.Store(tc.mode)
 
 		if got := m.Lookup(t.Context(), "a@b.test"); got.Outcome != tc.want {
@@ -324,16 +378,13 @@ func TestLDAPInterrupted(t *testing.T) {
 	}
 
 	// The pooled connection ends unnoticed; the next lookup opens another.
-	e := <-db.free
-
-	_ = e.c.Close()
-	db.free <- e
+	_ = db.free[0].c.Close()
 
 	if got := m.Lookup(t.Context(), "a@b.test"); got.Outcome != NotFound {
 		t.Errorf("after a closed idle connection: %+v", got)
 	}
 
-	if len(db.free) != 1 || (<-db.free).c.IsClosing() {
+	if db.size() != 1 || db.free[0].c.IsClosing() {
 		t.Error("a closed connection went back to the pool")
 	}
 }

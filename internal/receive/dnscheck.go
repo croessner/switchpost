@@ -62,14 +62,17 @@ type dnsMemo struct {
 	mu   sync.Mutex
 	from string // the resolver profile the answers came from
 	seen map[string]string
-	// found are the conclusive findings about client, by source and check.
-	client string
-	found  map[[2]string]string
+	// found are the conclusive findings, by what they are about.
+	found map[foundKey]string
 }
 
-// note records a finding about the client; XCLIENT may name another one,
-// which starts anew.
-func (m *dnsMemo) note(client, source, check, result string) {
+// foundKey names a check and what it looked at: the client, which XCLIENT
+// may replace, and for a hello check the name, which each hello replaces.
+type foundKey struct{ source, check, client, helo string }
+
+// note records a finding of resolver profile c. Two rules may read the same
+// list differently: a listing stands.
+func (m *dnsMemo) note(c string, k foundKey, result string) {
 	if m == nil {
 		return
 	}
@@ -77,17 +80,22 @@ func (m *dnsMemo) note(client, source, check, result string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.client != client {
-		m.client, m.found = client, map[[2]string]string{}
+	if m.from != c {
+		return
 	}
 
-	if len(m.found) < maxDNSMemo {
-		m.found[[2]string{source, check}] = result
+	if m.found == nil {
+		m.found = map[foundKey]string{}
+	}
+
+	if _, known := m.found[k]; (known || len(m.found) < maxDNSMemo) && m.found[k] != "listed" {
+		m.found[k] = result
 	}
 }
 
-// findings are those about client, in a fixed order.
-func (m *dnsMemo) findings(client string) []cleanupwire.Finding {
+// findings are those about the client and its present hello name, in a fixed
+// order.
+func (m *dnsMemo) findings(client, helo string) []cleanupwire.Finding {
 	if m == nil {
 		return nil
 	}
@@ -95,13 +103,12 @@ func (m *dnsMemo) findings(client string) []cleanupwire.Finding {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.client != client {
-		return nil
-	}
+	var out []cleanupwire.Finding
 
-	out := make([]cleanupwire.Finding, 0, len(m.found))
 	for k, v := range m.found {
-		out = append(out, cleanupwire.Finding{Source: k[0], Check: k[1], Result: v})
+		if k.client == client && (k.helo == "" || k.helo == helo) {
+			out = append(out, cleanupwire.Finding{Source: k.source, Check: k.check, Result: v})
+		}
 	}
 
 	slices.SortFunc(out, func(a, b cleanupwire.Finding) int {
@@ -125,7 +132,7 @@ func (m *dnsMemo) get(c, key string) (string, bool) {
 	defer m.mu.Unlock()
 
 	if m.from != c {
-		m.from, m.seen = c, nil
+		m.from, m.seen, m.found = c, nil, nil
 	}
 
 	v, ok := m.seen[key]
@@ -144,7 +151,7 @@ func (m *dnsMemo) use(c string) {
 	defer m.mu.Unlock()
 
 	if m.from != c {
-		m.from, m.seen = c, nil
+		m.from, m.seen, m.found = c, nil, nil
 	}
 }
 
@@ -157,7 +164,7 @@ func (m *dnsMemo) put(c, key, v string) {
 	defer m.mu.Unlock()
 
 	if m.from != c {
-		m.from, m.seen = c, nil
+		m.from, m.seen, m.found = c, nil, nil
 	}
 
 	if m.seen == nil {
@@ -189,7 +196,7 @@ func (r *rules) dnsDomainKey(ctx context.Context, f sessionFacts, addr string) (
 }
 
 // noteDNS records what a check found about the client itself.
-func (f sessionFacts) noteDNS(use, v string) {
+func (r *rules) noteDNS(f sessionFacts, use, v string) {
 	check, ok := map[string]string{"unknown_helo_hostname": "helo_hostname", "unknown_reverse_client_hostname": "reverse_client_hostname"}[use]
 	if !ok || v == "error" {
 		return
@@ -200,7 +207,12 @@ func (f sessionFacts) noteDNS(use, v string) {
 		result = "unknown"
 	}
 
-	f.dns.note(addrText(f.client), "dns", check, result)
+	k := foundKey{source: "dns", check: check, client: addrText(f.client)}
+	if check == "helo_hostname" {
+		k.helo = f.heloName
+	}
+
+	f.dns.note(r.dnsProfile, k, result)
 }
 
 // dnsCheck runs one unknown_* check: "continue", "error" or the
@@ -253,7 +265,7 @@ func (r *rules) dnsCheck(ctx context.Context, use string, f sessionFacts, addr s
 
 	f.dns.put(r.dnsProfile, key, v)
 
-	f.noteDNS(use, v)
+	r.noteDNS(f, use, v)
 
 	if v == "error" {
 		r.log.Warn("dns check unavailable", "check", use, "listener", f.listener)

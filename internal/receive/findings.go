@@ -22,7 +22,14 @@ func (f sessionFacts) findings() []cleanupwire.Finding {
 	var out []cleanupwire.Finding
 
 	add := func(source, check, result string) {
-		if x := (cleanupwire.Finding{Source: source, Check: check, Result: result}); len(out) < cleanupwire.MaxFindings && x.Valid() {
+		x := cleanupwire.Finding{Source: source, Check: check, Result: result}
+
+		switch {
+		case !x.Valid() || len(out) >= cleanupwire.MaxFindings:
+		case len(out) == cleanupwire.MaxFindings-1:
+			// A script can tell a list that is not whole.
+			out = append(out, cleanupwire.Finding{Source: "switchpost", Check: "findings", Result: "truncated"})
+		default:
 			out = append(out, x)
 		}
 	}
@@ -38,18 +45,19 @@ func (f sessionFacts) findings() []cleanupwire.Finding {
 		add("identity", "partner", f.partner)
 	}
 
-	for _, x := range f.dns.findings(addrText(f.client)) {
+	for _, x := range f.dns.findings(addrText(f.client), f.heloName) {
 		add(x.Source, x.Check, x.Result)
 	}
 
 	return out
 }
 
-// luaLimits are the limits of the transaction a script may plan with.
-func (p *Policy) luaLimits() map[string]int64 {
+// luaLimits are the limits of the transaction a script may plan with: the
+// first two are the connection's, whatever a reload changed since.
+func (s *session) luaLimits() map[string]int64 {
 	out := map[string]int64{}
 
-	for name, v := range map[string]int64{"max_message_bytes": p.MaxMessage, "max_accepted_recipients": int64(p.MaxRecipients), "max_recipients_per_domain": int64(p.MaxPerDomain)} {
+	for name, v := range map[string]int64{"max_message_bytes": s.maxMessage, "max_accepted_recipients": int64(s.maxRecipients), "max_recipients_per_domain": int64(s.p.MaxPerDomain)} {
 		if v > 0 {
 			out[name] = v
 		}

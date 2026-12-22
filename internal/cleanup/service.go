@@ -1061,8 +1061,8 @@ func validSystemBegin(b cleanupwire.Begin) bool {
 
 // sessionless reports a Begin without reverse-path and session facts.
 func sessionless(b cleanupwire.Begin) bool {
-	return b.From == "" && b.Sender == "" && b.Helo == "" && b.Protocol == "" && b.ClientAddress == "" &&
-		b.Ingress == "" && b.TLS == nil && b.Account == "" && b.Service == "" && b.Ret == "" && b.EnvID == "" && b.Prepend == nil && !b.Prepared && b.Copy == nil && !b.RedirectInput
+	return cmp.Or(b.From, b.Sender, b.Helo, b.Protocol, b.ClientAddress, b.Ingress, b.Account, b.Service, b.Ret, b.EnvID) == "" && b.TLS == nil && b.Prepend == nil && !b.Prepared && b.Copy == nil && !b.RedirectInput &&
+		len(b.Findings) == 0
 }
 
 // maxPrepend and maxPrependBytes bound the PREPEND header fields of one

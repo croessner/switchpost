@@ -192,6 +192,10 @@ func (m LDAPMap) search(ctx context.Context, c *ldap.Conn, filter string, v *val
 	req.EnforceSizeLimit = true
 
 	res, err := c.Search(req)
+	if errors.Is(err, ldap.ErrSizeLimitExceeded) {
+		return tooManyRows, nil // the server ignored the limit
+	}
+
 	if err != nil {
 		return Answer{}, err
 	}

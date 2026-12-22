@@ -677,7 +677,7 @@ core.instances:
         # and fails or defers such a message itself (RFC 8689 §4.2.1), never a 5.7.10 after acceptance:
         # smtpd.offer_requiretls: false
 
-    # Capability ceiling only. Advertise only usable features for this listener and TLS state. CHUNKING and BINARYMIME are separate gates.
+    # Capability ceiling only. Advertise only usable features for this listener and TLS state. CHUNKING (BDAT, M11.1) is offered only where it is listed; BINARYMIME is a separate gate.
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]
     smtpd.timeouts:
       smtpd.greeting: "30s"

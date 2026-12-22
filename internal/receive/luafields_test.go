@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
 
 // luaFieldsPolicy refuses unless every field arrives as documented; the
@@ -150,8 +152,21 @@ func TestFindings(t *testing.T) {
 	}
 
 	s.certPresented = true
-	s.dnsMemo.note("192.0.2.7", "dnsbl", "bl.test", "listed")
-	s.dnsMemo.note("192.0.2.7", "dns", "reverse_client_hostname", "unknown")
+	s.helo = "old.example.test"
+	s.dnsMemo.use("local")
+
+	for _, n := range []struct{ source, check, helo, result string }{
+		{"dnsbl", "bl.test", "", "listed"}, {"dnsbl", "bl.test", "", "not_listed"}, // another rule reads it differently
+		{"dns", "reverse_client_hostname", "", "unknown"}, {"dns", "helo_hostname", "old.example.test", "known"}, {"dns", "helo_hostname", "other.test", "known"},
+	} {
+		s.dnsMemo.note("local", foundKey{source: n.source, check: n.check, client: "192.0.2.7", helo: n.helo}, n.result)
+	}
+
+	if n := len(s.facts().findings()); n != 4 {
+		t.Errorf("%d findings with the hello name", n)
+	}
+
+	s.helo = "[192.0.2.7]" // a new hello leaves the old name's finding behind
 
 	var got []string
 	for _, f := range s.facts().findings() {
@@ -166,5 +181,22 @@ func TestFindings(t *testing.T) {
 
 	if got := s.facts().findings(); len(got) != 0 {
 		t.Errorf("another client's findings: %v", got)
+	}
+
+	// Another resolver profile knows nothing yet, and a long list says that
+	// it is not whole.
+	s.delegated, s.certPresented, s.clientAddr = false, false, s.clientAddr.Prev()
+	s.dnsMemo.use("other")
+
+	if got := s.facts().findings(); len(got) != 0 {
+		t.Errorf("findings of another profile: %v", got)
+	}
+
+	for i := range 100 {
+		s.dnsMemo.note("other", foundKey{source: "dnsbl", check: strconv.Itoa(i) + ".test", client: "192.0.2.7"}, "not_listed")
+	}
+
+	if got := s.facts().findings(); len(got) != cleanupwire.MaxFindings || got[len(got)-1].Result != "truncated" {
+		t.Errorf("%d findings, last %v", len(got), got[len(got)-1])
 	}
 }
