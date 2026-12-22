@@ -482,6 +482,8 @@ func (a *run) viaHop(ctx context.Context, route Route, env smtp.Envelope, sendId
 	a.proof = a.evidence(route, nil, lk.conn, route.TLS, res)
 
 	if unsupported(res) {
+		a.prove(sendIdx, results)
+
 		return failRequireTLS(results, sendIdx, reasonRequireTLSUnsupported)
 	}
 

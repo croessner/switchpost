@@ -76,6 +76,13 @@ func (a *run) evidence(route Route, t *target, conn net.Conn, ct *smtp.ClientTLS
 	return b.String()
 }
 
+// prove records the last session's evidence with the results it decided.
+func (a *run) prove(sendIdx []int, results []queuewire.Result) {
+	for _, k := range sendIdx {
+		results[k].Evidence = a.proof
+	}
+}
+
 // provenBy names what identified the peer of a session that passed its
 // handshake.
 func provenBy(t *target, ct *smtp.ClientTLS) string {

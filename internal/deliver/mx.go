@@ -426,6 +426,8 @@ func (a *run) viaMX(ctx context.Context, route Route, env smtp.Envelope, sendIdx
 	res, sessions, last, complete := a.tryExchangers(ctx, route, env, targets, sendIdx, data)
 
 	if sessions > 0 && unsupported(res) {
+		a.prove(sendIdx, results)
+
 		// The last session refused REQUIRETLS; earlier ones refused it
 		// too or ended before MAIL (RFC 8689 §4.2.1: try the others).
 		if complete {

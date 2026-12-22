@@ -910,3 +910,185 @@ func TestDenialRules(t *testing.T) {
 		t.Errorf("the zone itself is no closest encloser: %q", ce)
 	}
 }
+
+// question limits a change to the replies for one type, so the chain above
+// stays whole.
+func question(qtype uint16, fn func(*dns.Msg)) func(*dns.Msg) {
+	return func(m *dns.Msg) {
+		if m.Question[0].Qtype == qtype {
+			fn(m)
+		}
+	}
+}
+
+// TestReturnCode: the return code is not signed. Beside a valid record it
+// says nothing, so it cannot hide one (a TLSA record above all).
+func TestReturnCode(t *testing.T) {
+	w := testWorld(t)
+	flip := question(dns.TypeA, func(m *dns.Msg) { m.Rcode = dns.RcodeNameError })
+
+	for _, name := range []string{"www.a.test.", "www.b.test.", "x.wild.a.test.", "alias.a.test."} {
+		m, st, err := w.resolve(flip, name, dns.TypeA)
+		if err != nil || st != Secure || m.Rcode != dns.RcodeSuccess || len(m.Answer) == 0 {
+			t.Errorf("%s: status %v, %v, %v", name, st, err, m)
+		}
+	}
+
+	// A name that only has names below it exists.
+	for _, name := range []string{"empty.a.test.", "empty.b.test."} {
+		if _, st, err := w.resolve(flip, name, dns.TypeA); err != nil || st != Bogus {
+			t.Errorf("%s denied: status %v, %v", name, st, err)
+		}
+	}
+}
+
+// TestWildcardReach: a wildcard's record does not answer for a name below
+// another existing one, nor for a name that exists itself (RFC 4592 §3.3.1).
+func TestWildcardReach(t *testing.T) {
+	w := newWorld(t, &testZone{name: "."},
+		&testZone{name: "n.", records: "*.n. 600 IN A 192.0.2.4\nb.n. 600 IN MX 10 b.n.\ndeep.ent.n. 600 IN A 192.0.2.5"},
+		&testZone{name: "h.", nsec3: true, records: "*.h. 600 IN A 192.0.2.4\nb.h. 600 IN MX 10 b.h.\ndeep.ent.h. 600 IN A 192.0.2.5"})
+
+	for _, zone := range []string{"n.", "h."} {
+		z := w.zones[zone]
+
+		if _, st, err := w.resolve(nil, "free."+zone, dns.TypeA); err != nil || st != Secure {
+			t.Errorf("the wildcard of %s: status %v, %v", zone, st, err)
+		}
+
+		for _, name := range []string{"x.b." + zone, "ent." + zone, "x.ent." + zone} {
+			replay := question(dns.TypeA, func(m *dns.Msg) {
+				m.Rcode, m.Answer, m.Ns = dns.RcodeSuccess, nil, nil
+
+				for _, rr := range copies(z.sets["*."+zone][dns.TypeA]) {
+					rr.Header().Name = name
+					m.Answer = append(m.Answer, rr)
+				}
+
+				// Every signed proof the zone has.
+				for _, sets := range z.sets {
+					m.Ns = append(append(m.Ns, copies(sets[dns.TypeNSEC])...), copies(sets[dns.TypeNSEC3])...)
+				}
+			})
+
+			if _, st, err := w.resolve(replay, name, dns.TypeA); err != nil || st != Bogus {
+				t.Errorf("%s from the wildcard: status %v, %v", name, st, err)
+			}
+		}
+	}
+}
+
+// TestForeignClass: only records of the Internet class take part, and one of
+// another class neither replaces a signed record nor stops the validator.
+func TestForeignClass(t *testing.T) {
+	w := testWorld(t)
+
+	for _, zone := range []string{"a.test.", "b.test."} {
+		for what, keep := range map[string]bool{"beside the signed one": true, "alone": false} {
+			tamper := question(dns.TypeA, func(m *dns.Msg) {
+				var forged []dns.RR
+
+				for _, rr := range w.answer("www."+zone, dns.TypeMX).Ns {
+					switch r := rr.(type) {
+					case *dns.NSEC:
+						r.TypeBitMap = []uint16{dns.TypeMX}
+					case *dns.NSEC3:
+						r.TypeBitMap = []uint16{dns.TypeMX}
+					default:
+						if !keep {
+							continue
+						}
+
+						forged = append(forged, rr)
+
+						continue
+					}
+
+					good := dns.Copy(rr)
+					rr.Header().Class = dns.ClassCHAOS
+					forged = append(forged, rr)
+
+					if keep {
+						for _, o := range w.answer("www."+zone, dns.TypeMX).Ns {
+							if o.Header().Name == good.Header().Name && o.Header().Rrtype == good.Header().Rrtype {
+								forged = append(forged, o)
+							}
+						}
+					}
+				}
+
+				m.Answer, m.Ns = nil, forged
+			})
+
+			if _, st, err := w.resolve(tamper, "www."+zone, dns.TypeA); err != nil || st != Bogus {
+				t.Errorf("%s in %s: status %v, %v", what, zone, st, err)
+			}
+		}
+	}
+}
+
+// TestOptOutNeedsWildcardProof: a missing name under opt-out counts only once
+// the zone shows that no wildcard stands for it (RFC 5155 §8.4).
+func TestOptOutNeedsWildcardProof(t *testing.T) {
+	z := &zone{name: "test."}
+	j := &job{Validator: New(nil, nil), hashed: map[hashKey]string{}}
+
+	// A span that holds one hash alone, or starts at it.
+	record := func(name string, match bool) *dns.NSEC3 {
+		h := dns.HashName(name, dns.SHA1, 0, "")
+
+		owner := h[:len(h)-1]
+		if match {
+			owner = h
+		}
+
+		return &dns.NSEC3{Hdr: dns.RR_Header{Name: owner + ".test."}, Hash: dns.SHA1, Flags: 1, NextDomain: h + "0", TypeBitMap: []uint16{dns.TypeA}}
+	}
+
+	p := proofSet{nsec3: []*dns.NSEC3{record("b.test.", true), record("x.b.test.", false)}}
+	if got := p.noName(j, z, "x.b.test."); got != notProven {
+		t.Errorf("without the wildcard: %v", got)
+	}
+
+	p.nsec3 = append(p.nsec3, record("*.b.test.", false))
+	if got := p.noName(j, z, "x.b.test."); got != provenOptOut {
+		t.Errorf("with the wildcard: %v", got)
+	}
+}
+
+// TestNegativeLifetime: a missing record is remembered no longer than its
+// proof is valid.
+func TestNegativeLifetime(t *testing.T) {
+	w := testWorld(t)
+	short := question(dns.TypeAAAA, func(m *dns.Msg) {
+		for _, rr := range m.Ns {
+			if h := rr.Header(); h.Rrtype == dns.TypeNSEC {
+				h.Ttl = 7
+			}
+		}
+	})
+
+	m, st, err := w.resolve(short, "www.a.test.", dns.TypeAAAA)
+	if err != nil || st != Secure || len(m.Ns) != 1 || m.Ns[0].Header().Ttl != 7 {
+		t.Errorf("status %v, %v, %v", st, err, m)
+	}
+}
+
+// TestManyProofs: a reply full of names to check is refused, not worked off.
+func TestManyProofs(t *testing.T) {
+	w := testWorld(t)
+	flood := question(dns.TypeAAAA, func(m *dns.Msg) {
+		var junk []dns.RR
+
+		for i := range 400 {
+			rr, _ := dns.NewRR("n" + strings.Repeat("x", i%40) + string(rune('a'+i%26)) + ".a.test. 60 IN NSEC a.test. A")
+			junk = append(junk, rr)
+		}
+
+		m.Ns = append(junk, m.Ns...)
+	})
+
+	if _, st, err := w.resolve(flood, "www.a.test.", dns.TypeAAAA); st != Bogus {
+		t.Errorf("status %v, %v", st, err)
+	}
+}

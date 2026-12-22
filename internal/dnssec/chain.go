@@ -217,6 +217,10 @@ func (j *job) keys(ctx context.Context, name string, trusted []*dns.DS) (*zone, 
 	}
 
 	set := rrset(m.Answer, name, dns.TypeDNSKEY)
+	if len(set) > maxKeys || len(trusted) > maxKeys {
+		return nil, 0, ErrTooMuchWork
+	}
+
 	z := &zone{name: name}
 
 	var entry []*dns.DNSKEY

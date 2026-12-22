@@ -80,6 +80,7 @@ func ParseAnchors(text string) ([]*Anchor, error) {
 const (
 	maxAsks       = 64
 	maxSignatures = 64
+	maxKeys       = 32 // of one zone, and DS records of one delegation
 	maxHashes     = 256
 	maxIterations = 100 // NSEC3; more is insecure (RFC 9276 §3.2)
 	maxAliases    = 12
@@ -214,6 +215,8 @@ func (j *job) answer(ctx context.Context, m, out *dns.Msg, name string, qtype ui
 		if len(set) > 0 {
 			s, err := j.checkSet(ctx, m, set, name, qtype)
 			out.Answer = append(out.Answer, set...)
+			// The return code is not signed: a record in hand outweighs it.
+			out.Rcode = dns.RcodeSuccess
 
 			return max(st, s), err
 		}
@@ -343,6 +346,10 @@ func (j *job) missing(ctx context.Context, m, out *dns.Msg, name string, qtype u
 	// unsigned one is dropped.
 	if len(soa) > 0 && dns.CanonicalName(soa[0].Header().Name) == z.name {
 		if _, err := j.verify(z, soa, signatures(m.Ns, z.name, dns.TypeSOA)); err == nil {
+			for _, rr := range soa {
+				rr.Header().Ttl = min(rr.Header().Ttl, p.ttl)
+			}
+
 			out.Ns = append(out.Ns, soa...)
 		}
 	}

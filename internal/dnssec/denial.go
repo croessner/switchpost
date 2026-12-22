@@ -28,21 +28,28 @@ type proofSet struct {
 	costly bool
 }
 
-// signedOnce reports one signed record at name, not made from a wildcard. A
-// server may repeat a record that proves two things.
-func (j *job) signedOnce(z *zone, m *dns.Msg, name string, typ uint16) bool {
+// signedOnce returns the one signed record at name, not made from a wildcard,
+// or nil. A server may repeat a record that proves two things.
+func (j *job) signedOnce(z *zone, m *dns.Msg, name string, typ uint16) dns.RR {
 	set := rrset(m.Ns, name, typ)
-	if len(set) > maxProofs || slices.ContainsFunc(set[1:], func(o dns.RR) bool { return !dns.IsDuplicate(set[0], o) }) {
-		return false
+	if len(set) == 0 || len(set) > maxRepeats || slices.ContainsFunc(set[1:], func(o dns.RR) bool { return !dns.IsDuplicate(set[0], o) }) {
+		return nil
 	}
 
 	sig, err := j.verify(z, set[:1], signatures(m.Ns, name, typ))
+	if err != nil || int(sig.Labels) != labels(name) {
+		return nil
+	}
 
-	return err == nil && int(sig.Labels) == labels(name)
+	return set[0]
 }
 
-// maxProofs bounds the repetitions of one record in a reply.
-const maxProofs = 8
+// A proof takes three records, and an answer with aliases some more. What
+// goes beyond these bounds is left out, which can only fail a proof.
+const (
+	maxProofs  = 24
+	maxRepeats = 8
+)
 
 func (j *job) proofs(z *zone, m *dns.Msg) proofSet {
 	p := proofSet{ttl: uint32(maxZoneAge.Seconds())}
@@ -56,15 +63,21 @@ func (j *job) proofs(z *zone, m *dns.Msg) proofSet {
 			continue
 		}
 
+		if len(seen) == maxProofs {
+			break
+		}
+
 		seen[name] = true
 
-		if !j.signedOnce(z, m, name, h.Rrtype) {
+		// Only the record whose signature was checked counts from here on.
+		signed := j.signedOnce(z, m, name, h.Rrtype)
+		if signed == nil {
 			continue
 		}
 
-		p.ttl = min(p.ttl, h.Ttl)
+		p.ttl = min(p.ttl, signed.Header().Ttl)
 
-		switch r := rr.(type) {
+		switch r := signed.(type) {
 		case *dns.NSEC:
 			p.nsec = append(p.nsec, r)
 		case *dns.NSEC3:
@@ -117,7 +130,7 @@ func (p proofSet) noName(j *job, z *zone, name string) denial {
 	}
 
 	if c := p.covering(z, name); c != nil {
-		if p.covering(z, star(encloser(c, name))) != nil {
+		if absent(c, name) && absent(p.covering(z, star(encloser(c, name))), star(encloser(c, name))) {
 			return proven
 		}
 
@@ -129,15 +142,17 @@ func (p proofSet) noName(j *job, z *zone, name string) denial {
 		return notProven
 	}
 
-	if next.Flags&1 != 0 {
-		return provenOptOut
-	}
-
 	if p.covering3(j, star(closest)) == nil {
 		return notProven
 	}
 
-	return proven
+	return covered(next)
+}
+
+// absent reports that the record, which covers name, shows that it does not
+// exist: a name with others below it exists without records (RFC 4592 §2.2.2).
+func absent(r *dns.NSEC, name string) bool {
+	return r != nil && !dns.IsSubDomain(name, dns.CanonicalName(r.NextDomain))
 }
 
 // noData proves that name exists without a record of the type, or that the
@@ -186,11 +201,17 @@ func (p proofSet) noData(j *job, z *zone, name string, qtype uint16) denial {
 
 // noCloser proves that no name closer than the wildcard with n labels exists.
 func (p proofSet) noCloser(j *job, z *zone, name string, n int) denial {
-	switch {
-	case p.costly:
+	if p.costly {
 		return provenOptOut
-	case p.covering(z, name) != nil:
-		return proven
+	}
+
+	if c := p.covering(z, name); c != nil {
+		// The wildcard answers only right below the closest existing name.
+		if dns.CountLabel(encloser(c, name)) == n {
+			return proven
+		}
+
+		return notProven
 	}
 
 	return covered(p.covering3(j, ancestor(name, n+1)))

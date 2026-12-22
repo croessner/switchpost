@@ -102,6 +102,11 @@ func TestMXRequireTLS(t *testing.T) {
 	}
 
 	permanent("no exchanger supports it", lackingQID, "5.7.30", reasonRequireTLSUnsupported)
+
+	if ev, err := f.st.Contract().Events(t.Context(), lackingQID, 0, 1); err != nil || len(ev) != 1 || !strings.Contains(ev[0].Evidence, "host=only.mx") || !strings.Contains(ev[0].Evidence, "auth=pkix") {
+		t.Errorf("the refusal has no evidence: %+v %v", ev, err)
+	}
+
 	permanent("insecure MX", insecure, "5.7.10", reasonRequireTLSUnauthenticated)
 	permanent("unverified static route", static, "5.7.10", reasonRequireTLSUnauthenticated)
 	permanent("LMTP over TCP without verified TLS", lmtpTCP, "5.7.10", reasonRequireTLSUnauthenticated)
