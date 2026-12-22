@@ -232,6 +232,16 @@ core.instances:
       smtp.pause: "15s"
 `
 
+// mustReplace replaces the one anchor in a configuration; a missing
+// anchor stops the test at its cause.
+func mustReplace(cfg, anchor, with string) string {
+	if !strings.Contains(cfg, anchor) {
+		panic("configuration anchor missing: " + anchor)
+	}
+
+	return strings.Replace(cfg, anchor, with, 1)
+}
+
 func start(t *testing.T) *env {
 	t.Helper()
 

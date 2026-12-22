@@ -98,16 +98,6 @@ func forwarderConfig(h *dkim2qual.Host, aliases map[string][]string, relay strin
 	}
 }
 
-// mustReplace replaces the one anchor in a configuration; a missing
-// anchor stops the test at its cause.
-func mustReplace(cfg, anchor, with string) string {
-	if !strings.Contains(cfg, anchor) {
-		panic("configuration anchor missing: " + anchor)
-	}
-
-	return strings.Replace(cfg, anchor, with, 1)
-}
-
 func quoteAll(v []string) string {
 	q := make([]string, len(v))
 	for i, s := range v {
