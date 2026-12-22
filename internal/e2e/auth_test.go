@@ -53,7 +53,7 @@ type authEnv struct {
 }
 
 // startAuthenticated runs the system against a synthetic Nauthilus.
-func startAuthenticated(t *testing.T, interval string) *authEnv {
+func startAuthenticated(t *testing.T, interval string, edits ...func(cfg, dir string) string) *authEnv {
 	t.Helper()
 
 	srv := nauthilustest.Start(t, serviceUser, servicePassword, map[string]nauthilustest.Identity{
@@ -62,13 +62,13 @@ func startAuthenticated(t *testing.T, interval string) *authEnv {
 	a := startAuthTarget(t, interval, authTarget{
 		endpoint: srv.Addr, caPEM: string(srv.CA.PEM), serviceUser: serviceUser, servicePass: servicePassword,
 		login: senderLogin, password: senderPassword, account: senderAccount,
-	})
+	}, edits...)
 	a.auth = srv
 
 	return a
 }
 
-func startAuthTarget(t *testing.T, interval string, tgt authTarget) *authEnv {
+func startAuthTarget(t *testing.T, interval string, tgt authTarget, edits ...func(cfg, dir string) string) *authEnv {
 	t.Helper()
 
 	a := &authEnv{tgt: tgt}
@@ -157,7 +157,12 @@ nauthilus.profiles:
 		// authenticated session lets his recipient through.
 		cfg = strings.Replace(cfg, "      - smtpd.domain: \"example.org\"\n        smtpd.route_ref: relay\n", "", 1)
 
-		return top + cfg
+		cfg = top + cfg
+		for _, edit := range edits {
+			cfg = edit(cfg, dir)
+		}
+
+		return cfg
 	})
 
 	return a

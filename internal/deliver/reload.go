@@ -80,6 +80,14 @@ func (r *reloader) reload(ctx context.Context) error {
 		return err
 	}
 
+	active := false
+
+	defer func() {
+		if !active {
+			closeRelays(routes)
+		}
+	}()
+
 	horizon, err := routeLimits(c.Config, ic, routes)
 	if err != nil {
 		return err
@@ -120,7 +128,7 @@ func (r *reloader) reload(ctx context.Context) error {
 
 	r.svc.cfg.Telemetry.prime(routes)
 	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: sel, Maps: maps, Hooks: regs, LocalName: localName(ic), Lua: lua})
-	r.active = routes
+	r.active, active = routes, true
 
 	r.review.Close()
 	r.review = review

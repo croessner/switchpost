@@ -13,6 +13,9 @@ const QuotaHorizon = 744 * time.Hour
 const (
 	QuotaAccount  = "authenticated_account"
 	QuotaClientIP = "client_ip"
+	// QuotaService counts what a source service hands over, over SMTP and
+	// gRPC together (routing.per_service, M8.1).
+	QuotaService = "service"
 )
 
 // QuotaProfile is an admission quota of an instance: what accepted
@@ -29,15 +32,18 @@ type QuotaLimit struct {
 	Messages int64
 	Accepted int64
 	Final    int64
+	Bytes    int64
 }
 
 // Charge is the contribution of one publication to one key value.
 type Charge struct {
-	// Key is the counter: "account <id>" or "ip <address>".
+	// Key is the counter: "account <id>", "ip <address>" or
+	// "service <id>".
 	Key      string `json:"k"`
 	Messages int64  `json:"m"`
 	Accepted int64  `json:"a"`
 	Final    int64  `json:"f"`
+	Bytes    int64  `json:"o,omitempty"`
 	// Bucket is how close in time charges of the key merge into one
 	// event: a thousandth of the profile's shortest window, at least a
 	// millisecond. It travels with the charge, so a
@@ -63,19 +69,44 @@ func bucketOf(p QuotaProfile) time.Duration {
 
 // Usage is what a key's charges add up to within one window.
 type Usage struct {
-	Messages, Accepted, Final int64
+	Messages, Accepted, Final, Bytes int64
 }
 
 // Charges is the contribution of env to each active profile: one message,
 // the accepted RCPT commands it carries (the distinct received origins of
 // its visible recipients) and its visible final recipients. Automatic
-// copies are not the submitter's. A profile whose key the envelope lacks
+// copies are not the submitter's. length is the message's size in the
+// queue, counted for a service only. A profile whose key the envelope lacks
 // charges nothing.
-func Charges(profiles []QuotaProfile, env Envelope) []Charge {
-	var (
-		final   int64
-		origins = map[int]bool{}
-	)
+func Charges(profiles []QuotaProfile, env Envelope, length int64) []Charge {
+	accepted, final := counted(env)
+
+	var out []Charge
+
+	for _, p := range profiles {
+		key, size := "", int64(0)
+
+		switch {
+		case p.Key == QuotaAccount && env.Account != "":
+			key = "account " + env.Account
+		case p.Key == QuotaClientIP && env.Client != "":
+			key = "ip " + env.Client
+		case p.Key == QuotaService && env.Service != "":
+			key, size = "service "+env.Service, length
+		}
+
+		if key != "" && !slices.ContainsFunc(out, func(c Charge) bool { return c.Key == key }) {
+			out = append(out, Charge{Key: key, Messages: 1, Accepted: accepted, Final: final, Bytes: size, Bucket: bucketOf(p)})
+		}
+	}
+
+	return out
+}
+
+// counted returns env's accepted RCPT commands and visible final
+// recipients.
+func counted(env Envelope) (accepted, final int64) {
+	origins := map[int]bool{}
 
 	for i, r := range env.Recipients {
 		if r.Hidden() {
@@ -96,24 +127,7 @@ func Charges(profiles []QuotaProfile, env Envelope) []Charge {
 		}
 	}
 
-	var out []Charge
-
-	for _, p := range profiles {
-		key := ""
-
-		switch {
-		case p.Key == QuotaAccount && env.Account != "":
-			key = "account " + env.Account
-		case p.Key == QuotaClientIP && env.Client != "":
-			key = "ip " + env.Client
-		}
-
-		if key != "" && !slices.ContainsFunc(out, func(c Charge) bool { return c.Key == key }) {
-			out = append(out, Charge{Key: key, Messages: 1, Accepted: int64(len(origins)), Final: final, Bucket: bucketOf(p)})
-		}
-	}
-
-	return out
+	return int64(len(origins)), final
 }
 
 // Admits reports whether every limit of the profile for c's key has room
@@ -127,7 +141,7 @@ func Admits(profiles []QuotaProfile, c Charge, usage func(window time.Duration) 
 		for _, l := range p.Limits {
 			u := usage(l.Window)
 
-			if over(l.Messages, u.Messages, c.Messages) || over(l.Accepted, u.Accepted, c.Accepted) || over(l.Final, u.Final, c.Final) {
+			if over(l.Messages, u.Messages, c.Messages) || over(l.Accepted, u.Accepted, c.Accepted) || over(l.Final, u.Final, c.Final) || over(l.Bytes, u.Bytes, c.Bytes) {
 				return false
 			}
 		}
@@ -150,6 +164,8 @@ func (p QuotaProfile) keyOf(key string) bool {
 		return len(key) > 8 && key[:8] == "account "
 	case QuotaClientIP:
 		return len(key) > 3 && key[:3] == "ip "
+	case QuotaService:
+		return len(key) > 8 && key[:8] == "service "
 	default:
 		return false
 	}
@@ -161,6 +177,7 @@ type QuotaEvent struct {
 	Messages int64     `json:"m"`
 	Accepted int64     `json:"a"`
 	Final    int64     `json:"f"`
+	Bytes    int64     `json:"o,omitempty"`
 	// From is the first merged charge's time, so that a bucket ends one
 	// bucket after it; zero for a single charge.
 	From time.Time `json:"s,omitzero"`
@@ -185,6 +202,7 @@ func UsageOf(events []QuotaEvent, window time.Duration, now time.Time) Usage {
 			u.Messages += e.Messages
 			u.Accepted += e.Accepted
 			u.Final += e.Final
+			u.Bytes += e.Bytes
 		}
 	}
 
@@ -206,10 +224,10 @@ func Record(events []QuotaEvent, c Charge, at time.Time) []QuotaEvent {
 	if n := len(events); n > 0 && !at.Before(events[n-1].At) && at.Sub(events[n-1].first()) < bucket {
 		e := &events[n-1]
 		e.From = e.first()
-		e.At, e.Messages, e.Accepted, e.Final = at, e.Messages+c.Messages, e.Accepted+c.Accepted, e.Final+c.Final
+		e.At, e.Messages, e.Accepted, e.Final, e.Bytes = at, e.Messages+c.Messages, e.Accepted+c.Accepted, e.Final+c.Final, e.Bytes+c.Bytes
 
 		return events
 	}
 
-	return append(events, QuotaEvent{At: at, Messages: c.Messages, Accepted: c.Accepted, Final: c.Final})
+	return append(events, QuotaEvent{At: at, Messages: c.Messages, Accepted: c.Accepted, Final: c.Final, Bytes: c.Bytes})
 }

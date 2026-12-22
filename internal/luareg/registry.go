@@ -86,7 +86,7 @@ var Registry = []Row{
 	{Stage: "outbound.before_data", Type: TypePlan, Role: RoleDeliver, Read: f("recipients protocol message_bytes capabilities"), Executed: true},
 	{Stage: "outbound.reply", Type: TypeNotice, Role: RoleDeliver, Read: f("protocol command recipient reply final"), Executed: true},
 	{Stage: "outbound.delivery", Type: TypeNotice, Role: RoleDeliver, Read: f("route results elapsed_ms"), Executed: true},
-	{Stage: "outbound.handoff", Type: TypePlan, Role: RoleDeliver, Read: f("service_id route binding recipients message_bytes")},
+	{Stage: "outbound.handoff", Type: TypePlan, Role: RoleDeliver, Read: f("service_id route binding recipients message_bytes"), Executed: true},
 	{Stage: "dsn.prepare", Type: TypePlan, Role: RoleQueue, Read: f("report_kind results original_queue_id return_mode message_bytes"), Executed: true},
 	{Stage: "dsn.transmit", Type: TypePlan, Role: RoleDeliver, Read: f("report_kind original_queue_id route recipient return_mode tls"), Executed: true},
 	{Stage: "dsn.result", Type: TypeNotice, Role: RoleQueue, Read: f("report_kind original_queue_id results"), Executed: true},

@@ -67,13 +67,31 @@ func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) 
 	archive := config.ArchiveRoutes(c)
 
 	for name, r := range c.Routes {
+		if r.Transport == "grpc" {
+			// A handoff has its own channel instead of a next hop.
+			rl, err := openRelay(r, c.TLS)
+			if err != nil {
+				closeRelays(routes)
+
+				return nil, fmt.Errorf("deliver: route %s: %w", name, err)
+			}
+
+			routes[name] = Route{Relay: rl, NextHop: r.GRPCEndpoint, MaxRecipients: int(r.MaxRecipients), Binding: config.EgressIdentity(name, r, ic), Archive: archive[name]}
+
+			continue
+		}
+
 		ct, err := routeTLS(r, c.TLS)
 		if err != nil {
+			closeRelays(routes)
+
 			return nil, fmt.Errorf("deliver: route %s: %w", name, err)
 		}
 
 		auth, err := routeAuth(r)
 		if err != nil {
+			closeRelays(routes)
+
 			return nil, fmt.Errorf("deliver: route %s: %w", name, err)
 		}
 
@@ -84,6 +102,8 @@ func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) 
 		if r.Transport == "srsmail" {
 			s, err := routeSRSMail(r)
 			if err != nil {
+				closeRelays(routes)
+
 				return nil, fmt.Errorf("deliver: route %s: %w", name, err)
 			}
 
@@ -395,7 +415,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: sel, SelectionMaps: maps, Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel,
+		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: sel, SelectionMaps: maps, Hooks: regs, Lua: lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: newRelayGate(ic),
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},

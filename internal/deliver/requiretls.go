@@ -66,6 +66,9 @@ func requireTLSFor(route Route, required bool) (send, ok bool) {
 	switch {
 	case !required:
 		return false, true
+	case route.Relay != nil:
+		// The handoff authenticates its host and carries the requirement.
+		return true, true
 	case (route.FinalDelivery || route.LMTP) && strings.HasPrefix(route.NextHop, "unix:"):
 		return false, true
 	case !routeAuthenticated(route.TLS):

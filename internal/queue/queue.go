@@ -128,6 +128,9 @@ type Envelope struct {
 	// Client is the verified client address in canonical text form, for
 	// the admission quotas (M3.4 WP-8b); empty for mail the system makes.
 	Client string `json:"client,omitempty"`
+	// Service is the source service whose quota the message uses (M8.1);
+	// empty without one. A job read back does not carry it.
+	Service string `json:"service,omitempty"`
 	// Report marks a delivery status notification the queue manager
 	// generated: Publish clears the report obligation of the named
 	// recipients in the same durable step, or publishes nothing (M3.5

@@ -313,6 +313,14 @@ func quotas(o Options) []queue.QuotaProfile {
 		out = append(out, qp)
 	}
 
+	// The services of the relay listener share one quota over both
+	// transports (M8.1): accepted recipients, as the source named them.
+	if q := o.Config.PerService; q.MaxMessages+q.MaxRecipients+q.MaxBytes > 0 {
+		out = append(out, queue.QuotaProfile{Key: queue.QuotaService, Limits: []queue.QuotaLimit{
+			{Window: q.Window.Std(), Messages: q.MaxMessages, Accepted: q.MaxRecipients, Bytes: q.MaxBytes},
+		}})
+	}
+
 	return out
 }
 

@@ -318,12 +318,20 @@ func validEnvelope(b *relayv1.Begin) bool {
 
 		seen[r.GetId()] = true
 
-		if !queuewire.ValidAddress(r.GetAddress(), queuewire.MaxAddress, false) || !queuewire.ValidAddress(r.GetOriginal(), queuewire.MaxAddress, true) || !utf8 && !queuewire.ASCII(r.GetAddress()) {
+		if !validRecipient(r, utf8) {
 			return false
 		}
 	}
 
 	return true
+}
+
+func validRecipient(r *relayv1.Recipient, utf8 bool) bool {
+	if n, o := r.GetNotify(), r.GetOrcpt(); n != "" && !smtp.ValidNotify(n) || o != "" && !smtp.ValidORCPT(o) {
+		return false
+	}
+
+	return queuewire.ValidAddress(r.GetAddress(), queuewire.MaxAddress, false) && queuewire.ValidAddress(r.GetOriginal(), queuewire.MaxAddress, true) && (utf8 || queuewire.ASCII(r.GetAddress()))
 }
 
 func validProvenance(p *relayv1.Provenance) bool {

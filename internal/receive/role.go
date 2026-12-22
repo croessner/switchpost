@@ -197,6 +197,10 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return fmt.Errorf("receive spool: %w", err)
 	}
 
+	if o.Listen == nil {
+		o.Listen = net.Listen
+	}
+
 	o.verifyBudget = dkim2.NewBudget(ic.DKIM2.WorkingSetBytes)
 
 	first, err := buildGeneration(o, 1)
@@ -217,12 +221,19 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return nil // stopped before cleanup became ready
 	}
 
-	if o.Listen == nil {
-		o.Listen = net.Listen
-	}
-
 	lns, err := openListeners(o)
 	if err != nil {
+		return err
+	}
+
+	var wg sync.WaitGroup
+
+	stopRelay, err := r.serveRelay(ctx, &wg)
+	if err != nil {
+		for _, l := range lns {
+			_ = l.l.Close()
+		}
+
 		return err
 	}
 
@@ -231,8 +242,6 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	}
 
 	o.Log.Info("receive role ready", "instance", o.Instance, "listeners", len(lns))
-
-	var wg sync.WaitGroup
 
 	for i := range lns {
 		wg.Go(func() { r.accept(ctx, &lns[i], &wg) })
@@ -243,6 +252,8 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	for _, l := range lns {
 		_ = l.l.Close()
 	}
+
+	stopRelay()
 
 	wg.Wait()
 	o.Log.Info("receive role stopped", "instance", o.Instance)

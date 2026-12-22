@@ -68,6 +68,11 @@ type Recipients struct {
 	Recipients []Recipient `json:"recipients"`
 }
 
+// ProtocolHandoff is Begin.Protocol of an internal gRPC handoff; the
+// Received field then has no "with" clause, whose keywords are registered for
+// mail protocols (RFC 5321 §4.4).
+const ProtocolHandoff = "HANDOFF"
+
 // Begin opens one message after the last accepted RCPT, before 354.
 type Begin struct {
 	// ClientAddress is the client's IP address in text form.
@@ -119,6 +124,10 @@ type Begin struct {
 	// Received field. Only an SMTP session without a login sends it; an
 	// older cleanup refuses the field as unknown.
 	Prepared bool `json:"prepared,omitempty"`
+	// Service is the source service of an internal handoff, or of an SMTP
+	// submission under one of its accounts (M8.1): the key of its quota. An
+	// older cleanup refuses the field as unknown.
+	Service string `json:"service,omitempty"`
 	// Trace is the submission's sampled span context (W3C traceparent,
 	// internal/timing); empty without one. An older cleanup refuses it.
 	Trace string `json:"trace,omitempty"`

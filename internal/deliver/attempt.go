@@ -378,6 +378,15 @@ func (a *run) deliver(ctx context.Context) []queuewire.Result {
 		return failRequireTLS(results, sendIdx, reasonRequireTLSUnauthenticated)
 	}
 
+	if route.Relay != nil {
+		return a.viaRelay(ctx, route, env, sendIdx, data, results)
+	}
+
+	return a.viaHop(ctx, route, env, sendIdx, data, results)
+}
+
+// viaHop sends the message to the route's one next hop.
+func (a *run) viaHop(ctx context.Context, route Route, env smtp.Envelope, sendIdx []int, data *queueConn, results []queuewire.Result) []queuewire.Result {
 	nw, addr := network(route.NextHop)
 
 	if res, blocked := a.budgetBlocked(route, nw, netip.Addr{}, env, sendIdx); blocked {

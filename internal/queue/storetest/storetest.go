@@ -122,6 +122,9 @@ func Run(t *testing.T, b Backend) {
 		{"publications competing for the last quota slot admit one", testQuotaRace, Env{Quotas: []queue.QuotaProfile{
 			{Key: queue.QuotaClientIP, Limits: []queue.QuotaLimit{{Window: time.Minute, Messages: 1}}},
 		}}},
+		{"a service's bytes are charged with the release", testServiceQuota, Env{Quotas: []queue.QuotaProfile{
+			{Key: queue.QuotaService, Limits: []queue.QuotaLimit{{Window: time.Minute, Bytes: int64(2*len(body) + 1)}}},
+		}}},
 		{"admission quotas are charged with the release", testQuota, Env{Quotas: []queue.QuotaProfile{
 			{Key: queue.QuotaClientIP, Limits: []queue.QuotaLimit{{Window: time.Minute, Messages: 2}, {Window: time.Hour, Accepted: 5}}},
 			{Key: queue.QuotaAccount, Limits: []queue.QuotaLimit{{Window: time.Hour, Final: 4}}},

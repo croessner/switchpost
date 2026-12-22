@@ -12,7 +12,8 @@ type Trace struct {
 	Helo          string
 	ClientAddress string
 	Hostname      string
-	Protocol      string
+	// Protocol is the with clause's keyword; empty writes none.
+	Protocol string
 	// TLS names the negotiated version and cipher suite, empty without
 	// TLS. No certificate data and no account appear in the field.
 	TLS     string
@@ -86,8 +87,11 @@ func Received(t Trace) string {
 
 	b.WriteString("\r\n\tby ")
 	b.WriteString(t.Hostname)
-	b.WriteString(" with ")
-	b.WriteString(t.Protocol)
+
+	if t.Protocol != "" {
+		b.WriteString(" with ")
+		b.WriteString(t.Protocol)
+	}
 
 	if t.TLS != "" {
 		b.WriteString(" (")

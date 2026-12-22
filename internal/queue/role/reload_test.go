@@ -92,6 +92,7 @@ func TestQueueLeavesClassified(t *testing.T) {
 		// Lease shapes and egress identities (startView).
 		"routing.routes/*/routing.transport", "routing.routes/*/smtp.next_hop", "routing.routes/*/smtp.final_delivery",
 		"routing.routes/*/smtp.delivery_headers/", "routing.routes/*/smtp.ehlo_name", "routing.routes/*/smtp.bind_ipv", "routing.routes/*/forwarding.srsmail/forwarding.instance",
+		"routing.routes/*/grpc.endpoint", "routing.routes/*/grpc.destination_instance",
 		"core.instances/*/smtp.ehlo_name", "core.instances/*/smtp.bind_ipv",
 		"core.instances/*/queue.store/", "core.instances/*/queue.retry/", "core.instances/*/queue.concurrency/",
 	}

@@ -178,6 +178,9 @@ type session struct {
 	// forwarding service prepared passes without verification, address
 	// mappings, automatic copies or content rules.
 	prepared bool
+	// service is the source service of a handoff, or of a login under one of
+	// its SMTP accounts (M8.1); empty otherwise.
+	service string
 	// opened is when the connection was accepted, until its greeting.
 	opened time.Time
 	// trace is the open transaction's sampled span, nil without one.
@@ -764,7 +767,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 // beginFrame is the transaction's Begin without its recipients.
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
-		Trace: s.trace.SpanContext().String(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
+		Trace: s.trace.SpanContext().String(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
 		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
@@ -1211,6 +1214,18 @@ func (s *session) result(rp smtp.Reply) smtp.DataResult {
 	}
 
 	return smtp.DataResult{Replies: out}
+}
+
+// sourceService is the service whose quota the transaction uses.
+func (s *session) sourceService() string {
+	if s.service != "" || s.account() == "" || s.gens == nil {
+		return s.service
+	}
+
+	g := s.gens.acquire()
+	defer s.gens.release(g)
+
+	return g.smtpServices[s.account()]
 }
 
 // endTrace ends the span of a transaction without a final content reply.

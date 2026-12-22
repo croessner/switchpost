@@ -31,6 +31,8 @@ type Candidate struct {
 // at MAIL for its rules and lookups. A replaced generation closes its
 // clients once its last user released it.
 type generation struct {
+	handoffAccess
+
 	id   uint64
 	cfg  config.Instance
 	p    *Policy
@@ -145,6 +147,13 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 		return nil, err
 	}
 
+	handoffs, err := newHandoffAccess(o.Config, o.TLS)
+	if err != nil {
+		auth.close()
+
+		return nil, err
+	}
+
 	p, lk, err := rolePolicy(o)
 	if err != nil {
 		auth.close()
@@ -158,7 +167,8 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 
 	// Load binds a redirect input to an srsmail relay host (M6.1).
 	marker := o.Routes[string(o.Config.RoutingDefaults.RelayHost)].SRSMail.MarkerField
-	g := &generation{id: id, cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), grantKeys: keys}
+
+	g := &generation{handoffAccess: handoffs, id: id, cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), grantKeys: keys}
 
 	if o.built != nil {
 		o.built(g)

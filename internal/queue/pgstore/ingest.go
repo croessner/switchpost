@@ -576,7 +576,7 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 		return err
 	}
 
-	if err := s.charge(ctx, tx, env, now); err != nil {
+	if err := s.charge(ctx, tx, env, length, now); err != nil {
 		return err
 	}
 
@@ -688,8 +688,8 @@ func (s *Store) discharge(ctx context.Context, tx pgx.Tx, r *queue.ReportOf) err
 // summed in the database per window, and each
 // publication deletes a bounded batch of expired rows of any key, so a
 // key that is never charged again does not stay.
-func (s *Store) charge(ctx context.Context, tx pgx.Tx, env queue.Envelope, now time.Time) error {
-	charges := queue.Charges(s.cfg.Quotas, env)
+func (s *Store) charge(ctx context.Context, tx pgx.Tx, env queue.Envelope, length int64, now time.Time) error {
+	charges := queue.Charges(s.cfg.Quotas, env, length)
 	if len(charges) == 0 {
 		return nil
 	}
@@ -713,8 +713,8 @@ func (s *Store) charge(ctx context.Context, tx pgx.Tx, env queue.Envelope, now t
 		usage := func(w time.Duration) queue.Usage {
 			var u queue.Usage
 
-			if err := tx.QueryRow(ctx, `SELECT coalesce(sum(messages), 0), coalesce(sum(accepted), 0), coalesce(sum(final), 0)
-				FROM sp_quota WHERE namespace = $1 AND key = $2 AND at > $3`, s.cfg.Namespace, c.Key, micro(now.Add(-w))).Scan(&u.Messages, &u.Accepted, &u.Final); err != nil && qerr == nil {
+			if err := tx.QueryRow(ctx, `SELECT coalesce(sum(messages), 0), coalesce(sum(accepted), 0), coalesce(sum(final), 0), coalesce(sum(bytes), 0)
+				FROM sp_quota WHERE namespace = $1 AND key = $2 AND at > $3`, s.cfg.Namespace, c.Key, micro(now.Add(-w))).Scan(&u.Messages, &u.Accepted, &u.Final, &u.Bytes); err != nil && qerr == nil {
 				qerr = err
 			}
 
@@ -745,9 +745,9 @@ func (s *Store) charge(ctx context.Context, tx pgx.Tx, env queue.Envelope, now t
 	for _, c := range charges {
 		start := micro(now.Truncate(max(c.Bucket, queue.MinBucket)))
 
-		tag, err := tx.Exec(ctx, `UPDATE sp_quota SET at = greatest(at, $7), messages = messages + $4, accepted = accepted + $5, final = final + $6
+		tag, err := tx.Exec(ctx, `UPDATE sp_quota SET at = greatest(at, $7), messages = messages + $4, accepted = accepted + $5, final = final + $6, bytes = bytes + $8
 			WHERE ctid = (SELECT ctid FROM sp_quota WHERE namespace = $1 AND key = $2 AND at >= $3 ORDER BY at DESC LIMIT 1)`,
-			s.cfg.Namespace, c.Key, start, c.Messages, c.Accepted, c.Final, at)
+			s.cfg.Namespace, c.Key, start, c.Messages, c.Accepted, c.Final, at, c.Bytes)
 		if err != nil {
 			return err
 		}
@@ -756,8 +756,8 @@ func (s *Store) charge(ctx context.Context, tx pgx.Tx, env queue.Envelope, now t
 			continue
 		}
 
-		if _, err := tx.Exec(ctx, `INSERT INTO sp_quota (namespace, key, at, messages, accepted, final) VALUES ($1, $2, $3, $4, $5, $6)`,
-			s.cfg.Namespace, c.Key, at, c.Messages, c.Accepted, c.Final); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO sp_quota (namespace, key, at, messages, accepted, final, bytes) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			s.cfg.Namespace, c.Key, at, c.Messages, c.Accepted, c.Final, c.Bytes); err != nil {
 			return err
 		}
 	}

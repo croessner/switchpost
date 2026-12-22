@@ -153,6 +153,10 @@ func (e *env) keepEvidence() {
 	}
 
 	dst := filepath.Join(root, strings.NewReplacer("/", "_", " ", "_").Replace(e.t.Name()))
+	if _, err := os.Stat(dst); err == nil {
+		dst += "-" + filepath.Base(e.dir) // the test's second system
+	}
+
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		e.t.Errorf("evidence: %v", err)
 

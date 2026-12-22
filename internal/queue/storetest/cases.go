@@ -1204,6 +1204,38 @@ func testQuota(f *fixture) {
 	}
 }
 
+// testServiceQuota (M8.1): the bytes of a service's messages add up over
+// its releases and a restart, whichever client or account brought them;
+// another service and mail without one have room.
+func testServiceQuota(f *fixture) {
+	t := f.t
+	env := func(service, account string) queue.Envelope {
+		e := envelope(1, "q")
+		e.Service, e.Account, e.Client = service, account, "192.0.2.7"
+
+		return e
+	}
+
+	f.publish(env("west", ""), body)
+	f.publish(env("west", "u1"), body)
+	f.reopen()
+
+	acc, _ := f.prepare()
+	f.write(acc, body)
+
+	if _, err := f.s.Publish(f.ctx, acc, env("west", ""), int64(len(body)), sum(body), policy); !errors.Is(err, queue.ErrRateLimited) {
+		t.Fatalf("beyond the bytes: %v", err)
+	}
+
+	f.publish(env("east", ""), body)
+	f.publish(env("", "u1"), body)
+	f.advance(61 * time.Second)
+
+	if _, err := f.s.Publish(f.ctx, acc, env("west", ""), int64(len(body)), sum(body), policy); err != nil {
+		t.Fatalf("after the window: %v", err)
+	}
+}
+
 // testQuotaRace (ARCHITECTURE "Acceptance tests for inbound quotas", third test): publications competing for the last slot of a
 // key admit exactly one.
 func testQuotaRace(f *fixture) {

@@ -411,13 +411,15 @@ routing.routes:
       smtp.max_transactions: 50
       smtp.idle_timeout: "2s"
 
-  # Only between different queues. Require verified server TLS and authenticate every RPC.
+  # Implemented (M8.1). Only between different queues. Require verified server TLS and authenticate every RPC.
   # Keepalive is bilateral. PING does not extend idle time, which starts after the last active RPC.
   egress-west:
     # Only this fixed internal peer may use these example networks. Verify its TLS identity.
     routing.allowed_networks: ["10.20.0.0/24", "fd00:20::/64"]  # draft
     routing.transport: grpc
     grpc.endpoint: "egress-west.internal.example.org:9443"
+    # The instance behind the endpoint; it refuses a handoff that names another one.
+    grpc.destination_instance: egress
     grpc.auth:
       grpc.method: shared_secret
       grpc.service_id: submission-west
@@ -430,7 +432,7 @@ routing.routes:
       grpc.permit_without_stream: true
     grpc.window: "1m"
     grpc.max_rpc_attempts: 300
-    grpc.tls_profile_ref: relay-client  # draft
+    grpc.tls_profile_ref: relay-client
 
   # Independent internal SMTP example. Never an automatic fallback for gRPC.
   egress-east:
@@ -2372,14 +2374,17 @@ core.instances:
 
     # One service identity, one method. See section 11 for key rotation and mutually exclusive authentication alternatives.
     grpc.relay:
-      grpc.listen: "10.20.4.20:9443"  # draft
-      grpc.tls_profile_ref: relay-server  # draft
+      grpc.listen: "10.20.4.20:9443"
+      grpc.tls_profile_ref: relay-server
       grpc.allowed_methods: [shared_secret]
       grpc.services:
         submission-west:
           grpc.allowed_methods: [shared_secret]
           grpc.permissions: [submit, health]
           grpc.secret: "${file:/run/secrets/submission-west-v2}"
+          # The instances whose jobs the service may hand over; optionally grpc.recipient_domains, and
+          # grpc.smtp_accounts whose SMTP submissions use the same routing.per_service quota.
+          grpc.source_instances: [submission]
       grpc.origin_delegation: false  # draft
     grpc.max_active_transfers: 32
     grpc.max_waiting: 0
@@ -2589,13 +2594,14 @@ core.instances:
 # grpc.auth:
 #   grpc.method: mtls
 #   grpc.service_id: submission-west
-#   grpc.tls_profile_ref: service-client  # draft
+#   grpc.tls_profile_ref: service-client
 # grpc.relay:
 #   grpc.allowed_methods: [mtls]
 #   grpc.services:
 #     submission-west:
 #       grpc.allowed_methods: [mtls]
-#       grpc.dns_sans: ["service-client.internal.example.org"]  # draft
+#       grpc.dns_sans: ["service-client.internal.example.org"]
+#       grpc.source_instances: [submission]
 #       grpc.permissions: [submit, health]
 
 # E. OAuth client credentials instead. Check every RPC. Renew before expiry.
@@ -2603,19 +2609,19 @@ core.instances:
 # grpc.auth:
 #   grpc.method: oauth2
 #   grpc.service_id: submission-west
-#   grpc.token_url: "https://id.example.org/oidc/token"  # draft
-#   grpc.client_id: submission-west  # draft
-#   grpc.client_secret: "${file:/run/secrets/relay-oauth}"  # draft
-#   grpc.scope: "relay.submit"  # draft
-#   grpc.audience: egress-west  # draft
+#   grpc.token_url: "https://id.example.org/oidc/token"
+#   grpc.client_id: submission-west
+#   grpc.client_secret: "${file:/run/secrets/relay-oauth}"
+#   grpc.scopes: ["relay.submit"]
 # grpc.relay:
 #   grpc.allowed_methods: [oauth2]
 #   grpc.services:
 #     submission-west:
 #       grpc.allowed_methods: [oauth2]
-#       grpc.issuer: "https://id.example.org"  # draft
-#       grpc.audience: egress-west  # draft
-#       grpc.subject: submission-west  # draft
+#       grpc.issuer: "https://id.example.org"
+#       grpc.audience: egress-west
+#       grpc.subject: submission-west
+#       grpc.source_instances: [submission]
 #       grpc.permissions: [submit, health]
 
 # F. Add to lookup.maps for an immutable local map. LMDB first. Gate CDB separately.

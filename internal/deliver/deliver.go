@@ -87,6 +87,9 @@ type Route struct {
 	// SRSMail hands relayed redirects to srsmail instead of a next hop
 	// (routing.transport srsmail, M6.1).
 	SRSMail *SRSMail
+	// Relay hands the message to the queue of another instance instead of a
+	// next hop (routing.transport grpc, M8.1).
+	Relay *Relay
 }
 
 // Config configures the deliver service.
@@ -111,6 +114,9 @@ type Config struct {
 	// net.Dialer with LocalAddr and the system resolver (M3.4 WP-6).
 	DialFrom   func(ctx context.Context, local netip.Addr, network, address string) (net.Conn, error)
 	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
+	// RelayGate bounds the running handoffs to relay hosts; nil sets no
+	// bound (M8.1).
+	RelayGate *relayGate
 	// OnError receives slot-level errors; never content or tokens.
 	OnError func(component string, err error)
 	// Client adjusts the client configuration (tests shorten timeouts).
@@ -188,6 +194,7 @@ func closeHooks(_ uint64, g gen) {
 		r.Close()
 	}
 
+	closeRelays(g.routes)
 	g.lua.close()
 	g.maps.Close()
 }

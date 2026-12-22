@@ -718,7 +718,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 		err      = werr
 	)
 	if err == nil {
-		env := queuewire.Envelope{Trace: m.b.Trace, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
+		env := queuewire.Envelope{Trace: m.b.Trace, Service: m.b.Service, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
 		op, code, err = call(m.q, queuewire.OpPublish, queuewire.Publish{Acceptance: m.acc, Envelope: env, RecipientCount: len(m.b.Recipients), Length: length, SHA256: sum}, &r)
 	}
 
@@ -904,7 +904,7 @@ func call(q *ipc.Conn, op string, body, out any) (string, string, error) {
 
 // protocols are the hello protocols receive may name; cleanup derives
 // the Received "with" keyword from them (RFC 3848).
-var protocols = map[string]bool{"SMTP": true, "ESMTP": true, "LMTP": true}
+var protocols = map[string]bool{"SMTP": true, "ESMTP": true, "LMTP": true, cleanupwire.ProtocolHandoff: true}
 
 // tlsVersions are the TLS versions a listener can negotiate, as Go names
 // them.
@@ -922,6 +922,8 @@ func withKeyword(b cleanupwire.Begin) string {
 		return "UTF8" + strings.TrimPrefix(esmtpKeyword(b), "E")
 	case b.SMTPUTF8 && b.Protocol == "LMTP":
 		return "UTF8LMTP"
+	case b.Protocol == cleanupwire.ProtocolHandoff:
+		return ""
 	case b.Protocol != "ESMTP":
 		return b.Protocol
 	}
@@ -1017,7 +1019,7 @@ func validSystemBegin(b cleanupwire.Begin) bool {
 // sessionless reports a Begin without reverse-path and session facts.
 func sessionless(b cleanupwire.Begin) bool {
 	return b.From == "" && b.Sender == "" && b.Helo == "" && b.Protocol == "" && b.ClientAddress == "" &&
-		b.Ingress == "" && b.TLS == nil && b.Account == "" && b.Ret == "" && b.EnvID == "" && b.Prepend == nil && !b.Prepared && b.Copy == nil && !b.RedirectInput
+		b.Ingress == "" && b.TLS == nil && b.Account == "" && b.Service == "" && b.Ret == "" && b.EnvID == "" && b.Prepend == nil && !b.Prepared && b.Copy == nil && !b.RedirectInput
 }
 
 // maxPrepend and maxPrependBytes bound the PREPEND header fields of one
@@ -1069,7 +1071,7 @@ func visible(rs []cleanupwire.Recipient) []cleanupwire.Recipient {
 // validSessionFacts checks the TLS and login facts: closed TLS names, no
 // TLS on LMTP, a login only after EHLO (RFC 4954 §4).
 func validSessionFacts(b cleanupwire.Begin) bool {
-	if !slices.Contains([]string{"", "smtp", "submission", "lmtp"}, b.Ingress) {
+	if !slices.Contains([]string{"", "smtp", "submission", "lmtp", "relay"}, b.Ingress) {
 		return false
 	}
 
@@ -1077,11 +1079,26 @@ func validSessionFacts(b cleanupwire.Begin) bool {
 		return false
 	}
 
-	if !queuewire.ValidDSN(b.Ret, b.EnvID) {
+	if !queuewire.ValidDSN(b.Ret, b.EnvID) || !validService(b) {
 		return false
 	}
 
 	return b.Account == "" || (b.Protocol == "ESMTP" && queuewire.ValidAccount(b.Account))
+}
+
+// validService: a handoff names its service and came over TLS without a
+// login (M8.1); an SMTP submission names one beside its account.
+func validService(b cleanupwire.Begin) bool {
+	handoff := b.Protocol == cleanupwire.ProtocolHandoff
+	if handoff != (b.Ingress == "relay") || (b.Service != "" && !token(b.Service, 64)) {
+		return false
+	}
+
+	if handoff {
+		return b.Service != "" && b.TLS != nil && b.Account == ""
+	}
+
+	return b.Service == "" || b.Account != ""
 }
 
 // maxBeginWindow bounds receive's deadline: the longest SMTP session
