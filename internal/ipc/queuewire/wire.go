@@ -68,14 +68,17 @@ const (
 	// CodeCopyConflict: the prepared copy's branch was accepted with other
 	// bytes or another envelope; nothing changed.
 	CodeCopyConflict = "copy_conflict"
-	CodeStale        = "stale"       // lease token unknown or expired
-	CodeNotDue       = "not_due"     // work is no longer available
-	CodeFailed       = "failed"      // store stopped after a sync failure
-	CodeUnavail      = "unavailable" // store unreachable; the request had no effect
-	CodeHeld         = "held"        // the recipient is held; the attempt stops before the terminator
-	CodeIntegrity    = "integrity"   // stored content does not match its checksum
-	CodeProtocol     = "protocol"    // malformed or unexpected request
-	CodeInternal     = "internal"    // any other failure; the request had no effect or its effect is unknown
+	// CodeCopyExpired: the copy's grant ended before its publication;
+	// nothing changed.
+	CodeCopyExpired = "copy_expired"
+	CodeStale       = "stale"       // lease token unknown or expired
+	CodeNotDue      = "not_due"     // work is no longer available
+	CodeFailed      = "failed"      // store stopped after a sync failure
+	CodeUnavail     = "unavailable" // store unreachable; the request had no effect
+	CodeHeld        = "held"        // the recipient is held; the attempt stops before the terminator
+	CodeIntegrity   = "integrity"   // stored content does not match its checksum
+	CodeProtocol    = "protocol"    // malformed or unexpected request
+	CodeInternal    = "internal"    // any other failure; the request had no effect or its effect is unknown
 )
 
 // Clarification states.

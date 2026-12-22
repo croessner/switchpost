@@ -16,7 +16,7 @@ var (
 
 func testCopy() Copy {
 	return Copy{ID: BranchID("p", "c", 1, "b"), Digest: sha256.Sum256([]byte("message")), Expires: now.Add(time.Hour),
-		Sender: "srs@example.test", Recipient: "to@example.test", RequireTLS: true}
+		Sender: "srs@example.test", Recipient: "to@example.test", DSN: " RET=HDRS NOTIFY=NEVER", RequireTLS: true}
 }
 
 func TestRoundTrip(t *testing.T) {
@@ -33,7 +33,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := p.Verify(key, c.Sender, c.Recipient, true)
+	got, err := p.Verify(key, c.Sender, c.Recipient, c.DSN, true)
 	if err != nil || got != c || got.Binding() != c.Binding() {
 		t.Fatalf("verified %+v: %v", got, err)
 	}
@@ -50,13 +50,16 @@ func TestBound(t *testing.T) {
 	}
 
 	for name, verify := range map[string]func() (Copy, error){
-		"sender":    func() (Copy, error) { return p.Verify(key, "other@example.test", c.Recipient, true) },
-		"recipient": func() (Copy, error) { return p.Verify(key, c.Sender, "other@example.test", true) },
-		"tls":       func() (Copy, error) { return p.Verify(key, c.Sender, c.Recipient, false) },
-		"key":       func() (Copy, error) { return p.Verify(bytes.Repeat([]byte("x"), MinKey), c.Sender, c.Recipient, true) },
-		"short key": func() (Copy, error) { return p.Verify(key[:MinKey-1], c.Sender, c.Recipient, true) },
+		"sender":    func() (Copy, error) { return p.Verify(key, "other@example.test", c.Recipient, c.DSN, true) },
+		"recipient": func() (Copy, error) { return p.Verify(key, c.Sender, "other@example.test", c.DSN, true) },
+		"tls":       func() (Copy, error) { return p.Verify(key, c.Sender, c.Recipient, c.DSN, false) },
+		"dsn":       func() (Copy, error) { return p.Verify(key, c.Sender, c.Recipient, " RET=HDRS", true) },
+		"key": func() (Copy, error) {
+			return p.Verify(bytes.Repeat([]byte("x"), MinKey), c.Sender, c.Recipient, c.DSN, true)
+		},
+		"short key": func() (Copy, error) { return p.Verify(key[:MinKey-1], c.Sender, c.Recipient, c.DSN, true) },
 		// The boundary between two fields is part of what is signed.
-		"shifted": func() (Copy, error) { return p.Verify(key, c.Sender+"t", c.Recipient[1:], true) },
+		"shifted": func() (Copy, error) { return p.Verify(key, c.Sender+"t", c.Recipient[1:], c.DSN, true) },
 	} {
 		if _, err := verify(); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: %v", name, err)
@@ -79,7 +82,7 @@ func TestBound(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 
-		if _, err := p.Verify(key, c.Sender, c.Recipient, true); !errors.Is(err, ErrRefused) {
+		if _, err := p.Verify(key, c.Sender, c.Recipient, c.DSN, true); !errors.Is(err, ErrRefused) {
 			t.Errorf("changed %s: %v", name, err)
 		}
 	}
@@ -103,6 +106,16 @@ func TestParseRefuses(t *testing.T) {
 		if _, err := Parse(good, at); !errors.Is(err, ErrExpired) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestDSN: the parameters appear in one order, an absent one not at all.
+func TestDSN(t *testing.T) {
+	set := map[string]string{"ORCPT": "rfc822;o@example.test", "RET": "FULL", "SIZE": "1", "NOTIFY": ""}
+
+	got := DSN(func(k string) (string, bool) { v, ok := set[k]; return v, ok })
+	if got != " RET=FULL NOTIFY= ORCPT=rfc822;o@example.test" {
+		t.Fatalf("%q", got)
 	}
 }
 
@@ -143,9 +156,9 @@ func FuzzParse(f *testing.F) {
 // its own implementation.
 func TestVector(t *testing.T) {
 	c := Copy{ID: sha256.Sum256([]byte("branch")), Digest: sha256.Sum256([]byte("Subject: v\r\n\r\nbody\r\n")), Expires: time.Unix(1800000000, 0),
-		Sender: "SRS0=x@srs.example", Recipient: "\"a b\"@dest.example", RequireTLS: true}
+		Sender: "SRS0=x@srs.example", Recipient: "\"a b\"@dest.example", DSN: " RET=HDRS ENVID=e+2B1 NOTIFY=FAILURE,DELAY ORCPT=rfc822;o@dest.example", RequireTLS: true}
 
-	const want = "1.84x2TIqgC2V49CVKTcbZtQ-I-pJuJw6nhZvRtwfNhmI.1800000000.Pn9zY4WbeKhRkNXrVsaWhDfrEX-Okw8ltYZJ1FTb-2g.08Mm3F0LKdZBYClY9HaBX4OTOMCfqvHj9a76h5V0id0"
+	const want = "1.84x2TIqgC2V49CVKTcbZtQ-I-pJuJw6nhZvRtwfNhmI.1800000000.Pn9zY4WbeKhRkNXrVsaWhDfrEX-Okw8ltYZJ1FTb-2g.mR4if8WH4ie2Pzr-pyIfPpj_5p-vfq3TphrPP0qw4fU"
 	if got := c.Sign([]byte("0123456789abcdef0123456789abcdef")); got != want {
 		t.Fatalf("token %s, want %s", got, want)
 	}

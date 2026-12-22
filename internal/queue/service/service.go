@@ -608,6 +608,7 @@ func code(err error) string {
 		{queue.ErrRateLimitExceeded, queuewire.CodeOverLimit},
 		{queue.ErrRateLimited, queuewire.CodeRateLimit},
 		{queue.ErrCopyConflict, queuewire.CodeCopyConflict},
+		{queue.ErrCopyExpired, queuewire.CodeCopyExpired},
 		{queue.ErrStaleToken, queuewire.CodeStale},
 		{queue.ErrNotDue, queuewire.CodeNotDue},
 		{queue.ErrFailed, queuewire.CodeFailed},

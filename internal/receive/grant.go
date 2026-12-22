@@ -24,6 +24,8 @@ type copyCheck struct {
 	log   *slog.Logger
 	key   []byte
 	token copygrant.Token
+	// params are MAIL's parameters, for what the grant covers of them.
+	params []smtp.Param
 	// granted is the copy after its recipient; nil before.
 	granted *copygrant.Copy
 }
@@ -46,7 +48,7 @@ func (c *copyCheck) keyword() string {
 
 // mail reads the token of a new transaction.
 func (c *copyCheck) mail(from smtp.MailFrom, now time.Time) smtp.Reply {
-	c.granted = nil
+	c.granted, c.params = nil, from.Params
 
 	if c.key == nil {
 		return smtp.Reply{}
@@ -75,7 +77,16 @@ func (c *copyCheck) rcpt(sender string, to smtp.RcptTo, requireTLS bool) smtp.Re
 		return c.refuse("second recipient")
 	}
 
-	g, err := c.token.Verify(c.key, sender, to.Path.Local+"@"+to.Path.Domain, requireTLS)
+	dsn := copygrant.DSN(func(keyword string) (string, bool) {
+		p, ok := smtp.Lookup(c.params, keyword)
+		if !ok {
+			p, ok = smtp.Lookup(to.Params, keyword)
+		}
+
+		return p.Value, ok
+	})
+
+	g, err := c.token.Verify(c.key, sender, to.Path.Local+"@"+to.Path.Domain, dsn, requireTLS)
 	if err != nil {
 		return c.refuse(err.Error())
 	}

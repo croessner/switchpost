@@ -34,6 +34,8 @@ const (
 	// recEscalated marks the copy failure records Seqs names escalated
 	// (M4.5f).
 	recEscalated = "copies_escalated"
+	// recReceipt extends the receipt of a repeated prepared copy (M6.1).
+	recReceipt = "copy_receipt"
 )
 
 type record struct {
@@ -76,6 +78,9 @@ type record struct {
 	Report bool `json:"report,omitempty"`
 	// Seqs of an escalated record: the copy failures it marks.
 	Seqs []int64 `json:"seqs,omitempty"`
+	// Receipt of a receipt record: the copy whose receipt now ends at
+	// Expires.
+	Receipt string `json:"receipt,omitempty"`
 }
 
 // delayMark names the recipients of one job a delay record marks.
@@ -203,12 +208,29 @@ func (s *state) copyReceipt(c *queue.Copy, now time.Time) (queue.QueueID, error)
 
 	switch {
 	case !ok || !now.Before(r.Expires):
+		if !now.Before(c.Expires) {
+			return "", queue.ErrCopyExpired
+		}
+
 		return "", nil
 	case r.Binding != c.Binding:
 		return "", queue.ErrCopyConflict
 	default:
 		return queue.QueueID(r.QID), queue.ErrReplayed
 	}
+}
+
+// extendReceipt applies the later expiry of a repeated copy.
+func (s *state) extendReceipt(r *record) error {
+	old, ok := s.Receipts[r.Receipt]
+	if !ok {
+		return fmt.Errorf("%w: expiry of an unknown receipt", ErrCorrupt)
+	}
+
+	old.Expires = r.Expires
+	s.Receipts[r.Receipt] = old
+
+	return nil
 }
 
 // pruneReceipts drops the receipts that ended.
@@ -272,6 +294,8 @@ func (s *state) apply(r *record) error {
 		return s.applyDelay(r)
 	case recEscalated:
 		s.escalate(r.Seqs)
+	case recReceipt:
+		return s.extendReceipt(r)
 	case recSnapshot:
 	default:
 		return fmt.Errorf("%w: unknown record type", ErrCorrupt)

@@ -445,7 +445,10 @@ func (s *Store) Publish(ctx context.Context, acc queue.AcceptanceID, env queue.E
 		return "", err
 	}
 
-	var qid queue.QueueID
+	var (
+		qid      queue.QueueID
+		replayed bool
+	)
 
 	err := s.inTx(ctx, "publish", func(tx pgx.Tx) error {
 		a, err := s.acceptanceFor(ctx, tx, acc)
@@ -469,61 +472,90 @@ func (s *Store) Publish(ctx context.Context, acc queue.AcceptanceID, env queue.E
 			return queue.ErrConflict
 		}
 
-		if first, err := s.claimCopy(ctx, tx, env.Copy, a.qid); err != nil {
-			qid = first
-
+		first, err := s.claimCopy(ctx, tx, env.Copy, a.qid)
+		if err != nil {
 			return err
+		}
+
+		// A repetition commits nothing but its receipt's later expiry.
+		if first != "" {
+			qid, replayed = first, true
+
+			return nil
 		}
 
 		qid = queue.QueueID(a.qid)
 
 		return s.release(ctx, tx, acc, a.qid, env, length, sum, policy)
 	})
-	if errors.Is(err, queue.ErrReplayed) {
-		return qid, err
-	}
-
-	if err != nil {
+	switch {
+	case err != nil:
 		return "", err
+	case replayed:
+		return qid, queue.ErrReplayed
+	default:
+		return qid, nil
 	}
-
-	return qid, nil
 }
 
 // claimCopy records the receipt of a prepared copy for qid in the release
-// transaction, or answers with the receipt that exists: a concurrent
-// publication of the same copy waits on the row until the first one ends.
-// It also deletes a bounded batch of outlived receipts.
+// transaction, or returns the queue ID of the receipt that exists, whose
+// expiry it extends: a concurrent publication of the same copy waits on
+// the row until the first one ends. It also deletes a bounded batch of
+// outlived receipts, and always this copy's own.
 func (s *Store) claimCopy(ctx context.Context, tx pgx.Tx, c *queue.Copy, qid string) (queue.QueueID, error) {
 	if c == nil {
 		return "", nil
 	}
 
+	ns, now := s.cfg.Namespace, s.now()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM sp_copy_receipt WHERE namespace = $1 AND id = $2 AND expires <= $3`, ns, c.ID, micro(now)); err != nil {
+		return "", err
+	}
+
 	if _, err := tx.Exec(ctx, `DELETE FROM sp_copy_receipt WHERE ctid IN (SELECT ctid FROM sp_copy_receipt WHERE namespace = $1 AND expires <= $2 LIMIT 64 FOR UPDATE SKIP LOCKED)`,
-		s.cfg.Namespace, micro(s.now())); err != nil {
+		ns, micro(now)); err != nil {
 		return "", err
-	}
-
-	tag, err := tx.Exec(ctx, `INSERT INTO sp_copy_receipt (namespace, id, binding, qid, expires) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (namespace, id) DO NOTHING`,
-		s.cfg.Namespace, c.ID, c.Binding, qid, micro(c.Expires.Add(queue.CopyReceiptSlack)))
-	if err != nil {
-		return "", err
-	}
-
-	if tag.RowsAffected() == 1 {
-		return "", nil
 	}
 
 	var binding, first string
-	if err := tx.QueryRow(ctx, `SELECT binding, qid FROM sp_copy_receipt WHERE namespace = $1 AND id = $2`, s.cfg.Namespace, c.ID).Scan(&binding, &first); err != nil {
+
+	// An expired grant finds its receipt but gets no new one.
+	if !now.Before(c.Expires) {
+		err := tx.QueryRow(ctx, `SELECT binding, qid FROM sp_copy_receipt WHERE namespace = $1 AND id = $2`, ns, c.ID).Scan(&binding, &first)
+
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return "", queue.ErrCopyExpired
+		case err != nil:
+			return "", err
+		}
+
+		return claimed(c, binding, first)
+	}
+
+	if err := tx.QueryRow(ctx, `INSERT INTO sp_copy_receipt AS r (namespace, id, binding, qid, expires) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (namespace, id) DO UPDATE SET expires = CASE WHEN r.binding = excluded.binding THEN greatest(r.expires, excluded.expires) ELSE r.expires END
+		RETURNING binding, qid`,
+		ns, c.ID, c.Binding, qid, micro(c.Expires.Add(queue.CopyReceiptSlack))).Scan(&binding, &first); err != nil {
 		return "", err
 	}
 
+	if first == qid {
+		return "", nil
+	}
+
+	return claimed(c, binding, first)
+}
+
+// claimed answers a copy whose receipt exists.
+func claimed(c *queue.Copy, binding, first string) (queue.QueueID, error) {
 	if binding != c.Binding {
 		return "", queue.ErrCopyConflict
 	}
 
-	return queue.QueueID(first), queue.ErrReplayed
+	return queue.QueueID(first), nil
 }
 
 // releasable checks a publication against its prepared acceptance. An

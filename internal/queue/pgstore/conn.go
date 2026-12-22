@@ -454,7 +454,7 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(pgx.Tx) error) erro
 // sentinel reports an error that fn decided: a queue sentinel.
 func sentinel(err error) bool {
 	for _, e := range []error{
-		queue.ErrUnknownAcceptance, queue.ErrAborted, queue.ErrReleased, queue.ErrConflict, queue.ErrFull, queue.ErrRateLimited, queue.ErrRateLimitExceeded, queue.ErrReplayed, queue.ErrCopyConflict,
+		queue.ErrUnknownAcceptance, queue.ErrAborted, queue.ErrReleased, queue.ErrConflict, queue.ErrFull, queue.ErrRateLimited, queue.ErrRateLimitExceeded, queue.ErrCopyConflict, queue.ErrCopyExpired,
 		queue.ErrStaleToken, queue.ErrNotDue, queue.ErrFailed, queue.ErrHeld, queue.ErrNoJob, queue.ErrInvalid, queue.ErrStale, queue.ErrNoReport, errNoRow,
 	} {
 		if errors.Is(err, e) {

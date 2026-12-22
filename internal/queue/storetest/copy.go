@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"errors"
+	"strconv"
 	"sync"
 	"time"
 
@@ -19,6 +20,21 @@ func (f *fixture) tryPublish(env queue.Envelope, body []byte) (queue.AcceptanceI
 	qid, err := f.s.Publish(f.ctx, acc, env, int64(len(body)), sum(body), policy)
 
 	return acc, qid, err
+}
+
+// refusedCopy publishes env, expects want without a queue ID and aborts the
+// acceptance.
+func (f *fixture) refusedCopy(env queue.Envelope, want error) {
+	f.t.Helper()
+
+	acc, qid, err := f.tryPublish(env, body)
+	if !errors.Is(err, want) || qid != "" {
+		f.t.Fatalf("copy: %q %v, want %v", qid, err, want)
+	}
+
+	if err := f.s.Abort(f.ctx, acc, f.now().Add(time.Hour)); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func copyEnvelope(id, binding string, expires time.Time) queue.Envelope {
@@ -69,14 +85,7 @@ func testCopyReplay(f *fixture) {
 	f.reopen()
 	replayed("after a restart")
 
-	acc, qid, err := f.tryPublish(copyEnvelope("c1", "b2", expires), body)
-	if !errors.Is(err, queue.ErrCopyConflict) || qid != "" {
-		t.Fatalf("other binding: %q %v", qid, err)
-	}
-
-	if err := f.s.Abort(f.ctx, acc, f.now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	f.refusedCopy(copyEnvelope("c1", "b2", expires), queue.ErrCopyConflict)
 
 	if _, other, err := f.tryPublish(copyEnvelope("c2", "b1", expires), body); err != nil || other == first {
 		t.Fatalf("other copy: %q %v", other, err)
@@ -89,9 +98,52 @@ func testCopyReplay(f *fixture) {
 	f.advance(2 * time.Second)
 	f.reopen()
 
-	// The grant is long refused at the door; the ID is free again.
+	// The ID is free again, but not for a grant that has ended.
+	f.refusedCopy(copyEnvelope("c1", "b1", expires), queue.ErrCopyExpired)
+
 	if _, again, err := f.tryPublish(copyEnvelope("c1", "b2", f.now().Add(time.Hour)), body); err != nil || again == first {
 		t.Fatalf("after the receipt ended: %q %v", again, err)
+	}
+}
+
+// testCopyRenewed: a repetition under a later grant extends the receipt,
+// also across a restart, and one under an earlier grant does not shorten
+// it. Many outlived receipts never keep a copy's own ID occupied.
+func testCopyRenewed(f *fixture) {
+	t := f.t
+
+	_, first, err := f.tryPublish(copyEnvelope("r", "b", Start.Add(time.Hour)), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, d := range []time.Duration{5 * time.Hour, 2 * time.Hour} {
+		if _, qid, err := f.tryPublish(copyEnvelope("r", "b", Start.Add(d)), body); !errors.Is(err, queue.ErrReplayed) || qid != first {
+			t.Fatalf("grant of %v: %q %v", d, qid, err)
+		}
+	}
+
+	f.advance(5 * time.Hour)
+	f.reopen()
+
+	if _, qid, err := f.tryPublish(copyEnvelope("r", "b", Start.Add(7*time.Hour)), body); !errors.Is(err, queue.ErrReplayed) || qid != first {
+		t.Fatalf("after the first grant: %q %v", qid, err)
+	}
+
+	const n = 70
+
+	name := func(i int) string { return "old" + strconv.Itoa(i) }
+
+	for i := range n {
+		if _, _, err := f.tryPublish(copyEnvelope(name(i), "b", f.now().Add(time.Hour)), body); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f.advance(time.Hour + queue.CopyReceiptSlack)
+
+	if _, _, err := f.tryPublish(copyEnvelope(name(n-1), "other", f.now().Add(time.Hour)), body); err != nil {
+		t.Fatalf("outlived receipt: %v", err)
 	}
 }
 

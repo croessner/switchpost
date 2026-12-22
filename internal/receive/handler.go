@@ -1145,6 +1145,7 @@ var contentRefusals = map[string]smtp.Reply{
 	"cleanup.rate_limited":     replyRateLimited,
 	"cleanup.over_limit":       replyOverLimit,
 	"cleanup.copy_conflict":    replyCopyConflict,
+	"cleanup.copy_expired":     replyGrantDenied,
 	"cleanup.staging_failed":   replyUnavailable,
 }
 

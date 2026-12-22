@@ -73,6 +73,7 @@ func Run(t *testing.T, b Backend) {
 		{"publish keeps the account", testPublishAccount, Env{}},
 		{"a repeated prepared copy keeps its first queue ID", testCopyReplay, Env{}},
 		{"concurrent publications of one prepared copy release one", testCopyRace, Env{}},
+		{"the receipt of a prepared copy follows its latest grant", testCopyRenewed, Env{}},
 		{"an expired automatic copy is reported", testCopyEnded, Env{}},
 		{"a failed automatic copy leaves a durable record", testCopyFailures, Env{}},
 		{"an archive copy fails after mailbox success", testArchiveAfterMailbox, Env{}},

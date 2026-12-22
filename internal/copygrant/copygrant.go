@@ -51,7 +51,27 @@ type Copy struct {
 	// Sender and Recipient are the paths of MAIL and RCPT without their
 	// brackets, as the commands carry them.
 	Sender, Recipient string
-	RequireTLS        bool
+	// DSN is what the commands ask of delivery reports (see DSN).
+	DSN        string
+	RequireTLS bool
+}
+
+// dsnKeywords in the order a grant covers them (RFC 3461 §4).
+var dsnKeywords = [...]string{"RET", "ENVID", "NOTIFY", "ORCPT"}
+
+// DSN condenses the delivery report parameters of MAIL and RCPT: each
+// present one as " KEYWORD=value", with the value as the command carries
+// it. A value holds no space, so two sets never read the same.
+func DSN(value func(keyword string) (string, bool)) string {
+	var b strings.Builder
+
+	for _, k := range dsnKeywords {
+		if v, ok := value(k); ok {
+			b.WriteString(" " + k + "=" + v)
+		}
+	}
+
+	return b.String()
 }
 
 // BranchID derives a branch's identity from its provider-side names.
@@ -74,7 +94,7 @@ func encode(fields ...string) []byte {
 func (c Copy) mac(key []byte) []byte {
 	m := hmac.New(sha256.New, key)
 	_, _ = m.Write(encode(macLabel, string(c.ID[:]), string(c.Digest[:]), strconv.FormatInt(c.Expires.Unix(), 10),
-		c.Sender, c.Recipient, strconv.FormatBool(c.RequireTLS)))
+		c.Sender, c.Recipient, c.DSN, strconv.FormatBool(c.RequireTLS)))
 
 	return m.Sum(nil)
 }
@@ -130,9 +150,9 @@ func decode(s string, into *[sha256.Size]byte) bool {
 
 // Verify binds the token to the envelope and returns the copy it
 // authorizes.
-func (t Token) Verify(key []byte, sender, recipient string, requireTLS bool) (Copy, error) {
+func (t Token) Verify(key []byte, sender, recipient, dsn string, requireTLS bool) (Copy, error) {
 	c := t.copy
-	c.Sender, c.Recipient, c.RequireTLS = sender, recipient, requireTLS
+	c.Sender, c.Recipient, c.DSN, c.RequireTLS = sender, recipient, dsn, requireTLS
 
 	if len(key) < MinKey || !hmac.Equal(t.mac[:], c.mac(key)) {
 		return Copy{}, ErrRefused
@@ -144,5 +164,5 @@ func (t Token) Verify(key []byte, sender, recipient string, requireTLS bool) (Co
 // Binding condenses everything a repetition must share with the first
 // submission.
 func (c Copy) Binding() [sha256.Size]byte {
-	return sha256.Sum256(encode("switchpost-binding-v1", string(c.ID[:]), string(c.Digest[:]), c.Sender, c.Recipient, strconv.FormatBool(c.RequireTLS)))
+	return sha256.Sum256(encode("switchpost-binding-v1", string(c.ID[:]), string(c.Digest[:]), c.Sender, c.Recipient, c.DSN, strconv.FormatBool(c.RequireTLS)))
 }

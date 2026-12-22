@@ -743,6 +743,7 @@ var quotaRefusal = map[string]string{
 	queuewire.CodeOverLimit: "cleanup.over_limit",
 	// The branch was accepted with other bytes (M6.1).
 	queuewire.CodeCopyConflict: "cleanup.copy_conflict",
+	queuewire.CodeCopyExpired:  "cleanup.copy_expired",
 }
 
 // quotaClient is the canonical form of the client address, or empty.

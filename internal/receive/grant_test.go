@@ -130,3 +130,29 @@ func TestPreparedGrant(t *testing.T) {
 		t.Fatalf("another branch: %q, %d jobs", rp, jobs())
 	}
 }
+
+// TestPreparedGrantReports: the delivery report parameters belong to the
+// grant and to the receipt.
+func TestPreparedGrantReports(t *testing.T) {
+	const from, to = "srs@forward.test", "user@example.test"
+
+	addr, st := grantPipeline(t)
+	param := func(c copygrant.Copy) string { return " " + copygrant.Keyword + "=" + c.Sign(grantKey) }
+	jobs := func() int { return len(st.Candidates(100)) }
+	valid := grantFor("b1", from, to)
+
+	if rp := submitCopy(t, addr, from, param(valid), grantBody, to); !strings.HasPrefix(rp, "250 ") {
+		t.Fatalf("valid copy: %q", rp)
+	}
+
+	if rp := submitCopy(t, addr, from, " RET=HDRS"+param(valid), grantBody, to); !strings.HasPrefix(rp, "451 4.7.1") || jobs() != 1 {
+		t.Fatalf("other report parameters under the grant: %q, %d jobs", rp, jobs())
+	}
+
+	reports := valid
+	reports.DSN = " RET=HDRS"
+
+	if rp := submitCopy(t, addr, from, " RET=HDRS"+param(reports), grantBody, to); !strings.HasPrefix(rp, "554 5.7.1") || jobs() != 1 {
+		t.Fatalf("a repetition with other report parameters: %q, %d jobs", rp, jobs())
+	}
+}

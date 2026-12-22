@@ -550,7 +550,7 @@ func (s *Store) Publish(acc queue.AcceptanceID, env queue.Envelope, length int64
 
 	now := s.now()
 
-	if first, err := s.st.copyReceipt(env.Copy, now); err != nil {
+	if first, err := s.replayed(env.Copy, now); err != nil {
 		return first, err
 	}
 
@@ -593,6 +593,23 @@ func (s *Store) Publish(acc queue.AcceptanceID, env queue.Envelope, length int64
 	}
 
 	return queue.QueueID(a.QID), nil
+}
+
+// replayed answers a prepared copy that has a receipt. A later expiry is
+// journaled before the answer. s.mu is held.
+func (s *Store) replayed(c *queue.Copy, now time.Time) (queue.QueueID, error) {
+	first, err := s.st.copyReceipt(c, now)
+	if !errors.Is(err, queue.ErrReplayed) {
+		return first, err
+	}
+
+	if until := c.Expires.Add(queue.CopyReceiptSlack); until.After(s.st.Receipts[c.ID].Expires) {
+		if cerr := s.commit(&record{T: recReceipt, Receipt: c.ID, Expires: until}); cerr != nil {
+			return "", cerr
+		}
+	}
+
+	return first, err
 }
 
 // releasable checks a publication against its prepared acceptance. An

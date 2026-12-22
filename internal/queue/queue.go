@@ -464,7 +464,9 @@ const (
 // Copy identifies the submission of one prepared copy. The first
 // publication under an ID leaves a receipt until CopyReceiptSlack after
 // Expires; one with the same Binding, which condenses the bytes and the
-// envelope, is answered with the first queue ID and publishes nothing.
+// envelope, is answered with the first queue ID and publishes nothing. A
+// repetition under a later expiry extends the receipt, so one exists as
+// long as any grant for the copy is valid.
 type Copy struct {
 	ID      string    `json:"id"`
 	Binding string    `json:"binding"`
@@ -484,6 +486,9 @@ var (
 	// same binding: Publish returns the first queue ID with it, and the
 	// acceptance stays prepared, for the caller to abort.
 	ErrReplayed = errors.New("queue: prepared copy already accepted")
+	// ErrCopyExpired refuses the first publication of a Copy that has
+	// expired; nothing changed.
+	ErrCopyExpired = errors.New("queue: grant of the prepared copy expired")
 	// ErrCopyConflict refuses a publication whose Copy has a receipt with
 	// another binding; nothing changed.
 	ErrCopyConflict = errors.New("queue: different data under the same copy")
