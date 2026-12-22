@@ -36,3 +36,49 @@ func TestAccessPrepend(t *testing.T) {
 		}
 	}
 }
+
+// TestAccessReplyCode: a Postfix reply code acts by its class, 4NN defers
+// and 5NN rejects; anything else that looks like one is not an action.
+func TestAccessReplyCode(t *testing.T) {
+	for v, want := range map[string]string{
+		"452 4.2.2 over quota": "defer", "450": "defer", "554 5.7.1 no": "reject", "550": "reject",
+		"250 ok": "", "45x later": "", "4500 x": "", "45": "", "650 x": "",
+	} {
+		got, ok := AccessAction(v)
+		if got != want || ok != (want != "") {
+			t.Errorf("%q: %q %v, want %q", v, got, ok, want)
+		}
+	}
+}
+
+// TestRestrictionClasses: a class names one access action; a name that is
+// an action, contains other characters or a class with text, PREPEND or
+// no action is refused.
+func TestRestrictionClasses(t *testing.T) {
+	const anchor = `    core.hostname: "mx.example.test"`
+
+	g := mustCompile(t, validWith(t, anchor, anchor+"\n    smtpd.restriction_classes:\n      enforce_tls_encryption: REJECT_PLAINTEXT_SESSION\n      trusted: OK"))
+	if c := g.model.Instances["mx.Kunde.example"].RestrictionClasses; c["enforce_tls_encryption"] != "REJECT_PLAINTEXT_SESSION" || c["trusted"] != "OK" {
+		t.Fatalf("classes %+v", c)
+	}
+
+	for name, yaml := range map[string]string{
+		"action as name": "REJECT: OK",
+		"code as name":   `"450": OK`,
+		"space in name":  `"a b": OK`,
+		"text":           "c: REJECT gone",
+		"prepend":        `c: "PREPEND X-A: b"`,
+		"no action":      "c: MAYBE",
+	} {
+		_, diags := compileString(validWith(t, anchor, anchor+"\n    smtpd.restriction_classes:\n      "+yaml))
+
+		found := false
+		for _, d := range diags {
+			found = found || d.Code == CodeInvalidValue
+		}
+
+		if !found {
+			t.Errorf("%s: %v, want %s", name, diags, CodeInvalidValue)
+		}
+	}
+}

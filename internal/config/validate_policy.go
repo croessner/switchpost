@@ -982,7 +982,7 @@ func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, P
 	case !ok:
 		fail(CodeUnknownReference, p.Child("smtpd.map_ref"), "the name of a lookup.maps entry of this instance")
 	case m.Regexp():
-		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION, optionally followed by a space and text, or PREPEND followed by a header field", fail)
+		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code, optionally followed by a space and text, or PREPEND followed by a header field", fail)
 	case m.ConnectionRef == "":
 		validateAccessMap(m, mp, fail)
 	case m.Service == "sender":
@@ -1012,7 +1012,7 @@ func validateAccountAccessRef(in Instance, mapRef string, p, ip Path, fail func(
 			fail(CodeInvalidValue, ep, "exactly one access action")
 		default:
 			if _, ok := AccessAction(v[0]); !ok {
-				fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION, optionally followed by a space and text, or PREPEND followed by a header field")
+				fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code, optionally followed by a space and text, or PREPEND followed by a header field")
 			}
 		}
 	}
@@ -1084,7 +1084,7 @@ func validateAccessMap(m LookupMap, p Path, fail func(Code, Path, string, ...Sou
 		if v := m.Entries[k]; len(v) != 1 {
 			fail(CodeInvalidValue, ep, "exactly one access action")
 		} else if _, ok := AccessAction(v[0]); !ok {
-			fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION, optionally followed by a space and text, or PREPEND followed by a header field")
+			fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code, optionally followed by a space and text, or PREPEND followed by a header field")
 		}
 	}
 }
@@ -1126,9 +1126,18 @@ func AccessPrepend(v string) (string, bool) {
 // (continue), REJECT, DEFER or REJECT_PLAINTEXT_SESSION (M5, Postfix
 // reject_plaintext_session: defer without TLS, continue with it), in any
 // case, optionally followed by a space and text that never reaches the
-// SMTP reply.
+// SMTP reply. A Postfix reply code (M5.3) acts by its class: 4NN defers,
+// 5NN rejects; its text and enhanced code are not sent either.
 func AccessAction(v string) (string, bool) {
 	word, _, _ := strings.Cut(v, " ")
+
+	if len(word) == 3 && (word[0] == '4' || word[0] == '5') && isDigit(word[1]) && isDigit(word[2]) {
+		if word[0] == '4' {
+			return "defer", true
+		}
+
+		return "reject", true
+	}
 
 	switch strings.ToUpper(word) {
 	case "PREPEND":
@@ -1147,6 +1156,42 @@ func AccessAction(v string) (string, bool) {
 		return "defer", true
 	default:
 		return "", false
+	}
+}
+
+// isDigit reports an ASCII digit.
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// validClassName reports a restriction class name: 1 to 64 letters,
+// digits, '_' or '-', and no word an access value reads as an action.
+func validClassName(cl string) bool {
+	if _, isAction := AccessAction(cl); isAction || cl == "" || len(cl) > 64 {
+		return false
+	}
+
+	return !strings.ContainsFunc(cl, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-'
+	})
+}
+
+// validateRestrictionClasses refuses a class name that is not a plain
+// word or that an access value would read as an action, and a class whose
+// action is not one access action without text or PREPEND.
+func validateRestrictionClasses(c *Config, fail func(Code, Path, string, ...Source)) {
+	for _, name := range sortedKeys(c.Instances) {
+		classes := c.Instances[name].RestrictionClasses
+		for _, cl := range sortedKeys(classes) {
+			p := Path{"core.instances", name, "smtpd.restriction_classes", cl}
+			if !validClassName(cl) {
+				fail(CodeInvalidValue, p, "a class name of 1 to 64 letters, digits, '_' or '-' that is not an access action")
+
+				continue
+			}
+
+			if action, ok := AccessAction(classes[cl]); !ok || action == "prepend" || strings.Contains(classes[cl], " ") {
+				fail(CodeInvalidValue, p, "one access action without text: OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code")
+			}
+		}
 	}
 }
 

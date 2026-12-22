@@ -371,6 +371,11 @@ type Instance struct {
 	// reject footers and soft bounce").
 	RejectFooters []RejectFooter `cfg:"smtpd.reject_footers,max=32,reload=next_transaction,view=receive"`
 	RcptRules     []RcptRule     `cfg:"smtpd.rcpt_rules,max=256,reload=next_transaction,view=receive"`
+	// RestrictionClasses (M5.3) name single access actions, like Postfix
+	// smtpd_restriction_classes reduced to one action each: an access map
+	// value that is exactly a class name acts as the class's action, so a
+	// map that answers a Postfix class name keeps working.
+	RestrictionClasses map[string]string `cfg:"smtpd.restriction_classes,maxlen=320,max=32,reload=next_transaction,view=receive"`
 	// Stage lists (ARCHITECTURE "Rule evaluation per stage"): static
 	// rules in list order, the first terminal result wins, the default
 	// applies when no rule decides. Connect is decided per session from

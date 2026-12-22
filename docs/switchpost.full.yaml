@@ -1108,6 +1108,11 @@ core.instances:
           smtpd.listener_in_ref: [public-mx]
           smtpd.destination_in: [final, relay]
         smtpd.action: permit
+    # M5.3: an access map value that is exactly a class name acts as its action, like a Postfix restriction
+    # class with one action (a directory answering "enforce_tls_encryption"). A value "452 4.2.2 ..." defers
+    # and "550 ..." rejects, by the class of the code.
+    # smtpd.restriction_classes:
+    #   enforce_tls_encryption: REJECT_PLAINTEXT_SESSION
     smtpd.rcpt_default: permit
     smtpd.rcpt_rules:
       - smtpd.lua_ref: review_recipient

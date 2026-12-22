@@ -70,6 +70,7 @@ func validate(d *decoder, c *Config) {
 	validateAdmission(c, fail)
 	validateRejectPolicy(c, fail)
 	validateRejectFooters(c, fail)
+	validateRestrictionClasses(c, fail)
 	validateDKIM2(c, fail)
 	validateAdmin(c, fail)
 	validateAdminRemote(c, fail)

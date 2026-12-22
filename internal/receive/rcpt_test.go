@@ -29,6 +29,8 @@ var (
 	recipientAccess = map[string]string{
 		"anna@example.test": "DUNNO", "ben@example.test": "REJECT spam trap", "other.example": "DEFER",
 		"bad@example.test": "MAYBE", "ok@relay.example": "OK", "tls@relay.example": "REJECT_PLAINTEXT_SESSION",
+		"quota@relay.example": "452 4.2.2 over quota", "gone@relay.example": "550 5.1.1 gone", "class@relay.example": "enforce_tls",
+		"odd@relay.example": "45x later",
 	}
 )
 
@@ -165,6 +167,7 @@ func TestRecipientChain(t *testing.T) {
 			src(ic)
 			ic.InboundDomains = []config.InboundDomain{{Domain: "Example.test", Route: "mailbox", RecipientsMap: "dir"}}
 			ic.RcptDefault = "permit"
+			ic.RestrictionClasses = map[string]string{"enforce_tls": "REJECT_PLAINTEXT_SESSION"}
 			ic.RcptRules = []config.RcptRule{
 				{ID: "access", Mode: "enforce", Use: "access_map", MapRef: "acc"},
 				{ID: "after-dunno", Mode: "enforce", When: config.RcptCondition{RecipientDomains: []string{"example.test"}}, Action: "permit"},
@@ -194,9 +197,14 @@ func TestRecipientChain(t *testing.T) {
 			{auth, "who@relay.example", false, "550 5.7.1"},    // complete miss: next rules, rest rejects
 			{auth, "tls@relay.example", false, "450 4.7.1"},    // REJECT_PLAINTEXT_SESSION without TLS defers
 			{authTLS, "tls@relay.example", false, "550 5.7.1"}, // with TLS it continues to the next rules
+			{auth, "quota@relay.example", false, "450 4.7.1"},  // a Postfix 4NN code defers
+			{auth, "gone@relay.example", false, "550 5.7.1"},   // a 5NN code rejects, with SwitchPost's own text
+			{auth, "class@relay.example", false, "450 4.7.1"},  // a restriction class acts as its action
+			{authTLS, "class@relay.example", false, "550 5.7.1"},
+			{auth, "odd@relay.example", false, "451 4.3.0"}, // not a reply code: a contract error
 		} {
-			if name == "grpc" && tc.rcpt == "tls@relay.example" {
-				continue // AccessService has no such action
+			if name == "grpc" && slices.Contains([]string{"tls", "quota", "gone", "class", "odd"}, strings.Split(tc.rcpt, "@")[0]) {
+				continue // AccessService has only its own actions
 			}
 
 			got := recipientReply(r, tc.f, tc.rcpt, tc.final)

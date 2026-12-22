@@ -46,6 +46,7 @@ type rcptRule struct {
 
 func compileRcpt(r *rules, ic config.Instance, lk *lookups) {
 	r.rcptOK = ic.RcptDefault != "reject"
+	r.classes = ic.RestrictionClasses
 	r.dirs = map[string]rcptDir{}
 
 	for _, d := range ic.InboundDomains {
@@ -238,6 +239,11 @@ func (r *rules) accessCheck(ctx context.Context, f sessionFacts, rule, mapName s
 			}
 
 			v = res.List[0]
+		}
+
+		// A value that names a restriction class acts as its action.
+		if c, isClass := r.classes[v]; isClass {
+			v = c
 		}
 
 		action, ok := config.AccessAction(v)

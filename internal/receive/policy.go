@@ -35,6 +35,7 @@ type rules struct {
 	mailOK                                  bool // smtpd.mail_from_default permit
 	rcptRules                               []rcptRule
 	rcptOK                                  bool               // smtpd.rcpt_default permit
+	classes                                 map[string]string  // smtpd.restriction_classes
 	dirs                                    map[string]rcptDir // served domain → recipient directory
 	aliases                                 *aliases           // nil without lookup.alias_map_ref
 	delimiters                              string             // lookup.recipient_delimiter

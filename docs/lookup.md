@@ -38,7 +38,7 @@ pfxhttp renders the key into the request with Go's `text/template`. A provider m
 
 - **Lists.** A static map holds YAML lists. A dynamic value separates elements by a comma, without trimming spaces. An element that is not valid for its consumer makes the whole hit a contract error. An account ID that contains a comma can therefore only be listed in a static map.
 - **Empty values.** An empty value is a contract error for every consumer. A present but empty value never grants anything.
-- **Access maps.** The value is `OK`, `PERMIT`, `DUNNO`, `REJECT` or `DEFER`, in any case, optionally followed by a space and text. The text never reaches the SMTP reply. Anything else is a contract error.
+- **Access maps.** The value is `OK`, `PERMIT`, `DUNNO`, `REJECT` or `DEFER`, in any case, optionally followed by a space and text. The text never reaches the SMTP reply. A Postfix reply code (M5.3) acts by its class: `4NN` defers and `5NN` rejects, with SwitchPost's own reply, so `452 4.2.2 over quota` from a directory becomes a deferral. A value that is exactly the name of one of the instance's `smtpd.restriction_classes` (M5.3) acts as that class's action, like a Postfix restriction class reduced to one action: `smtpd.restriction_classes: {enforce_tls_encryption: REJECT_PLAINTEXT_SESSION}` keeps a directory working that answers the class name. A class name is 1 to 64 letters, digits, `_` or `-` and no action word, its action one access action without text (no `PREPEND`), at most 32 classes. Anything else is a contract error.
 
 ## Consumers
 
