@@ -89,6 +89,35 @@ Inherited flags:
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
 | `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
 
+## switchpost-queue admin copy-failures
+
+List one page of the durable failure records of automatic copies.
+
+```text
+switchpost-queue admin copy-failures [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--after int64` | continue after this sequence number |
+| `--limit int` | records per page (1 to 100, default 50) |
+| `--pending` | only records the queue manager has not yet escalated |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
 ## switchpost-queue admin explain
 
 Ask the ops.explain Lua bindings about a job's recorded history (inferred, changes nothing).
