@@ -196,13 +196,14 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 ## M17 Optional paths
 
-**Walkthrough:** [JMAP submission](../../ARCHITECTURE.md#jmap-as-an-additional-submission-path) · [Infrastructure](../../ARCHITECTURE.md#infrastructure-by-operational-need) · [Lua](../../ARCHITECTURE.md#10-switchpost-lua-policy-api-v1)
+**Walkthrough:** [JMAP submission](../../ARCHITECTURE.md#jmap-as-an-additional-submission-path) · [Lua](../../ARCHITECTURE.md#10-switchpost-lua-policy-api-v1)
 
 - [ ] **M17.1** Native JMAP submission adapter with its Lua rows and replay window. ShardPost keeps ownership of JMAP and of delayed submission.
 - [ ] **M17.2** CDB maps and RecipientService.
 - [ ] **M17.3** Lua JIT per qualified platform, with the interpreter as default.
-- [ ] **M17.4** etcd and the Kafka event bus as optional infrastructure.
-- [ ] **M17.5** Trusted SPF, DKIM and DMARC findings as rule input, ARC and classic DKIM signing (`smtp.signing`). These are drafts in the architecture: settle the contract there first. Evaluation of SPF, DKIM and DMARC stays with external services.
+- [ ] **M17.4** Trusted SPF, DKIM and DMARC findings as rule input, ARC and classic DKIM signing (`smtp.signing`). These are drafts in the architecture: settle the contract there first. Evaluation of SPF, DKIM and DMARC stays with external services.
+
+**Deliberately deferred (2026-12-22):** etcd and the Kafka event bus as [optional infrastructure](../../ARCHITECTURE.md#infrastructure-by-operational-need). They may be taken up later as a separate decision. They have no checkpoint, and M18 does not count them as a gap.
 
 **Exit evidence.** Each option off by default without effect, then enabled with its success, refusal and outage cases.
 
