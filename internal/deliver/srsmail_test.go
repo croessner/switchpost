@@ -1552,10 +1552,10 @@ func TestSRSMailProducerAliasOnly(t *testing.T) {
 	}
 }
 
-// TestSRSMailProducerAliasReceivedDKIM2: an alias expansion states
-// whether the message arrived with DKIM2 fields, also when the queued
-// copy no longer has them; a relayed redirect states nothing.
-func TestSRSMailProducerAliasReceivedDKIM2(t *testing.T) {
+// TestSRSMailReceivedDKIM2: an alias expansion and a relayed redirect
+// state whether the message arrived with DKIM2 fields, also when the
+// queued copy no longer has them.
+func TestSRSMailReceivedDKIM2(t *testing.T) {
 	const plain = "Subject: s\r\n\r\nbody\r\n"
 
 	alias := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{
@@ -1571,7 +1571,8 @@ func TestSRSMailProducerAliasReceivedDKIM2(t *testing.T) {
 		{"kept", "DKIM2-Signature: i=1\r\n" + plain, true, "present"},
 		{"queued", "Message-Instance: m=1\r\n" + plain, false, "present"},
 		{"never", plain, false, "absent"},
-		{"redirect", marked, false, ""},
+		{"redirect", marked, false, "absent"},
+		{"redirect signed", strings.Replace(marked, "\r\n\r\n", "\r\nDKIM2-Signature: i=1\r\n\r\n", 1), false, "present"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -1580,7 +1581,7 @@ func TestSRSMailProducerAliasReceivedDKIM2(t *testing.T) {
 
 			var qid queue.QueueID
 
-			if test.name == "redirect" {
+			if strings.HasPrefix(test.name, "redirect") {
 				qid = f.publishRedirect("sender@origin.test", test.content, "forward", "x@remote.test")
 			} else {
 				e := alias

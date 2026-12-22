@@ -1011,6 +1011,7 @@ func load(path, run string, content bool) ([]record, error) {
 	// A decoder, not a line scanner: a record with its content has
 	// no useful length limit.
 	dec := json.NewDecoder(f)
+
 	for {
 		var r record
 		if err := dec.Decode(&r); errors.Is(err, io.EOF) {

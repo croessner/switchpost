@@ -300,38 +300,41 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 		a.srsTaken[k] = true
 	}
 
-	signed := a.l.DKIM2 || dkim2Fields(content)
-
 	// outbound.transmit sees only the recipients of this copy.
 	a.envTo(env, sendIdx)
+
+	queued := content
 
 	content, sendIdx, release := a.luaReserved(ctx, s, route, env, content, 0, sendIdx, results)
 	if len(sendIdx) == 0 {
 		return results
 	}
 
-	ok = release != nil
-	if !ok {
-		release, ok = a.srsFits(ctx, s, content, nil, sendIdx, results)
-	}
-
-	if !ok {
-		return results
+	if release == nil {
+		if release, ok = a.srsFits(ctx, s, content, nil, sendIdx, results); !ok {
+			return results
+		}
 	}
 
 	defer release()
 
+	// srsmail sees only this copy: it may forward it without DKIM2 only on
+	// the statement that no such field arrived.
 	plan := a.srsPlan(content, from)
+	plan.received = receivedDKIM2(a.l.DKIM2 || dkim2Fields(queued))
 
 	if aliasPlan {
-		// srsmail sees only this copy: it may forward it without DKIM2 only
-		// on the statement that no such field arrived.
-		plan.received = srsDKIM2Absent
-		if signed {
-			plan.received = srsDKIM2Present
-		}
+		plan.operation = srsProducerAlias
 	}
 
+	a.srsForward(ctx, s, plan, sendIdx, results)
+
+	return results
+}
+
+// srsForward hands plan to srsmail for each recipient. An alias expansion
+// names the hosted address the recipient came from.
+func (a *run) srsForward(ctx context.Context, s *SRSMail, plan srsPlan, sendIdx []int, results []queuewire.Result) {
 	for _, k := range sendIdx {
 		if ctx.Err() != nil {
 			results[k].Outcome, results[k].Reason = queuewire.OutcomeDeferred, reasonSRSSkipped
@@ -340,14 +343,12 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 		}
 
 		p := plan
-		if aliasPlan {
-			p.from, p.operation = a.l.Recipients[k].Original, srsProducerAlias
+		if p.operation == srsProducerAlias {
+			p.from = a.l.Recipients[k].Original
 		}
 
 		a.srsDeliver(ctx, s, p, k, &results[k])
 	}
-
-	return results
 }
 
 // srsTargets classifies the message by its marker and returns the
@@ -742,16 +743,19 @@ type srsPlan struct {
 	// operation is the srsmail context operation: a relayed redirect
 	// unless the producer expanded an alias.
 	operation string
-	// received states whether the message arrived with DKIM2 fields, for
-	// an alias expansion only.
+	// received states whether a message to forward arrived with DKIM2
+	// fields; a return states nothing.
 	received string
 }
 
-// The values of received_dkim2.
-const (
-	srsDKIM2Absent  = "absent"
-	srsDKIM2Present = "present"
-)
+// receivedDKIM2 is the value of received_dkim2.
+func receivedDKIM2(present bool) string {
+	if present {
+		return "present"
+	}
+
+	return "absent"
+}
 
 // The srsmail context operations SwitchPost registers.
 const (
