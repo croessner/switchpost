@@ -42,7 +42,9 @@ type Organization struct {
 	// Sources are the client certificate names allowed to report.
 	Sources     []string
 	RetryWindow time.Duration
-	Journal     *Journal
+	// Journal is the organization's durable state, its own or shared with
+	// other services (Shared).
+	Journal Store
 	// DKIM signs the reports sent by mail; nil sends none. NoHTTPS leaves
 	// out the https targets.
 	DKIM    *dkimsign.Signer
@@ -117,6 +119,18 @@ func (s *Service) fail(o *Organization, err error) {
 	}
 }
 
+// storeError handles a failure of an organization's state: a journal's is
+// final for this process, a database's passes.
+func (s *Service) storeError(o *Organization, err error) {
+	if errors.Is(err, ErrUnavailable) {
+		s.Log.Warn("tls report database not usable", "organization", o.Name, "error", err)
+
+		return
+	}
+
+	s.fail(o, err)
+}
+
 // ServeHTTP accepts one batch: the client certificate must name a
 // configured source before the body is read, it must name the batch's
 // source, the source must belong to the organization, and the ID must be
@@ -163,7 +177,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	res, late, err := org.Journal.Accept(b)
 	if err != nil {
 		s.Telemetry.batch(org.Name, "failed")
-		s.fail(org, err)
+		s.storeError(org, err)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 
 		return
@@ -369,31 +383,47 @@ func (s *Service) Step(ctx context.Context) {
 
 func (s *Service) stepOrg(ctx context.Context, o *Organization) {
 	if err := o.Journal.Compact(); err != nil {
-		s.fail(o, err)
+		s.storeError(o, err)
 
 		return
 	}
 
-	due := o.Journal.Due()
-
 	if !s.now().Before(s.started.Add(s.FollowUp)) {
-		var err error
-		if due, err = o.Journal.Fix(s.FollowUp, o.ReportID); err != nil {
-			s.fail(o, err)
+		if err := o.Journal.Fix(s.FollowUp, o.ReportID); err != nil {
+			s.storeError(o, err)
 
 			return
 		}
 	}
 
+	down := &hostFailures{m: map[string]error{}}
+
+	// A sent report is due no more and a deferred one later, so this ends.
+	for !s.broken.Load() && ctx.Err() == nil {
+		due, err := o.Journal.Due()
+		if err != nil {
+			s.storeError(o, err)
+
+			return
+		}
+
+		if len(due) == 0 {
+			return
+		}
+
+		s.sendAll(ctx, o, due, down)
+	}
+}
+
+func (s *Service) sendAll(ctx context.Context, o *Organization, due []Day, down *hostFailures) {
 	workers := s.Workers
 	if workers <= 0 {
 		workers = 8
 	}
 
 	var (
-		wg   sync.WaitGroup
-		sem  = make(chan struct{}, workers)
-		down = &hostFailures{m: map[string]error{}}
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, workers)
 	)
 
 	for _, d := range due {
@@ -449,7 +479,7 @@ func (s *Service) deliver(ctx context.Context, o *Organization, d Day, down *hos
 		s.Telemetry.report(o.Name, StatusFailed)
 
 		if err := o.Journal.Record(d.Day, d.Domain, StatusFailed, time.Time{}, nil); err != nil {
-			s.fail(o, err)
+			s.storeError(o, err)
 		}
 
 		return
@@ -482,7 +512,7 @@ func (s *Service) deliver(ctx context.Context, o *Organization, d Day, down *hos
 	s.Telemetry.report(o.Name, status)
 
 	if rerr := o.Journal.Record(d.Day, d.Domain, status, next, delivered); rerr != nil {
-		s.fail(o, rerr)
+		s.storeError(o, rerr)
 	}
 }
 

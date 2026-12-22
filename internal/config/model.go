@@ -23,7 +23,7 @@ type Config struct {
 	// instance's own value replaces it.
 	RoutingDefaults RoutingDefaults `cfg:"routing.defaults,reload=next_transaction,view=receive|queue"`
 
-	PostgreSQL map[string]PostgreSQLProfile `cfg:"postgresql.profiles,reload=restart,view=queue|lookup|deliver"`
+	PostgreSQL map[string]PostgreSQLProfile `cfg:"postgresql.profiles,reload=restart,view=queue|lookup|deliver|tlsrpt"`
 
 	// Prometheus holds the scrape settings every role shares (M4.5 WP-4).
 	Prometheus Prometheus `cfg:"prometheus.scrape,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
@@ -1399,12 +1399,15 @@ type TLSRPTOrganization struct {
 	// The service side (WP-7b). Sender is the report's contact-info; its
 	// domain is the submitter. Sources are the client certificate names
 	// allowed to report for the organization.
-	Sender      string   `cfg:"tlsrpt.sender,format=address,maxlen=320,reload=restart"`
-	Sources     []string `cfg:"tlsrpt.sources,max=1024,maxlen=255,reload=restart"`
-	Storage     string   `cfg:"tlsrpt.storage,enum=local,later=postgresql,default=local,reload=restart"`
-	Directory   string   `cfg:"tlsrpt.directory,format=abspath,reload=restart"`
-	Retention   Duration `cfg:"tlsrpt.retention,min=48h,max=8760h,default=168h,reload=restart"`
-	RetryWindow Duration `cfg:"tlsrpt.retry_window,min=1h,max=72h,default=24h,reload=restart"`
+	Sender  string   `cfg:"tlsrpt.sender,format=address,maxlen=320,reload=restart"`
+	Sources []string `cfg:"tlsrpt.sources,max=1024,maxlen=255,reload=restart"`
+	// Storage local is a journal in Directory with one owner; postgresql
+	// (M12.4) is shared by any number of services.
+	Storage        string   `cfg:"tlsrpt.storage,enum=local|postgresql,default=local,reload=restart"`
+	StorageProfile Ref      `cfg:"tlsrpt.storage_profile_ref,ref=postgresql_profiles,reload=restart"`
+	Directory      string   `cfg:"tlsrpt.directory,format=abspath,reload=restart"`
+	Retention      Duration `cfg:"tlsrpt.retention,min=48h,max=8760h,default=168h,reload=restart"`
+	RetryWindow    Duration `cfg:"tlsrpt.retry_window,min=1h,max=72h,default=24h,reload=restart"`
 	// Transports are the kinds of targets reports go to; empty is https.
 	// mailto (M12.4) needs a DKIM key of the sender's domain and
 	// tlsrpt.submission of the service.

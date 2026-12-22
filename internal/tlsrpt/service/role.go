@@ -22,6 +22,7 @@ import (
 	"github.com/croessner/switchpost/internal/dnsprofile"
 	"github.com/croessner/switchpost/internal/dnsres"
 	"github.com/croessner/switchpost/internal/metrics"
+	"github.com/croessner/switchpost/internal/pgpool"
 )
 
 // NewReportClient posts reports to the targets a domain published: every
@@ -193,13 +194,9 @@ func openOrganizations(c config.Config, log *slog.Logger) (map[string]*Organizat
 	orgs := map[string]*Organization{}
 
 	for name, oc := range c.TLSRPT {
-		j, err := OpenJournal(oc.Directory, oc.Retention.Std(), nil)
+		j, err := openStore(c, name, oc, log)
 		if err != nil {
 			return orgs, fmt.Errorf("tlsrpt organization %s: %w", name, err)
-		}
-
-		if j.Torn > 0 {
-			log.Warn("tls report journal dropped a torn last line", "organization", name)
 		}
 
 		orgs[name] = &Organization{Name: name, Contact: oc.Sender, Sources: oc.Sources, RetryWindow: oc.RetryWindow.Std(), Journal: j}
@@ -210,6 +207,34 @@ func openOrganizations(c config.Config, log *slog.Logger) (map[string]*Organizat
 	}
 
 	return orgs, nil
+}
+
+func openStore(c config.Config, name string, oc config.TLSRPTOrganization, log *slog.Logger) (Store, error) {
+	if oc.Storage == "postgresql" {
+		conn, err := pgpool.FromProfile(c.PostgreSQL[string(oc.StorageProfile)], c.TLS)
+		if err != nil {
+			return nil, err
+		}
+
+		// A nil *Shared must not become a Store.
+		s, err := OpenShared(context.Background(), conn, name, oc.Retention.Std(), nil)
+		if err != nil {
+			return nil, err
+		}
+
+		return s, nil
+	}
+
+	j, err := OpenJournal(oc.Directory, oc.Retention.Std(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if j.Torn > 0 {
+		log.Warn("tls report journal dropped a torn last line", "organization", name)
+	}
+
+	return j, nil
 }
 
 // transports sets how the organization's reports go out: https alone unless

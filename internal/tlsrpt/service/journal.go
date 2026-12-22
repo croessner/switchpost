@@ -59,6 +59,28 @@ type record struct {
 	Delivered []string `json:"delivered,omitempty"`
 }
 
+// Store is the durable state of one organization's reports.
+type Store interface {
+	// Accept stores a batch once per ID before it returns; late counts its
+	// sessions for days already fixed.
+	Accept(b tlsrpt.Batch) (res string, late int64, err error)
+	// Fix makes the reports final of every day that ended at least followUp
+	// ago.
+	Fix(followUp time.Duration, reportID func(day, domain string) string) error
+	// Due returns reports to send now, which are the caller's until it
+	// records their outcome; none means that nothing is left.
+	Due() ([]Day, error)
+	// Record stores the outcome of one attempt.
+	Record(day, domain, status string, next time.Time, delivered []string) error
+	// Compact drops what is older than the retention.
+	Compact() error
+	Close() error
+}
+
+// ErrUnavailable wraps the failures of a shared database: they pass, and the
+// service goes on.
+var ErrUnavailable = errors.New("tlsrpt: the report database is not usable")
+
 // Day is the state of one policy domain on one UTC day.
 type Day struct {
 	Day, Domain string
@@ -457,9 +479,8 @@ func (j *Journal) Accept(b tlsrpt.Batch) (res string, late int64, err error) {
 	return Accepted, j.lastLate, nil
 }
 
-// Fix marks the reports of every day that ended at least followUp ago
-// as final and returns the days now pending.
-func (j *Journal) Fix(followUp time.Duration, reportID func(day, domain string) string) ([]Day, error) {
+// Fix implements Store.
+func (j *Journal) Fix(followUp time.Duration, reportID func(day, domain string) string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
@@ -482,19 +503,15 @@ func (j *Journal) Fix(followUp time.Duration, reportID func(day, domain string) 
 
 	// One write and one sync for the whole step, so fixing many domains
 	// holds the journal briefly.
-	if err := j.append(fix...); err != nil {
-		return nil, err
-	}
-
-	return j.pendingLocked(now), nil
+	return j.append(fix...)
 }
 
-// Due returns the pending days whose next attempt is due.
-func (j *Journal) Due() []Day {
+// Due implements Store.
+func (j *Journal) Due() ([]Day, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	return j.pendingLocked(j.now().UTC())
+	return j.pendingLocked(j.now().UTC()), nil
 }
 
 func (j *Journal) pendingLocked(now time.Time) []Day {

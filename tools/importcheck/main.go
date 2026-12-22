@@ -62,12 +62,13 @@ var thirdParty = map[string][]string{
 	"internal/receive": {"golang.org/x/net/dns/dnsmessage", "golang.org/x/net/idna",
 		"google.golang.org/grpc", "google.golang.org/grpc/credentials", "google.golang.org/grpc/keepalive", "google.golang.org/grpc/peer"},
 	// Destination budget maps compare domains as deliver counts them.
-	"internal/config":        {"golang.org/x/net/idna"},
-	"internal/e2e":           {"github.com/jackc/pgx/v5"},
-	"internal/pgpool":        {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgxpool"},
-	"internal/mtasts/pgsts":  {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
-	"internal/dnssec":        {"github.com/miekg/dns"},
-	"internal/queue/pgstore": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
+	"internal/config":         {"golang.org/x/net/idna"},
+	"internal/e2e":            {"github.com/jackc/pgx/v5"},
+	"internal/pgpool":         {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgxpool"},
+	"internal/tlsrpt/service": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
+	"internal/mtasts/pgsts":   {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
+	"internal/dnssec":         {"github.com/miekg/dns"},
+	"internal/queue/pgstore":  {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
 	// The lookup helper's maps (M4.4 WP-1).
 	"internal/lookuphelper": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool", "github.com/go-ldap/ldap/v3", "github.com/go-asn1-ber/asn1-ber", "github.com/go-sql-driver/mysql"}, // asn1-ber: the tests' LDAP peer
 	// Only the Nauthilus and lookup clients and their generated code talk
@@ -110,7 +111,7 @@ var allowed = map[string][]string{
 	"queue":   {"internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
 	"deliver": {"internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
 	"lua":     {"internal/luaapi", "internal/luavm"},
-	"tlsrpt":  {"internal/dkimsign", "internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnssec", "internal/dnsprofile"},
+	"tlsrpt":  {"internal/pgpool", "internal/dkimsign", "internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnssec", "internal/dnsprofile"},
 	"lookup":  {"internal/pgpool", "internal/lookuphelper", "internal/credfile", "internal/ipc"},
 	"map":     {"internal/lmdb", "internal/mapfile"},
 }

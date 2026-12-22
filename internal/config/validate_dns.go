@@ -202,6 +202,16 @@ func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) 
 			fail(CodeConflict, op.Child("tlsrpt.retention"), "at least 48h plus tlsrpt.follow_up and tlsrpt.retry_window ("+need.String()+")")
 		}
 
+		if o.Storage == "postgresql" {
+			validateTLSRPTStorage(c, o, op, fail)
+
+			continue
+		}
+
+		if o.StorageProfile != "" {
+			fail(CodeConflict, op.Child("tlsrpt.storage_profile_ref"), "tlsrpt.storage: postgresql")
+		}
+
 		switch other, dup := dirs[o.Directory]; {
 		case o.Directory == "":
 			fail(CodeRequired, op.Child("tlsrpt.directory"), "the organization's journal directory")
@@ -210,6 +220,23 @@ func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) 
 		default:
 			dirs[o.Directory] = name
 		}
+	}
+}
+
+// validateTLSRPTStorage checks the shared store of an organization's reports
+// (M12.4).
+func validateTLSRPTStorage(c *Config, o TLSRPTOrganization, op Path, fail func(Code, Path, string, ...Source)) {
+	switch pg, known := c.PostgreSQL[string(o.StorageProfile)]; {
+	case o.StorageProfile == "":
+		fail(CodeRequired, op.Child("tlsrpt.storage_profile_ref"), "the database of tlsrpt.storage: postgresql")
+	case !known:
+		fail(CodeUnknownReference, op.Child("tlsrpt.storage_profile_ref"), "the name of a postgresql.profiles entry")
+	case queueProfiles(c)[dbIdentity(pg)]:
+		fail(CodeConflict, op.Child("tlsrpt.storage_profile_ref"), "a database role of its own: only the queue manager may write the queue store")
+	}
+
+	if o.Directory != "" {
+		fail(CodeConflict, op.Child("tlsrpt.directory"), "tlsrpt.storage: local")
 	}
 }
 

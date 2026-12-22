@@ -604,6 +604,8 @@ tlsrpt.organizations:  # draft
     tlsrpt.dkim_selector: tlsrpt
     tlsrpt.dkim_key: "${file:/run/secrets/tlsrpt-dkim}"
     tlsrpt.receive_reports: false
+    # local keeps a journal in tlsrpt.directory for one service; postgresql with tlsrpt.storage_profile_ref (M12.4)
+    # instead of the directory is shared by several.
     tlsrpt.storage: local
     tlsrpt.directory: "/var/lib/switchpost/reports/example"
     tlsrpt.max_pending_bytes: 67108864

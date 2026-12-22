@@ -341,13 +341,13 @@ func TestSendReports(t *testing.T) {
 		t.Fatal("late batch refused")
 	}
 
-	if late, _ := f.svc.Orgs["example"].Journal.Counters(); late != 1 {
+	if late, _ := f.svc.Orgs["example"].Journal.(*Journal).Counters(); late != 1 {
 		t.Fatalf("late sessions %d", late)
 	}
 
 	checkReport(t, f)
 
-	j := f.svc.Orgs["example"].Journal
+	j := f.svc.Orgs["example"].Journal.(*Journal)
 	for dom, want := range map[string]string{"example.net": StatusDelivered, "none.test": StatusNoRecord, "mailto.test": StatusNoHTTPS} {
 		if d, _ := j.Get("2026-12-18", dom); d.Status != want {
 			t.Errorf("%s: %s, want %s", dom, d.Status, want)
@@ -401,7 +401,7 @@ func TestRetryWindow(t *testing.T) {
 	f.status = http.StatusServiceUnavailable
 	f.post("mx1", batch("mx1", 1, 1), "mx1/run1/1")
 
-	j := f.svc.Orgs["example"].Journal
+	j := f.svc.Orgs["example"].Journal.(*Journal)
 	at := day0.Add(25*time.Hour + time.Minute)
 
 	for range 40 {
@@ -505,7 +505,7 @@ func TestPartialDelivery(t *testing.T) {
 	f.status, f.failPath = http.StatusServiceUnavailable, "/v2/tlsrpt"
 	f.post("mx1", batch("mx1", 1, 1), "mx1/run1/1")
 
-	j := f.svc.Orgs["example"].Journal
+	j := f.svc.Orgs["example"].Journal.(*Journal)
 
 	f.clk.set(day0.Add(25*time.Hour + time.Minute))
 	f.svc.Step(context.Background())
@@ -590,7 +590,7 @@ func TestSinkToService(t *testing.T) {
 		t.Fatalf("lost acknowledgment: error %v, service answered %d", err, lossy.status)
 	}
 
-	if d, _ := f.svc.Orgs["example"].Journal.Get(got[0].Day, "example.net"); successes(d) != 1 {
+	if d, _ := f.svc.Orgs["example"].Journal.(*Journal).Get(got[0].Day, "example.net"); successes(d) != 1 {
 		t.Fatalf("day before the resend: %+v", d)
 	}
 
@@ -598,7 +598,7 @@ func TestSinkToService(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if d, _ := f.svc.Orgs["example"].Journal.Get(got[0].Day, "example.net"); successes(d) != 1 {
+	if d, _ := f.svc.Orgs["example"].Journal.(*Journal).Get(got[0].Day, "example.net"); successes(d) != 1 {
 		t.Fatalf("day after a resend: %+v", d)
 	}
 }
@@ -614,7 +614,7 @@ func TestOutageFollowUp(t *testing.T) {
 	f.clk.set(day0.Add(27 * time.Hour))
 	f.svc.Step(context.Background())
 
-	if d, _ := f.svc.Orgs["example"].Journal.Get("2026-12-18", "example.net"); d.Fixed {
+	if d, _ := f.svc.Orgs["example"].Journal.(*Journal).Get("2026-12-18", "example.net"); d.Fixed {
 		t.Fatal("day fixed right after a restart")
 	}
 
@@ -628,7 +628,7 @@ func TestOutageFollowUp(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if late, _ := f.svc.Orgs["example"].Journal.Counters(); late != 0 || len(f.reports) == 0 || f.reports[0].Policies[0].Summary.Success != 510 {
+	if late, _ := f.svc.Orgs["example"].Journal.(*Journal).Counters(); late != 0 || len(f.reports) == 0 || f.reports[0].Policies[0].Summary.Success != 510 {
 		t.Fatalf("late %d, reports %+v", late, f.reports)
 	}
 }
@@ -638,7 +638,7 @@ func TestOutageFollowUp(t *testing.T) {
 func TestJournalFailure(t *testing.T) {
 	f := newFixture(t)
 	f.svc.Fatal = make(chan error, 1)
-	j := f.svc.Orgs["example"].Journal
+	j := f.svc.Orgs["example"].Journal.(*Journal)
 
 	f.post("mx1", batch("mx1", 1, 1), "mx1/run1/1")
 	_ = j.f.Close() // every later write fails
@@ -776,7 +776,7 @@ func TestReportGuard(t *testing.T) {
 	f.clk.set(day0.Add(25*time.Hour + time.Minute))
 	f.svc.Step(context.Background())
 
-	if d, _ := f.svc.Orgs["example"].Journal.Get("2026-12-18", "example.net"); d.Status != StatusNoHTTPS {
+	if d, _ := f.svc.Orgs["example"].Journal.(*Journal).Get("2026-12-18", "example.net"); d.Status != StatusNoHTTPS {
 		t.Fatalf("target on another port: %s", d.Status)
 	}
 }
@@ -812,7 +812,7 @@ func TestRetryWindowAfterStop(t *testing.T) {
 	f.status = http.StatusServiceUnavailable
 	f.post("mx1", batch("mx1", 1, 1), "mx1/run1/1")
 
-	j := f.svc.Orgs["example"].Journal
+	j := f.svc.Orgs["example"].Journal.(*Journal)
 	first := day0.Add(25*time.Hour + time.Minute)
 
 	f.clk.set(first)

@@ -201,7 +201,7 @@ func TestMailReports(t *testing.T) {
 	f.clk.set(day0.Add(25*time.Hour + time.Minute))
 	f.svc.Step(t.Context())
 
-	if d, _ := org.Journal.Get("2026-12-18", "mailto.test"); d.Status != StatusPending || ms.count() != 0 {
+	if d, _ := org.Journal.(*Journal).Get("2026-12-18", "mailto.test"); d.Status != StatusPending || ms.count() != 0 {
 		t.Fatalf("after a refusal: %+v, %d messages", d, ms.count())
 	}
 
