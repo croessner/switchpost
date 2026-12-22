@@ -63,6 +63,8 @@ func TestStructureLimits(t *testing.T) {
 			"depth over":    {nested(4), structure},
 			"boundary":      {bound(60), ""},
 			"boundary over": {bound(81), structure},
+			"long boundary": {strings.ReplaceAll(part(6), "b\r\n", strings.Repeat("b", 75)+"\r\n"), structure},
+			"encoded depth": {"Content-Type: message/rfc822\r\n\r\nContent-Type: message/rfc822\r\n\r\nContent-Type: message/rfc822\r\n\r\nContent-Type: message/global\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n", structure},
 		} {
 			if _, reason := sendStaged(t, f.dial(), tc.body, func(b *cleanupwire.Begin) { b.Parse = limits }); reason != tc.reason {
 				t.Errorf("staged %t, %s: %q, want %q", staged, name, reason, tc.reason)

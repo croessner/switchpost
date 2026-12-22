@@ -128,6 +128,9 @@ func (p *Policy) Close() {
 
 // facts is what the before_queue stage may see of one message.
 type facts struct {
+	// ownLimit: smtpd.before_queue ends the list, before the handoff
+	// timeout does.
+	ownLimit    bool
 	sender      string
 	recipients  []string
 	headers     []luahost.Field
@@ -269,16 +272,8 @@ func (p *Policy) callRule(ctx context.Context, r *rule, f facts, current []luaho
 func (p *Policy) call(ctx context.Context, bd luaapi.Binding, f facts, current []luahost.Field, b *budget) (luaapi.Result, error) {
 	in := map[string]any{}
 
-	for _, k := range bd.Read {
-		if v := f.field(k, current); v != nil {
-			in[k] = v
-		}
-	}
-
-	for _, k := range bd.Required {
-		if _, ok := in[k]; !ok {
-			return luaapi.Result{}, errors.New("lua: required field unavailable: " + k)
-		}
+	if err := f.fill(in, bd, current); err != nil {
+		return luaapi.Result{}, err
 	}
 
 	in["meta"] = p.lua.Meta(ctx, bd, "", bd.Mode == "observe")
@@ -292,14 +287,13 @@ func (p *Policy) call(ctx context.Context, bd luaapi.Binding, f facts, current [
 	// failure means the list ran out of time only when the call lasted
 	// to that deadline (the worker may report its own timeout slightly
 	// early); a script error before it keeps its error policy, so an
-	// observed binding never changes the mail flow.
+	// observed binding never changes the mail flow. Only the handoff
+	// timeout refuses for an observed call too: receive waits no longer.
 	dl, ok := ctx.Deadline()
 	bounded := ok && time.Until(dl) < time.Duration(bd.Timeout)*time.Millisecond
 
 	raw, spent, err := p.lua.Call(ctx, bd, in)
-	if err != nil && bounded && time.Until(dl) < lateMargin {
-		b.late = true
-	}
+	b.late = b.late || err != nil && bounded && time.Until(dl) < lateMargin && !(observed && f.ownLimit)
 
 	if !observed {
 		b.calls++
@@ -311,6 +305,23 @@ func (p *Policy) call(ctx context.Context, bd luaapi.Binding, f facts, current [
 	}
 
 	return luaapi.Check(bd, raw)
+}
+
+// fill puts the binding's granted fields into its input.
+func (f facts) fill(in map[string]any, bd luaapi.Binding, current []luahost.Field) error {
+	for _, k := range bd.Read {
+		if v := f.field(k, current); v != nil {
+			in[k] = v
+		}
+	}
+
+	for _, k := range bd.Required {
+		if _, ok := in[k]; !ok {
+			return errors.New("lua: required field unavailable: " + k)
+		}
+	}
+
+	return nil
 }
 
 // field is one ctx field of the before_queue stage, or nil.

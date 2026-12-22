@@ -76,6 +76,19 @@ func (o own) named(hop string) bool {
 	return o.names[strings.ToLower(hop)]
 }
 
+// on reports an input at the port.
+func (o own) on(port uint16) bool {
+	for _, set := range []map[netip.AddrPort]bool{o.addrs, o.any} {
+		for a := range set {
+			if a.Port() == port {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // reaches reports whether a is an own input.
 func (o own) reaches(a netip.AddrPort) bool {
 	a = netip.AddrPortFrom(a.Addr().Unmap().WithZone(""), a.Port())

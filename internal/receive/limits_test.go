@@ -163,6 +163,21 @@ func TestExtensionCeiling(t *testing.T) {
 	expect(t, c.cmd("MAIL FROM:<a@example.org> BODY=8BITMIME"), "250 ")
 }
 
+// TestListBudget (M10.3): the external calls of one list share its time,
+// also at MAIL and at the end of the headers.
+func TestListBudget(t *testing.T) {
+	r := &rules{stageTime: time.Minute}
+	ctx := r.withBudget(t.Context(), "mail_from")
+
+	if a, b := r.budgetOf(ctx, "mail_from"), r.budgetOf(ctx, "mail_from"); a != b {
+		t.Error("each call has its own time")
+	}
+
+	if a, b := r.budgetOf(t.Context(), "relay"), r.budgetOf(t.Context(), "relay"); a == b {
+		t.Error("calls outside a list share a budget")
+	}
+}
+
 // TestStageTimeouts (M10.3): the end of the message has its own limit, and
 // rules built without timeouts keep the built-in one.
 func TestStageTimeouts(t *testing.T) {

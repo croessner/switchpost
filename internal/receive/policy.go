@@ -487,7 +487,7 @@ func (c *relayRule) applies(f sessionFacts, dest string, static bool) bool {
 func (r *rules) mail(ctx context.Context, f sessionFacts, sender string, options []string) smtp.Reply {
 	var added []string
 
-	rp := r.mailList(ctx, f, sender, options, &added)
+	rp := r.mailList(r.withBudget(ctx, "mail_from"), f, sender, options, &added)
 	if rp.Code == 0 {
 		f.prepend.stage(added)
 	}
@@ -599,7 +599,7 @@ func (r *rules) mailAction(ctx context.Context, c *mailRule, f sessionFacts, sen
 	case c.use == "unlisted_sender":
 		return r.unlistedSender(ctx, f, sender)
 	case c.use == "unknown_sender_domain":
-		ctx, cancel := context.WithTimeout(ctx, r.limit("mail_from"))
+		ctx, cancel := r.budgetOf(ctx, "mail_from").within(ctx)
 		defer cancel()
 
 		return r.dnsCheck(ctx, c.use, f, sender)
@@ -787,7 +787,7 @@ func destinationOf(final bool) string {
 // budget, observed on the observation queue, which always continues.
 func (r *rules) entryAction(ctx context.Context, e *extEntry, mode, id string, f sessionFacts, req extRequest) string {
 	req = r.requestFacts(f, req)
-	b := newBudget(r.limit(req.stage))
+	b := r.budgetOf(ctx, req.stage)
 
 	if mode == "observe" {
 		// The header section is content: an observed end-of-headers

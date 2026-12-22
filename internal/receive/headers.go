@@ -243,6 +243,7 @@ func (r *rules) headerStage(account string) bool {
 // the list for the rules after it, except the sender checks, which stay
 // required, as at MAIL FROM; without one the default decides.
 func (r *rules) headers(ctx context.Context, f sessionFacts, scan *headerScan) (smtp.Reply, string) {
+	ctx = r.withBudget(ctx, "end_of_headers")
 	if !r.headerStage(f.account) {
 		return smtp.Reply{}, ""
 	}

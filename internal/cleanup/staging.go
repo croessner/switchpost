@@ -133,20 +133,24 @@ func (m *msg) runStaged(ctx context.Context) error {
 	return m.publish(ctx, length, sum)
 }
 
-// beforeQueue runs the before_queue list within half the handoff
-// timeout. It returns a refusal's catalog key, or the changed header
+// beforeQueue runs the before_queue list within smtpd.before_queue and half
+// the handoff timeout. It returns a refusal's catalog key, or the changed header
 // fields (nil when unchanged).
 func (m *msg) beforeQueue(ctx context.Context, f facts) (string, []luahost.Field) {
-	limit := m.g.handoff / 2
-	if m.g.beforeQueue > 0 {
-		limit = min(limit, m.g.beforeQueue)
+	hctx, cancel := context.WithTimeout(ctx, m.g.handoff/2)
+	defer cancel()
+
+	dctx := hctx
+
+	if f.ownLimit = m.g.beforeQueue > 0 && m.g.beforeQueue < m.g.handoff/2; f.ownLimit {
+		var end context.CancelFunc
+
+		dctx, end = context.WithTimeout(hctx, m.g.beforeQueue)
+		defer end()
 	}
 
-	dctx, cancel := context.WithTimeout(ctx, limit)
 	o := m.g.policy.decide(dctx, f)
-	late := o.late || dctx.Err() != nil
-
-	cancel()
+	late := o.late || hctx.Err() != nil
 
 	switch {
 	case late || o.action == "defer":

@@ -39,6 +39,9 @@ type Self struct {
 	Input func(netip.Addr) bool
 }
 
+// addressed reports whether any address identifies this instance.
+func (s Self) addressed() bool { return len(s.Addrs) > 0 || s.Input != nil }
+
 // is reports an address of this instance.
 func (s Self) is(a netip.Addr) bool {
 	a = a.Unmap()
@@ -201,7 +204,7 @@ func (m MXConfig) candidates(ctx, stsCtx context.Context, domain string, mx dnsr
 	// An exchanger that did not resolve may be this instance under
 	// another name: with addresses to recognize it by, no worse level is
 	// used until it resolves.
-	if failed && len(m.Self.Addrs) > 0 {
+	if failed && m.Self.addressed() {
 		levels = slices.DeleteFunc(levels, func(r level) bool { return r.Pref > failPref })
 	}
 

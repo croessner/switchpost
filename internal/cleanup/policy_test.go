@@ -511,6 +511,38 @@ func TestBeforeQueueHandoffBound(t *testing.T) {
 	}
 }
 
+// TestBeforeQueueOwnLimit (M10.3): smtpd.before_queue ends an enforced call
+// with a deferral, whatever its on_error, and lets a message pass that only
+// an observed call held up.
+func TestBeforeQueueOwnLimit(t *testing.T) {
+	for mode, want := range map[string]string{"enforce": "content/cleanup.policy_deferred", "observe": ""} {
+		dir := shortDir(t)
+		qs, _ := realQueue(t, dir)
+		f, logs, _ := luaCleanup(t, dir, qs, 1<<20, func(ic *config.Instance, c *Config) {
+			switch {
+			case ic != nil:
+				slow := ic.LuaBindings["final"]
+				slow.File, slow.Mode, slow.OnError, slow.Read, slow.Actions = "slow.lua", mode, "continue", []string{"headers"}, nil
+				slow.ReplyKeys, slow.Operations, slow.HeaderNames = nil, nil, nil
+				ic.LuaBindings["slow"] = slow
+				ic.BeforeQueueRules = []config.CleanupRule{{LuaRef: "slow", Mode: mode}}
+			case c != nil:
+				c.HandoffTimeout, c.BeforeQueue = 10*time.Second, 200*time.Millisecond
+			}
+		})
+
+		start := time.Now()
+
+		if _, reason := sendStaged(t, f.dial(), "Subject: slow\r\n\r\nbody\r\n"); reason != want {
+			t.Errorf("%s: %q, want %q\n%s", mode, reason, want, logs())
+		}
+
+		if took := time.Since(start); took > 450*time.Millisecond {
+			t.Errorf("%s: %s, past the limit", mode, took)
+		}
+	}
+}
+
 // TestStagingFailureKeepsContentOutcome: when the staging file cannot be
 // created, a content whose end frame does not match is still answered as
 // aborted, never as a staging failure.

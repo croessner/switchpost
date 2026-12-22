@@ -101,6 +101,22 @@ type budget struct{ deadline time.Time }
 
 func newBudget(d time.Duration) *budget { return &budget{deadline: time.Now().Add(d)} }
 
+type budgetKey struct{}
+
+// withBudget gives every external call of one list the same budget.
+func (r *rules) withBudget(ctx context.Context, stage string) context.Context {
+	return context.WithValue(ctx, budgetKey{}, newBudget(r.limit(stage)))
+}
+
+// budgetOf is the list's budget, or a new one outside a list.
+func (r *rules) budgetOf(ctx context.Context, stage string) *budget {
+	if b, ok := ctx.Value(budgetKey{}).(*budget); ok {
+		return b
+	}
+
+	return newBudget(r.limit(stage))
+}
+
 // limit is the time of the external calls of one stage: smtpd.stage, or
 // smtpd.end_of_message after the content.
 func (r *rules) limit(stage string) time.Duration {

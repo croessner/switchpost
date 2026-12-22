@@ -317,7 +317,7 @@ func (m *mimeScanner) endContentType() {
 			m.beyond = m.beyond || len(params["boundary"]) > m.limits.BoundaryBytes
 		}
 
-		m.bound, m.digest, m.message, known = contentType(string(m.field))
+		m.bound, m.digest, m.message, known = contentType(string(m.field), m.limits.BoundaryBytes)
 	}
 
 	if !known {
@@ -368,8 +368,13 @@ func (m *mimeScanner) endHeader() {
 		// RFC 2045 §6.4 allows only identity encodings on composite
 		// types, RFC 6532 §3.7 any on message/global: either way the
 		// header fields inside are encoded, so the scanner cannot read
-		// them.
+		// them. The level and an encapsulated message count all the same.
 		m.eight = true
+		m.nested(len(m.bounds) + m.depth + 1)
+
+		if message && m.part() {
+			m.structureIncomplete()
+		}
 	case bound != "":
 		// Multipart and encapsulated levels share one nesting limit.
 		if m.nested(len(m.bounds) + m.depth + 1) {
@@ -460,7 +465,7 @@ func (m *mimeScanner) bodyLine(line []byte) {
 // message (RFC 2046 §§5.1, 5.2; RFC 6532 §3.7). known is false for a
 // value the scanner cannot read, such as a multipart type without a
 // usable boundary.
-func contentType(v string) (bound string, digest, message, known bool) {
+func contentType(v string, longest int) (bound string, digest, message, known bool) {
 	media, params, ok := parseContentType(v)
 
 	switch {
@@ -482,7 +487,7 @@ func contentType(v string) (bound string, digest, message, known bool) {
 	}
 
 	b := params["boundary"]
-	if b == "" || len(b) > 70 {
+	if b == "" || len(b) > longest {
 		return "", false, false, false
 	}
 
