@@ -247,13 +247,14 @@ func (s *Session) negotiate(ctx context.Context) error {
 	switch {
 	case version != Version:
 		return fmt.Errorf("%w: version %d", ErrContract, version)
-	case actions&^(s.cfg.Actions|ActSetSymList) != 0:
-		return fmt.Errorf("%w: actions beyond the grants", ErrContract)
 	case proto&^offered != 0:
 		return fmt.Errorf("%w: steps not offered", ErrContract)
 	}
 
-	s.actions, s.proto = actions, proto
+	// Some filters name every action they know, whatever was offered
+	// (Rspamd does). What the grants lack stays refused: a modification
+	// outside s.actions is a contract error when it is sent.
+	s.actions, s.proto = actions&(s.cfg.Actions|ActSetSymList), proto
 
 	return s.parseSymLists(reply[12:])
 }

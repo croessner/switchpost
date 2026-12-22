@@ -930,6 +930,8 @@ core.instances:
               milter.from: "auth.mechanism"
             i:
               milter.from: "message.id"
+        # A filter may name more actions than these (Rspamd names all it knows); it then runs with the
+        # granted ones, and a change outside them fails the entry when the filter sends it.
         milter.permissions:
           milter.add_headers: true
           milter.change_headers: false

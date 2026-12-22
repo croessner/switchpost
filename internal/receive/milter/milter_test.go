@@ -191,17 +191,20 @@ func TestContract(t *testing.T) {
 		openErr bool
 		eom     bool
 	}{
-		"old version":           {opts: miltertest.Options{Version: 2}, openErr: true},
-		"actions beyond grants": {opts: miltertest.Options{Actions: ActChgBody}, grants: ActAddHeaders, openErr: true},
-		"unknown step":          {opts: miltertest.Options{Protocol: 0x800}, openErr: true},
-		"modification at rcpt":  {answer: []miltertest.Packet{miltertest.AddHeader("X", "y"), miltertest.Continue}},
-		"unknown reply":         {answer: []miltertest.Packet{{Cmd: 'z'}}},
-		"bad reply code":        {answer: []miltertest.Packet{miltertest.ReplyCode("250 ok")}},
-		"skip outside body":     {answer: []miltertest.Packet{{Cmd: 's'}}},
-		"not negotiated":        {opts: miltertest.Options{Actions: ActAddHeaders}, grants: ActAddHeaders | ActChgBody, eom: true, answer: []miltertest.Packet{miltertest.ReplBody([]byte("x")), miltertest.Continue}},
-		"too many changes":      {opts: miltertest.Options{Actions: ActAddHeaders}, grants: ActAddHeaders, eom: true, answer: many},
-		"changes too large":     {opts: miltertest.Options{Actions: ActAddHeaders}, grants: ActAddHeaders, eom: true, answer: big},
-		"unterminated header":   {opts: miltertest.Options{Actions: ActAddHeaders}, grants: ActAddHeaders, eom: true, answer: []miltertest.Packet{{Cmd: 'h', Data: []byte("X\x00y")}, miltertest.Continue}},
+		"old version": {opts: miltertest.Options{Version: 2}, openErr: true},
+		// Requested beyond the grants: negotiated without it, refused when used.
+		"ungranted body":       {opts: miltertest.Options{Actions: ActAddHeaders | ActChgBody}, grants: ActAddHeaders, eom: true, answer: []miltertest.Packet{miltertest.ReplBody([]byte("x")), miltertest.Continue}},
+		"ungranted quarantine": {opts: miltertest.Options{Actions: 0x3f}, grants: ActAddHeaders | ActChgHeaders, eom: true, answer: []miltertest.Packet{miltertest.Quarantine("held"), miltertest.Continue}},
+		"ungranted recipient":  {opts: miltertest.Options{Actions: 0x3f}, grants: ActAddHeaders | ActChgHeaders, eom: true, answer: []miltertest.Packet{miltertest.AddRcpt("<x@example.test>"), miltertest.Continue}},
+		"unknown step":         {opts: miltertest.Options{Protocol: 0x800}, openErr: true},
+		"modification at rcpt": {answer: []miltertest.Packet{miltertest.AddHeader("X", "y"), miltertest.Continue}},
+		"unknown reply":        {answer: []miltertest.Packet{{Cmd: 'z'}}},
+		"bad reply code":       {answer: []miltertest.Packet{miltertest.ReplyCode("250 ok")}},
+		"skip outside body":    {answer: []miltertest.Packet{{Cmd: 's'}}},
+		"not negotiated":       {opts: miltertest.Options{Actions: ActAddHeaders}, grants: ActAddHeaders | ActChgBody, eom: true, answer: []miltertest.Packet{miltertest.ReplBody([]byte("x")), miltertest.Continue}},
+		"too many changes":     {opts: miltertest.Options{Actions: ActAddHeaders}, grants: ActAddHeaders, eom: true, answer: many},
+		"changes too large":    {opts: miltertest.Options{Actions: ActAddHeaders}, grants: ActAddHeaders, eom: true, answer: big},
+		"unterminated header":  {opts: miltertest.Options{Actions: ActAddHeaders}, grants: ActAddHeaders, eom: true, answer: []miltertest.Packet{{Cmd: 'h', Data: []byte("X\x00y")}, miltertest.Continue}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			answer := tc.answer
@@ -302,5 +305,27 @@ func TestReplyCode(t *testing.T) {
 
 	if strings.Contains(canonicalMacro("{j}"), "{") || canonicalMacro("daemon_name") != "{daemon_name}" {
 		t.Error("canonical macro names")
+	}
+}
+
+// TestRequestBeyondGrants: a filter that names every action it knows, as
+// Rspamd does, negotiates with the granted ones and may use those.
+func TestRequestBeyondGrants(t *testing.T) {
+	f := miltertest.Start(t, miltertest.Options{Actions: 0x3f, Answer: func(miltertest.Event) []miltertest.Packet {
+		return []miltertest.Packet{miltertest.AddHeader("X-Checked", "yes"), miltertest.Continue}
+	}})
+
+	s, err := Open(context.Background(), Config{Network: "unix", Address: f.Socket, Actions: ActAddHeaders | ActChgHeaders, CommandTimeout: time.Second, EOMTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if got := s.Actions(); got != ActAddHeaders|ActChgHeaders {
+		t.Fatalf("actions %#x", got)
+	}
+
+	if _, mods, err := s.EOM(context.Background(), nil); err != nil || len(mods) != 1 || mods[0].Name != "X-Checked" {
+		t.Fatalf("granted change: %+v %v", mods, err)
 	}
 }
