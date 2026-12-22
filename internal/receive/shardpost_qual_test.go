@@ -36,17 +36,14 @@ type spResult struct {
 	Error     string         `json:"error"`
 	InData    bool           `json:"in_data"`
 	NoXClient bool           `json:"no_xclient"`
-	// Delegation is "unavailable" or "refused" for an authorization
-	// identity error.
-	Delegation string `json:"delegation"`
 }
 
 type spRun struct {
 	bin, dir, addr string
 	env            []string
 	st             *filestore.Store
-	// authzid sends -xclient's user as PLAIN authorization identity.
-	authzid bool
+	// extra are further flags of every command.
+	extra []string
 }
 
 func startSPSubmission(t *testing.T) *spRun {
@@ -94,9 +91,7 @@ func (r *spRun) run(t *testing.T, cmd, addr, xclient string, to ...string) []byt
 		args = append(args, "-xclient", xclient)
 	}
 
-	if r.authzid {
-		args = append(args, "-authzid")
-	}
+	args = append(args, r.extra...)
 
 	c := exec.Command(r.bin, args...)
 	c.Env = r.env
@@ -133,46 +128,116 @@ func TestShardPostSubmission(t *testing.T) {
 	t.Run("lost final reply", qualSPLostReply)
 	t.Run("send queue", qualSPSendQueue)
 	t.Run("send queue lost final reply", qualSPSendQueueLost)
-	t.Run("authorization identity", qualSPAuthzID)
+	t.Run("delegated login", qualSPDelegated)
+	t.Run("cancel at the due time", qualSPRace)
+	t.Run("path change with old submissions", qualSPMigrate)
 }
 
-// jmap.submission.authzid (M4.5f, moved from M4.2): ShardPost logs in as
-// its service account and names the user as PLAIN authorization
-// identity instead of XCLIENT; SwitchPost resolves the user and the job
-// carries the user's account. A user outside smtpd.auth_proxy_domains is
-// refused for good, and a listener that does not let the service act for
-// others refuses it too.
-func qualSPAuthzID(t *testing.T) {
-	if os.Getenv("SWITCHPOST_SPQUAL_AUTHZID") != "1" {
-		t.Skip("this ShardPost revision has no jmap.submission.authzid")
-	}
+// spDelegated are the flags of the production path: jmap.submission
+// with delegate and without xclient_addr.
+var spDelegated = []string{"-delegate", "-client-addr", "192.0.2.7", "-no-client-addr"}
 
-	proxy := func(l *config.Listener) {
+func startSPDelegated(t *testing.T, extra ...string) *spRun {
+	t.Helper()
+
+	r := startSPSubmissionWith(t, func(l *config.Listener) {
 		l.AuthProxyAccounts, l.AuthProxyDomains = []string{"svc-relay"}, []string{"example.test"}
+	})
+	r.extra = extra
+
+	return r
+}
+
+// jobAccount is the account of the only job.
+func (r *spRun) jobAccount(t *testing.T) string {
+	t.Helper()
+
+	if n := r.jobs(); n != 1 {
+		t.Fatalf("%d jobs", n)
 	}
 
-	r := startSPSubmissionWith(t, proxy)
-	r.authzid = true
-
-	res := r.submit(t, r.addr, "anna@example.test", "user@example.test")
-	if !res.Accepted || res.Code != 250 || r.jobs() != 1 {
-		t.Fatalf("result %+v, %d jobs", res, r.jobs())
+	j, ok := r.st.Job(r.st.Candidates(10)[0].QID)
+	if !ok {
+		t.Fatal("no job")
 	}
 
-	cd := r.st.Candidates(10)[0]
-	if j, ok := r.st.Job(cd.QID); !ok || j.Env.Account != "u-anna" {
-		t.Fatalf("job account %+v", j.Env.Account)
+	return j.Env.Account
+}
+
+// jmap.submission.delegate: ShardPost logs in as its service account and
+// names the user as PLAIN authorization identity; SwitchPost resolves the
+// user and the job carries the user's account. The client's address needs
+// XCLIENT ADDR, which this listener does not offer: with it the client
+// stops before the login, so the deployment turns xclient_addr off. A
+// user outside smtpd.auth_proxy_domains is refused for good, and so is
+// the service on a listener that does not let it act for others.
+func qualSPDelegated(t *testing.T) {
+	r := startSPDelegated(t, spDelegated...)
+
+	if res := r.submit(t, r.addr, "anna@example.test", "user@example.test"); !res.Accepted || res.Code != 250 {
+		t.Fatalf("result %+v", res)
 	}
 
-	if res := r.submit(t, r.addr, "anna@example.org", "user@example.test"); res.Delegation != "refused" || r.jobs() != 1 {
+	if a := r.jobAccount(t); a != "u-anna" {
+		t.Fatalf("job account %q", a)
+	}
+
+	if res := r.submit(t, r.addr, "anna@example.org", "user@example.test"); res.Stage != "AUTH" || res.Code != 535 || r.jobs() != 1 {
 		t.Fatalf("foreign domain: %+v, %d jobs", res, r.jobs())
 	}
 
-	plain := startSPSubmission(t)
-	plain.authzid = true
+	addr := startSPDelegated(t, "-delegate", "-client-addr", "192.0.2.7")
+	if res := addr.submit(t, addr.addr, "anna@example.test", "user@example.test"); !res.NoXClient || addr.jobs() != 0 {
+		t.Fatalf("with the client's address: %+v, %d jobs", res, addr.jobs())
+	}
 
-	if res := plain.submit(t, plain.addr, "anna@example.test", "user@example.test"); res.Delegation != "refused" || plain.jobs() != 0 {
+	plain := startSPSubmission(t)
+	plain.extra = spDelegated
+
+	if res := plain.submit(t, plain.addr, "anna@example.test", "user@example.test"); res.Stage != "AUTH" || res.Code != 535 || plain.jobs() != 0 {
 		t.Fatalf("listener without proxy accounts: %+v, %d jobs", res, plain.jobs())
+	}
+}
+
+// Every submission is cancelled around its due time while two workers
+// share ShardPost's queue: an accepted cancel means no dispatch, a refused
+// one exactly one, and SwitchPost holds one job for each dispatch.
+func qualSPRace(t *testing.T) {
+	r := startSPSubmission(t)
+
+	var out struct {
+		Cancelled, Sent int
+		Wrong           []string
+	}
+
+	if err := json.Unmarshal(r.run(t, "race", r.addr, "", "user@example.test"), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("race: %d cancelled, %d sent", out.Cancelled, out.Sent)
+
+	if len(out.Wrong) != 0 || out.Cancelled == 0 || out.Sent == 0 || r.jobs() != out.Sent {
+		t.Fatalf("race %+v, %d jobs", out, r.jobs())
+	}
+}
+
+// A submission queued while ShardPost used XCLIENT, the user and the
+// client's address in its record, is sent once over the delegated login.
+func qualSPMigrate(t *testing.T) {
+	r := startSPDelegated(t, spDelegated...)
+
+	var out struct {
+		Dispatches int    `json:"dispatches"`
+		State      string `json:"state"`
+		Unknown    bool   `json:"unknown"`
+	}
+
+	if err := json.Unmarshal(r.run(t, "migrate", r.addr, "anna@example.test", "user@example.test"), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	if a := r.jobAccount(t); out.Dispatches != 1 || out.State != "final" || out.Unknown || a != "u-anna" {
+		t.Fatalf("migrate %+v, account %q", out, a)
 	}
 }
 

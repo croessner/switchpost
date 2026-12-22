@@ -75,6 +75,14 @@ func main() {
 			runSubmit(os.Args[2:])
 
 			return
+		case "race":
+			runRace(os.Args[2:])
+
+			return
+		case "migrate":
+			runMigrate(os.Args[2:])
+
+			return
 		case "sendqueue":
 			runSendqueue(os.Args[2:])
 

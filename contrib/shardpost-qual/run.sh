@@ -36,16 +36,14 @@ git -C "$SHARDPOST_SRC" archive --format=tar "$rev" | tar -x -C "$run/src"
 mkdir -p "$run/src/cmd/spqual"
 sed '1{/^\/\/go:build ignore$/d;}' contrib/shardpost-qual/harness.go >"$run/src/cmd/spqual/main.go"
 sed '1{/^\/\/go:build ignore$/d;}' contrib/shardpost-qual/submit.go >"$run/src/cmd/spqual/submit.go"
-# The PLAIN authorization identity client (jmap.submission.authzid) exists
-# from the ShardPost revision that added outbound.Relay.AuthzID on.
-authzid=0
-if grep -q 'AuthzID bool' "$run/src/internal/outbound/outbound.go"; then
-	authzid=1
-	sed '1{/^\/\/go:build ignore$/d;}' contrib/shardpost-qual/authzid_on.go >"$run/src/cmd/spqual/authzid.go"
-else
-	sed '1{/^\/\/go:build ignore$/d;}' contrib/shardpost-qual/authzid_off.go >"$run/src/cmd/spqual/authzid.go"
-fi
-echo "qual: authorization identity client: $authzid"
+# The delegated login (jmap.submission.delegate, xclient_addr) is the
+# contract of the submission path: an older revision is not qualified.
+for f in 'Delegate bool' 'NoClientAddr bool'; do
+	grep -q "$f" "$run/src/internal/outbound/outbound.go" || {
+		echo "qual: ShardPost $rev lacks outbound.Relay \"$f\" (0.55.1 or later)" >&2
+		exit 1
+	}
+done
 # ShardPost's own throwaway single-node cluster (one monitor, one OSD on
 # the in-memory object store, no authentication) runs inside the test
 # container for the restart qualification on its RADOS store.
@@ -66,11 +64,11 @@ echo "qual: tests (no network)"
 "$DOCKER" run --rm --platform "$PLATFORM" --network none --user "$user" \
 	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro -v "$run/bin":/sp:ro -v "$run/src":/spsrc:ro \
 	-e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS="-mod=readonly -buildvcs=false" -e CGO_ENABLED=0 \
-	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local -e SWITCHPOST_SPQUAL=/sp/spqual -e SWITCHPOST_SPQUAL_AUTHZID="$authzid" \
+	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local -e SWITCHPOST_SPQUAL=/sp/spqual \
 	-w /src "$IMAGE" "$@" go test -count=1 -tags shardpostqual -run 'TestShardPost' -v ./internal/deliver/ ./internal/receive/ >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
 if [ "$status" = 0 ]; then
-	grep -E '^(=== RUN|--- |PASS|ok)|ShardPost Delivered-To' "$run/test.out" || true
+	grep -E '^(=== RUN|--- |PASS|ok)|ShardPost Delivered-To|race: ' "$run/test.out" || true
 else
 	# Synthetic data only: the whole output, server logs included.
 	cat "$run/test.out"
