@@ -19,8 +19,9 @@ import (
 type own struct {
 	names map[string]bool         // "host:port", lower case
 	addrs map[netip.AddrPort]bool // listeners and address entries
-	// any are the ports of listeners on every address of the host.
-	any map[uint16]bool
+	// any are the unspecified addresses, 0.0.0.0 and ::, of listeners on
+	// every address of the host in that family.
+	any map[netip.AddrPort]bool
 	// local reports an address of this host; nil asks the system.
 	local func(netip.Addr) bool
 }
@@ -34,7 +35,7 @@ var errOwnEndpoint = errors.New("deliver: the next hop is an input of this insta
 const reasonOwnEndpoint = "route.own_endpoint"
 
 func ownEndpoints(ic config.Instance) own {
-	o := own{names: map[string]bool{}, addrs: map[netip.AddrPort]bool{}, any: map[uint16]bool{}}
+	o := own{names: map[string]bool{}, addrs: map[netip.AddrPort]bool{}, any: map[netip.AddrPort]bool{}}
 	host := strings.ToLower(ic.Hostname)
 
 	add := func(address string, port uint16) {
@@ -44,7 +45,7 @@ func ownEndpoints(ic config.Instance) own {
 		case err != nil:
 			o.names[net.JoinHostPort(strings.ToLower(address), strconv.Itoa(int(port)))] = true
 		case a.IsUnspecified():
-			o.any[port] = true
+			o.any[netip.AddrPortFrom(a.Unmap(), port)] = true
 		default:
 			o.addrs[netip.AddrPortFrom(a.Unmap(), port)] = true
 		}
@@ -82,7 +83,13 @@ func (o own) reaches(a netip.AddrPort) bool {
 		return true
 	}
 
-	if !o.any[a.Port()] {
+	// 0.0.0.0 never accepts IPv6, nor :: IPv4 (receive's listenNetwork).
+	unspecified := netip.IPv6Unspecified()
+	if a.Addr().Is4() {
+		unspecified = netip.IPv4Unspecified()
+	}
+
+	if !o.any[netip.AddrPortFrom(unspecified, a.Port())] {
 		return false
 	}
 

@@ -478,6 +478,25 @@ func TestAddrs(t *testing.T) {
 	}
 }
 
+// TestA: only the A records count; a failing AAAA lookup of the same name
+// does not touch the answer.
+func TestA(t *testing.T) {
+	s := startDNS(t, zone, nil)
+	r := udpResolver(t, s, 2, time.Second)
+
+	for host, want := range map[string][]netip.Addr{
+		"dual.test": {netip.MustParseAddr("192.0.2.25")}, "half.test": {netip.MustParseAddr("192.0.2.26")}, "nothing.test": nil,
+	} {
+		if got, err := r.A(t.Context(), host); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %v %v", host, got, err)
+		}
+	}
+
+	if _, err := r.A(t.Context(), "fail.test"); !errors.Is(err, ErrIndeterminate) {
+		t.Errorf("fail: %v", err)
+	}
+}
+
 // TestProfiles (M3.4 WP-1): the AD bit is trusted only over TLS or on
 // loopback; DNS over TLS verifies the resolver and refuses a wrong one.
 func TestProfiles(t *testing.T) {

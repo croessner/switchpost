@@ -184,6 +184,42 @@ func TestMXPlan(t *testing.T) {
 	}
 }
 
+// TestMXPlanOwnInput (M10.1): an address only a listener on 0.0.0.0 or ::
+// identifies prunes its preference and every worse one, for its family.
+func TestMXPlanOwnInput(t *testing.T) {
+	dns := fakeDNS{
+		mx: map[string]dnsres.MX{
+			"best.test":  {Kind: dnsres.MXHosts, Hosts: hosts(10, "alias.mx", 20, "c.mx")},
+			"worse.test": {Kind: dnsres.MXHosts, Hosts: hosts(10, "a.mx", 20, "alias.mx", 20, "b.mx", 30, "c.mx")},
+			"six.test":   {Kind: dnsres.MXHosts, Hosts: hosts(10, "six.mx", 20, "c.mx")},
+		},
+		addrs: map[string][]string{"a.mx": {"8.8.8.1"}, "b.mx": {"8.8.8.2"}, "c.mx": {"8.8.8.3"}, "alias.mx": {"9.9.9.9"}, "six.mx": {"2a00:1450::9"}},
+	}
+	local := func(a netip.Addr) bool {
+		return a == netip.MustParseAddr("9.9.9.9") || a == netip.MustParseAddr("2a00:1450::9")
+	}
+	inputs := own{any: map[netip.AddrPort]bool{netip.MustParseAddrPort("0.0.0.0:25"): true}, local: local}
+	m := MXConfig{Resolver: dns, Budget: time.Second, Shuffle: reverse, Port: 25}
+	m.Self.Input = func(a netip.Addr) bool { return inputs.reaches(netip.AddrPortFrom(a, 25)) }
+
+	for domain, want := range map[string]string{"best.test": reasonSelfMX, "worse.test": "8.8.8.1", "six.test": "2a00:1450::9 8.8.8.3", "[9.9.9.9]": reasonSelfMX} {
+		ts, fail := m.plan(t.Context(), domain)
+
+		var got []string
+		for _, x := range ts {
+			got = append(got, x.addr.String())
+		}
+
+		if fail != nil {
+			got = append(got, fail.reason)
+		}
+
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s: %v, want %s", domain, got, want)
+		}
+	}
+}
+
 // TestPublicUnicast (M3.4 WP-2b): the destination guard of public routes.
 func TestPublicUnicast(t *testing.T) {
 	for s, want := range map[string]bool{

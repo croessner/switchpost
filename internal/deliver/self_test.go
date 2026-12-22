@@ -23,7 +23,9 @@ func TestOwnEndpoints(t *testing.T) {
 		GRPCRelay:     config.GRPCRelay{Listen: "192.0.2.1:9443"},
 		SelfEndpoints: []string{"lb.example.test:25", "198.51.100.7:2525", "[2001:db8::7]:25"},
 	})
-	o.local = func(a netip.Addr) bool { return a == netip.MustParseAddr("192.0.2.9") }
+	o.local = func(a netip.Addr) bool {
+		return a == netip.MustParseAddr("192.0.2.9") || a == netip.MustParseAddr("2001:db8::9")
+	}
 
 	for hop, want := range map[string]bool{
 		"mx.example.test:25": true, "mx.example.test:587": true, "LB.example.test:25": true,
@@ -37,7 +39,7 @@ func TestOwnEndpoints(t *testing.T) {
 	for a, want := range map[string]bool{
 		"192.0.2.1:25": true, "192.0.2.2:25": true, "[::ffff:192.0.2.1]:25": true, "192.0.2.9:587": true, "192.0.2.1:9443": true, "198.51.100.7:2525": true, "[2001:db8::7]:25": true,
 		// Another service on the same address, and another host's.
-		"192.0.2.1:2525": false, "192.0.2.9:25": false, "192.0.2.8:587": false, "198.51.100.7:25": false,
+		"192.0.2.1:2525": false, "192.0.2.9:25": false, "192.0.2.8:587": false, "[2001:db8::9]:587": false, "198.51.100.7:25": false,
 	} {
 		if o.reaches(netip.MustParseAddrPort(a)) != want {
 			t.Errorf("%s: %v", a, !want)

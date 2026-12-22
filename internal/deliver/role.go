@@ -267,11 +267,8 @@ func mxConfig(c config.Config, ic config.Instance) (MXConfig, error) {
 		}
 	}
 
-	for a := range ownEndpoints(ic).addrs {
-		if a.Port() == 25 {
-			m.Self.Addrs[a.Addr()] = true
-		}
-	}
+	inputs := ownEndpoints(ic)
+	m.Self.Input = func(a netip.Addr) bool { return inputs.reaches(netip.AddrPortFrom(a, m.Port)) }
 
 	if ic.DNSProfile == "" {
 		return m, nil

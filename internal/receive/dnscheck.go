@@ -28,6 +28,8 @@ const (
 type dnsChecker interface {
 	MX(ctx context.Context, domain string) (dnsres.MX, error)
 	Addrs(ctx context.Context, host string) (dnsres.Addrs, error)
+	// A asks for A records only.
+	A(ctx context.Context, host string) ([]netip.Addr, error)
 	// HasPTR reports whether addr has a PTR record.
 	HasPTR(ctx context.Context, addr netip.Addr) (bool, error)
 }
@@ -41,6 +43,10 @@ func (c resolverChecker) MX(ctx context.Context, domain string) (dnsres.MX, erro
 
 func (c resolverChecker) Addrs(ctx context.Context, host string) (dnsres.Addrs, error) {
 	return c.r.Addrs(ctx, host)
+}
+
+func (c resolverChecker) A(ctx context.Context, host string) ([]netip.Addr, error) {
+	return c.r.A(ctx, host)
 }
 
 func (c resolverChecker) HasPTR(ctx context.Context, addr netip.Addr) (bool, error) {

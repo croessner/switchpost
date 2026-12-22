@@ -34,6 +34,16 @@ type MXResolver interface {
 type Self struct {
 	Names map[string]bool
 	Addrs map[netip.Addr]bool
+	// Input reports an address one of the instance's listeners takes mail
+	// at (M10.1); nil knows none.
+	Input func(netip.Addr) bool
+}
+
+// is reports an address of this instance.
+func (s Self) is(a netip.Addr) bool {
+	a = a.Unmap()
+
+	return s.Addrs[a] || s.Input != nil && s.Input(a)
 }
 
 // MXConfig configures mx routes.
@@ -240,7 +250,7 @@ func (m MXConfig) resolve(ctx context.Context, hosts []dnsres.MXHost) ([]level, 
 
 			r.addrs = a.IPs
 			r.dane = danePolicy{status: a.Status, name: a.Name}
-			r.self = slices.ContainsFunc(a.IPs, func(ip netip.Addr) bool { return m.Self.Addrs[ip.Unmap()] })
+			r.self = slices.ContainsFunc(a.IPs, m.Self.is)
 		}
 
 		levels = append(levels, r)
@@ -254,7 +264,7 @@ func (m MXConfig) resolve(ctx context.Context, hosts []dnsres.MXHost) ([]level, 
 func (m MXConfig) literal(domain string, a netip.Addr) ([]target, *planFailure) {
 	a = a.Unmap()
 
-	if m.Self.Addrs[a] {
+	if m.Self.is(a) {
 		return nil, &planFailure{queuewire.OutcomeFailed, 554, "5.4.6", reasonSelfMX}
 	}
 

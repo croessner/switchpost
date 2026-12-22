@@ -113,6 +113,30 @@ type Addrs struct {
 	Name string
 }
 
+// A asks for the A records of host only, as a DNS block list answers
+// (RFC 5782 §2.1): the other family's failure says nothing about them.
+func (r *Resolver) A(ctx context.Context, host string) ([]netip.Addr, error) {
+	a, err := r.Query(ctx, host, dnsmessage.TypeA)
+
+	switch {
+	case err != nil:
+		return nil, err
+	case a.Status == Bogus:
+		return nil, fmt.Errorf("%w: A %s", ErrBogus, host)
+	}
+
+	var out []netip.Addr
+
+	owner := target(a.Answers, fqdn(host))
+	for _, rr := range a.Answers {
+		if b, ok := rr.Body.(*dnsmessage.AResource); ok && strings.EqualFold(rr.Header.Name.String(), owner) {
+			out = append(out, netip.AddrFrom4(b.A))
+		}
+	}
+
+	return out, nil
+}
+
 // Addrs asks for the AAAA and A records of host. A host without
 // addresses yields an empty list; it is an error only when neither
 // family could be resolved.

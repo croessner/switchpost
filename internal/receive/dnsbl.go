@@ -94,28 +94,20 @@ func (r *rules) dnsblCheck(ctx context.Context, c *rcptRule, f sessionFacts) str
 }
 
 func (r *rules) dnsblZone(ctx context.Context, c *rcptRule, client netip.Addr, zone string) string {
-	a, err := r.dns.Addrs(ctx, dnsblName(client, zone))
+	ips, err := r.dns.A(ctx, dnsblName(client, zone))
 	if err != nil {
 		return "error"
 	}
 
 	result := "continue"
 
-	for _, ip := range a.IPs {
-		ip = ip.Unmap()
-
+	for _, ip := range ips {
 		switch {
-		case !ip.Is4():
-			// A list answers with A records only.
 		case !dnsblAnswers.Contains(ip) || dnsblErrors.Contains(ip) || ip == dnsblNever:
 			result = "error"
 		case len(c.codes) == 0 || inPrefixes(c.codes, ip):
 			return actionListed
 		}
-	}
-
-	if result == "continue" && a.Partial && len(a.IPs) == 0 {
-		return "error"
 	}
 
 	return result
