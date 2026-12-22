@@ -3,6 +3,7 @@ package deliver
 import (
 	"bytes"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -57,13 +58,13 @@ func TestPreviewRoute(t *testing.T) {
 		// An srsmail recipient takes no part in selection (M6.1).
 		{"a@x.test", "special@example.org", "forward", Preview{Inbound: "forward", Route: "forward", NextHop: "unix:/run/srsmail/api.sock"}},
 	} {
-		p, err := PreviewRoute(c, "mx1", tc.sender, tc.rcpt, tc.route)
+		p, err := PreviewRoute(c, "mx1", tc.sender, tc.rcpt, tc.route, PreviewJob{})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.rcpt, err)
 		}
 
 		p.Instance, p.Sender, p.Recipient, p.Why = "", "", "", ""
-		if p != tc.want {
+		if !reflect.DeepEqual(p, tc.want) {
 			t.Errorf("%s: %+v, want %+v", tc.rcpt, p, tc.want)
 		}
 	}
@@ -97,34 +98,34 @@ func TestPreviewRoute(t *testing.T) {
 		// without the flag never apply.
 		{"a@x.test", "user@example.test", Preview{Inbound: "mailbox", Entry: 4, UnknownMap: "dyn"}},
 	} {
-		p, err := PreviewRoute(fc, "mx1", tc.sender, tc.rcpt, "")
+		p, err := PreviewRoute(fc, "mx1", tc.sender, tc.rcpt, "", PreviewJob{})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.rcpt, err)
 		}
 
 		p.Instance, p.Sender, p.Recipient, p.Why = "", "", "", ""
-		if p != tc.want {
+		if !reflect.DeepEqual(p, tc.want) {
 			t.Errorf("%s: %+v, want %+v", tc.rcpt, p, tc.want)
 		}
 	}
 
 	for _, bad := range [][2]string{{"far@remote.test", ""}, {"nodomain", ""}, {"far@remote.test", "nosuch"}, {"@example.org", ""}, {"a@@example.org", ""}} {
-		if _, err := PreviewRoute(c, "mx1", "", bad[0], bad[1]); err == nil {
+		if _, err := PreviewRoute(c, "mx1", "", bad[0], bad[1], PreviewJob{}); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
 	}
 
-	if _, err := PreviewRoute(c, "mx1", "not a mailbox", "user@example.test", ""); err == nil {
+	if _, err := PreviewRoute(c, "mx1", "not a mailbox", "user@example.test", "", PreviewJob{}); err == nil {
 		t.Error("malformed sender accepted")
 	}
 
-	if _, err := PreviewRoute(c, "mx2", "", "user@example.test", ""); err == nil {
+	if _, err := PreviewRoute(c, "mx2", "", "user@example.test", "", PreviewJob{}); err == nil {
 		t.Error("unknown instance accepted")
 	}
 
 	var b bytes.Buffer
 
-	p, _ := PreviewRoute(c, "mx1", "", "ben@example.org", "")
+	p, _ := PreviewRoute(c, "mx1", "", "ben@example.org", "", PreviewJob{})
 	if err := WritePreview(&b, p, false); err != nil || !strings.Contains(b.String(), "unknown (smtp.route_selection entry 3, hook router)") || !strings.Contains(b.String(), "sender:    <>") {
 		t.Fatalf("text: %v %q", err, b.String())
 	}
@@ -141,7 +142,7 @@ func TestPreviewRouteLua(t *testing.T) {
 		}},
 	}
 
-	if p, err := PreviewRoute(c, "mx1", "a@x.test", "ben@example.org", ""); err != nil || p.Entry != 1 || p.UnknownLua != "pick" || p.Route != "" || !strings.Contains(p.Why, "Lua") {
+	if p, err := PreviewRoute(c, "mx1", "a@x.test", "ben@example.org", "", PreviewJob{}); err != nil || p.Entry != 1 || p.UnknownLua != "pick" || p.Route != "" || !strings.Contains(p.Why, "Lua") {
 		t.Fatalf("Lua entry: %+v %v", p, err)
 	}
 
@@ -151,7 +152,7 @@ func TestPreviewRouteLua(t *testing.T) {
 	in.RouteSelection = []config.RouteChoice{{LuaRef: "pick"}, {When: config.RouteWhen{RecipientDomain: "example.org"}, RouteRef: "relay"}}
 	c.Instances["mx1"] = in
 
-	if p, err := PreviewRoute(c, "mx1", "a@x.test", "ben@example.org", ""); err != nil || p.Entry != 2 || p.Route != "relay" || p.UnknownLua != "" {
+	if p, err := PreviewRoute(c, "mx1", "a@x.test", "ben@example.org", "", PreviewJob{}); err != nil || p.Entry != 2 || p.Route != "relay" || p.UnknownLua != "" {
 		t.Fatalf("observed Lua entry: %+v %v", p, err)
 	}
 }

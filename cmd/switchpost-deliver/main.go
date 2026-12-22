@@ -80,12 +80,18 @@ func main() {
 
 	var sender, recipient, route string
 
-	var asJSON bool
+	var (
+		asJSON bool
+		job    deliver.PreviewJob
+	)
 
 	cli.AddRoutePreview(root, "deliver", func(c *cobra.Command) {
 		c.Flags().StringVar(&sender, "sender", "", "effective envelope sender, <> for the null reverse-path (required)")
 		c.Flags().StringVar(&recipient, "recipient", "", "effective envelope recipient, after aliases and rewrites (required)")
 		c.Flags().StringVar(&route, "route", "", "inbound route of a relayed recipient (default: from smtpd.inbound_domains)")
+		c.Flags().StringVar(&job.QueueID, "queue-id", "", "queue ID of a job, for its share of a route group")
+		c.Flags().IntVar(&job.Recipient, "recipient-index", 0, "position of the recipient in that job, from 0")
+		c.Flags().StringSliceVar(&job.Without, "without", nil, "group members left out at the attempt, as deliver logged them")
 		c.Flags().BoolVar(&asJSON, "json", false, "write JSON")
 		_ = c.MarkFlagRequired("recipient")
 		_ = c.MarkFlagRequired("sender")
@@ -97,7 +103,7 @@ func main() {
 			return errors.New("--sender: give <> for the null reverse-path")
 		}
 
-		p, err := deliver.PreviewRoute(c, instance, sender, recipient, route)
+		p, err := deliver.PreviewRoute(c, instance, sender, recipient, route, job)
 		if err != nil {
 			return err
 		}

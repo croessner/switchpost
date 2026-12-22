@@ -148,9 +148,45 @@ func (o own) control(network, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// dialer connects to a next hop, never to an own input.
+// networksKey carries a route's routing.allowed_networks to the dialer.
+type networksKey struct{}
+
+// errOutsideNetworks: the next hop resolved to an address outside the
+// networks its route allows (M12.1).
+var errOutsideNetworks = errors.New("deliver: the next hop is outside the route's allowed networks")
+
+const reasonOutsideNetworks = "route.outside_networks"
+
+// within checks the address actually dialed against the route's networks.
+func within(ctx context.Context, network, address string) error {
+	nets, _ := ctx.Value(networksKey{}).([]netip.Prefix)
+	if len(nets) == 0 || !strings.HasPrefix(network, "tcp") {
+		return nil
+	}
+
+	a, err := netip.ParseAddrPort(address)
+	if err == nil {
+		ip := a.Addr().Unmap().WithZone("")
+		for _, n := range nets {
+			if n.Contains(ip) {
+				return nil
+			}
+		}
+	}
+
+	return errOutsideNetworks
+}
+
+// dialer connects to a next hop, never to an own input or outside the
+// route's networks.
 func (o own) dialer(local netip.Addr) *net.Dialer {
-	d := &net.Dialer{Control: o.control}
+	d := &net.Dialer{ControlContext: func(ctx context.Context, network, address string, c syscall.RawConn) error {
+		if err := o.control(network, address, c); err != nil {
+			return err
+		}
+
+		return within(ctx, network, address)
+	}}
 	if local.IsValid() {
 		d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(local, 0))
 	}

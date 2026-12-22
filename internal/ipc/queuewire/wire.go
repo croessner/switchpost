@@ -588,7 +588,11 @@ type Error struct {
 }
 
 // Reserve asks for one bundle of due work.
-type Reserve struct{}
+type Reserve struct {
+	// Paused asks for Lease.Paused; sent only where a route group needs it,
+	// since an older queue refuses the field.
+	Paused bool `json:"paused,omitempty"`
+}
 
 // Idle answers Reserve when nothing is due.
 type Idle struct {
@@ -692,6 +696,9 @@ type Lease struct {
 	Length     int64            `json:"length"`
 	SHA256     string           `json:"sha256"`
 	Recipients []LeaseRecipient `json:"recipients"`
+	// Paused are the routes the target outage control pauses now, when
+	// Reserve asked for them (M12.1).
+	Paused []string `json:"paused,omitempty"`
 	// Report is the original job's queue ID when the leased message is a
 	// report the queue manager generated: deliver runs the MTA Hooks dsn
 	// stage for it instead of route, transmit and delivery (M3.5 WP-7b).

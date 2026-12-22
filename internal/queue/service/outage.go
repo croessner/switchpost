@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -128,6 +129,24 @@ func (o *outages) allow(route string, now time.Time) bool {
 	default:
 		return len(t.probes) < o.cfg.MaxProbes
 	}
+}
+
+// pausedRoutes lists the routes no lease goes to now.
+func (o *outages) pausedRoutes(now time.Time) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	var out []string
+
+	for route, t := range o.targets {
+		if t.paused && now.Before(t.until) {
+			out = append(out, route)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
 }
 
 // probing lists the probe tokens in flight, for reclaiming lost ones.

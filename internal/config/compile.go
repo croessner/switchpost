@@ -106,6 +106,7 @@ func compileFrom(path string, data []byte, opts Options) (*Generation, Diagnosti
 	d.decodeStruct(sp, merged, reflect.ValueOf(&model).Elem(), nil, merged)
 
 	if !d.diags.HasErrors() {
+		routingDefaults(d, &model)
 		validate(d, &model)
 		checkFileRefs(d, opts.Offline)
 	}

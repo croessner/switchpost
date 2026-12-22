@@ -22,6 +22,14 @@ func validatePolicy(in Instance, ip Path, c *Config, fail func(Code, Path, strin
 	checkRoute(c, in.RoutingDefaults.RelayHost, ip.Child("routing.defaults").Child("routing.relayhost_ref"), fail)
 	checkRoute(c, c.RoutingDefaults.RelayHost, Path{"routing.defaults", "routing.relayhost_ref"}, fail)
 
+	for _, d := range []struct {
+		def RoutingDefaults
+		at  Path
+	}{{in.RoutingDefaults, ip.Child("routing.defaults")}, {c.RoutingDefaults, Path{"routing.defaults"}}} {
+		checkRoute(c, d.def.RelayTransport, d.at.Child("routing.relay_transport_ref"), fail)
+		checkRoute(c, d.def.MailboxTransport, d.at.Child("routing.mailbox_transport_ref"), fail)
+	}
+
 	// A return route takes only bounces to the addresses srsmail issued,
 	// which RCPT validates at their own domain; relayed recipients would
 	// reach it unvalidated (M6.1).
@@ -1889,10 +1897,9 @@ func validateRelayRules(in Instance, ip Path, c *Config, fail func(Code, Path, s
 			fail(CodeConflict, rp.Index(i).Child("smtpd.when"), "smtpd.authenticated: true, smtpd.client_ip_in, smtpd.tls_client_fingerprint_in, smtpd.partner or smtpd.listener_in_ref: [grpc] for a permit that external recipients can match; smtpd.destination_in: [final] for served domains only")
 		}
 
-		// It also needs a relay host: MX routing is not implemented
-		// (milestone M3.4).
+		// It also needs a relay host; an explicit null delivers by MX.
 		if in.RoutingDefaults.RelayHost == "" && c.RoutingDefaults.RelayHost == "" {
-			fail(CodeValueNotImplemented, rp.Index(i), "routing.defaults with routing.relayhost_ref for external recipients; delivery by MX is not implemented")
+			fail(CodeValueNotImplemented, rp.Index(i), "routing.defaults with routing.relayhost_ref for external recipients, or an explicit null there for delivery by MX")
 		}
 	}
 }

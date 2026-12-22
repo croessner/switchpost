@@ -420,7 +420,7 @@ routing.routes:
   # Keepalive is bilateral. PING does not extend idle time, which starts after the last active RPC.
   egress-west:
     # Only this fixed internal peer may use these example networks. Verify its TLS identity.
-    routing.allowed_networks: ["10.20.0.0/24", "fd00:20::/64"]  # draft
+    routing.allowed_networks: ["10.20.0.0/24", "fd00:20::/64"]
     routing.transport: grpc
     grpc.endpoint: "egress-west.internal.example.org:9443"
     # The instance behind the endpoint; it refuses a handoff that names another one.
@@ -442,7 +442,7 @@ routing.routes:
   # Independent internal SMTP example. Never an automatic fallback for gRPC.
   egress-east:
     # Only this fixed internal peer may use these example networks. Verify its TLS identity.
-    routing.allowed_networks: ["10.20.0.0/24", "fd00:20::/64"]  # draft
+    routing.allowed_networks: ["10.20.0.0/24", "fd00:20::/64"]
     routing.transport: smtp
     smtp.next_hop: "egress-east.internal.example.org:25"
     smtp.tls_policy: verify

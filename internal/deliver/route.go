@@ -127,12 +127,12 @@ func (a *run) chooseStatic(k, from int) (string, int) {
 	for {
 		i, route := firstStatic(a.g.selection, a.l.From, a.l.Recipients[k].Address, from, finalRoute(a.g.routes[a.l.Route]))
 		if route != "" {
-			return a.permitted(route), len(a.g.selection)
+			return a.choice(k, route), len(a.g.selection)
 		}
 
 		if i < len(a.g.selection) && a.g.selection[i].Lookup != "" {
 			if route, stop := a.mapRoute(k, a.g.selection[i]); stop {
-				return a.permitted(route), len(a.g.selection)
+				return a.choice(k, route), len(a.g.selection)
 			}
 
 			from = i + 1
@@ -155,11 +155,20 @@ func (a *run) chooseStatic(k, from int) (string, int) {
 
 		route, stop := a.luaRoute(k, a.g.selection[i].Lua)
 		if stop {
-			return a.permitted(route), len(a.g.selection)
+			return a.choice(k, route), len(a.g.selection)
 		}
 
 		from = i + 1
 	}
+}
+
+// choice is permitted for recipient k, which stays where it is when the
+// rules forbid the route.
+func (a *run) choice(k int, to string) string {
+	r := a.permitted(to)
+	a.sel.kept[k] = a.sel.kept[k] || r == "" && to != ""
+
+	return r
 }
 
 // permitted is a choice, or "" for one the route rules forbid: an
@@ -429,6 +438,9 @@ type selection struct {
 	held []string
 	next []int
 	ran  map[string]bool
+	// kept marks a recipient whose choice the route rules ignored: it stays
+	// on its route, and no sender route chooses again.
+	kept []bool
 }
 
 // selectBefore runs the entries before the first hook entry, so that a
@@ -436,7 +448,7 @@ type selection struct {
 // (ARCHITECTURE "Scope of precedence").
 func (a *run) selectBefore() {
 	n := len(a.l.Recipients)
-	a.sel = &selection{chosen: make([]string, n), closed: make([]bool, n), held: make([]string, n), next: make([]int, n), ran: map[string]bool{}}
+	a.sel = &selection{chosen: make([]string, n), closed: make([]bool, n), held: make([]string, n), next: make([]int, n), ran: map[string]bool{}, kept: make([]bool, n)}
 
 	for k := range n {
 		if !a.eligible(k) {
@@ -493,7 +505,7 @@ func (a *run) advance() {
 			if a.hk != nil {
 				if r := a.hk[k].routes[c.Hook]; r != "" {
 					// A scanner's choice meets the same route rules.
-					a.sel.chosen[k], a.sel.closed[k] = a.permitted(r), true
+					a.sel.chosen[k], a.sel.closed[k] = a.choice(k, r), true
 
 					break
 				}
@@ -520,6 +532,7 @@ func (a *run) selectAfter() {
 	}
 
 	a.advance()
+	a.selectSender()
 
 	for k := range a.sel.closed {
 		a.sel.closed[k] = true
@@ -761,22 +774,8 @@ func routeSelection(ic config.Instance) []Choice {
 
 	for _, e := range ic.RouteSelection {
 		switch {
-		case e.MapRef != "" && ic.Maps[e.MapRef].Dynamic():
-			allowed := map[string]bool{}
-			for _, r := range e.Routes {
-				allowed[r] = true
-			}
-
-			out = append(out, Choice{Lookup: e.MapRef, Allowed: allowed, BySender: e.LookupKey == "sender", Final: e.FinalRecipients})
-		case e.MapRef != "" && ic.Maps[e.MapRef].Regexp():
-			out = append(out, Choice{Re: regexpMap(ic.Maps[e.MapRef]), BySender: e.LookupKey == "sender", Final: e.FinalRecipients})
 		case e.MapRef != "":
-			m := map[string]string{}
-			for k, v := range ic.Maps[e.MapRef].Entries {
-				m[mapKey(k)] = v[0]
-			}
-
-			out = append(out, Choice{Map: m, BySender: e.LookupKey == "sender", Final: e.FinalRecipients})
+			out = append(out, mapChoice(ic, e))
 		case e.HookRef != "":
 			out = append(out, Choice{Hook: e.HookRef})
 		case e.LuaRef != "":
@@ -789,26 +788,66 @@ func routeSelection(ic config.Instance) []Choice {
 	return out
 }
 
+// mapChoice is the entry of a transport map.
+func mapChoice(ic config.Instance, e config.RouteChoice) Choice {
+	c := Choice{BySender: e.LookupKey == "sender", Final: e.FinalRecipients}
+
+	switch m := ic.Maps[e.MapRef]; {
+	case m.Dynamic():
+		c.Lookup, c.Allowed = e.MapRef, map[string]bool{}
+		for _, r := range e.Routes {
+			c.Allowed[r] = true
+		}
+	case m.Regexp():
+		c.Re = regexpMap(m)
+	default:
+		c.Map = map[string]string{}
+		for k, v := range m.Entries {
+			c.Map[mapKey(k)] = v[0]
+		}
+	}
+
+	return c
+}
+
 // plans are the parts of a generation that open files or connections.
 type plans struct {
-	lua *luaStages
-	sel []Choice
+	lua     *luaStages
+	sel     []Choice
+	senders senderPlan
 	// maps holds the clients of the maps behind a lookup connection (M5);
 	// it closes with the generation.
 	maps   *lookupconn.Set
 	limits map[string]lookup.Map
 }
 
+// lookups are the entries whose map is behind a lookup connection.
+func (p *plans) lookups() []*Choice {
+	var out []*Choice
+
+	for i := range p.sel {
+		if p.sel[i].Lookup != "" {
+			out = append(out, &p.sel[i])
+		}
+	}
+
+	for _, r := range p.senders.rules {
+		if r.byMap != nil && r.byMap.Lookup != "" {
+			out = append(out, r.byMap)
+		}
+	}
+
+	return out
+}
+
 // openMaps is the route selection and the destination limit maps with the
 // clients they need.
 func (p *plans) openMaps(files *lookup.Files, instance string, ic config.Instance, routes map[string]config.Route) error {
-	p.sel = routeSelection(ic)
+	p.sel, p.senders = routeSelection(ic), newSenderPlan(ic)
 	want := map[string]bool{}
 
-	for _, c := range p.sel {
-		if c.Lookup != "" {
-			want[c.Lookup] = true
-		}
+	for _, c := range p.lookups() {
+		want[c.Lookup] = true
 	}
 
 	limited := map[string]bool{}
@@ -834,10 +873,8 @@ func (p *plans) openMaps(files *lookup.Files, instance string, ic config.Instanc
 		p.maps = set
 	}
 
-	for i := range p.sel {
-		if p.sel[i].Lookup != "" {
-			p.sel[i].Dyn = p.maps.Maps[p.sel[i].Lookup]
-		}
+	for _, c := range p.lookups() {
+		c.Dyn = p.maps.Maps[c.Lookup]
 	}
 
 	p.limits = map[string]lookup.Map{}

@@ -185,8 +185,11 @@ type run struct {
 	// limits a rate reduction lowers (M7.1).
 	source netip.Addr
 
-	// bindFailed records a failed source bind during an mx pass.
+	// bindFailed records a failed source bind during an mx pass, tried its
+	// addresses, and reopens when the first paused exchanger opens again.
 	bindFailed bool
+	tried      int
+	reopens    time.Time
 
 	mu       sync.Mutex
 	deadline time.Time // current lease deadline
@@ -424,11 +427,15 @@ func (a *run) viaHop(ctx context.Context, route Route, env smtp.Envelope, sendId
 	}
 
 	lk, err := a.connect(ctx, a.hopKey(route), func(ctx context.Context) (net.Conn, error) {
-		return a.s.dialHop(ctx, route.Source, nw, addr)
+		return a.s.dialHop(context.WithValue(ctx, networksKey{}, route.Networks), route.Source, nw, addr)
 	})
 	if err != nil {
 		if errors.Is(err, errOwnEndpoint) {
 			a.s.cfg.Log.Error("the route leads back to this instance", "route", a.l.Route, "next_hop", route.NextHop)
+		}
+
+		if errors.Is(err, errOutsideNetworks) {
+			a.s.cfg.Log.Error("the next hop is outside routing.allowed_networks", "route", a.l.Route, "next_hop", route.NextHop)
 		}
 
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, dialReason(ctx, err))
@@ -950,6 +957,8 @@ func dialReason(ctx context.Context, err error) string {
 		return reasonBind
 	case errors.Is(err, errOwnEndpoint):
 		return reasonOwnEndpoint
+	case errors.Is(err, errOutsideNetworks):
+		return reasonOutsideNetworks
 	case errors.Is(err, errFamilyDisabled):
 		return reasonFamilyNoTarget
 	case errors.As(err, &dns):

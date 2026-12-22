@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -35,13 +36,34 @@ type Preview struct {
 	UnknownLua string `json:"unknown_lua_binding,omitempty"`
 	UnknownMap string `json:"unknown_map,omitempty"`
 	NextHop    string `json:"next_hop,omitempty"`
+	// SenderRule is the smtp.sender_routes position that decided (from 1),
+	// Group its route group with Members as weighed. Which member takes a
+	// recipient depends on its job, so Route is empty without one.
+	SenderRule int             `json:"sender_rule,omitempty"`
+	Group      string          `json:"route_group,omitempty"`
+	Members    []PreviewMember `json:"route_group_members,omitempty"`
 	// Deferred is the reason an attempt would defer instead.
 	Deferred string `json:"deferred,omitempty"`
 }
 
+// PreviewMember is a route of a group with its weight.
+type PreviewMember struct {
+	Route  string `json:"route"`
+	Weight uint64 `json:"weight"`
+}
+
+// PreviewJob names a queued recipient, by its queue ID and position, whose
+// share of a route group the preview computes as delivery did. Members left
+// out then, for an exhausted budget or a pause, are in deliver's log.
+type PreviewJob struct {
+	QueueID   string
+	Recipient int
+	Without   []string
+}
+
 // PreviewRoute builds the preview for sender and recipient on instance.
 // route is the inbound route; empty takes it from smtpd.inbound_domains.
-func PreviewRoute(c config.Config, instance, sender, recipient, route string) (Preview, error) {
+func PreviewRoute(c config.Config, instance, sender, recipient, route string, job PreviewJob) (Preview, error) {
 	ic, ok := c.Instances[instance]
 	if !ok {
 		return Preview{}, fmt.Errorf("unknown instance %q", instance)
@@ -72,22 +94,34 @@ func PreviewRoute(c config.Config, instance, sender, recipient, route string) (P
 		return Preview{}, fmt.Errorf("unknown route %q", p.Inbound)
 	}
 
+	previewSelection(ic, in, sender, recipient, &p)
+	settle(c.Routes, config.ArchiveRoutes(c), in, &p)
+
+	if p.Entry == 0 && p.Route == p.Inbound && in.Transport != "srsmail" && !in.FinalDelivery && in.Transport != "discard" {
+		p.NextHop = ""
+
+		previewSender(c, ic, instance, sender, job, &p)
+		settle(c.Routes, config.ArchiveRoutes(c), in, &p)
+	}
+
+	return p, nil
+}
+
+// previewSelection walks smtp.route_selection.
+func previewSelection(ic config.Instance, in config.Route, sender, recipient string, p *Preview) {
 	sel := routeSelection(ic)
+	final := in.FinalDelivery || in.Transport == "discard"
 
 	switch {
-	case (in.FinalDelivery || in.Transport == "discard") && !hasFinalChoice(sel):
+	case final && !hasFinalChoice(sel):
 		p.Route, p.Why = p.Inbound, "final delivery route: never selected again"
 	case in.Transport == "srsmail":
 		p.Route, p.Why = p.Inbound, "srsmail route: its recipients take no part in route selection"
 	case len(sel) == 0:
 		p.Route, p.Why = p.Inbound, "no smtp.route_selection"
 	default:
-		previewWalk(sel, sender, recipient, in.FinalDelivery || in.Transport == "discard", &p)
+		previewWalk(sel, sender, recipient, final, p)
 	}
-
-	settle(c.Routes, config.ArchiveRoutes(c), in, &p)
-
-	return p, nil
 }
 
 // settle applies what delivery applies to a chosen route: a choice of
@@ -178,6 +212,76 @@ func previewWalk(sel []Choice, sender, recipient string, final bool, p *Preview)
 	}
 }
 
+// previewSender walks smtp.sender_routes for a recipient that route
+// selection left on the relay host.
+func previewSender(c config.Config, ic config.Instance, instance, sender string, job PreviewJob, p *Preview) {
+	plan := newSenderPlan(ic)
+	if plan.relayHost == "" {
+		plan.relayHost = string(c.RoutingDefaults.RelayHost)
+	}
+
+	if p.Inbound != plan.relayHost {
+		return
+	}
+
+	for i, r := range plan.rules {
+		if !r.matches(sender) {
+			continue
+		}
+
+		route := r.route
+
+		switch {
+		case r.byMap != nil && r.byMap.Lookup != "":
+			p.Route, p.SenderRule, p.UnknownMap, p.Why = "", i+1, r.byMap.Lookup, "the lookup service decides at the attempt; preview runs no live lookup"
+
+			return
+		case r.byMap != nil:
+			hit := false
+			if route, hit, _ = staticHit(*r.byMap, sender, ""); !hit {
+				continue
+			}
+		case r.group != "":
+			previewGroup(plan, r.group, instance, i, job, p)
+
+			return
+		}
+
+		p.Route, p.SenderRule, p.Why = route, i+1, fmt.Sprintf("smtp.sender_routes entry %d", i+1)
+
+		return
+	}
+
+	p.Why += "; no smtp.sender_routes entry matches"
+}
+
+func previewGroup(plan senderPlan, group, instance string, rule int, job PreviewJob, p *Preview) {
+	g := plan.groups[group]
+	p.Route, p.SenderRule, p.Group = "", rule+1, group
+
+	var free []groupMember
+
+	for _, m := range g.members {
+		p.Members = append(p.Members, PreviewMember{Route: m.route, Weight: m.weight})
+
+		if !slices.Contains(job.Without, m.route) {
+			free = append(free, m)
+		}
+	}
+
+	if job.QueueID == "" {
+		p.Why = "the job and the recipient decide which member of the route group sends; name them for the choice"
+
+		return
+	}
+
+	if len(free) == 0 {
+		free = g.members
+	}
+
+	p.Route, p.Why = pickMember(free, instance, job.QueueID, job.Recipient, g.version), fmt.Sprintf("smtp.sender_routes entry %d: member of route group %s by the recipient's share", rule+1, group)
+}
+
 // WritePreview writes p as text or JSON. The text says that the preview
 // describes a candidate, not a recorded decision.
 func WritePreview(w io.Writer, p Preview, asJSON bool) error {
@@ -196,6 +300,10 @@ func WritePreview(w io.Writer, p Preview, asJSON bool) error {
 	_, err := fmt.Fprintf(w, "preview (candidate configuration, not a recorded decision; addresses are the effective envelope after aliases and rewrites, automatic copies keep their route)\ninstance:  %s\nsender:    %s\nrecipient: %s\ninbound:   %s\n", p.Instance, sender, p.Recipient, p.Inbound)
 	if err != nil {
 		return err
+	}
+
+	if p.SenderRule > 0 && p.Route == "" {
+		return writeSender(w, p)
 	}
 
 	switch {
@@ -221,6 +329,25 @@ func WritePreview(w io.Writer, p Preview, asJSON bool) error {
 	case p.NextHop != "":
 		_, err = fmt.Fprintf(w, "next hop:  %s\n", p.NextHop)
 	}
+
+	return err
+}
+
+// writeSender ends a preview whose sender route leaves the route open.
+func writeSender(w io.Writer, p Preview) error {
+	out := fmt.Sprintf("sender:    smtp.sender_routes entry %d\n", p.SenderRule)
+
+	for _, m := range p.Members {
+		out += fmt.Sprintf("member:    %s of group %s, weight %d\n", m.Route, p.Group, m.Weight)
+	}
+
+	if p.UnknownMap != "" {
+		out += "route:     unknown (map " + p.UnknownMap + ")\n"
+	} else {
+		out += "route:     one of the members\n"
+	}
+
+	_, err := io.WriteString(w, out+"why:       "+p.Why+"\n")
 
 	return err
 }

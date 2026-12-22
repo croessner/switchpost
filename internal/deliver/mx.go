@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dnsres"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/mtasts"
@@ -58,6 +59,8 @@ type MXConfig struct {
 	// resolution").
 	Budget time.Duration
 	Self   Self
+	// Outage pauses an exchanger after repeated failures (M12.1).
+	Outage config.TargetOutage
 	// MaxAddresses bounds the distinct addresses tried per pass, failed
 	// connections included; MaxSessions the SMTP sessions.
 	MaxAddresses, MaxSessions int
@@ -431,24 +434,35 @@ func (a *run) viaMX(ctx context.Context, route Route, env smtp.Envelope, sendIdx
 	}
 
 	if sessions == 0 && !errors.Is(res.Err, errBudgetWait) {
-		reason := reasonMXUnreachable
-
-		switch {
-		case ctx.Err() != nil:
-			reason = queuewire.ReasonCancelled
-		case a.bindFailed:
-			// A source address that is not there says nothing about the
-			// exchangers.
-			reason = reasonBind
-		}
-
-		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
+		return a.noExchanger(ctx, sendIdx, results)
 	}
 
 	a.collect(ctx, res, route, sendIdx, results)
 	exchangerReasons(sendIdx, results, last)
 
 	return results
+}
+
+// noExchanger defers the recipients of a pass without a session.
+func (a *run) noExchanger(ctx context.Context, sendIdx []int, results []queuewire.Result) []queuewire.Result {
+	reason := reasonMXUnreachable
+
+	switch {
+	case ctx.Err() != nil:
+		reason = queuewire.ReasonCancelled
+	case a.tried == 0 && !a.reopens.IsZero():
+		reason = reasonMXPaused
+
+		for _, k := range sendIdx {
+			results[k].NotBefore = a.reopens
+		}
+	case a.bindFailed:
+		// A source address that is not there says nothing about the
+		// exchangers.
+		reason = reasonBind
+	}
+
+	return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
 }
 
 // tlsOptional reports a message tagged "TLS-Required: No" without
@@ -526,12 +540,26 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 
 	targets = a.preferOpen(route, targets)
 
-	for i, t := range targets {
-		if i >= m.MaxAddresses || sessions >= m.MaxSessions || ctx.Err() != nil {
+	a.reopens = time.Time{}
+	a.tried = 0
+
+	for _, t := range targets {
+		if a.tried >= m.MaxAddresses || sessions >= m.MaxSessions || ctx.Err() != nil {
 			return res, sessions, last, false
 		}
 
+		key := outageKey(a.exchangerKey(route, t))
+
+		probe, open := a.enterExchanger(key)
+		if !open {
+			complete = false
+
+			continue
+		}
+
 		if r, stop := a.beforeDial(ctx, route, t, env, sendIdx, sessions, res); stop {
+			a.judged(key, probe, hostNeutral, t)
+
 			res = r
 
 			break
@@ -541,9 +569,7 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 			return a.s.dialAddr(ctx, route.Source, netip.AddrPortFrom(t.addr, m.Port))
 		})
 		if err != nil {
-			var bind *bindError
-
-			a.bindFailed = a.bindFailed || errors.As(err, &bind)
+			a.dialFailed(ctx, key, probe, err, t)
 
 			complete = false
 
@@ -555,6 +581,8 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 		local, ct, reused := lk.conn.LocalAddr(), t.clientTLS(route.TLS), lk.sess != nil
 		a.tlsFrom = t.policySources()
 		res = a.transact(ctx, route, ct, lk, t.host, env, sendIdx, data)
+
+		a.judged(key, probe, sessionVerdict(ctx.Err() != nil, a.sent(res, sendIdx)), t)
 
 		if errors.Is(res.Err, errBudgetWait) || errors.Is(res.Err, errBudgetUnavailable) {
 			// Nothing was sent; the budget is this egress's, not the
@@ -580,6 +608,37 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 	}
 
 	return res, sessions, last, complete
+}
+
+// enterExchanger starts a try unless the exchanger is paused, which costs
+// neither a try nor budget.
+func (a *run) enterExchanger(key linkKey) (probe, open bool) {
+	wait, probe := a.s.hosts.enter(a.s.cfg.MX.Outage, key, time.Now())
+	if wait.IsZero() {
+		a.tried++
+
+		return probe, true
+	}
+
+	if a.reopens.IsZero() || wait.Before(a.reopens) {
+		a.reopens = wait
+	}
+
+	return false, false
+}
+
+func (a *run) dialFailed(ctx context.Context, key linkKey, probe bool, err error, t target) {
+	var bind *bindError
+
+	a.bindFailed = a.bindFailed || errors.As(err, &bind)
+	a.judged(key, probe, dialVerdict(ctx.Err() != nil, err), t)
+}
+
+// judged records a try of an exchanger and tells the operator of a pause.
+func (a *run) judged(key linkKey, probe bool, v hostVerdict, t target) {
+	if a.s.hosts.done(a.s.cfg.MX.Outage, key, probe, v, time.Now()) {
+		a.s.cfg.Log.Warn("mail exchanger paused after repeated failures", "route", a.l.Route, "host", t.host, "address", t.addr.String(), "pause", a.s.cfg.MX.Outage.Pause.Std().String())
+	}
 }
 
 // beforeDial checks the egress budget and outbound.connect before an

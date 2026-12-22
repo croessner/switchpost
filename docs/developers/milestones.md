@@ -142,7 +142,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 **Walkthrough:** [Route groups](../../ARCHITECTURE.md#weighted-route-groups-and-limits-per-source-ip) · [Routing sequence](../../ARCHITECTURE.md#recipient-and-sender-routing-sequence) · [TLS maps](../../ARCHITECTURE.md#tls-maps-for-partner-connections) · [TLS-RPT](../../ARCHITECTURE.md#separate-tls-rpt-service)
 
-- [ ] **M12.1** Routing: weighted route groups with failover to another member before a transaction is uncertain, sender routes including the empty sender rule, `routing.relay_transport_ref`, `routing.mailbox_transport_ref`, an explicit null relay host, `routing.allowed_networks` for internal routes, and outage keys per exchanger.
+- [x] **M12.1** Routing: weighted route groups with failover to another member before a transaction is uncertain, sender routes including the empty sender rule, `routing.relay_transport_ref`, `routing.mailbox_transport_ref`, an explicit null relay host, `routing.allowed_networks` for internal routes, and outage keys per exchanger.
 - [ ] **M12.2** Partner TLS: the policy map (`smtp.policy_map_ref`, `smtp.tls_profiles`), `tls_policy: fingerprint` with SPKI pins, and `verify` on MX routes.
 - [ ] **M12.3** DANE and MTA-STS: the durable policy cache shared through PostgreSQL, a resolver cache, the local DNSSEC validator, and TLSA and STS evidence in the attempt record.
 - [ ] **M12.4** TLS-RPT: reports by mail, the replicated service on PostgreSQL, and receiving reports, which stays off by default.

@@ -194,8 +194,11 @@ type Route struct {
 	// Receive sees it for an srsmail route's egress identity, the
 	// provider that validates return addresses (M6.1).
 	// Required except with transport discard (validateRouteNextHop).
-	NextHop       string `cfg:"smtp.next_hop,format=nexthop,reload=next_attempt,view=receive|queue|deliver"`
-	FinalDelivery bool   `cfg:"smtp.final_delivery,default=false,reload=next_attempt"`
+	NextHop string `cfg:"smtp.next_hop,format=nexthop,reload=next_attempt,view=receive|queue|deliver"`
+	// AllowedNetworks (M12.1) are the only networks the fixed TCP next hop
+	// may be reached in, whatever its name resolves to.
+	AllowedNetworks []string `cfg:"routing.allowed_networks,format=cidr,max=32,reload=next_attempt"`
+	FinalDelivery   bool     `cfg:"smtp.final_delivery,default=false,reload=next_attempt"`
 	// TemporaryReplies (M5) are regular expressions (RE2) over
 	// "phase code text" of a permanent reply of the next hop, the text
 	// as received with its enhanced code, such as
@@ -702,6 +705,10 @@ type Instance struct {
 	// and is bound for good (ARCHITECTURE "Recipient and sender routing
 	// sequence"; M3.4 WP-9a).
 	RouteSelection []RouteChoice `cfg:"smtp.route_selection,max=32,reload=restart,view=deliver"`
+	// RouteGroups and SenderRoutes choose for external recipients that
+	// route selection left on the relay host (M12.1).
+	RouteGroups  map[string]RouteGroup `cfg:"smtp.route_groups,max=64,reload=next_attempt,view=deliver"`
+	SenderRoutes []SenderRoute         `cfg:"smtp.sender_routes,max=64,reload=next_attempt,view=deliver"`
 	// DNSProfile names the resolver profile of mx routes (M3.4 WP-2b).
 	DNSProfile Ref `cfg:"dns.profile_ref,ref=dns_profiles,reload=restart,view=deliver"`
 	// DNSCheckProfile is the resolver of receive's DNS checks (M5): the
@@ -726,7 +733,7 @@ type Instance struct {
 	MXLimits MXLimits `cfg:"smtp.mx_limits,reload=restart,view=deliver"`
 	// TargetOutage pauses an endpoint after consecutive connection or
 	// handshake failures; the queue manager applies it (M2.4).
-	TargetOutage TargetOutage `cfg:"smtp.target_outage,draft,reload=restart,view=queue"`
+	TargetOutage TargetOutage `cfg:"smtp.target_outage,draft,reload=restart,view=queue|deliver"`
 
 	RuntimeDirectory string   `cfg:"core.runtime_directory,draft,format=abspath,reload=restart,view=receive|cleanup|queue|deliver"`
 	IPC              IPCPeers `cfg:"core.ipc,draft,reload=restart,view=receive|cleanup|queue|deliver"`
@@ -1190,7 +1197,9 @@ type InboundDomain struct {
 	// error defers. Entries with smtpd.domain win; the postmaster
 	// address, reports and previews know static domains only.
 	DomainMap string `cfg:"smtpd.domain_map_ref,maxlen=255,reload=next_transaction"`
-	Route     Ref    `cfg:"smtpd.route_ref,required,ref=routes,reload=next_transaction"`
+	// Route is where the domain's mail goes; without it routing.defaults
+	// name the route for the domain's class (M12.1).
+	Route Ref `cfg:"smtpd.route_ref,ref=routes,reload=next_transaction"`
 	// RecipientsMap names the lookup.maps entry that lists the domain's
 	// recipients: a miss rejects with rcpt.unknown, an error defers with
 	// rcpt.lookup_unavailable. Without it every local part is accepted.
@@ -1434,9 +1443,46 @@ type Concurrency struct {
 
 // RoutingDefaults names default routes by destination role.
 type RoutingDefaults struct {
-	// RelayHost is the route of recipients outside the served domains;
-	// MX routing without it is not implemented.
-	RelayHost Ref `cfg:"routing.relayhost_ref,ref=routing.routes,reload=next_transaction"`
+	// RelayHost is the route of recipients outside the served domains. An
+	// explicit null (M12.1) clears an inherited one and sends them by MX on
+	// the route DirectMX; without the field they are refused.
+	RelayHost Ref `cfg:"routing.relayhost_ref,nullable,ref=routing.routes,reload=next_transaction"`
+	// RelayTransport and MailboxTransport (M12.1) are the routes of served
+	// domains without a smtpd.route_ref: of class relay, and of every other
+	// class. Neither ever falls back to the relay host or to MX.
+	RelayTransport   Ref `cfg:"routing.relay_transport_ref,nullable,ref=routing.routes,reload=next_transaction"`
+	MailboxTransport Ref `cfg:"routing.mailbox_transport_ref,nullable,ref=routing.routes,reload=next_transaction"`
+}
+
+// DirectMX is the route an explicit null relay host stands for: SMTP to the
+// recipient domain's mail exchangers with the defaults of a route.
+const DirectMX = "direct-mx"
+
+// RouteGroup spreads recipients over routes by weight (M12.1).
+type RouteGroup struct {
+	Members []GroupMember `cfg:"smtp.members,required,nonempty,max=64,reload=next_attempt"`
+}
+
+// GroupMember is one route of a group with its share of the recipients.
+type GroupMember struct {
+	RouteRef Ref   `cfg:"smtp.route_ref,required,ref=routing.routes,reload=parent"`
+	Weight   int64 `cfg:"smtp.weight,required,min=1,max=1000000,reload=parent"`
+}
+
+// SenderRoute chooses the route of an external recipient no
+// smtp.route_selection entry decided, by the effective envelope sender: the
+// null sender, a sender domain, a map, or every sender. The first match
+// wins and names a route or a group.
+type SenderRoute struct {
+	EmptySender  bool   `cfg:"smtp.empty_envelope_sender,reload=parent"`
+	SenderDomain string `cfg:"smtp.sender_domain,format=hostname,reload=parent"`
+	// SenderMap names a lookup.maps entry asked with the sender's address,
+	// then with @domain; a hit names a route. Routes are those a map behind
+	// a lookup connection may name.
+	SenderMap string   `cfg:"smtp.sender_map_ref,maxlen=64,reload=parent"`
+	Routes    []string `cfg:"smtp.route_allowlist_ref,maxlen=64,max=256,reload=parent"`
+	RouteRef  Ref      `cfg:"smtp.route_ref,ref=routing.routes,reload=parent"`
+	GroupRef  string   `cfg:"smtp.route_group_ref,maxlen=64,reload=parent"`
 }
 
 // DKIM2Daemon is dkim2.daemon: the loopback endpoint of the pinned

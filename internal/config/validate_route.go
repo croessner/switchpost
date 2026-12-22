@@ -128,6 +128,21 @@ func validateSelectionLoops(c *Config, fail func(Code, Path, string, ...Source),
 		for i, e := range in.RouteSelection {
 			selectionRoutes(in, e, ip, ip.Child("smtp.route_selection").Index(i), check)
 		}
+
+		for i, e := range in.SenderRoutes {
+			sp := ip.Child("smtp.sender_routes").Index(i)
+			check(string(e.RouteRef), sp.Child("smtp.route_ref"))
+
+			if e.SenderMap != "" {
+				mapRoutes(in, RouteChoice{MapRef: e.SenderMap, Routes: e.Routes}, ip, sp, check)
+			}
+		}
+
+		for _, g := range sortedKeys(in.RouteGroups) {
+			for i, m := range in.RouteGroups[g].Members {
+				check(string(m.RouteRef), ip.Child("smtp.route_groups").Child(g).Child("smtp.members").Index(i).Child("smtp.route_ref"))
+			}
+		}
 	}
 }
 

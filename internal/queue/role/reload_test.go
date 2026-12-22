@@ -78,10 +78,10 @@ func TestStartView(t *testing.T) {
 // until it is classified, so a reload can never leave it silently stale.
 func TestQueueLeavesClassified(t *testing.T) {
 	live := []string{
-		"logging.level", "routing.defaults/routing.relayhost_ref", "dsn.templates/",
+		"logging.level", "routing.defaults/routing.", "dsn.templates/",
 		"core.instances/*/core.postmaster", "core.instances/*/core.soft_bounce", "core.instances/*/dsn.",
 		"core.instances/*/smtpd.inbound_domains/*/smtpd.domain", "core.instances/*/smtpd.inbound_domains/*/smtpd.route_ref",
-		"core.instances/*/routing.defaults/routing.relayhost_ref", "core.instances/*/queue.retry/queue.dsn_max_age",
+		"core.instances/*/routing.defaults/routing.", "core.instances/*/queue.retry/queue.dsn_max_age",
 		// The config.check and ops.explain runtime starts anew with each
 		// activation (M4.5 WP-3).
 		"core.instances/*/lua.", "core.instances/*/lookup.maps/",
@@ -98,7 +98,7 @@ func TestQueueLeavesClassified(t *testing.T) {
 	}
 	unused := []string{
 		// Deliver's and receive's values the queue view carries.
-		"routing.routes/*/smtp.tls_", "routing.routes/*/smtp.auth/", "routing.routes/*/forwarding.srsmail/", "routing.routes/*/smtp.temporary_replies", "routing.routes/*/smtp.chunking", "routing.routes/*/smtp.connection_reuse/", "routing.routes/*/smtp.provenance/", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipients_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.domain_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipient_class",
+		"routing.routes/*/smtp.tls_", "routing.routes/*/smtp.auth/", "routing.routes/*/forwarding.srsmail/", "routing.routes/*/smtp.temporary_replies", "routing.routes/*/smtp.chunking", "routing.routes/*/smtp.connection_reuse/", "routing.routes/*/smtp.provenance/", "routing.routes/*/routing.allowed_networks", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipients_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.domain_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipient_class",
 		"core.instances/*/queue.handoff_timeout",
 	}
 

@@ -127,7 +127,7 @@ func (r *reloader) reload(ctx context.Context) error {
 	}
 
 	r.svc.cfg.Telemetry.prime(routes)
-	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: plan.sel, Maps: plan.maps, LimitMaps: plan.limits, Hooks: regs, LocalName: localName(ic), Timeouts: ic.SMTPTimeouts, Lua: plan.lua})
+	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: plan.sel, Senders: plan.senders, Maps: plan.maps, LimitMaps: plan.limits, Hooks: regs, LocalName: localName(ic), Timeouts: ic.SMTPTimeouts, Lua: plan.lua})
 	r.active, active = routes, true
 
 	r.review.Close()

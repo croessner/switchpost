@@ -21,7 +21,18 @@ import (
 func (s *Service) deliver(c *ipc.Conn, m ipc.Message) error {
 	switch m.Op {
 	case queuewire.OpReserve:
+		var req queuewire.Reserve
+		if len(m.Body) > 0 {
+			if err := ipc.DecodeBody(m, &req); err != nil {
+				return s.reply(c, "", nil, err)
+			}
+		}
+
 		l, ok, err := s.reserve()
+		if req.Paused {
+			l.Paused = s.out.pausedRoutes(s.cfg.Clock.Now())
+		}
+
 		if err == nil && !ok {
 			return c.WriteMessage(queuewire.OpIdle, queuewire.Idle{RetryAfter: s.cfg.IdleRetry})
 		}

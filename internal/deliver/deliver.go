@@ -87,6 +87,9 @@ type Route struct {
 	// (M11).
 	Chunking bool
 	Reuse    config.ConnectionReuse
+	// Networks are the only ones a fixed next hop may be in; empty allows
+	// every one (M12.1).
+	Networks []netip.Prefix
 	// Provenance passes the origin of messages to the next hop (M11.3).
 	Provenance config.RouteProvenance
 	// Auth is the service login of a fixed relay host (M4.4 WP-3b); nil
@@ -118,6 +121,8 @@ type Config struct {
 	Routes   map[string]Route
 	// Selection is smtp.route_selection in order (M3.4 WP-9a).
 	Selection []Choice
+	// Senders are smtp.sender_routes with their groups (M12.1).
+	Senders senderPlan
 	// SelectionMaps holds the lookup clients of Selection's transport
 	// maps behind a connection (M5); they close with the generation.
 	SelectionMaps *lookupconn.Set
@@ -164,6 +169,7 @@ type Service struct {
 	cfg   Config
 	gens  *generation.Set[gen]
 	links *links // connections kept between transactions (M11.2)
+	hosts *exchangers
 	// closed is a test hook called when a generation closed.
 	closed func(id uint64)
 }
@@ -175,6 +181,7 @@ type Service struct {
 type gen struct {
 	routes    map[string]Route
 	selection []Choice
+	senders   senderPlan
 	hooks     []*hookhost.Reg
 	local     string
 	timeouts  config.SMTPTimeouts
@@ -188,6 +195,7 @@ type Update struct {
 	ID        uint64
 	Routes    map[string]Route
 	Selection []Choice
+	Senders   senderPlan
 	Maps      *lookupconn.Set
 	LimitMaps map[string]lookup.Map
 	Hooks     []*hookhost.Reg
@@ -198,7 +206,7 @@ type Update struct {
 
 // Activate makes u the generation of new attempts.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, maps: u.Maps, limits: u.LimitMaps, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua})
+	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, senders: u.Senders, maps: u.Maps, limits: u.LimitMaps, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua})
 }
 
 // Generation is the id of the active generation.
@@ -289,8 +297,8 @@ func New(cfg Config) *Service {
 		cfg.MX.Log = cfg.Log
 	}
 
-	s.cfg, s.links = cfg, newLinks(cfg.Parallel)
-	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, hooks: cfg.Hooks, local: cfg.LocalName, timeouts: cfg.Timeouts, lua: cfg.Lua}, func(id uint64, g gen) {
+	s.cfg, s.links, s.hosts = cfg, newLinks(cfg.Parallel), newExchangers()
+	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, senders: cfg.Senders, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, hooks: cfg.Hooks, local: cfg.LocalName, timeouts: cfg.Timeouts, lua: cfg.Lua}, func(id uint64, g gen) {
 		closeHooks(id, g)
 
 		if s.closed != nil {
@@ -368,10 +376,18 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
+// reserveRequest asks for the paused routes where a route group may avoid
+// them.
+func (s *Service) reserveRequest() queuewire.Reserve {
+	_, g := s.gens.Current()
+
+	return queuewire.Reserve{Paused: len(g.senders.groups) > 0}
+}
+
 // once reserves one lease and runs it. It returns how long to wait before
 // the next reservation.
 func (s *Service) once(hard context.Context, q *queueConn, h *hand) (time.Duration, error) {
-	m, err := q.call(queuewire.OpReserve, queuewire.Reserve{}, time.Now().Add(connectTime))
+	m, err := q.call(queuewire.OpReserve, s.reserveRequest(), time.Now().Add(connectTime))
 	if err != nil || m.Op != queuewire.OpLease {
 		// No work is ready at once for the last connection.
 		h.release()

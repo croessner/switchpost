@@ -97,7 +97,7 @@ func buildRoutes(c config.Config, ic config.Instance, gate *relayGate) (map[stri
 
 		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", Discard: r.Transport == "discard", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
-			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse, Provenance: r.Provenance}
+			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse, Provenance: r.Provenance, Networks: networks(r.AllowedNetworks)}
 
 		if r.Transport == "srsmail" {
 			s, err := routeSRSMail(r)
@@ -114,6 +114,19 @@ func buildRoutes(c config.Config, ic config.Instance, gate *relayGate) (map[stri
 	}
 
 	return routes, nil
+}
+
+// networks parses CIDR lists the configuration checked.
+func networks(list []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(list))
+
+	for _, s := range list {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			out = append(out, p)
+		}
+	}
+
+	return out
 }
 
 // routeSRSMail reads the srsmail settings of a route; the token file is
@@ -247,7 +260,7 @@ func unverifiedTLS(host string, required bool) *smtp.ClientTLS {
 
 // mxConfig builds the resolver and the self set of mx routes.
 func mxConfig(c config.Config, ic config.Instance) (MXConfig, error) {
-	m := MXConfig{MaxAddresses: int(ic.MXLimits.MaxAddresses), MaxSessions: int(ic.MXLimits.MaxSessions), Port: 25}
+	m := MXConfig{MaxAddresses: int(ic.MXLimits.MaxAddresses), MaxSessions: int(ic.MXLimits.MaxSessions), Port: 25, Outage: ic.TargetOutage}
 	m.Self = Self{Names: map[string]bool{strings.ToLower(ic.Hostname): true}, Addrs: map[netip.Addr]bool{}}
 
 	// EHLO names are no claim to an exchanger name: one may be another
@@ -421,7 +434,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Timeouts: ic.SMTPTimeouts, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, SelectionMaps: plan.maps, LimitMaps: plan.limits, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
+		LocalName: local, Timeouts: ic.SMTPTimeouts, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, Senders: plan.senders, SelectionMaps: plan.maps, LimitMaps: plan.limits, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},

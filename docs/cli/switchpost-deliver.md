@@ -102,6 +102,9 @@ Flags:
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--instance string` | instance (required when the configuration has more than one) |
 | `--json` | write JSON |
+| `--queue-id string` | queue ID of a job, for its share of a route group |
 | `--recipient string` | effective envelope recipient, after aliases and rewrites (required) |
+| `--recipient-index int` | position of the recipient in that job, from 0 |
 | `--route string` | inbound route of a relayed recipient (default: from smtpd.inbound_domains) |
 | `--sender string` | effective envelope sender, <> for the null reverse-path (required) |
+| `--without stringSlice` | group members left out at the attempt, as deliver logged them |

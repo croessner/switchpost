@@ -65,6 +65,7 @@ func validate(d *decoder, c *Config) {
 	validateQuotas(c, fail, at)
 	validateRouteSelection(c, fail)
 	validateSelectionLoops(c, fail, at)
+	validateSenderRoutes(c, fail)
 	validateBind(c, fail)
 	validateDSN(c, fail)
 	validateAdmission(c, fail)
@@ -472,7 +473,9 @@ func validateDomains(in Instance, ip Path, c *Config, fail func(Code, Path, stri
 			fail(CodeConflict, dp.Child("smtpd.domain"), "static domains come before every smtpd.domain_map_ref, so reports and route previews, which know static domains only, agree with receive")
 		}
 
-		if _, ok := c.Routes[string(dom.Route)]; !ok {
+		if dom.Route == "" {
+			fail(CodeRequired, dp.Child("smtpd.route_ref"), "a route, here or for the domain's class in routing.defaults: routing.relay_transport_ref for relay, else routing.mailbox_transport_ref")
+		} else if _, ok := c.Routes[string(dom.Route)]; !ok {
 			fail(CodeUnknownReference, dp.Child("smtpd.route_ref"), "the name of a routing.routes entry")
 		}
 	}
@@ -760,6 +763,7 @@ func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
 		validateRouteSRSMail(c.Routes, name, fail)
 		validateRouteGRPC(c, c.Routes[name], Path{"routing.routes", name}, fail)
 		validateRouteSession(c.Routes[name], Path{"routing.routes", name}, fail)
+		validateAllowedNetworks(c.Routes[name], Path{"routing.routes", name}, fail)
 		validateRemovedFields(c.Routes[name].DeliveryHeaders.Remove, Path{"routing.routes", name, "smtp.delivery_headers", "smtp.remove"}, fail)
 
 		for i, e := range c.Routes[name].TemporaryReplies {
@@ -807,6 +811,16 @@ func validateRouteProvenance(r Route, p Path, fail func(Code, Path, string, ...S
 		fail(CodeConflict, p.Child("smtp.xclient"), "routing.transport: smtp")
 	case v.XClient && !slices.Contains(v.Attributes, "ADDR"):
 		fail(CodeRequired, p.Child("smtp.attributes"), "ADDR: XCLIENT without the address leaves the next hop with this server's own")
+	}
+
+	validateProvenanceAttributes(v, p, fail)
+}
+
+func validateProvenanceAttributes(v RouteProvenance, p Path, fail func(Code, Path, string, ...Source)) {
+	for i, a := range v.Attributes {
+		if !v.XForward && (a == "IDENT" || a == "SOURCE") {
+			fail(CodeConflict, p.Child("smtp.attributes").Index(i), "an XCLIENT attribute; "+a+" needs smtp.xforward")
+		}
 	}
 
 	uniqueAttributes(v.Attributes, p, "smtp.attributes", fail)
