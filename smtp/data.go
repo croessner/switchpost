@@ -7,7 +7,7 @@ import (
 )
 
 // contentScanner accounts for message content independently of its
-// framing, so DATA and the later BDAT reader share one implementation. It
+// framing, so DATA and BDAT share one implementation. It
 // counts octets, measures lines and detects bare CR and bare LF across
 // arbitrary chunk boundaries.
 type contentScanner struct {
@@ -165,6 +165,9 @@ func (d *DataReader) ContentError() Kind { return d.scan.errKind }
 
 // Terminated reports whether the genuine terminator was consumed.
 func (d *DataReader) Terminated() bool { return d.state == dataDone }
+
+// drain reads to the terminator: DATA has no earlier reply boundary.
+func (d *DataReader) drain(b *body) { _, _ = io.Copy(io.Discard, b) }
 
 // Read implements io.Reader.
 func (d *DataReader) Read(p []byte) (int, error) {

@@ -133,6 +133,9 @@ type ServerConfig struct {
 	// client that pipelines anyway is served, or closed with
 	// ForbidUnauthPipelining.
 	NoPipelining, NoLimits bool
+	// Chunking offers CHUNKING and takes messages with BDAT (RFC 3030).
+	// Without it a BDAT command ends the session.
+	Chunking bool
 	// HandshakeTimeout bounds a TLS handshake, default 30 s and never more
 	// than CommandTimeout.
 	HandshakeTimeout time.Duration
@@ -538,9 +541,19 @@ func (s *session) readDeadline(d time.Duration) error {
 
 // step reads and executes one command.
 func (s *session) step() error {
+	cmd, ok, err := s.command()
+	if err != nil || !ok {
+		return err
+	}
+
+	return s.admit(cmd)
+}
+
+// command reads one command; ok is false when the line got its reply here.
+func (s *session) command() (cmd Command, ok bool, err error) {
 	if !s.cfg.Now().Before(s.end) {
 		// Buffered commands do not extend the session deadline.
-		return s.timeout()
+		return cmd, false, s.timeout()
 	}
 
 	wait := s.cfg.CommandTimeout
@@ -550,10 +563,10 @@ func (s *session) step() error {
 
 	if err := s.readDeadline(wait); err != nil {
 		if errors.Is(err, ErrShutdown) {
-			return s.closeWith(replyUnavailable, ErrShutdown)
+			return cmd, false, s.closeWith(replyUnavailable, ErrShutdown)
 		}
 
-		return err
+		return cmd, false, err
 	}
 
 	limit := maxServerCommandLine
@@ -577,25 +590,29 @@ func (s *session) step() error {
 	s.since = time.Now()
 
 	if err != nil {
-		return s.readError(err)
+		return cmd, false, s.readError(err)
 	}
 
 	if s.closing {
-		return s.closeWith(replyLimit, ErrSessionLimit)
+		return cmd, false, s.closeWith(replyLimit, ErrSessionLimit)
 	}
 
-	cmd, err := ParseCommand(line)
-	if err != nil {
-		return s.refuse(replyUnknown, true)
+	if cmd, err = ParseCommand(line); err != nil {
+		if len(line) >= 4 && strings.EqualFold(string(line[:4]), "BDAT") {
+			// Octets of unknown number follow.
+			return cmd, false, s.closeWith(replyUnavailable, ErrPipelinedData)
+		}
+
+		return cmd, false, s.refuse(replyUnknown, true)
 	}
 
 	s.verb = cmd.Verb
 
 	if err := CheckCommandLength(cmd.Verb, len(line)+2, s.ext); err != nil {
-		return s.refuse(replyTooLong, false)
+		return cmd, false, s.refuse(replyTooLong, false)
 	}
 
-	return s.admit(cmd)
+	return cmd, true, nil
 }
 
 // admit answers a command after a refused session or one pipelined
@@ -603,7 +620,7 @@ func (s *session) step() error {
 func (s *session) admit(cmd Command) error {
 	if s.refused && cmd.Verb != "QUIT" {
 		s.refusedCmds++
-		if s.refusedCmds > refusedCommands {
+		if s.refusedCmds > refusedCommands || cmd.Verb == "BDAT" {
 			return s.closeWith(replyLimit, ErrSessionLimit)
 		}
 
@@ -621,7 +638,7 @@ func (s *session) admit(cmd Command) error {
 // group: any command before PIPELINING was offered, the commands RFC
 // 2920 §3.1 names (the hello commands, DATA, VRFY, EXPN, TURN, NOOP),
 // STARTTLS (RFC 3207 §4.2), AUTH (RFC 4954 §4) and the other commands
-// that change the session (ETRN, ATRN, BDAT, XCLIENT). It is checked
+// that change the session (ETRN, ATRN, XCLIENT). It is checked
 // before the command runs, so a refused or unoffered one ends the group
 // too. QUIT ends the session anyway. AUTH PLAIN with an initial
 // response may be followed: it completes in one exchange without a
@@ -630,7 +647,7 @@ func (s *session) groupEnds(cmd Command) bool {
 	switch cmd.Verb {
 	case "QUIT":
 		return false
-	case "MAIL", "RCPT", "RSET":
+	case "MAIL", "RCPT", "RSET", "BDAT":
 		return !s.extended || s.cfg.NoPipelining
 	case "AUTH":
 		mech, _, hasInitial, ok := splitAuth(cmd)
@@ -664,11 +681,11 @@ func (s *session) timeout() error {
 }
 
 func (s *session) dispatch(cmd Command) error {
-	if s.needsTLS(cmd.Verb) {
-		if cmd.Verb == "BDAT" {
-			return s.closeWith(replyUnavailable, ErrPipelinedData)
-		}
+	if cmd.Verb == "BDAT" {
+		return s.cmdBdat(cmd)
+	}
 
+	if s.needsTLS(cmd.Verb) {
 		return s.refuse(replyTLSRequired, true)
 	}
 
@@ -696,10 +713,6 @@ func (s *session) dispatch(cmd Command) error {
 		return s.cmdQuit(cmd)
 	case "VRFY", "HELP":
 		return s.cmdInfo(cmd)
-	case "BDAT":
-		// Without CHUNKING the octets that follow cannot be told apart from
-		// commands; never interpret them.
-		return s.closeWith(replyUnavailable, ErrPipelinedData)
 	case "STARTTLS", "AUTH", "XCLIENT":
 		return s.cmdSecurity(cmd)
 	case "EXPN", "TURN", "ETRN", "ATRN", "BURL":
@@ -809,6 +822,10 @@ func (s *session) helloReply(extended bool) Reply {
 		}
 
 		lines = append(lines, "SIZE "+strconv.FormatInt(s.cfg.MaxMessageBytes, 10))
+		if s.cfg.Chunking {
+			lines = append(lines, "CHUNKING")
+		}
+
 		if !s.cfg.NoLimits {
 			lines = append(lines, limitsLine(s.rcptMax(), s.cfg.MaxMessages))
 		}
@@ -1179,14 +1196,19 @@ func (s *session) cmdData(cmd Command) error {
 		return err
 	}
 
-	return s.receive()
+	dr, err := s.r.DataReader(DataOptions{MaxSize: s.cfg.MaxMessageBytes, MaxLineLength: s.cfg.MaxDataLine, DiscardBudget: s.cfg.DataDiscard})
+	if err != nil {
+		return err
+	}
+
+	return s.receive(dr)
 }
 
 // body is the reader handed to Handler.Data. It arms the DATA deadline for
 // every read and records what the handler observed.
 type body struct {
 	s       *session
-	dr      *DataReader
+	dr      content
 	sawEOF  bool
 	syncErr error
 	active  time.Duration // time spent waiting in reads
@@ -1250,7 +1272,8 @@ func (b *body) Read(p []byte) (int, error) {
 	case err == nil:
 	case errors.Is(err, io.EOF):
 		b.sawEOF = true
-	case errors.Is(err, ErrSyncLost):
+	case !b.dr.Terminated():
+		// Recoverable errors leave the framing in step.
 		b.syncErr = err
 	}
 
@@ -1259,12 +1282,7 @@ func (b *body) Read(p []byte) (int, error) {
 
 // receive runs Handler.Data and sends its outcome. An unknown outcome closes
 // the session without a reply, so a published message is never refused.
-func (s *session) receive() error {
-	dr, err := s.r.DataReader(DataOptions{MaxSize: s.cfg.MaxMessageBytes, MaxLineLength: s.cfg.MaxDataLine, DiscardBudget: s.cfg.DataDiscard})
-	if err != nil {
-		return err
-	}
-
+func (s *session) receive(dr content) error {
 	b := &body{s: s, dr: dr}
 
 	res, err := s.callData(b)
@@ -1274,12 +1292,22 @@ func (s *session) receive() error {
 
 	handlerSawEOF := b.sawEOF
 
+	// An abandoned message was never complete: whatever the handler says,
+	// the client gets the answer to its command.
+	if c, ok := dr.(*chunkSource); ok && c.next != nil {
+		return s.dispatch(*c.next)
+	}
+
 	if res.Close {
 		return ErrHandlerClosed
 	}
 
 	if !dr.Terminated() && b.syncErr == nil {
-		_, _ = io.Copy(io.Discard, b)
+		dr.drain(b)
+
+		if c, ok := dr.(*chunkSource); ok && !c.synced {
+			b.syncErr = c.err
+		}
 	}
 
 	positive := anyPositive(res.Replies)
@@ -1388,6 +1416,8 @@ func (s *session) dataReplies(b *body, res DataResult) ([]Reply, error) {
 
 func (s *session) dataSyncLost(err error) error {
 	switch {
+	case s.closingWrite:
+		return err // the 421 is out
 	case errors.Is(err, ErrShutdown):
 		return s.closeWith(replyUnavailable, ErrShutdown)
 	case errors.Is(err, ErrSlowData):

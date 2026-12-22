@@ -70,6 +70,14 @@ func (r *Reader) readByte() (byte, error) {
 	return b, err
 }
 
+// readSome reads what is available, at least one octet, into p.
+func (r *Reader) readSome(p []byte) (int, error) {
+	n, err := r.br.Read(p)
+	r.offset += int64(n)
+
+	return n, err
+}
+
 // readFailure converts an error of the underlying reader. started reports
 // whether part of the current unit was already read.
 func (r *Reader) readFailure(err error, started bool) error {
