@@ -47,7 +47,7 @@ type Server struct {
 
 	header string
 	users  map[string]Identity
-	leaf   testpki.Leaf
+	cert   tls.Certificate
 	g      *grpc.Server
 
 	mu   sync.Mutex
@@ -68,16 +68,23 @@ func Start(t testing.TB, serviceUser, servicePassword string, users map[string]I
 		t.Fatal(err)
 	}
 
-	s := &Server{Addr: l.Addr().String(), CA: ca, users: users, leaf: leaf,
-		header: basicHeader(serviceUser, servicePassword)}
-	s.serve(l)
+	s := New(serviceUser, servicePassword, users, leaf.Cert)
+	s.Addr, s.CA = l.Addr().String(), ca
+	s.Serve(l)
 	t.Cleanup(s.Stop)
 
 	return s
 }
 
-func (s *Server) serve(l net.Listener) {
-	g := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{s.leaf.Cert}, MinVersion: tls.VersionTLS12})))
+// New is a server with the certificate cert that is not serving yet, for
+// a rehearsal peer outside a test (mailprobe authfake); Serve starts it.
+func New(serviceUser, servicePassword string, users map[string]Identity, cert tls.Certificate) *Server {
+	return &Server{users: users, cert: cert, header: basicHeader(serviceUser, servicePassword)}
+}
+
+// Serve answers on l in the background until Stop.
+func (s *Server) Serve(l net.Listener) {
+	g := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{s.cert}, MinVersion: tls.VersionTLS12})))
 	authv1.RegisterAuthServiceServer(g, s)
 
 	s.mu.Lock()
@@ -109,7 +116,7 @@ func (s *Server) Restart(t testing.TB) {
 		t.Fatal(err)
 	}
 
-	s.serve(l)
+	s.Serve(l)
 }
 
 // SetDown makes every call fail as unavailable until it is cleared.

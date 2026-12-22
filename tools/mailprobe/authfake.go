@@ -1,0 +1,108 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+package main
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+
+	"github.com/croessner/switchpost/internal/nauthilus/nauthilustest"
+)
+
+// authfake serves a synthetic Nauthilus AuthService for rehearsals: it
+// checks the caller's Basic service credential and answers password
+// checks from a file of test identities. It never talks to a real
+// Nauthilus and logs no credential.
+func authfake(args []string) error {
+	fs := flag.NewFlagSet("authfake", flag.ExitOnError)
+	listen := fs.String("listen", ":9443", "address to listen on")
+	cert := fs.String("cert", "", "PEM file with the private key and certificate chain (required)")
+	service := fs.String("service", "", "file with the service credential as user:password (required)")
+	users := fs.String("users", "", `JSON file of test identities: {"login": {"password": "...", "account": "..."}} (required)`)
+	_ = fs.Parse(args)
+
+	if *cert == "" || *service == "" || *users == "" {
+		return errors.New("authfake: -cert, -service and -users are required")
+	}
+
+	c, err := tls.LoadX509KeyPair(*cert, *cert)
+	if err != nil {
+		return fmt.Errorf("authfake: %w", err)
+	}
+
+	user, pass, err := serviceCredential(*service)
+	if err != nil {
+		return err
+	}
+
+	ids, err := identities(*users)
+	if err != nil {
+		return err
+	}
+
+	l, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+
+	s := nauthilustest.New(user, pass, ids, c)
+	s.Serve(l)
+	fmt.Printf("authfake listening on %s with %d identities\n", *listen, len(ids))
+
+	select {}
+}
+
+// serviceCredential reads "user:password" from the first line of path.
+func serviceCredential(path string) (string, string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", fmt.Errorf("authfake: %w", err)
+	}
+
+	line, _, _ := strings.Cut(string(data), "\n")
+
+	user, pass, ok := strings.Cut(strings.TrimRight(line, "\r"), ":")
+	if !ok || user == "" || pass == "" {
+		return "", "", errors.New("authfake: the service file holds no user:password line")
+	}
+
+	return user, pass, nil
+}
+
+// identities reads the test identities; each needs a password and an
+// account.
+func identities(path string) (map[string]nauthilustest.Identity, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("authfake: %w", err)
+	}
+
+	var raw map[string]struct {
+		Password string `json:"password"`
+		Account  string `json:"account"`
+	}
+
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("authfake: %s: %w", path, err)
+	}
+
+	out := make(map[string]nauthilustest.Identity, len(raw))
+
+	for login, id := range raw {
+		if login == "" || id.Password == "" || id.Account == "" {
+			return nil, fmt.Errorf("authfake: %s: every identity needs a login, a password and an account", path)
+		}
+
+		out[login] = nauthilustest.Identity{Password: id.Password, Account: id.Account}
+	}
+
+	return out, nil
+}

@@ -11,6 +11,8 @@
 //	                 accepted, by Message-ID and size only
 //	mailprobe check  compares what was accepted with what arrived: every
 //	                 accepted message exactly once
+//	mailprobe authfake serves a synthetic Nauthilus AuthService that answers
+//	                 password checks from a file of test identities
 //
 // Records are JSON lines without content. The Message-ID of a probe is
 // <run.sequence@mailprobe.invalid>, so records of different runs never mix.
@@ -51,6 +53,8 @@ func main() {
 		err = sink(os.Args[2:])
 	case "check":
 		err = check(os.Args[2:], os.Stdout)
+	case "authfake":
+		err = authfake(os.Args[2:])
 	default:
 		usage()
 	}
@@ -63,7 +67,7 @@ func main() {
 
 // usage prints the subcommands and exits.
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: mailprobe send|sink|check [flags]")
+	fmt.Fprintln(os.Stderr, "usage: mailprobe send|sink|check|authfake [flags]")
 	os.Exit(2)
 }
 
