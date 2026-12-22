@@ -191,6 +191,52 @@ func TestBatchLoss(t *testing.T) {
 	}
 }
 
+// TestBatchShutdown: a request that hangs ends with the close deadline,
+// not with its own longer one.
+func TestBatchShutdown(t *testing.T) {
+	c := &batches{status: []int{http.StatusOK}, hold: make(chan struct{})}
+	cfg, sig, reg := batchFixture(t, c)
+
+	defer close(c.hold)
+
+	x := NewSpans(cfg, BatchConfig{Buffer: 16, Batch: 1, Interval: time.Hour, Timeout: time.Minute}, sig)
+	x.Span(span("s"))
+	time.Sleep(50 * time.Millisecond)
+
+	begin := time.Now()
+
+	x.Close()
+
+	if d := time.Since(begin); d > closeTime+time.Second {
+		t.Fatalf("closing took %v", d)
+	}
+
+	if !has(t, reg, `switchpost_telemetry_dropped_total{signal="traces",reason="shutdown"} 1`) {
+		t.Error("the cut record is not counted")
+	}
+}
+
+// TestPartialRejection: only the records the collector refused are lost.
+func TestPartialRejection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(message(nil, 1, varint(nil, 1, 1)))
+	}))
+	defer srv.Close()
+
+	reg := metrics.New(0)
+	x := NewSpans(Config{Endpoint: srv.URL, Log: slog.New(slog.DiscardHandler)}, quick, NewSignals(reg))
+
+	for range 3 {
+		x.Span(span("s"))
+	}
+
+	x.Close()
+
+	if !has(t, reg, `switchpost_telemetry_dropped_total{signal="traces",reason="export_failed"} 1`) {
+		t.Error("lost records counted wrongly")
+	}
+}
+
 // TestRecords: the local log is written unchanged whatever the export
 // does; the copy carries level, text, attributes by group and the span.
 func TestRecords(t *testing.T) {

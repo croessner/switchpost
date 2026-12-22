@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 35
+const schemaVersion = 36
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -312,9 +312,11 @@ var schema = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS sp_copy_receipt_expires ON sp_copy_receipt (namespace, expires)`,
 
-	// Version 35 (M7.1): the delivery class of a job (queue.Envelope.Class)
-	// and the span context of its acceptance (queue.Envelope.Trace).
+	// Version 35 (M7.1): the delivery class of a job (queue.Envelope.Class).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS class text NOT NULL DEFAULT ''`,
+
+	// Version 36 (M7.1): the span context of a job's acceptance
+	// (queue.Envelope.Trace).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS trace text NOT NULL DEFAULT ''`,
 }
 

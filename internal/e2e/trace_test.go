@@ -130,6 +130,13 @@ func (c *traceSink) ServeHTTP(_ http.ResponseWriter, r *http.Request) {
 	records(b, func(r []byte) { c.spans = append(c.spans, readSpan(r)) })
 }
 
+func (c *traceSink) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.spans = nil
+}
+
 // named returns the spans of a name in export order.
 func (c *traceSink) named(name string) []tracedSpan {
 	c.mu.Lock()
@@ -189,6 +196,15 @@ otel.tls: {otel.tls_profile_ref: collector}
 		return "250 2.1.5 ok"
 	}
 	e.relay.mu.Unlock()
+
+	// A discarded transaction before it is a submission of its own.
+	c := e.dial()
+	expect(t, c.cmd("EHLO client.example.test"), "250")
+	expect(t, c.cmd("MAIL FROM:<sender@example.test>"), "250 ")
+	expect(t, c.cmd("RSET"), "250 ")
+	expect(t, c.cmd("NOOP"), "250 ")
+	eventually(t, "the discarded submission", func() bool { return len(sink.named("submission")) == 1 && len(sink.named("smtp_command noop")) == 0 })
+	sink.reset()
 
 	expect(t, send(t, e.dial(), "sender@example.test", []string{"ben@example.org"}, message), "250 2.0.0 Queued as ")
 	eventually(t, "the first attempt exported", func() bool { return len(sink.named("delivery")) == 1 })

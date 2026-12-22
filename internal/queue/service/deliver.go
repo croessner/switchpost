@@ -408,11 +408,16 @@ func (s *Service) lastAttempts(ctx context.Context, qid queue.QueueID, rcpts []i
 		return nil
 	}
 
+	wanted := make(map[int]bool, len(rcpts))
+	for _, i := range rcpts {
+		wanted[i] = true
+	}
+
 	// Events come in recorded order: the last one with an attempt stands.
 	prior := map[int]int64{}
 
 	for _, e := range events {
-		if e.Attempt > 0 && (before == 0 || e.Attempt < before) && slices.Contains(rcpts, e.Recipient) {
+		if e.Attempt > 0 && (before == 0 || e.Attempt < before) && wanted[e.Recipient] {
 			prior[e.Recipient] = e.Attempt
 		}
 	}

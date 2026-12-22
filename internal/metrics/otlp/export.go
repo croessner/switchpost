@@ -186,6 +186,8 @@ func retryAfter(resp *http.Response) time.Duration {
 type stageError struct {
 	stage string
 	err   error
+	// rejected is the count of a partial rejection.
+	rejected uint64
 }
 
 func (e *stageError) Error() string { return e.err.Error() }
@@ -308,7 +310,7 @@ func post(ctx context.Context, cfg Config, body []byte, what string) error {
 	}
 
 	if n > 0 {
-		return &stageError{stage: "rejected", err: fmt.Errorf("collector rejected %d %s", n, what)}
+		return &stageError{stage: "rejected", rejected: n, err: fmt.Errorf("collector rejected %d %s", n, what)}
 	}
 
 	return nil

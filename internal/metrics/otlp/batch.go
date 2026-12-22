@@ -50,6 +50,9 @@ type Batcher[T any] struct {
 	ch     chan T
 	stop   chan struct{}
 	done   chan struct{}
+	// ctx ends closeTime after Close, a request under way included.
+	ctx    context.Context //nolint:containedctx // the exporter's own lifetime
+	cancel context.CancelFunc
 
 	// The exporter's own state: the batch being filled or sent again, the
 	// current failure's cause and the time a throttling collector named.
@@ -80,6 +83,8 @@ type Records struct{ *Batcher[record] }
 func newBatcher[T any](cfg Config, b BatchConfig, signal string, encode func([]T, Config) []byte, s *Signals) *Batcher[T] {
 	x := &Batcher[T]{cfg: cfg, bounds: b, signal: signal, encode: encode, counts: s, ch: make(chan T, b.Buffer), stop: make(chan struct{}), done: make(chan struct{})}
 
+	x.ctx, x.cancel = context.WithCancel(context.Background()) //nolint:gosec // Close cancels it
+
 	go x.run()
 
 	return x
@@ -102,8 +107,12 @@ func (x *Batcher[T]) lost(reason string, n int) {
 // Close exports what waits, within a short deadline, and ends the
 // exporter.
 func (x *Batcher[T]) Close() {
+	t := time.AfterFunc(closeTime, x.cancel)
+	defer t.Stop()
+
 	close(x.stop)
 	<-x.done
+	x.cancel()
 }
 
 // closeTime bounds the exports after Close.
@@ -145,7 +154,7 @@ func (x *Batcher[T]) send(d time.Duration) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), d)
+	ctx, cancel := context.WithTimeout(x.ctx, d)
 	defer cancel()
 
 	err := post(ctx, x.cfg, x.encode(x.batch, x.cfg), "records")
@@ -161,7 +170,15 @@ func (x *Batcher[T]) send(d time.Duration) {
 			return
 		}
 
-		x.lost("export_failed", len(x.batch))
+		n := len(x.batch)
+
+		// A partial success names how many records it refused.
+		var st *stageError
+		if errors.As(err, &st) && st.rejected > 0 {
+			n = int(min(st.rejected, uint64(n))) //nolint:gosec // at most the batch
+		}
+
+		x.lost("export_failed", n)
 	}
 
 	x.batch = nil
@@ -183,9 +200,7 @@ func again(err error) bool {
 
 // drain sends the rest until the close deadline and counts what is left.
 func (x *Batcher[T]) drain() {
-	end := time.Now().Add(closeTime)
-
-	for time.Now().Before(end) {
+	for x.ctx.Err() == nil {
 		for len(x.batch) < x.bounds.Batch && len(x.ch) > 0 {
 			x.batch = append(x.batch, <-x.ch)
 		}
@@ -194,7 +209,7 @@ func (x *Batcher[T]) drain() {
 			return
 		}
 
-		x.send(time.Until(end))
+		x.send(closeTime)
 
 		if len(x.batch) > 0 {
 			break // the collector does not take it

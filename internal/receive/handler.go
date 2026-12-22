@@ -320,7 +320,7 @@ func (s *session) facts() sessionFacts {
 
 // Mail decides MAIL FROM under the instance's soft bounce.
 func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
-	s.trace.End(false)
+	s.endTrace()
 
 	ctx, s.trace = timing.Root(ctx, "submission", timing.Attr{Key: "switchpost.listener", Value: s.listener}, timing.Attr{Key: "switchpost.session_id", Value: s.sid})
 
@@ -904,6 +904,10 @@ func (s *session) Data(ctx context.Context, body io.Reader) smtp.DataResult {
 func (s *session) replied(verb string, code int, took time.Duration) {
 	s.tel.reply(timing.With(context.Background(), s.trace), s.listener, verb, code, took)
 
+	if verb == "MAIL" && code/100 != 2 {
+		s.endTrace()
+	}
+
 	if verb == "CONNECT" && !s.opened.IsZero() {
 		timing.Observe(timing.Setup, time.Since(s.opened), s.listener, replyClass(code))
 		s.opened = time.Time{}
@@ -1209,7 +1213,18 @@ func (s *session) result(rp smtp.Reply) smtp.DataResult {
 	return smtp.DataResult{Replies: out}
 }
 
+// endTrace ends the span of a transaction without a final content reply.
+func (s *session) endTrace() {
+	s.trace.End(false)
+	s.trace = nil
+}
+
 func (s *session) Reset(context.Context) {
+	// The final reply to the content ends the span itself (replied).
+	if s.dataStart.IsZero() {
+		s.endTrace()
+	}
+
 	s.from, s.sender, s.eightBit, s.rcpts, s.origins, s.sources = "", "", false, nil, 0, nil
 	s.requireTLS, s.smtputf8 = false, false
 	s.ret, s.envID = "", ""
@@ -1273,7 +1288,7 @@ func (s *session) pinTransaction() {
 func (s *session) releaseTransaction() {
 	// A transaction that ended before its content; after the final reply
 	// the span has ended already.
-	s.trace.End(false)
+	s.endTrace()
 
 	if s.gens != nil {
 		s.gens.release(s.txGen)
