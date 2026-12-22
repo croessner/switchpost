@@ -41,7 +41,7 @@ var (
 	replyTooMany      = smtp.Reply{Code: 452, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 5, Detail: 3}, Lines: []string{"Too many recipients"}}
 	replyHeaderTooBig = smtp.Reply{Code: 552, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 3, Detail: 4}, Lines: []string{"Header section too large"}}
 	replyMalformed    = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 0}, Lines: []string{"Message content malformed"}}
-	replyGrantDenied  = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"No valid grant for this copy"}}
+	replyGrantDenied  = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}, Lines: []string{"No valid grant for this copy"}}
 	replyCopyConflict = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"This copy was accepted with other content"}}
 	replyTooManyHops  = smtp.Reply{Code: 554, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 4, Detail: 6}, Lines: []string{"Too many hops"}}
 )

@@ -138,3 +138,15 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// TestVector fixes the token's form: srsmail carries the same vector for
+// its own implementation.
+func TestVector(t *testing.T) {
+	c := Copy{ID: sha256.Sum256([]byte("branch")), Digest: sha256.Sum256([]byte("Subject: v\r\n\r\nbody\r\n")), Expires: time.Unix(1800000000, 0),
+		Sender: "SRS0=x@srs.example", Recipient: "\"a b\"@dest.example", RequireTLS: true}
+
+	const want = "1.84x2TIqgC2V49CVKTcbZtQ-I-pJuJw6nhZvRtwfNhmI.1800000000.Pn9zY4WbeKhRkNXrVsaWhDfrEX-Okw8ltYZJ1FTb-2g.08Mm3F0LKdZBYClY9HaBX4OTOMCfqvHj9a76h5V0id0"
+	if got := c.Sign([]byte("0123456789abcdef0123456789abcdef")); got != want {
+		t.Fatalf("token %s, want %s", got, want)
+	}
+}

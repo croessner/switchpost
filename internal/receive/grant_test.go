@@ -87,15 +87,15 @@ func TestPreparedGrant(t *testing.T) {
 		rcpts               []string
 		want                string
 	}{
-		"no grant":        {"", from, grantBody, []string{to}, "550 5.7.1"},
+		"no grant":        {"", from, grantBody, []string{to}, "451 4.7.1"},
 		"empty":           {" " + copygrant.Keyword, from, grantBody, []string{to}, "501 "},
-		"malformed":       {" " + copygrant.Keyword + "=1.x", from, grantBody, []string{to}, "550 5.7.1"},
-		"expired":         {param(expired), from, grantBody, []string{to}, "550 5.7.1"},
-		"foreign key":     {" " + copygrant.Keyword + "=" + foreign.Sign(bytes.Repeat([]byte("x"), copygrant.MinKey)), from, grantBody, []string{to}, "550 5.7.1"},
-		"other sender":    {param(valid), "other@forward.test", grantBody, []string{to}, "550 5.7.1"},
-		"other recipient": {param(valid), from, grantBody, []string{"anna@example.test"}, "550 5.7.1"},
-		"two recipients":  {param(valid), from, grantBody, []string{to, to}, "550 5.7.1"},
-		"other bytes":     {param(valid), from, grantBody + "more\r\n", []string{to}, "550 5.7.1"},
+		"malformed":       {" " + copygrant.Keyword + "=1.x", from, grantBody, []string{to}, "451 4.7.1"},
+		"expired":         {param(expired), from, grantBody, []string{to}, "451 4.7.1"},
+		"foreign key":     {" " + copygrant.Keyword + "=" + foreign.Sign(bytes.Repeat([]byte("x"), copygrant.MinKey)), from, grantBody, []string{to}, "451 4.7.1"},
+		"other sender":    {param(valid), "other@forward.test", grantBody, []string{to}, "451 4.7.1"},
+		"other recipient": {param(valid), from, grantBody, []string{"anna@example.test"}, "451 4.7.1"},
+		"two recipients":  {param(valid), from, grantBody, []string{to, to}, "451 4.7.1"},
+		"other bytes":     {param(valid), from, grantBody + "more\r\n", []string{to}, "451 4.7.1"},
 	} {
 		if rp := submitCopy(t, addr, tc.sender, tc.param, tc.body, tc.rcpts...); !strings.HasPrefix(rp, tc.want) {
 			t.Errorf("%s: %q, want %s", name, rp, tc.want)

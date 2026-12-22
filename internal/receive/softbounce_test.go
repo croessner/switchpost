@@ -87,7 +87,7 @@ func TestSoftBounceClassified(t *testing.T) {
 		"replyOverLimit": replyOverLimit, "replyHeaderTooBig": replyHeaderTooBig, "replyMalformed": replyMalformed, "replyTooManyHops": replyTooManyHops,
 		"replyVerifyTooBig": replyVerifyTooBig, "replyUnknownRcptDomain": replyUnknownRcptDomain, "replyUnknownHelo": replyUnknownHelo,
 		"replyUnknownClient": replyUnknownClient, "replyUnknownSenderDomain": replyUnknownSenderDomain,
-		"replyLoginRequired": replyLoginRequired, "replyGrantDenied": replyGrantDenied, "replyCopyConflict": replyCopyConflict,
+		"replyLoginRequired": replyLoginRequired, "replyCopyConflict": replyCopyConflict,
 	}
 
 	found := permanentReplies(t)

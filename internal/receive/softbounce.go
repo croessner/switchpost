@@ -34,7 +34,7 @@ const (
 var policyRefusals = []smtp.Reply{
 	replyConnectDenied, replyHeloDenied, replySenderDenied, replyRelayDenied,
 	replyUnknownRecipient, replyRcptDenied, replyDataDenied, replyMessageDenied,
-	replyHeaderDenied, replyOverLimit, replyVerifyTooBig, replyGrantDenied, replyCopyConflict,
+	replyHeaderDenied, replyOverLimit, replyVerifyTooBig, replyCopyConflict,
 	replyUnknownRcptDomain, replyUnknownHelo, replyUnknownClient, replyUnknownSenderDomain,
 }
 

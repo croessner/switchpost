@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -16,12 +17,21 @@ import (
 // copyCheck verifies the grant of a prepared copy (M6.1, ARCHITECTURE
 // "Forwarding without shared queue access"): MAIL carries the token, RCPT
 // binds it to the envelope and the end of data to the bytes. Without a
-// key every method accepts.
+// key every method accepts. A refusal is temporary and logged: two parts
+// of one installation disagree, most likely about the key, and a permanent
+// reply would return every forward to its sender.
 type copyCheck struct {
+	log   *slog.Logger
 	key   []byte
 	token copygrant.Token
 	// granted is the copy after its recipient; nil before.
 	granted *copygrant.Copy
+}
+
+func (c *copyCheck) refuse(cause string) smtp.Reply {
+	c.log.Warn("prepared copy refused: no valid grant", "cause", cause)
+
+	return replyGrantDenied
 }
 
 // keyword is the extension the listener offers for grants, empty without
@@ -44,12 +54,12 @@ func (c *copyCheck) mail(from smtp.MailFrom, now time.Time) smtp.Reply {
 
 	p, ok := smtp.Lookup(from.Params, copygrant.Keyword)
 	if !ok {
-		return replyGrantDenied
+		return c.refuse("missing")
 	}
 
 	var err error
 	if c.token, err = copygrant.Parse(p.Value, now); err != nil {
-		return replyGrantDenied
+		return c.refuse(err.Error())
 	}
 
 	return smtp.Reply{}
@@ -62,12 +72,12 @@ func (c *copyCheck) rcpt(sender string, to smtp.RcptTo, requireTLS bool) smtp.Re
 	}
 
 	if c.granted != nil {
-		return replyGrantDenied
+		return c.refuse("second recipient")
 	}
 
 	g, err := c.token.Verify(c.key, sender, to.Path.Local+"@"+to.Path.Domain, requireTLS)
 	if err != nil {
-		return replyGrantDenied
+		return c.refuse(err.Error())
 	}
 
 	c.granted = &g
@@ -78,7 +88,7 @@ func (c *copyCheck) rcpt(sender string, to smtp.RcptTo, requireTLS bool) smtp.Re
 // content compares the received bytes with the granted ones.
 func (c *copyCheck) content(sum []byte) smtp.Reply {
 	if c.key != nil && (c.granted == nil || string(sum) != string(c.granted.Digest[:])) {
-		return replyGrantDenied
+		return c.refuse("other content")
 	}
 
 	return smtp.Reply{}

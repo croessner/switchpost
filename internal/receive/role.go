@@ -503,7 +503,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.listener, sess.ingress = l.name, l.cfg.Protocol
 
 	sess.milterService, sess.removeBcc, sess.addMissingHeaders, sess.prepared = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders, lc.Prepared
-	sess.grant.key = g.grantKeys[l.name]
+	sess.grant.key, sess.grant.log = g.grantKeys[l.name], r.o.Log.With("listener", l.name)
 	sess.redirectAccounts, sess.redirectMarker, sess.redirectRoute = lc.RedirectAccounts, g.redirectMarker, string(ic.RoutingDefaults.RelayHost)
 	sess.srsModes, sess.srsBindings = g.srsModes, g.srsBindings
 
