@@ -1414,6 +1414,12 @@ type TLSRPTOrganization struct {
 	Transports   []string `cfg:"tlsrpt.transports,enum=https|mailto,max=2,reload=restart"`
 	DKIMSelector string   `cfg:"tlsrpt.dkim_selector,format=hostname,maxlen=63,reload=restart"`
 	DKIMKey      Secret   `cfg:"tlsrpt.dkim_key,reload=restart"`
+	// Receive takes the reports others send over HTTPS about ReceiveDomains
+	// (M12.4) and keeps them in ReceiveDirectory for the retention.
+	Receive          bool     `cfg:"tlsrpt.receive_reports,default=false,reload=restart"`
+	ReceiveDomains   []string `cfg:"tlsrpt.receive_domains,format=hostname,max=10000,maxlen=253,reload=restart"`
+	ReceiveDirectory string   `cfg:"tlsrpt.receive_directory,format=abspath,reload=restart"`
+	ReceiveMaxBytes  int64    `cfg:"tlsrpt.receive_max_bytes,min=1048576,max=1099511627776,default=268435456,reload=restart"`
 }
 
 // TLSRPTService is the listener and resolver of the reporting service.
@@ -1435,6 +1441,10 @@ type TLSRPTService struct {
 	// targets, over TLS verified by SubmissionTLS except on loopback.
 	Submission    string `cfg:"tlsrpt.submission,format=hostport,reload=restart"`
 	SubmissionTLS Ref    `cfg:"tlsrpt.submission_tls_profile_ref,ref=tls_profiles,reload=restart"`
+	// ReceiveListen takes foreign reports over HTTPS for the organizations
+	// with tlsrpt.receive_reports. It faces the Internet, unlike Listen.
+	ReceiveListen string `cfg:"tlsrpt.receive_listen,format=hostport,reload=restart"`
+	ReceiveTLS    Ref    `cfg:"tlsrpt.receive_tls_profile_ref,ref=tls_profiles,reload=restart"`
 }
 
 // LookupHelper serves Socketmap on a Unix socket. Socket is empty when

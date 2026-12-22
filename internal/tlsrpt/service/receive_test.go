@@ -1,0 +1,180 @@
+package service
+
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/croessner/switchpost/internal/metrics"
+)
+
+// foreignReport is the example of RFC 8460 Appendix B, shortened.
+const foreignReport = `{"organization-name":"Company-X\n","date-range":{"start-datetime":"2026-12-17T00:00:00Z","end-datetime":"2026-12-17T23:59:59Z"},
+"contact-info":"sts-reporting@company-x.example","report-id":"5065427c","policies":[{"policy":{"policy-type":"sts","policy-string":["version: STSv1"],
+"policy-domain":"Company-Y.example","mx-host":"*.mail.company-y.example"},"summary":{"total-successful-session-count":5326,"total-failure-session-count":303},
+"failure-details":[{"result-type":"certificate-expired","failed-session-count":100},{"result-type":"certificate-expired","failed-session-count":200},{"result-type":"new=thing x","failed-session-count":3}]}]}`
+
+func zipped(t *testing.T, s []byte) []byte {
+	t.Helper()
+
+	var b bytes.Buffer
+
+	w := gzip.NewWriter(&b)
+	_, _ = w.Write(s)
+
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return b.Bytes()
+}
+
+func sendReport(r *Receiver, typ string, body []byte) int {
+	q := httptest.NewRequest(http.MethodPost, ReceivePath, bytes.NewReader(body))
+	q.Header.Set("Content-Type", typ)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, q)
+
+	return w.Code
+}
+
+// TestReceiveReports (M12.4): a report about an own domain is kept once and
+// summed up in the log; anything else is refused and leaves no file.
+func TestReceiveReports(t *testing.T) {
+	var log bytes.Buffer
+
+	dir := filepath.Join(t.TempDir(), "in[box") // no pattern
+	clk := &clock{t: day0}
+
+	b, err := OpenInbox("example", []string{"company-Y.example"}, dir, 1<<20, 7*24*time.Hour, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Receiver{Inboxes: []*Inbox{b}, Log: slog.New(slog.NewTextHandler(&log, nil)), Telemetry: NewTelemetry(metrics.New(0))}
+	js, gz := "application/tlsrpt+json; charset=utf-8", "application/tlsrpt+gzip"
+	change := func(from, to string) []byte { return []byte(strings.Replace(foreignReport, from, to, 1)) }
+
+	for _, tc := range []struct {
+		what, typ string
+		body      []byte
+		want      int
+	}{
+		{"a report", gz, zipped(t, []byte(foreignReport)), http.StatusCreated},
+		{"the same uncompressed", js, []byte(foreignReport), http.StatusOK},
+		{"another domain", js, change("Company-Y", "company-z"), http.StatusForbidden},
+		{"no domain name", js, change("Company-Y.example", `a\nb`), http.StatusBadRequest},
+		{"a negative count", js, change("5326", "-1"), http.StatusBadRequest},
+		{"an immense count", js, change("5326", "9000000000000000000"), http.StatusBadRequest},
+		{"no policy", js, []byte(`{"date-range":{"start-datetime":"2026-12-17T00:00:00Z"},"policies":[]}`), http.StatusBadRequest},
+		{"no JSON", js, []byte("x"), http.StatusBadRequest},
+		{"no gzip", gz, []byte(foreignReport), http.StatusBadRequest},
+		{"another type", "text/plain", []byte(foreignReport), http.StatusUnsupportedMediaType},
+		{"a large body", js, bytes.Repeat([]byte(" "), maxReportBody+1), http.StatusRequestEntityTooLarge},
+		{"a gzip bomb", gz, zipped(t, bytes.Repeat([]byte(" "), maxReportSize+1)), http.StatusRequestEntityTooLarge},
+	} {
+		if got := sendReport(r, tc.typ, tc.body); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.what, got, tc.want)
+		}
+	}
+
+	files, _ := os.ReadDir(dir)
+	if len(files) != 1 || !strings.HasPrefix(files[0].Name(), "20261218-") {
+		t.Fatalf("kept %v", files)
+	}
+
+	f, _ := os.Open(filepath.Join(dir, files[0].Name()))
+	defer func() { _ = f.Close() }()
+
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if raw, _ := io.ReadAll(zr); string(raw) != foreignReport {
+		t.Errorf("kept %s", raw)
+	}
+
+	if out := log.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, `claimed_reporter=Company-X? policy_domain=company-y.example`) ||
+		!strings.Contains(out, `successful=5326 failed=303 failures="certificate-expired=300 other=3"`) {
+		t.Errorf("log: %s", out)
+	}
+
+	// The names survive a restart, the retention applies, and unfinished
+	// files go.
+	_ = os.WriteFile(filepath.Join(dir, "20261218-ab.json.gz.tmp"), nil, 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0o600)
+
+	for _, tc := range []struct {
+		at    time.Time
+		files int
+		have  int
+	}{{day0.Add(7 * 24 * time.Hour), 2, 1}, {day0.Add(8 * 24 * time.Hour), 1, 0}} {
+		clk.set(tc.at)
+
+		b, err := OpenInbox("example", nil, dir, 1<<20, 7*24*time.Hour, clk.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if files, _ := os.ReadDir(dir); len(files) != tc.files || len(b.have) != tc.have {
+			t.Errorf("at %v: files %v, %d known", tc.at, files, len(b.have))
+		}
+	}
+}
+
+// TestReceiveBounds: a full directory and too many reports at once ask the
+// sender to come back, and nothing already kept is lost for a new one.
+func TestReceiveBounds(t *testing.T) {
+	dir := t.TempDir()
+	clk := &clock{t: day0}
+
+	b, err := OpenInbox("example", []string{"company-y.example"}, dir, 500, 7*24*time.Hour, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Receiver{Inboxes: []*Inbox{b}, Log: slog.New(slog.DiscardHandler)}
+	second := []byte(strings.Replace(foreignReport, "5065427c", "another", 1))
+
+	for i, tc := range []struct {
+		body []byte
+		want int
+	}{{[]byte(foreignReport), http.StatusCreated}, {second, http.StatusServiceUnavailable}} {
+		if got := sendReport(r, "application/tlsrpt+json", tc.body); got != tc.want {
+			t.Errorf("report %d: %d, want %d", i, got, tc.want)
+		}
+	}
+
+	if files, _ := os.ReadDir(dir); len(files) != 1 {
+		t.Errorf("kept %v", files)
+	}
+
+	for range maxReceiving {
+		r.slots <- struct{}{}
+	}
+
+	if got := sendReport(r, "application/tlsrpt+json", second); got != http.StatusServiceUnavailable {
+		t.Errorf("one too many: %d", got)
+	}
+
+	for range maxReceiving {
+		<-r.slots
+	}
+
+	// Once the retention has passed there is room again.
+	clk.set(day0.Add(9 * 24 * time.Hour))
+
+	if got := sendReport(r, "application/tlsrpt+json", second); got != http.StatusCreated {
+		t.Errorf("after the retention: %d", got)
+	}
+}

@@ -2150,6 +2150,8 @@ Without the MAIL parameter, `TLS-Required: No` signals according to §4.2.2 that
 - Reports contain summarized transport data according to RFC 8460. Do not export any mail content, envelope addresses or internal queue IDs. The complete internal operational log remains. A DSN concerns a specific delivery. A TLS report can also contain successful connections and errors in testing mode.
 - HTTPS or SMTP are options for outbound delivery. For own SMTP error reports the narrowly limited exception from [RFC 8460 §5.3](https://www.rfc-editor.org/rfc/rfc8460.html#section-5.3) for DANE and STS errors applies. It must not be transferred to user mail. Failure and retry of the report submission remain independent of the delivery status.
 
+**Implementation status (M12.4, December 23, 2026).** The service sends reports to `https` and `mailto` targets, the latter signed with DKIM by itself and tagged `TLS-Required: No`; OpenDKIM verifies the signature (`make milter-qual`). Several services share an organization on PostgreSQL: a day is fixed under a lock that waits for batches being stored, and a report is claimed by one service at a time. `TestSharedServices` runs four services on repeated batches and finds one report per policy domain and day, with every session reported or counted as late. Receiving foreign reports over HTTPS is off by default; they are kept and summed up as claims and change nothing. Tests: `TestMailReports`, `TestMailNeedsTLS`, `TestJournalContract`, `TestSharedContract`, `TestSharedServices`, `TestSharedTakeover`, `TestReceiveReports`, `TestReceiveBounds`, `TestRunReceive`.
+
 
 ## 5. Queue, retries and delivery status
 

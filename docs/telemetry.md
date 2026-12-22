@@ -141,6 +141,8 @@ Configuration validation checks, among other things, positive timeouts, ascendin
 | deliver | `switchpost_smtp_auth_failures_total` | route, class | Service logins to a relay host refused or failed at AUTH (`none` without a reply); a failure before AUTH (STARTTLS, EHLO) is a session failure, not counted here |
 | tlsrpt | `switchpost_tlsrpt_batches_total` | organization, result | Stored result batches: `accepted`, `duplicate`, `conflict`, or `failed` when the journal could not write |
 | tlsrpt | `switchpost_tlsrpt_report_attempts_total` | organization, status | Report deliveries by resulting state |
+| tlsrpt | `switchpost_tlsrpt_received_reports_total` | organization, result | Foreign reports about own domains: `stored`, `duplicate` or `refused` for lack of space |
+| tlsrpt | `switchpost_tlsrpt_received_sessions_total` | organization, result | Sessions those reports claim, `successful` or `failed` |
 
 Tests: `TestServerOnReply`, `TestClientRcptWritten`, `TestReceiveTelemetry`, `TestTelemetrySession`, `TestBudgetScopesAndPeaks`, `TestScrapeTLSChanged`, `TestAcceptBatches`, `TestSendReports` and e2e `TestScrape` for every role. Not yet covered by WP-4b and owed by the next work packages of M4.5: queue inventory by state and holds (WP-4c), command and phase timings, DNS, TLS, hook, Lua and API families of the table above, which follow in M7.1 below.
 

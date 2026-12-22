@@ -78,11 +78,6 @@ func Run(ctx context.Context, o RoleOptions) error {
 		return errors.New("tlsrpt.service.tlsrpt.listen is required to run the reporting service")
 	}
 
-	resolver, err := dnsprofile.New(c, sc.DNSProfile)
-	if err != nil {
-		return err
-	}
-
 	tlsCfg, err := credfile.ServerTLS(c.TLS[string(sc.TLSProfile)])
 	if err != nil {
 		return fmt.Errorf("tlsrpt service: %w", err)
@@ -100,12 +95,10 @@ func Run(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	submission, err := newSubmission(c)
+	svc, receiver, err := newService(o, orgs)
 	if err != nil {
-		return fmt.Errorf("tlsrpt service: %w", err)
+		return err
 	}
-
-	svc := &Service{Submission: submission, Telemetry: NewTelemetry(o.Metrics), Orgs: orgs, Resolver: resolver, Client: NewReportClient(resolver, nil, nil), FollowUp: sc.FollowUp.Std(), Log: log, Fatal: make(chan error, 1)}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -135,7 +128,16 @@ func Run(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	srv := &http.Server{Handler: svc, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
+	received, err := receiver.serve(ctx, c)
+	if err != nil {
+		_ = ln.Close()
+
+		return err
+	}
+
+	defer func() { cancel(); received() }()
+
+	srv := httpServer(svc, log)
 
 	ran := make(chan struct{})
 
@@ -186,6 +188,34 @@ func Run(ctx context.Context, o RoleOptions) error {
 	log.Info("tls reporting service stopped")
 
 	return nil
+}
+
+// newService builds the service with its ways out and, when an organization
+// asks for it, the receiver of foreign reports.
+func newService(o RoleOptions, orgs map[string]*Organization) (*Service, *Receiver, error) {
+	c, sc := o.Config, o.Config.TLSRPTService
+
+	resolver, err := dnsprofile.New(c, sc.DNSProfile)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	submission, err := newSubmission(c)
+	if err != nil {
+		return nil, nil, fmt.Errorf("tlsrpt service: %w", err)
+	}
+
+	telemetry := NewTelemetry(o.Metrics)
+
+	receiver, err := newReceiver(c, o.Log, telemetry)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &Service{
+		Telemetry: telemetry, Orgs: orgs, Resolver: resolver, Client: NewReportClient(resolver, nil, nil), Submission: submission,
+		FollowUp: sc.FollowUp.Std(), Log: o.Log, Fatal: make(chan error, 1),
+	}, receiver, nil
 }
 
 // openOrganizations opens every organization's state. After an error the

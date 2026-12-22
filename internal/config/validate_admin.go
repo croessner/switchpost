@@ -113,6 +113,10 @@ func tcpListens(c *Config) []tcpListen {
 		list = append(list, listen{c.TLSRPTService.Listen, Path{"tlsrpt.service", "tlsrpt.listen"}})
 	}
 
+	if c.TLSRPTService.ReceiveListen != "" {
+		list = append(list, listen{c.TLSRPTService.ReceiveListen, Path{"tlsrpt.service", "tlsrpt.receive_listen"}})
+	}
+
 	for _, name := range sortedKeys(c.AdminRemote) {
 		list = append(list, listen{c.AdminRemote[name].Listen, Path{"admin.remote", name, "admin.listen"}})
 	}

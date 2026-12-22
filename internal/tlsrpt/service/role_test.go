@@ -105,6 +105,68 @@ func TestRunRole(t *testing.T) {
 	}
 }
 
+// TestRunReceive (M12.4): the role takes foreign reports on a listener of
+// their own, where nobody needs a certificate and no batch is accepted.
+func TestRunReceive(t *testing.T) {
+	dir := t.TempDir()
+	ca := testpki.NewCA(t, "tlsrpt CA")
+	chain, key := ca.Server(t, "127.0.0.1").Write(t, dir)
+
+	addrs := make([]string, 2)
+
+	for i := range addrs {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		addrs[i] = ln.Addr().String()
+		_ = ln.Close()
+	}
+
+	org := config.TLSRPTOrganization{
+		Sender: "r@example.org", Sources: []string{"mx1"}, Directory: filepath.Join(dir, "journal"), Retention: config.Duration(168 * time.Hour), RetryWindow: config.Duration(24 * time.Hour),
+		Receive: true, ReceiveDomains: []string{"company-y.example"}, ReceiveDirectory: filepath.Join(dir, "in"), ReceiveMaxBytes: 1 << 20,
+	}
+	c := config.Config{
+		TLS:           map[string]config.TLSProfile{"srv": {Certificates: []config.TLSCertificate{{Chain: config.SecretFile(chain), PrivateKey: config.SecretFile(key)}}}},
+		DNS:           map[string]config.DNSProfile{"r": {Servers: []string{"127.0.0.1"}, Transport: "udp", Attempts: 1, Timeout: config.Duration(time.Second)}},
+		TLSRPT:        map[string]config.TLSRPTOrganization{"example": org},
+		TLSRPTService: config.TLSRPTService{Listen: addrs[0], TLSProfile: "srv", DNSProfile: "r", FollowUp: config.Duration(time.Hour), ReceiveListen: addrs[1], ReceiveTLS: "srv"},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() { done <- RunRole(ctx, c, slog.New(slog.DiscardHandler)) }()
+
+	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca.Pool(), MinVersion: tls.VersionTLS12}, DisableKeepAlives: true}}
+	post := func(path string) int {
+		resp, err := cl.Post("https://"+addrs[1]+path, "application/tlsrpt+json", strings.NewReader(foreignReport))
+		if err != nil {
+			return 0
+		}
+
+		_ = resp.Body.Close()
+
+		return resp.StatusCode
+	}
+
+	if !eventually(func() bool { return post(ReceivePath) != 0 }) || post(ReceivePath) != http.StatusOK || post(BatchPath) != http.StatusNotFound {
+		t.Errorf("report %d, batch %d", post(ReceivePath), post(BatchPath))
+	}
+
+	cancel()
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	if files, _ := os.ReadDir(filepath.Join(dir, "in")); len(files) != 1 {
+		t.Errorf("kept %v", files)
+	}
+}
+
 // reloadConfig is a complete configuration around the reporting service,
 // so a reload compares real generations.
 const reloadConfig = `

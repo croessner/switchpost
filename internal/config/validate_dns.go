@@ -181,6 +181,7 @@ func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) 
 	}
 
 	validateTLSRPTSubmission(c, fail)
+	validateTLSRPTReceiving(c, fail)
 
 	dirs := map[string]string{}
 
@@ -276,6 +277,72 @@ func validateTLSRPTSubmission(c *Config, fail func(Code, Path, string, ...Source
 		fail(CodeUnknownReference, sp.Child("tlsrpt.submission_tls_profile_ref"), "the name of a tls.profiles entry")
 	case svc.Submission != "" && svc.SubmissionTLS == "" && !LocalEndpoint(svc.Submission):
 		fail(CodeRequired, sp.Child("tlsrpt.submission_tls_profile_ref"), "verified TLS to a server that is not on this host")
+	}
+}
+
+// validateTLSRPTReceiving checks the reception of foreign reports (M12.4):
+// each domain belongs to one organization, each directory to one purpose, and
+// the listener's certificate is not one for clients with certificates only.
+func validateTLSRPTReceiving(c *Config, fail func(Code, Path, string, ...Source)) {
+	domains, dirs, receiving := map[string]string{}, map[string]string{}, false
+
+	for _, name := range sortedKeys(c.TLSRPT) {
+		if d := c.TLSRPT[name].Directory; d != "" {
+			dirs[d] = name
+		}
+	}
+
+	for _, name := range sortedKeys(c.TLSRPT) {
+		o, op := c.TLSRPT[name], Path{"tlsrpt.organizations", name}
+		if !o.Receive {
+			if len(o.ReceiveDomains) > 0 || o.ReceiveDirectory != "" {
+				fail(CodeConflict, op.Child("tlsrpt.receive_reports"), "true when a domain or directory for received reports is set")
+			}
+
+			continue
+		}
+
+		receiving = true
+
+		if len(o.ReceiveDomains) == 0 {
+			fail(CodeRequired, op.Child("tlsrpt.receive_domains"), "the own domains whose reports to take")
+		}
+
+		for i, d := range o.ReceiveDomains {
+			if other, dup := domains[strings.ToLower(d)]; dup {
+				fail(CodeConflict, op.Child("tlsrpt.receive_domains").Index(i), "a domain once; "+other+" has it")
+			}
+
+			domains[strings.ToLower(d)] = name
+		}
+
+		switch other, dup := dirs[o.ReceiveDirectory]; {
+		case o.ReceiveDirectory == "":
+			fail(CodeRequired, op.Child("tlsrpt.receive_directory"), "the directory for received reports")
+		case dup:
+			fail(CodeConflict, op.Child("tlsrpt.receive_directory"), "a directory of its own; "+other+" uses it")
+		default:
+			dirs[o.ReceiveDirectory] = name
+		}
+	}
+
+	validateTLSRPTReceiver(c, receiving, fail)
+}
+
+func validateTLSRPTReceiver(c *Config, receiving bool, fail func(Code, Path, string, ...Source)) {
+	svc, sp := c.TLSRPTService, Path{"tlsrpt.service"}
+
+	switch p, known := c.TLS[string(svc.ReceiveTLS)]; {
+	case !receiving:
+		if svc.ReceiveListen != "" || svc.ReceiveTLS != "" {
+			fail(CodeConflict, sp.Child("tlsrpt.receive_listen"), "an organization with tlsrpt.receive_reports: true")
+		}
+	case svc.ReceiveListen == "":
+		fail(CodeRequired, sp.Child("tlsrpt.receive_listen"), "the listen address for foreign reports")
+	case !known || len(p.Certificates) == 0:
+		fail(CodeRequired, sp.Child("tlsrpt.receive_tls_profile_ref"), "a tls.profiles entry with a server certificate")
+	case p.ClientAuth == "require_and_verify":
+		fail(CodeConflict, sp.Child("tlsrpt.receive_tls_profile_ref"), "a profile that asks no client certificate: anyone may send a report")
 	}
 }
 

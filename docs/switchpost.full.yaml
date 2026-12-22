@@ -603,14 +603,17 @@ tlsrpt.organizations:  # draft
     tlsrpt.transports: [https, mailto]
     tlsrpt.dkim_selector: tlsrpt
     tlsrpt.dkim_key: "${file:/run/secrets/tlsrpt-dkim}"
-    tlsrpt.receive_reports: false
+    # true (M12.4) keeps the reports others send about these domains; publish rua=https://<host>/v1/tlsrpt.
+    tlsrpt.receive_reports: true
+    tlsrpt.receive_domains: ["example.org"]
+    tlsrpt.receive_directory: "/var/lib/switchpost/received-reports/example"
+    tlsrpt.receive_max_bytes: 268435456
     # local keeps a journal in tlsrpt.directory for one service; postgresql with tlsrpt.storage_profile_ref (M12.4)
     # instead of the directory is shared by several.
     tlsrpt.storage: local
     tlsrpt.directory: "/var/lib/switchpost/reports/example"
     tlsrpt.max_pending_bytes: 67108864
     tlsrpt.timeout: "5s"
-    tlsrpt.window: utc_day
     # Instances allowed to report for it; each one's client certificate names the instance (CN or DNS SAN).
     tlsrpt.sources: [egress]
 # The reporting service itself (switchpost-tlsrpt). It accepts batches over mutual TLS, waits follow_up after each
@@ -625,6 +628,9 @@ tlsrpt.service:
   # The mail server that takes the reports for mailto targets, over verified TLS unless it is on loopback.
   tlsrpt.submission: "mail.internal.example.org:25"
   tlsrpt.submission_tls_profile_ref: service-client
+  # Foreign reports about the domains of tlsrpt.receive_domains, open to the Internet.
+  tlsrpt.receive_listen: "[2001:db8::25]:443"
+  tlsrpt.receive_tls_profile_ref: public-mail
 
 # Instances below own separate queues, namespaces, credentials and policy contexts.
 core.instances:
