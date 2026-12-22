@@ -58,6 +58,21 @@ func TestRestrictionClasses(t *testing.T) {
 	const anchor = `    core.hostname: "mx.example.test"`
 
 	g := mustCompile(t, validWith(t, anchor, anchor+"\n    smtpd.restriction_classes:\n      enforce_tls_encryption: REJECT_PLAINTEXT_SESSION\n      trusted: OK"))
+
+	// A static or regexp access map may name a class, also as a list
+	// member and for account_access; an unknown name stays refused.
+	local := "\n    smtpd.restriction_classes: {enforce_tls_encryption: REJECT_PLAINTEXT_SESSION}" +
+		"\n    lookup.maps:\n      acc: {lookup.type: static, lookup.entries: {\"a@example.test\": [enforce_tls_encryption]}}" +
+		"\n      pat:\n        lookup.type: regexp\n        lookup.patterns:\n          - {lookup.pattern: '^b@', lookup.values: [enforce_tls_encryption]}" +
+		"\n      accounts: {lookup.type: static, lookup.entries: {u-1: [enforce_tls_encryption]}}" +
+		"\n      both: {lookup.type: list, lookup.maps_ref: [acc, pat]}" +
+		"\n    smtpd.rcpt_rules:\n      - {smtpd.use: access_map, smtpd.map_ref: both}\n      - {smtpd.use: account_access, smtpd.map_ref: accounts}"
+	mustCompile(t, validWith(t, anchor, anchor+local))
+
+	if _, diags := compileString(validWith(t, anchor, anchor+strings.Replace(local, "[enforce_tls_encryption]}}", "[unknown_class]}}", 1))); len(diags) == 0 {
+		t.Error("an unknown class name passed")
+	}
+
 	if c := g.model.Instances["mx.Kunde.example"].RestrictionClasses; c["enforce_tls_encryption"] != "REJECT_PLAINTEXT_SESSION" || c["trusted"] != "OK" {
 		t.Fatalf("classes %+v", c)
 	}

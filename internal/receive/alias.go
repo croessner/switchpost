@@ -120,27 +120,47 @@ func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, err
 
 // validTargets checks alias targets as addresses the queue can carry.
 func (x *expansion) validTargets(targets []string) bool {
-	for _, t := range targets {
-		if _, err := smtp.ParseMailbox(t); err != nil || len(t) > queuewire.MaxAddress || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c > '~' }) {
-			x.r.lookupFailed("aliases", x.a.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
+	if !validAliasTargets(targets) {
+		x.r.lookupFailed("aliases", x.a.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
 
-			return false
-		}
+		return false
 	}
 
 	return true
 }
 
-// query asks the alias map for one key within the expansion's limits.
-func (x *expansion) query(ctx context.Context, addr string) (lookup.Result, error) {
-	x.calls++
-	if x.calls > x.a.limits.MaxCalls || !time.Now().Before(x.deadline) {
-		x.r.aliasAlarm("limit of map calls or time", addr)
+// validAliasTargets reports alias targets that are all mailboxes the
+// queue can carry.
+func validAliasTargets(targets []string) bool {
+	return !slices.ContainsFunc(targets, func(t string) bool {
+		_, err := smtp.ParseMailbox(t)
 
-		return lookup.Result{}, errAlias
+		return err != nil || len(t) > queuewire.MaxAddress || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c > '~' })
+	})
+}
+
+// query asks the alias map for one key within the expansion's limits;
+// each member of a list map (M5.3) counts as a call of its own.
+func (x *expansion) query(ctx context.Context, addr string) (lookup.Result, error) {
+	members, list := x.a.m.(lookup.First)
+	if !list {
+		members = lookup.First{x.a.m}
 	}
 
-	return x.a.m.Lookup(ctx, recipientKey(addr)), nil
+	for _, m := range members {
+		x.calls++
+		if x.calls > x.a.limits.MaxCalls || !time.Now().Before(x.deadline) {
+			x.r.aliasAlarm("limit of map calls or time", addr)
+
+			return lookup.Result{}, errAlias
+		}
+
+		if r := m.Lookup(ctx, recipientKey(addr)); r.Kind != lookup.Miss {
+			return r, nil
+		}
+	}
+
+	return lookup.Result{Kind: lookup.Miss}, nil
 }
 
 // withExtension inserts ext before the domain of each target; a quoted
@@ -245,7 +265,7 @@ func (x *expansion) target(ctx context.Context, t, addr string, path []string) e
 // final target, and is not expanded again.
 func (x *expansion) selfTarget(ctx context.Context, addr, route string, path []string) error {
 	x.refs++
-	if x.refs > x.a.limits.MaxReferences {
+	if x.refs > x.a.limits.MaxReferences || int64(len(path)) > x.a.limits.MaxDepth {
 		x.r.aliasAlarm("limit of depth or references", addr)
 
 		return errAlias

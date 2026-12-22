@@ -479,13 +479,17 @@ func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, 
 		fail(CodeConflict, mp.Child("lookup.service"), "lookup.service only with a gRPC connection")
 	}
 
+	if !m.List() && len(m.MapsRef) > 0 {
+		fail(CodeConflict, mp.Child("lookup.maps_ref"), "lookup.maps_ref only with lookup.type list")
+	}
+
 	if m.Regexp() || len(m.Patterns) > 0 {
 		validateRegexpMap(m, mp, fail)
 
 		return
 	}
 
-	if m.List() || len(m.MapsRef) > 0 {
+	if m.List() {
 		validateListMap(in, m, mp, fail)
 
 		return
@@ -581,8 +585,6 @@ func validatePatternValues(m LookupMap, mp Path, one bool, valid func(string) bo
 // exist and are no list maps themselves.
 func validateListMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
 	switch {
-	case !m.List():
-		fail(CodeConflict, mp.Child("lookup.maps_ref"), "lookup.maps_ref only with lookup.type list")
 	case m.ConnectionRef != "" || m.Name != "" || m.Service != "map" || len(m.Entries) > 0:
 		fail(CodeConflict, mp.Child("lookup.type"), "a list map has only lookup.maps_ref")
 	case len(m.MapsRef) == 0:
@@ -1044,6 +1046,21 @@ func validateRuleUse(in Instance, use, action, mapRef string, p, ip Path, fail f
 	}
 }
 
+// accessWant describes a valid access value.
+const accessWant = "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code, optionally followed by a space and text, PREPEND followed by a header field, or a name of smtpd.restriction_classes"
+
+// validAccessValue reports an access value: an action, or exactly the name
+// of one of the instance's restriction classes, as receive reads it.
+func validAccessValue(in Instance, v string) bool {
+	if _, class := in.RestrictionClasses[v]; class {
+		return true
+	}
+
+	_, ok := AccessAction(v)
+
+	return ok
+}
+
 // validateUnlistedSender checks an unlisted_sender rule: no map of its
 // own, and an alias or recipients map to ask.
 func validateUnlistedSender(in Instance, mapRef string, p Path, fail func(Code, Path, string, ...Source)) {
@@ -1071,9 +1088,9 @@ func validateAccessRef(in Instance, mapRef string, p, ip Path, fail func(Code, P
 			validateAccessRef(in, ref, p, ip, fail)
 		}
 	case m.Regexp():
-		validatePatternValues(m, mp, true, func(v string) bool { _, ok := AccessAction(v); return ok }, "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code, optionally followed by a space and text, or PREPEND followed by a header field", fail)
+		validatePatternValues(m, mp, true, func(v string) bool { return validAccessValue(in, v) }, accessWant, fail)
 	case m.ConnectionRef == "":
-		validateAccessMap(m, mp, fail)
+		validateAccessMap(in, m, mp, fail)
 	case m.Service == "sender":
 		fail(CodeConflict, mp.Child("lookup.service"), "map or access for an access map")
 	}
@@ -1104,8 +1121,8 @@ func validateAccountAccessRef(in Instance, mapRef string, p, ip Path, fail func(
 		case len(v) != 1:
 			fail(CodeInvalidValue, ep, "exactly one access action")
 		default:
-			if _, ok := AccessAction(v[0]); !ok {
-				fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code, optionally followed by a space and text, or PREPEND followed by a header field")
+			if !validAccessValue(in, v[0]) {
+				fail(CodeInvalidValue, ep.Index(0), accessWant)
 			}
 		}
 	}
@@ -1155,7 +1172,7 @@ func validateRecipientsRef(in Instance, d InboundDomain, p, ip Path, fail func(C
 
 // validateAccessMap checks static access entries: an address or a domain
 // with one access action.
-func validateAccessMap(m LookupMap, p Path, fail func(Code, Path, string, ...Source)) {
+func validateAccessMap(in Instance, m LookupMap, p Path, fail func(Code, Path, string, ...Source)) {
 	seen := map[string]string{}
 
 	for _, k := range sortedKeys(m.Entries) {
@@ -1182,8 +1199,8 @@ func validateAccessMap(m LookupMap, p Path, fail func(Code, Path, string, ...Sou
 
 		if v := m.Entries[k]; len(v) != 1 {
 			fail(CodeInvalidValue, ep, "exactly one access action")
-		} else if _, ok := AccessAction(v[0]); !ok {
-			fail(CodeInvalidValue, ep.Index(0), "OK, PERMIT, DUNNO, REJECT, DEFER, REJECT_PLAINTEXT_SESSION or a 4NN or 5NN reply code, optionally followed by a space and text, or PREPEND followed by a header field")
+		} else if !validAccessValue(in, v[0]) {
+			fail(CodeInvalidValue, ep.Index(0), accessWant)
 		}
 	}
 }

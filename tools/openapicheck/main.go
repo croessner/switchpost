@@ -137,25 +137,92 @@ func surface(doc *yamlsrc.Node) ([]string, error) {
 		return nil, fmt.Errorf("no paths")
 	}
 
+	for _, top := range []string{"paths", "components"} {
+		if err := checkRefs(doc, get(doc, top)); err != nil {
+			return nil, err
+		}
+	}
+
 	var out []string
 
-	flatten("paths", get(doc, "paths"), &out)
-	flatten("components", get(doc, "components"), &out)
+	flatten("paths", get(doc, "paths"), false, &out)
+	flatten("components", get(doc, "components"), false, &out)
 
 	slices.Sort(out)
 
 	return slices.Compact(out), nil
 }
 
+// checkRefs resolves every $ref below n: a reference outside the document
+// or to nothing would leave a client without the definition it names.
+func checkRefs(doc, n *yamlsrc.Node) error {
+	if n == nil {
+		return nil
+	}
+
+	switch n.Kind {
+	case yamlsrc.Mapping:
+		for i, k := range n.Keys {
+			if k.Value == "$ref" && n.Values[i].Kind == yamlsrc.Scalar {
+				if _, err := resolve(doc, n); err != nil {
+					return err
+				}
+
+				continue
+			}
+
+			if err := checkRefs(doc, n.Values[i]); err != nil {
+				return err
+			}
+		}
+	case yamlsrc.Sequence:
+		for _, item := range n.Items {
+			if err := checkRefs(doc, item); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// resolve follows a local $ref of n to its target.
+func resolve(doc, n *yamlsrc.Node) (*yamlsrc.Node, error) {
+	ref := get(n, "$ref")
+
+	parts, ok := strings.CutPrefix(ref.Value, "#/")
+	if !ok {
+		return nil, fmt.Errorf("unsupported reference %q", ref.Value)
+	}
+
+	cur := doc
+	for _, seg := range strings.Split(parts, "/") {
+		if cur = get(cur, seg); cur == nil {
+			return nil, fmt.Errorf("unresolved reference %q", ref.Value)
+		}
+	}
+
+	return cur, nil
+}
+
 // descriptive are keys that document a contract without changing what a
 // client sends or receives.
 var descriptive = map[string]bool{"description": true, "summary": true, "title": true, "example": true, "examples": true, "externalDocs": true}
+
+// named are the keys whose mapping holds names chosen by the contract
+// (properties, schemas, media types, response codes), never keywords: a
+// property called "description" is part of the payload.
+var named = map[string]bool{
+	"properties": true, "patternProperties": true, "schemas": true, "parameters": true, "responses": true, "headers": true,
+	"requestBodies": true, "securitySchemes": true, "links": true, "callbacks": true, "pathItems": true, "content": true,
+	"encoding": true, "mapping": true, "variables": true, "paths": true,
+}
 
 // flatten appends the scalars below n. A sequence of scalars (required,
 // enum) lists each value under "location[]", so their order does not
 // matter; a sequence of mappings names each item by its name and location
 // (a parameter), its $ref, or else its position.
-func flatten(at string, n *yamlsrc.Node, out *[]string) {
+func flatten(at string, n *yamlsrc.Node, names bool, out *[]string) {
 	if n == nil {
 		return
 	}
@@ -164,15 +231,16 @@ func flatten(at string, n *yamlsrc.Node, out *[]string) {
 	case yamlsrc.Mapping:
 		// Each key is a line of its own, so a key whose content is only
 		// descriptive (a response code with a description) still counts.
+		// The keys of a mapping of names are never descriptive.
 		for i, k := range n.Keys {
-			if !descriptive[k.Value] {
+			if names || !descriptive[k.Value] {
 				*out = append(*out, at+"."+k.Value)
-				flatten(at+"."+k.Value, n.Values[i], out)
+				flatten(at+"."+k.Value, n.Values[i], !names && named[k.Value], out)
 			}
 		}
 	case yamlsrc.Sequence:
 		for i, item := range n.Items {
-			flatten(at+"["+itemName(item, i)+"]", item, out)
+			flatten(at+"["+itemName(item, i)+"]", item, false, out)
 		}
 	default:
 		*out = append(*out, at+"="+n.Value)

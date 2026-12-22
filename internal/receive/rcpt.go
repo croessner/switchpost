@@ -303,9 +303,12 @@ func (r *rules) directory(ctx context.Context, rcpt string) (smtp.Reply, bool) {
 // reject_unlisted_sender: a sender at a served domain must be an alias or
 // a recipient of that domain's directory. The null sender, a sender at
 // another domain and one at a served domain without a directory
-// continue; a genuine miss in both maps rejects; a failed lookup defers.
+// continue; a genuine miss in both maps rejects; a failed lookup or
+// alias targets that are no mailboxes defer.
 func (r *rules) unlistedSender(ctx context.Context, sender string) string {
-	if sender == "" || !r.served[domainOf(sender)] {
+	// A served domain without a directory accepts every recipient, so
+	// every sender there is listed, without a lookup.
+	if _, dir := r.dirs[domainOf(sender)]; sender == "" || !r.served[domainOf(sender)] || !dir {
 		return "continue"
 	}
 
@@ -316,8 +319,13 @@ func (r *rules) unlistedSender(ctx context.Context, sender string) string {
 		}
 
 		switch {
-		case res.Failed() || (res.Kind != lookup.Miss && res.Empty()):
+		case res.Failed():
 			r.lookupFailed("aliases", r.aliases.name, res)
+
+			return "defer"
+		case res.Kind != lookup.Miss && (res.Empty() || !validAliasTargets(res.Items())):
+			// The targets an expansion would refuse never list a sender.
+			r.lookupFailed("aliases", r.aliases.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
 
 			return "defer"
 		case res.Kind != lookup.Miss:
@@ -325,8 +333,6 @@ func (r *rules) unlistedSender(ctx context.Context, sender string) string {
 		}
 	}
 
-	// A served domain without a directory accepts every recipient, so
-	// every sender there is listed.
 	switch rp, ok := r.directory(ctx, sender); {
 	case ok:
 		return "continue"

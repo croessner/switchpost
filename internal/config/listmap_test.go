@@ -40,12 +40,16 @@ func TestListMaps(t *testing.T) {
 		old, new string
 		code     Code
 	}{
-		"unknown member":  {"[dir, relay]", "[dir, nope]", CodeUnknownReference},
-		"nested list":     {"lookup.maps_ref: [acc]}", "lookup.maps_ref: [both]}", CodeConflict},
-		"twice":           {"[dir, relay]", "[dir, dir]", CodeConflict},
-		"empty":           {"[dir, relay]", "[]", CodeRequired},
-		"entries too":     {"lookup.maps_ref: [acc]}", "lookup.maps_ref: [acc], lookup.entries: {a: [b]}}", CodeConflict},
-		"refs on static":  {`acc: {lookup.type: static,`, `acc: {lookup.type: static, lookup.maps_ref: [dir],`, CodeConflict},
+		"unknown member": {"[dir, relay]", "[dir, nope]", CodeUnknownReference},
+		"nested list":    {"lookup.maps_ref: [acc]}", "lookup.maps_ref: [both]}", CodeConflict},
+		"twice":          {"[dir, relay]", "[dir, dir]", CodeConflict},
+		"empty":          {"[dir, relay]", "[]", CodeRequired},
+		"entries too":    {"lookup.maps_ref: [acc]}", "lookup.maps_ref: [acc], lookup.entries: {a: [b]}}", CodeConflict},
+		"refs on static": {`acc: {lookup.type: static,`, `acc: {lookup.type: static, lookup.maps_ref: [dir],`, CodeConflict},
+		"refs on regexp": {`relay:
+        lookup.type: regexp`, `relay:
+        lookup.maps_ref: [nope]
+        lookup.type: regexp`, CodeConflict},
 		"member value":    {"[REJECT]", "[MAYBE]", CodeInvalidValue},
 		"account access":  {"smtpd.use: access_map", "smtpd.use: account_access", CodeValueNotImplemented},
 		"recipient value": {`{"anna@example.test": [u1]}`, `{"anna": [u1]}`, CodeInvalidValue},

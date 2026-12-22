@@ -37,6 +37,7 @@ components:
         a: {type: string}
         b: {$ref: "#/components/schemas/Y"}
         c: {type: array, items: {$ref: "#/components/schemas/Y"}}
+        description: {type: string}
     Y: {type: string, enum: [p, q]}
 `
 
@@ -87,6 +88,11 @@ func TestCheckFile(t *testing.T) {
 		{`items: {$ref: "#/components/schemas/Y"}`, `items: {$ref: "#/components/schemas/X"}`, "components.schemas.X.properties.c.items.$ref=#/components/schemas/Y"},
 		{"enum: [p, q]", "enum: [p]", "no longer published: components.schemas.Y.enum[]=q"},
 		{"      description: ok\n", "      description: changed text\n", ""},
+		// A property named like a documentation keyword is payload.
+		{"        description: {type: string}", "        description: {type: integer}", "no longer published: components.schemas.X.properties.description.type=string"},
+		// Every reference must resolve within the document.
+		{`- $ref: "#/components/parameters/ID"`, `- $ref: "#/components/parameters/Missing"`, `unresolved reference "#/components/parameters/Missing"`},
+		{`- $ref: "#/components/parameters/ID"`, `- $ref: "other.yaml#/ID"`, `unsupported reference "other.yaml#/ID"`},
 	} {
 		if err := os.WriteFile(path, []byte(strings.Replace(contract, c.old, c.new, 1)), 0o600); err != nil {
 			t.Fatal(err)

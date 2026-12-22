@@ -275,6 +275,41 @@ func TestAliasSelfTarget(t *testing.T) {
 	expect(t, c.cmd("EHLO client.example.test"), "250 ")
 	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
 	expect(t, c.cmd("RCPT TO:<anna@example.test>"), "451 4.3.0")
+
+	// The self target counts against the depth like any other: at depth
+	// one, admin reaches its own mailbox only directly.
+	addr, _ = aliasPipeline(t, map[string][]string{"desk@example.test": {"admin@example.test"}, "admin@example.test": {"admin@example.test"}}, func(ic *config.Instance) {
+		ic.AliasSelfTarget = "mailbox"
+		ic.AliasLimits.MaxDepth = 1
+	})
+
+	c = dial(t, addr)
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<admin@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<desk@example.test>"), "451 4.3.0")
+}
+
+// TestListMapAliasBudget: every member a list map asks counts against
+// lookup.max_calls, so a list never multiplies the alias budget.
+func TestListMapAliasBudget(t *testing.T) {
+	for calls, want := range map[int64]string{3: "451 4.3.0", 8: "250 "} {
+		addr, _ := aliasPipeline(t, map[string][]string{"other@example.test": {"anna@example.test"}}, func(ic *config.Instance) {
+			ic.Maps["late"] = config.LookupMap{Type: "static", Entries: map[string][]string{"team@example.test": {"user@example.test"}}}
+			ic.Maps["middle"] = config.LookupMap{Type: "static", Entries: map[string][]string{"nobody@example.test": {"anna@example.test"}}}
+			ic.Maps["all"] = config.LookupMap{Type: "list", MapsRef: []string{"aliases", "middle", "late"}}
+			ic.AliasMap = "all"
+			ic.AliasLimits.MaxCalls = calls
+		})
+
+		c := dial(t, addr)
+		expect(t, c.cmd("EHLO client.example.test"), "250 ")
+		expect(t, c.cmd("MAIL FROM:<sender@example.org>"), "250 ")
+
+		if got := c.cmd("RCPT TO:<team@example.test>"); !strings.HasPrefix(got, want) {
+			t.Errorf("max_calls %d: %q, want %q", calls, got, want)
+		}
+	}
 }
 
 // TestMergeBounds: a recipient stops merging at MaxVias or its size
@@ -637,7 +672,11 @@ func TestUnlistedSender(t *testing.T) {
 	// The empty alias value would defer, but a sender at another domain
 	// is never looked up.
 	addr, _ := aliasPipeline(t, map[string][]string{"team@example.test": {"user@example.test"}}, func(ic *config.Instance) {
-		ic.Maps["odd"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^(x)?odd@remote\.test$`, Values: []string{"$1"}}}}
+		ic.Maps["odd"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{
+			{Expr: `^(x)?odd@remote\.test$`, Values: []string{"$1"}},
+			{Expr: `^(x)?anyone@open\.test$`, Values: []string{"$1"}},
+			{Expr: `^weird@example\.test$`, Values: []string{"not-an-address"}},
+		}}
 		ic.Maps["all"] = config.LookupMap{Type: "list", MapsRef: []string{"aliases", "odd"}}
 		ic.AliasMap = "all"
 		ic.Maps["broken"] = config.LookupMap{Type: "regexp", Patterns: []config.MapPattern{{Expr: `^(x)?broken@flaky\.test$`, Values: []string{"$1"}}}}
@@ -658,6 +697,7 @@ func TestUnlistedSender(t *testing.T) {
 		"odd@remote.test":       "250 ",
 		"anyone@open.test":      "250 ",
 		"ghost@example.test":    "553 5.7.1",
+		"weird@example.test":    "451 4.7.1",
 		"ghost+x@other.test":    "553 5.7.1",
 		"broken@flaky.test":     "451 4.7.1",
 		"nobody@flaky.test":     "553 5.7.1",
