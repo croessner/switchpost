@@ -65,10 +65,26 @@ waitfor() {
 }
 waitfor s1 30
 
+# openjobs prints the number of jobs the queue still holds; it fails when
+# the queue cannot be asked, so a failure never reads as an empty queue.
+openjobs() {
+	out=$(compose exec -T queue switchpost-queue admin list --json --limit 100 --config /etc/switchpost/switchpost.yaml --instance mx 2>/dev/null) || return 1
+	printf '%s' "$out" | grep -q '"jobs"' || return 1
+	printf '%s' "$out" | grep -o '"queue_id"' | wc -l | tr -d ' '
+}
+
 echo "image-smoke: drain after receive stops"
 touch "$run/smoke/defer"
 "$probe" send -server "$addr" -run s2 -to a@example.test -count 40 -workers 4 -out "$run/sent.jsonl" >/dev/null
 compose stop receive >/dev/null 2>&1
+# The drain must start with outstanding work: the peer deferred every
+# message, so none has arrived and the queue holds all 40.
+if grep -q '<s2\.' "$run/smoke/received.jsonl"; then
+	echo "image-smoke: FAIL: a message arrived while the peer deferred" >&2
+	exit 1
+fi
+n=$(openjobs) || n="unknown"
+[ "$n" = 40 ] || { echo "image-smoke: FAIL: $n open jobs before the restart, want 40" >&2; exit 1; }
 if "$probe" send -server "$addr" -run s3 -to a@example.test -count 1 -retry-for 1s -out "$run/sent3.jsonl" >/dev/null 2>&1; then
 	echo "image-smoke: FAIL: a stopped receive accepted a message" >&2
 	exit 1
@@ -81,10 +97,9 @@ waitfor s2 120
 # No open work may remain, and after the restart every recipient of both
 # runs must still have arrived exactly once: a replay would show here.
 i=0
-until jobs=$(compose exec -T queue switchpost-queue admin list --json --config /etc/switchpost/switchpost.yaml --instance mx 2>&1) &&
-	printf '%s' "$jobs" | grep -q '"jobs": *\(\[\]\|null\)'; do
+until n=$(openjobs) && [ "$n" = 0 ]; do
 	i=$((i + 1))
-	[ "$i" -lt 30 ] || { echo "image-smoke: FAIL: open work remains: $jobs" >&2; exit 1; }
+	[ "$i" -lt 30 ] || { echo "image-smoke: FAIL: open work remains" >&2; exit 1; }
 	sleep 1
 done
 echo "image-smoke: no open work; all runs"

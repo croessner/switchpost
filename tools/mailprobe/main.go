@@ -396,15 +396,42 @@ func (s *session) read() (string, error) {
 	}
 }
 
-// wellFormed reports whether a reply's first line starts with a three-digit
-// code from 2xx to 5xx followed by a space, a hyphen or its end.
+// wellFormed reports whether every line of a reply carries the same
+// three-digit code from 2xx to 5xx, followed by a hyphen on every line but
+// the last and by a space or nothing on the last (RFC 5321 §4.2.1).
 func wellFormed(reply string) bool {
-	l := firstLine(reply)
-	if len(l) < 3 || l[0] < '2' || l[0] > '5' || l[1] < '0' || l[1] > '9' || l[2] < '0' || l[2] > '9' {
+	lines := strings.Split(reply, "\n")
+
+	code, ok := replyCode(lines[0])
+	if !ok {
 		return false
 	}
 
-	return len(l) == 3 || l[3] == ' ' || l[3] == '-'
+	for i, l := range lines {
+		if !strings.HasPrefix(l, code) {
+			return false
+		}
+
+		last := i == len(lines)-1
+
+		switch {
+		case last && (len(l) == 3 || l[3] == ' '):
+		case !last && len(l) > 3 && l[3] == '-':
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+// replyCode returns the three-digit code from 2xx to 5xx a line starts with.
+func replyCode(l string) (string, bool) {
+	if len(l) < 3 || l[0] < '2' || l[0] > '5' || l[1] < '0' || l[1] > '9' || l[2] < '0' || l[2] > '9' {
+		return "", false
+	}
+
+	return l[:3], true
 }
 
 // classify turns a refusal into a permanent error or a temporary one.
@@ -441,7 +468,10 @@ func sink(args []string) error {
 	network, addr := "tcp", *listen
 	if p, ok := strings.CutPrefix(*listen, "unix:"); ok {
 		network, addr = "unix", p
-		_ = os.Remove(p)
+
+		if err := staleSocket(p); err != nil {
+			return err
+		}
 	}
 
 	l, err := net.Listen(network, addr)
@@ -464,6 +494,31 @@ func sink(args []string) error {
 
 		go p.serve(c)
 	}
+}
+
+// staleSocket removes a socket file at path that nobody serves, and
+// refuses any other existing file or a socket in use.
+func staleSocket(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("sink: %s exists and is no socket", path)
+	}
+
+	if c, err := net.Dial("unix", path); err == nil {
+		_ = c.Close()
+
+		return fmt.Errorf("sink: %s is in use", path)
+	}
+
+	return os.Remove(path)
 }
 
 // peer is the sink's state.
@@ -697,6 +752,17 @@ func load(path, run string) ([]record, error) {
 // delivery is one recipient of one message.
 type delivery struct{ id, rcpt string }
 
+// mailbox spells an address for comparison: the domain in lower case, the
+// local part as it is, since only the receiving host interprets its case
+// (RFC 5321 §2.3.11).
+func mailbox(addr string) string {
+	if i := strings.LastIndexByte(addr, '@'); i >= 0 {
+		return addr[:i] + strings.ToLower(addr[i:])
+	}
+
+	return addr
+}
+
 // compare reports missing, duplicated and unexpected deliveries, counted
 // per recipient of each message (an LMTP peer may receive the recipients
 // of one message in separate transactions), and fails unless every
@@ -706,7 +772,7 @@ func compare(accepted, arrived []record, w io.Writer) error {
 
 	for _, r := range arrived {
 		for _, rcpt := range r.To {
-			d := delivery{r.MessageID, strings.ToLower(rcpt)}
+			d := delivery{r.MessageID, mailbox(rcpt)}
 			got[d] = append(got[d], r.Peer)
 		}
 	}
@@ -717,7 +783,11 @@ func compare(accepted, arrived []record, w io.Writer) error {
 
 	for _, r := range accepted {
 		for _, rcpt := range r.To {
-			d := delivery{r.MessageID, strings.ToLower(rcpt)}
+			d := delivery{r.MessageID, mailbox(rcpt)}
+			if want[d] {
+				return fmt.Errorf("check: %s to %s accepted twice; use a new run name", d.id, d.rcpt)
+			}
+
 			want[d] = true
 
 			switch n := len(got[d]); {

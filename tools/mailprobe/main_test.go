@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -112,6 +113,18 @@ func TestCompare(t *testing.T) {
 		{"unexpected only", []record{{MessageID: "<r.1@x>", To: ab}, {MessageID: "<r.2@x>", To: ab}, {MessageID: "<r.9@x>", To: ab[:1]}}, "accepted=4 arrived=5 missing=0 duplicated=0 unexpected=1", true},
 	}
 
+	if err := compare(append(accepted, accepted[0]), accepted, io.Discard); err == nil {
+		t.Error("a message accepted twice under one identity passed")
+	}
+
+	if err := compare([]record{{MessageID: "<r.1@x>", To: []string{"A@X"}}}, []record{{MessageID: "<r.1@x>", To: []string{"a@x"}}}, io.Discard); err == nil {
+		t.Error("a delivery to another local part passed")
+	}
+
+	if err := compare([]record{{MessageID: "<r.1@x>", To: []string{"A@X"}}}, []record{{MessageID: "<r.1@x>", To: []string{"A@x"}}}, io.Discard); err != nil {
+		t.Errorf("the domain's case decided: %v", err)
+	}
+
 	for _, c := range cases {
 		var out strings.Builder
 
@@ -124,7 +137,7 @@ func TestCompare(t *testing.T) {
 
 // TestWellFormed accepts only a three-digit code from 2xx to 5xx.
 func TestWellFormed(t *testing.T) {
-	for reply, want := range map[string]bool{"250 ok": true, "250": true, "451-x\n451 y": true, "550 no": true, "25": false, "2500 x": false, "650 x": false, "1xx": false, "x50 ok": false} {
+	for reply, want := range map[string]bool{"250 ok": true, "250": true, "451-x\n451 y": true, "550 no": true, "25": false, "2500 x": false, "650 x": false, "1xx": false, "x50 ok": false, "451-a\n250 b": false, "250-a\n250-b": false, "250 a\n250 b": false, "250-a\n250 b": true} {
 		if got := wellFormed(reply); got != want {
 			t.Errorf("wellFormed(%q) = %v", reply, got)
 		}
@@ -244,5 +257,57 @@ func TestLMTPReplies(t *testing.T) {
 
 	if err := s.expect("", "250"); err != nil {
 		t.Fatal("second recipient reply:", err)
+	}
+}
+
+// TestStaleSocket refuses a regular file and a socket in use, and removes a
+// socket nobody serves.
+func TestStaleSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "mp")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	file := filepath.Join(dir, "journal")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := staleSocket(file); err == nil {
+		t.Fatal("a regular file was accepted")
+	}
+
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal("the regular file was removed")
+	}
+
+	sock := filepath.Join(dir, "s")
+
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := staleSocket(sock); err == nil {
+		t.Fatal("a socket in use was accepted")
+	}
+
+	ul, ok := l.(*net.UnixListener)
+	if !ok {
+		t.Fatal("no unix listener")
+	}
+
+	ul.SetUnlinkOnClose(false)
+
+	_ = l.Close()
+
+	if err := staleSocket(sock); err != nil {
+		t.Fatalf("stale socket: %v", err)
+	}
+
+	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the stale socket stayed")
 	}
 }
