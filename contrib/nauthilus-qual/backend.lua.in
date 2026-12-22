@@ -9,6 +9,9 @@ local users = {
     ["qual-anna@example.test"] = { password = "@ANNA_PASSWORD@", account = "u-qual-anna", uniqueid = "u-qual-anna" },
 }
 
+-- A changed alias: a further login name of the same account.
+local aliases = { ["qual-annika@example.test"] = "qual-anna@example.test" }
+
 function nauthilus_backend_verify_password(request)
     local b = nauthilus_backend_result.new()
 
@@ -18,7 +21,7 @@ function nauthilus_backend_verify_password(request)
 
     -- The identity provider looks the user up again by account name to
     -- build token claims, without a password (no_auth).
-    local u = users[request.username]
+    local u = users[aliases[request.username] or request.username]
     if u == nil then
         for _, v in pairs(users) do
             if v.account == request.username then

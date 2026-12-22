@@ -93,6 +93,7 @@ func TestRealNauthilusDecisions(t *testing.T) {
 		want       nauthilus.Verdict
 	}{
 		"valid login":     {qualLogin, tgt.password, nauthilus.Verdict{Result: nauthilus.OK, Account: qualAccount, Cause: nauthilus.CauseOK}},
+		"changed alias":   {"qual-annika@example.test", tgt.password, nauthilus.Verdict{Result: nauthilus.OK, Account: qualAccount, Cause: nauthilus.CauseOK}},
 		"wrong password":  {qualLogin, "not-the-password", nauthilus.Verdict{Result: nauthilus.Invalid, Cause: nauthilus.CauseRefused}},
 		"unknown user":    {"nobody@example.test", "x", nauthilus.Verdict{Result: nauthilus.Invalid, Cause: nauthilus.CauseRefused}},
 		"backend failure": {"qual-tempfail@example.test", "x", nauthilus.Verdict{Result: nauthilus.Unavailable, Cause: nauthilus.CauseTempFail}},
@@ -111,7 +112,7 @@ func TestRealNauthilusDecisions(t *testing.T) {
 		return p.Lookup(ctx, user, facts)
 	}
 
-	for user, want := range map[string]nauthilus.Result{qualLogin: nauthilus.OK, "nobody@example.test": nauthilus.Invalid, "qual-tempfail@example.test": nauthilus.Unavailable} {
+	for user, want := range map[string]nauthilus.Result{qualLogin: nauthilus.OK, "qual-annika@example.test": nauthilus.OK, "nobody@example.test": nauthilus.Invalid, "qual-tempfail@example.test": nauthilus.Unavailable} {
 		if got := lookup(user); got.Result != want || (want == nauthilus.OK && got.Account != qualAccount) {
 			t.Errorf("lookup %s: %+v", user, got)
 		}

@@ -72,6 +72,11 @@ func TestRealNauthilusOAuth(t *testing.T) {
 		t.Fatalf("user token: %+v", v)
 	}
 
+	// A login under a changed alias names the same account.
+	if v := qualCheck(o, q.UserToken(t, "qual-mail", "qual-annika@example.test", anna), ""); v.Result != OK || v.Account != qualAccount {
+		t.Fatalf("token of a login under another alias: %+v", v)
+	}
+
 	// Mail clients send the login name as XOAUTH2 user= or OAUTHBEARER
 	// a=; Nauthilus maps it into the username member.
 	for _, id := range []string{qualLogin, qualAccount} {

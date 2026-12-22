@@ -204,6 +204,7 @@ func TestShardPostQualification(t *testing.T) {
 	t.Run("shardpost loop check", qualShardPostLoop)
 	t.Run("disconnect after first result", qualDisconnect)
 	t.Run("ceph restart", qualCephRestart)
+	t.Run("ceph restart after a partial result", qualCephPartial)
 }
 
 // M4.5f (moved from M4.1): a mailbox record that SwitchPost confirmed
@@ -250,6 +251,52 @@ func qualCephRestart(t *testing.T) {
 
 	if got := sp.stored(t, box); len(got) != 2 {
 		t.Fatalf("after restart: %d messages", len(got))
+	}
+}
+
+// Release gate 2: one transaction ends with a stored copy for one
+// recipient and a temporary failure for the other, and ShardPost is
+// killed. After its restart the retry goes to the deferred recipient only;
+// each mailbox on the RADOS store holds one copy with its own fields.
+func qualCephPartial(t *testing.T) {
+	if os.Getenv("SHARDPOST_TEST_CEPH_MON") == "" {
+		t.Skip("no ShardPost test cluster; run make shardpost-qual")
+	}
+
+	sp := startShardPost(t, "none", true, "-ceph", "-fail-user", "cephlate")
+	retry := queue.RetryPolicy{InitialInterval: 3 * time.Second, MaxInterval: 3 * time.Second, MaxAttempts: 20, MaxAge: time.Hour}
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.Retry = retry })
+	f.retry = &retry
+	qid := f.publishEnv(qualEnv("a@example.test", "k@example.test=cephok@example.test", "l@example.test=cephlate@example.test"), qualMessage, "")
+	f.delivererCfg(map[string]Route{"mbox": {LMTP: true, FinalDelivery: true, NextHop: "unix:" + sp.sock,
+		Headers: config.DeliveryHeaders{DeliveredTo: true}}}, nil)
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State.Final() && j.Rcpts[1].Attempts > 0 })
+	checkStates(t, j, map[int]string{0: "delivered 2.0.0", 1: "deferred 4.3.0"})
+
+	sp.stop(os.Kill)
+
+	sp.args = sp.args[:len(sp.args)-2] // without -fail-user
+	sp.restart(t)
+
+	j = f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[1].State.Final() })
+	checkStates(t, j, map[int]string{0: "delivered 2.0.0", 1: "delivered 2.0.0"})
+
+	if j.Rcpts[0].Attempts != 1 {
+		t.Errorf("the delivered recipient was tried %d times", j.Rcpts[0].Attempts)
+	}
+
+	for _, box := range []string{"cephok", "cephlate"} {
+		got := sp.stored(t, box)
+		if len(got) != 1 {
+			t.Errorf("%s holds %d messages", box, len(got))
+
+			continue
+		}
+
+		if to := fieldValues(got[0], "Delivered-To"); len(to) != 1 || to[0] != box+"@example.test" {
+			t.Errorf("%s: Delivered-To %q", box, to)
+		}
 	}
 }
 

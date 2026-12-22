@@ -52,16 +52,17 @@ func (s cephUsers) User(name string) (model.User, error) {
 	return u, nil
 }
 
-// failing makes the user temp fail at storage, and flaky once.
+// failing makes the users temp and late fail at storage, and flaky once.
 type failing struct {
 	users
 	flaky *atomic.Int32
+	late  string
 }
 
 var errUnavailable = errors.New("spqual: storage unavailable")
 
 func (f failing) User(name string) (model.User, error) {
-	if name == "temp" || (name == "flaky" && f.flaky.Add(1) == 1) {
+	if name == "temp" || name != "" && name == f.late || (name == "flaky" && f.flaky.Add(1) == 1) {
 		return nil, errUnavailable
 	}
 
@@ -93,6 +94,7 @@ func main() {
 	sock := flag.String("socket", "", "LMTP Unix socket")
 	dump := flag.String("dump", "", "dump Unix socket")
 	deliveredTo := flag.String("delivered-to", delivery.DeliveredToFinal, "server.lmtp_delivered_to: final or none")
+	failUser := flag.String("fail-user", "", "a user whose storage fails for the life of this process")
 	returnPath := flag.Bool("return-path", true, "server.lmtp_return_path")
 	ceph := flag.Bool("ceph", false, "keep mail in the RADOS store of the test cluster (SHARDPOST_TEST_CEPH_*) instead of memory")
 	flag.Parse()
@@ -138,8 +140,8 @@ func main() {
 		}
 	}
 
-	users := auth.Static{"ok": "x", "box": "x", "other": "x", "full": "x", "reject": "x", "temp": "x", "flaky": "x", "cephbox": "x"}
-	srv := lmtpd.NewServer("", &lmtpd.Backend{Delivery: &delivery.Service{Store: failing{store, &atomic.Int32{}}, Log: log,
+	users := auth.Static{"ok": "x", "box": "x", "other": "x", "full": "x", "reject": "x", "temp": "x", "flaky": "x", "cephbox": "x", "cephok": "x", "cephlate": "x"}
+	srv := lmtpd.NewServer("", &lmtpd.Backend{Delivery: &delivery.Service{Store: failing{store, &atomic.Int32{}, *failUser}, Log: log,
 		ReturnPath: *returnPath, DeliveredTo: *deliveredTo}, Log: log, Host: "store.example.test", Auth: users}, nil, true)
 
 	ln, err := net.Listen("unix", *sock)
