@@ -6,6 +6,8 @@ package main
 
 import "shardpost/internal/outbound"
 
-func setAuthzID(*outbound.Relay) { panic("spqual: this ShardPost revision has no jmap.submission.authzid") }
+func setAuthzID(*outbound.Relay) {
+	panic("spqual: this ShardPost revision has no jmap.submission.authzid")
+}
 
 func delegation(error) string { return "" }
