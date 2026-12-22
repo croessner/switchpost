@@ -2302,7 +2302,6 @@ func TestLuaBindings(t *testing.T) {
 		"observe enforced":  {"      - smtpd.lua_ref: gate_rcpt", "      - smtpd.lua_ref: gate_rcpt\n        smtpd.mode: observe", CodeConflict, in + "smtpd.rcpt_rules/0/smtpd.mode"},
 		"two call sites":    {"      - smtpd.lua_ref: gate_rcpt", "      - smtpd.lua_ref: gate_rcpt\n      - smtpd.lua_ref: gate_rcpt", CodeConflict, in + "smtpd.rcpt_rules/1/smtpd.lua_ref"},
 		"protected header":  {"lua.header_names: [X-Policy]", "lua.header_names: [X-Policy, DKIM-Signature]", CodeConflict, in + "lua.bindings/tag/lua.header_names/1"},
-		"unprovided field":  {"lua.read: [recipient, auth]\n        lua.required: [recipient]", "lua.read: [recipient, auth, rcpt_options]\n        lua.required: [rcpt_options]", CodeValueNotImplemented, bp + "lua.required/0"},
 		"no restarts":       {"    lua.budget:\n      lua.timeout: \"25ms\"\n", "    lua.worker:\n      lua.max_restarts: 0\n", CodeOutOfRange, in + "lua.worker/lua.max_restarts"},
 		"call at list":      {"    smtpd.end_of_message_rules:", "    lua.calls:\n      - lua.stage: inbound.rcpt\n        lua.binding_ref: gate_rcpt\n    smtpd.end_of_message_rules:", CodeConflict, in + "lua.calls/0/lua.stage"},
 	} {

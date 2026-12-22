@@ -88,6 +88,8 @@ type RoleOptions struct {
 
 	// authHook lets tests replace the Nauthilus paths.
 	authHook func(*authService)
+	// dns lets tests replace the resolver of smtpd.dns_profile_ref.
+	dns dnsChecker
 	// testPolicy lets tests adjust a compiled generation policy, such as
 	// binding a test adapter into a stage list.
 	testPolicy func(*Policy)
@@ -136,7 +138,9 @@ func rolePolicy(o RoleOptions) (*Policy, *lookups, error) {
 		return nil, nil, err
 	}
 
-	if ref := o.Config.DNSCheckProfile; ref != "" {
+	if ref := o.Config.DNSCheckProfile; o.dns != nil {
+		lk.dns = o.dns
+	} else if ref != "" {
 		res, err := dnsprofile.New(config.Config{DNS: o.DNS, TLS: o.TLS}, ref)
 		if err != nil {
 			lk.close()
@@ -738,6 +742,7 @@ func policy(name string, ic config.Instance) *Policy {
 	}
 
 	p.MaxPerDomain = int(ic.Limits.MaxPerDomain)
+	p.MaxMessage, p.MaxRecipients = ic.Limits.MaxMessageBytes, int(ic.Limits.MaxAcceptedRecipients)
 	// Instances built by hand, as in tests, take cleanup's defaults.
 	if l := ic.Limits; l.MaxHeaderBytes > 0 {
 		p.Parse = &cleanupwire.ParseLimits{HeaderBytes: int(l.MaxHeaderBytes), HeaderFields: int(l.MaxHeaderFields), MIMEDepth: int(l.MaxMIMEDepth), MIMEParts: int(l.MaxMIMEParts), BoundaryBytes: int(l.MaxMIMEBoundary)}

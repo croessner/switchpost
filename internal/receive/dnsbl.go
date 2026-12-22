@@ -72,6 +72,13 @@ func (r *rules) dnsblCheck(ctx context.Context, c *rcptRule, f sessionFacts) str
 		if !ok {
 			v = r.dnsblZone(ctx, c, f.client, zone)
 			f.dns.put(r.dnsProfile, key, v)
+
+			switch v {
+			case actionListed:
+				f.dns.note(addrText(f.client), "dnsbl", zone, "listed")
+			case "continue":
+				f.dns.note(addrText(f.client), "dnsbl", zone, "not_listed")
+			}
 		}
 
 		switch v {

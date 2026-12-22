@@ -68,6 +68,9 @@ type Policy struct {
 	Parse       *cleanupwire.ParseLimits
 	// MaxPerDomain bounds the accepted recipients of one domain (0: none).
 	MaxPerDomain int
+	// MaxMessage and MaxRecipients are smtpd.limits a Lua binding may read.
+	MaxMessage    int64
+	MaxRecipients int
 	// OriginalTo names the routes whose copies carry X-Original-To: a
 	// mailbox reached from two received addresses stays two recipients
 	// there, one copy each (ARCHITECTURE "Isolated copies", M4.1 WP-3).
@@ -187,6 +190,10 @@ type session struct {
 	// forwarding service prepared passes without verification, address
 	// mappings, automatic copies or content rules.
 	prepared bool
+	// refusedID is the queue ID of the message cleanup just refused.
+	refusedID string
+	// rcptOptions are the parameter names of the RCPT being decided.
+	rcptOptions []string
 	// handshakes are the instance's slots of smtpd.max_tls_handshakes, and
 	// shaking whether the session holds one.
 	handshakes chan struct{}
@@ -342,7 +349,7 @@ func (s *session) waiverLost() bool {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, partner: s.partner, certVerified: s.verified && !s.delegated, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, partner: s.partner, certVerified: s.verified && !s.delegated, certPresented: s.certPresented && !s.delegated, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.
@@ -466,6 +473,8 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	// unknown and relay-denied recipients count towards the harvesting
 	// limit.
 	counted := s.adm != nil && s.account() == "" && !s.admExempt
+
+	s.rcptOptions = mailOptions(to.Params)
 
 	raw := s.rcpt(ctx, to)
 	if raw.Code == 0 {
@@ -815,7 +824,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		Trace: s.trace.SpanContext().String(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
 
@@ -1211,6 +1220,8 @@ func (s *session) outcome(m ipc.Message) smtp.DataResult {
 
 		_ = ipc.DecodeBody(m, &e)
 
+		s.refusedID = e.QueueID
+
 		// Cleanup refuses content only after a durable abort.
 		if rp, ok := contentRefusals[e.Reason]; ok && e.Code == cleanupwire.CodeContent {
 			return s.result(rp)
@@ -1272,6 +1283,7 @@ func (s *session) result(rp smtp.Reply) smtp.DataResult {
 	}
 
 	rp = s.finish(phaseMessage, rp)
+	s.refusedID = ""
 
 	out := make([]smtp.Reply, n)
 	for i := range out {
@@ -1387,7 +1399,7 @@ func (s *session) stageFacts() stageFacts {
 	f := stageFacts{
 		sessionFacts: s.facts(), helo: s.helo, inMail: s.inMail, sender: s.from, effSender: s.sender, rcpts: s.origins,
 		proto: s.protocol, instance: s.sid + "." + strconv.Itoa(s.txn), heloVerb: s.verb, size: s.size,
-		sid: s.sid, hostname: s.p.Hostname,
+		sid: s.sid, hostname: s.p.Hostname, rcptOptions: s.rcptOptions, limits: s.p.luaLimits(),
 	}
 
 	if s.auth != nil && s.auth.account != "" {

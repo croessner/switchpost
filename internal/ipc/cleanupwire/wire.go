@@ -164,6 +164,8 @@ type Begin struct {
 	// (smtpd.limits, M10.3); an older receive sends none, which takes
 	// DefaultParse.
 	Parse *ParseLimits `json:"parse,omitempty"`
+	// Findings are what receive's own checks found about the client.
+	Findings []Finding `json:"findings,omitempty"`
 	// Deadline is when receive stops waiting for the outcome.
 	Deadline time.Time `json:"deadline"`
 }
@@ -203,6 +205,37 @@ type Released struct {
 type Error struct {
 	Code   string `json:"code"`
 	Reason string `json:"reason,omitempty"`
+	// QueueID is the ID the refused message had, for the reply's footer
+	// (M10.6); nothing remains in the queue under it.
+	QueueID string `json:"queue_id,omitempty"`
+}
+
+// Finding is the result of a check receive made itself, for the ctx field
+// findings of a Lua binding (M10.6).
+type Finding struct {
+	Source string `json:"source"`
+	Check  string `json:"check"`
+	Result string `json:"result"`
+}
+
+// MaxFindings bounds the findings of a message.
+const MaxFindings = 64
+
+// Valid bounds a finding to short printable ASCII.
+func (f Finding) Valid() bool {
+	for _, s := range []string{f.Source, f.Check, f.Result} {
+		if s == "" || len(s) > 255 {
+			return false
+		}
+
+		for i := range len(s) {
+			if s[i] < 0x20 || s[i] > 0x7e {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // ParseLimits bound what cleanup reads of a message's structure; content
@@ -222,6 +255,24 @@ var (
 	DefaultParse = ParseLimits{HeaderBytes: 1 << 20, HeaderFields: 5000, MIMEDepth: 100, MIMEParts: 10000, BoundaryBytes: 2048}
 	MaxParse     = ParseLimits{HeaderBytes: 1 << 20, HeaderFields: 100000, MIMEDepth: 100, MIMEParts: 1000000, BoundaryBytes: 4096}
 )
+
+// Named are the limits under the names of their settings, as a Lua binding
+// reads them.
+func (l ParseLimits) Named() map[string]int {
+	return map[string]int{
+		"max_header_bytes": l.HeaderBytes, "max_header_fields": l.HeaderFields, "max_mime_depth": l.MIMEDepth, "max_mime_parts": l.MIMEParts, "max_mime_boundary_bytes": l.BoundaryBytes,
+	}
+}
+
+// FindingList is the ctx form of findings, an empty list without any.
+func FindingList(in []Finding) []any {
+	out := make([]any, len(in))
+	for i, f := range in {
+		out[i] = map[string]any{"source": f.Source, "check": f.Check, "result": f.Result}
+	}
+
+	return out
+}
 
 // Valid reports limits within 1 and MaxParse.
 func (l ParseLimits) Valid() bool {

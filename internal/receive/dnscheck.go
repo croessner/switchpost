@@ -1,14 +1,17 @@
 package receive
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 
 	"golang.org/x/net/idna"
 
 	"github.com/croessner/switchpost/internal/dnsres"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
 
 // DNS checks of MAIL and RCPT rules (M5; ARCHITECTURE "Rejection policy
@@ -59,6 +62,53 @@ type dnsMemo struct {
 	mu   sync.Mutex
 	from string // the resolver profile the answers came from
 	seen map[string]string
+	// found are the conclusive findings about client, by source and check.
+	client string
+	found  map[[2]string]string
+}
+
+// note records a finding about the client; XCLIENT may name another one,
+// which starts anew.
+func (m *dnsMemo) note(client, source, check, result string) {
+	if m == nil {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.client != client {
+		m.client, m.found = client, map[[2]string]string{}
+	}
+
+	if len(m.found) < maxDNSMemo {
+		m.found[[2]string{source, check}] = result
+	}
+}
+
+// findings are those about client, in a fixed order.
+func (m *dnsMemo) findings(client string) []cleanupwire.Finding {
+	if m == nil {
+		return nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.client != client {
+		return nil
+	}
+
+	out := make([]cleanupwire.Finding, 0, len(m.found))
+	for k, v := range m.found {
+		out = append(out, cleanupwire.Finding{Source: k[0], Check: k[1], Result: v})
+	}
+
+	slices.SortFunc(out, func(a, b cleanupwire.Finding) int {
+		return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Check, b.Check))
+	})
+
+	return out
 }
 
 const maxDNSMemo = 256
@@ -138,6 +188,21 @@ func (r *rules) dnsDomainKey(ctx context.Context, f sessionFacts, addr string) (
 	return "domain:" + d, ""
 }
 
+// noteDNS records what a check found about the client itself.
+func (f sessionFacts) noteDNS(use, v string) {
+	check, ok := map[string]string{"unknown_helo_hostname": "helo_hostname", "unknown_reverse_client_hostname": "reverse_client_hostname"}[use]
+	if !ok || v == "error" {
+		return
+	}
+
+	result := "known"
+	if v != "continue" {
+		result = "unknown"
+	}
+
+	f.dns.note(addrText(f.client), "dns", check, result)
+}
+
 // dnsCheck runs one unknown_* check: "continue", "error" or the
 // check's refusal.
 func (r *rules) dnsCheck(ctx context.Context, use string, f sessionFacts, addr string) string {
@@ -187,6 +252,8 @@ func (r *rules) dnsCheck(ctx context.Context, use string, f sessionFacts, addr s
 	}
 
 	f.dns.put(r.dnsProfile, key, v)
+
+	f.noteDNS(use, v)
 
 	if v == "error" {
 		r.log.Warn("dns check unavailable", "check", use, "listener", f.listener)

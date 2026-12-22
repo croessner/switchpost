@@ -65,17 +65,18 @@ func TestRejectFooters(t *testing.T) {
 		yaml string
 		code Code
 	}{
-		"second wildcard": {entry(`"*"`, "a") + entry(`"*"`, "b"), CodeConflict},
-		"duplicate key":   {entry("rcpt.denied", "a") + entry("rcpt.denied", "b"), CodeConflict},
-		"ineligible key":  {entry("auth.invalid", "a"), CodeInvalidValue},
-		"empty text":      {entry("rcpt.denied", `" "`), CodeInvalidValue},
-		"placeholder":     {entry("rcpt.denied", `"{recipient}"`), CodeInvalidValue},
-		"open brace":      {entry("rcpt.denied", `"{session_id"`), CodeInvalidValue},
-		"stray brace":     {entry("rcpt.denied", `"a}b"`), CodeInvalidValue},
-		"line break":      {entry("rcpt.denied", `"a\nb"`), CodeInvalidValue},
-		"non-ASCII":       {entry("rcpt.denied", `"Grüße"`), CodeInvalidValue},
-		"missing text":    {"\n      - smtpd.reply_key: rcpt.denied", CodeRequired},
-		"queue_id":        {entry("rcpt.denied", `"Queue {queue_id}"`), CodeValueNotImplemented},
+		"second wildcard":  {entry(`"*"`, "a") + entry(`"*"`, "b"), CodeConflict},
+		"duplicate key":    {entry("rcpt.denied", "a") + entry("rcpt.denied", "b"), CodeConflict},
+		"ineligible key":   {entry("auth.invalid", "a"), CodeInvalidValue},
+		"empty text":       {entry("rcpt.denied", `" "`), CodeInvalidValue},
+		"placeholder":      {entry("rcpt.denied", `"{recipient}"`), CodeInvalidValue},
+		"open brace":       {entry("rcpt.denied", `"{session_id"`), CodeInvalidValue},
+		"stray brace":      {entry("rcpt.denied", `"a}b"`), CodeInvalidValue},
+		"line break":       {entry("rcpt.denied", `"a\nb"`), CodeInvalidValue},
+		"non-ASCII":        {entry("rcpt.denied", `"Grüße"`), CodeInvalidValue},
+		"missing text":     {"\n      - smtpd.reply_key: rcpt.denied", CodeRequired},
+		"queue_id":         {entry("rcpt.denied", `"Queue {queue_id}"`), CodeConflict},
+		"queue_id for all": {entry(`"*"`, `"Queue {queue_id}"`), CodeConflict},
 	} {
 		_, diags := compileString(validWith(t, anchor, anchor+"\n    smtpd.reject_footers:"+tc.yaml))
 

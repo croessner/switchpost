@@ -67,6 +67,8 @@ type stageFacts struct {
 	size                  int64    // declared at MAIL, received at end of message
 	sid, hostname, mech   string   // session ID, core.hostname, AUTH mechanism
 	recipients            []string // the transaction's accepted recipients, effective form
+	rcptOptions           []string // the parameter names of the current RCPT
+	limits                map[string]int64
 }
 
 // luaMode is a rule's mode: a Lua entry takes its binding's.

@@ -125,6 +125,8 @@ type sessionFacts struct {
 	// certVerified: a client certificate this server verified in the TLS
 	// handshake; never after XCLIENT.
 	certVerified bool
+	// certPresented: the client sent a certificate, verified or not.
+	certPresented bool
 	// certFP is the client certificate's SHA-256 fingerprint; empty
 	// without one, when it is revoked, or after XCLIENT.
 	certFP string

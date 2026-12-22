@@ -70,10 +70,10 @@ func validateRejectFooters(c *Config, fail func(Code, Path, string, ...Source)) 
 			switch {
 			case !ValidFooterText(f.Text):
 				fail(CodeInvalidValue, p.Child("smtpd.text"), "printable ASCII with at most {session_id}, {server_name}, {timestamp_utc} or {queue_id}")
-			case strings.Contains(f.Text, "{queue_id}"):
-				// A refusal never has a queue ID in this build, so the
-				// footer could never be sent.
-				fail(CodeValueNotImplemented, p.Child("smtpd.text"), "{session_id}, {server_name} or {timestamp_utc}; {queue_id} has no value for a refusal in this build")
+			case strings.Contains(f.Text, "{queue_id}") && f.ReplyKey != "message.denied" && f.ReplyKey != "message.deferred":
+				// Only a message cleanup refused had a queue ID; any other
+				// refusal could never send the footer.
+				fail(CodeConflict, p.Child("smtpd.text"), "{queue_id} with smtpd.reply_key message.denied or message.deferred only")
 			}
 		}
 	}

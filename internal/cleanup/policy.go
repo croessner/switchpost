@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luahost"
@@ -148,6 +149,9 @@ type facts struct {
 	// on it, whatever generation admitted it, so the marker deliver
 	// reads reaches the queue unchanged.
 	redirect bool
+	// limits and findings are the ctx fields of these names (M10.6).
+	limits   map[string]int
+	findings []cleanupwire.Finding
 }
 
 // outcome is the stage's decision: the action and the header section to
@@ -354,6 +358,19 @@ func (f facts) field(k string, current []luahost.Field) any {
 		return f.origin
 	case "message_kind":
 		return f.messageKind
+	case "limits":
+		if f.limits == nil {
+			return nil
+		}
+
+		out := make(map[string]any, len(f.limits))
+		for k, v := range f.limits {
+			out[k] = int64(v)
+		}
+
+		return out
+	case "findings":
+		return cleanupwire.FindingList(f.findings)
 	default:
 		return nil
 	}

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/luareg"
@@ -202,16 +203,15 @@ func (e *luaEntry) input(ctx context.Context, req extRequest) (map[string]any, [
 func luaField(k string, req extRequest) (any, []headerField, error) {
 	switch k {
 	case "recipient", "recipient_domain", "recipients", "message_bytes", "headers", "sender", "accepted_count", "auth",
-		"destination", "mail_options", "header_bytes", "header_count", "mechanisms", "reset_reason", "close_reason", "chunk", "offset":
+		"destination", "mail_options", "rcpt_options", "header_bytes", "header_count", "mechanisms", "reset_reason", "close_reason", "chunk", "offset":
 		return luaTransactionField(k, req)
 	default:
 		return luaSessionField(k, req.facts), nil, nil
 	}
 }
 
-// luaSessionField is a field of the connection; destination,
-// rcpt_options, limits and findings are not provided in this build:
-// absent, so a required one fails.
+// luaSessionField is a field of the connection or its limits and findings
+// (M10.6); an unknown one is absent, so a required one fails.
 func luaSessionField(k string, f stageFacts) any {
 	switch k {
 	case "listener":
@@ -223,20 +223,7 @@ func luaSessionField(k string, f stageFacts) any {
 
 		return nil
 	case "client":
-		if !f.client.IsValid() {
-			return nil
-		}
-
-		prov := "socket"
-
-		switch {
-		case f.delegated:
-			prov = "xclient"
-		case f.proxied:
-			prov = "proxy"
-		}
-
-		return map[string]any{"ip": f.client.String(), "provenance": prov}
+		return luaClient(f)
 	case "tls":
 		if f.tlsVersion == "" {
 			return nil
@@ -254,9 +241,40 @@ func luaSessionField(k string, f stageFacts) any {
 		// takes is external, also through an internal hub
 		// (ARCHITECTURE "Origin of reports").
 		return "external"
+	case "findings":
+		return cleanupwire.FindingList(f.findings())
+	case "limits":
+		return luaLimitMap(f.limits)
 	default:
 		return nil
 	}
+}
+
+// luaClient is the client's address and who vouches for it.
+func luaClient(f stageFacts) any {
+	if !f.client.IsValid() {
+		return nil
+	}
+
+	prov := "socket"
+
+	switch {
+	case f.delegated:
+		prov = "xclient"
+	case f.proxied:
+		prov = "proxy"
+	}
+
+	return map[string]any{"ip": f.client.String(), "provenance": prov}
+}
+
+func luaLimitMap(in map[string]int64) map[string]any {
+	out := make(map[string]any, len(in))
+	for name, v := range in {
+		out[name] = v
+	}
+
+	return out
 }
 
 // luaTransactionField is a field of the transaction.
@@ -283,7 +301,7 @@ func luaTransactionField(k string, req extRequest) (any, []headerField, error) {
 		return map[string]any{"authenticated": f.account != "", "mechanism": f.mech, "account_id": f.account}, nil, nil
 	case "accepted_count":
 		return int64(f.rcpts), nil, nil
-	case "recipients", "mail_options":
+	case "recipients", "mail_options", "rcpt_options":
 		return luaList(k, req), nil, nil
 	case "message_bytes":
 		if req.content == nil {
@@ -342,6 +360,14 @@ func luaReason(req extRequest, stage string) any {
 // luaList is a list field: the accepted recipients, or the MAIL
 // parameter names at mail_from.
 func luaList(k string, req extRequest) any {
+	if k == "rcpt_options" {
+		if req.stage != "rcpt" {
+			return nil
+		}
+
+		return luaStrings(req.facts.rcptOptions)
+	}
+
 	if k == "mail_options" {
 		if req.stage != "mail_from" {
 			return nil

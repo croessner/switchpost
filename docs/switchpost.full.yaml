@@ -772,7 +772,7 @@ core.instances:
 
     # Generic unknown-recipient replies suppress even the wildcard footer. Keep the 512-octet wire limit.
     # M3.5 WP-6c2: only local policy refusals (connect, hello, mail.sender_*, rcpt.*, data.*, message.*, header.*) are
-    # eligible; {queue_id} is never assigned for a refusal, so a text using it is refused as not implemented.
+    # eligible. {queue_id} belongs to message.denied and message.deferred, where cleanup refused a message that had an ID.
     smtpd.reject_footers:
       - smtpd.reply_key: "*"
         smtpd.text: "Reference {session_id}"

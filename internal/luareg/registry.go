@@ -230,19 +230,9 @@ const (
 	BodyChunkMin      = 1024
 )
 
-// unprovided are registry fields this build never fills; rcpt_options
-// is filled at outbound.rcpt only (M4.4 WP-3), limits at the queue advice
-// rows (M7.1).
-var unprovided = []string{"rcpt_options", "limits", "findings"}
-
-// Unprovided reports a field this build never fills at stage; a binding
-// cannot require it.
+// Unprovided reports a registry field this build never fills at stage, so
+// that a binding cannot require it: outbound.route decides before a route,
+// and with it any limit of one, is known.
 func Unprovided(stage, field string) bool {
-	switch {
-	case stage == "outbound.rcpt" && field == "rcpt_options",
-		(stage == "queue.pace" || stage == "queue.retry") && field == "limits":
-		return false
-	}
-
-	return slices.Contains(unprovided, field)
+	return stage == "outbound.route" && field == "limits"
 }

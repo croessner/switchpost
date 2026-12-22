@@ -63,7 +63,12 @@ func (m *msg) facts(st *staged) facts {
 	f := facts{
 		sender: m.b.From, headers: st.fields, sectionOK: st.sectionOK, size: st.n,
 		ingress: m.b.Ingress, messageKind: messageKind(st.fields), origin: "external", content: st.content,
-		redirect: m.b.RedirectInput,
+		redirect: m.b.RedirectInput, findings: m.b.Findings,
+	}
+
+	if !m.system {
+		f.limits = m.parse().Named()
+		f.limits["max_received_headers"] = m.maxReceived()
 	}
 
 	if m.system {
@@ -188,7 +193,7 @@ func (m *msg) refuseAfterAbort(ctx context.Context, reason string) error {
 		return err
 	}
 
-	return refuse(m.c, cleanupwire.CodeContent, reason)
+	return reply(m.c, cleanupwire.OpError, cleanupwire.Error{Code: cleanupwire.CodeContent, Reason: reason, QueueID: m.qid})
 }
 
 // stage reads receive's content into a staging file within

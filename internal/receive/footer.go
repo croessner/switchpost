@@ -134,12 +134,13 @@ func (s *session) footer(phase, key string, out smtp.Reply) smtp.Reply {
 	return out
 }
 
-// expand substitutes the footer placeholders; a refusal never has a
-// queue ID, so {queue_id} has no value in this build.
+// expand substitutes the footer placeholders; {queue_id} has a value only
+// where cleanup refused a message that already had one (M10.6).
 func (s *session) expand(text string) (string, string) {
 	values := map[string]string{
 		"session_id":    s.sid,
 		"server_name":   s.p.Hostname,
+		"queue_id":      s.refusedID,
 		"timestamp_utc": now().UTC().Format("2006-01-02T15:04:05Z"),
 	}
 

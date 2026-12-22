@@ -527,7 +527,8 @@ var contentReason = map[streamResult]string{streamHeader: "cleanup.header_too_la
 func (s *Service) beginBounds(b cleanupwire.Begin) bool {
 	now := s.cfg.Clock.Now()
 
-	return len(b.Recipients) != 0 && b.Deadline.After(now) && !b.Deadline.After(now.Add(maxBeginWindow)) && b.MaxReceived >= 0 && b.MaxReceived <= maxReceivedBound && (b.Parse == nil || b.Parse.Valid())
+	return len(b.Recipients) != 0 && b.Deadline.After(now) && !b.Deadline.After(now.Add(maxBeginWindow)) && b.MaxReceived >= 0 && b.MaxReceived <= maxReceivedBound && (b.Parse == nil || b.Parse.Valid()) &&
+		len(b.Findings) <= cleanupwire.MaxFindings && !slices.ContainsFunc(b.Findings, func(f cleanupwire.Finding) bool { return !f.Valid() })
 }
 
 // maxReceived is receive's smtpd.max_received_headers for the message; an

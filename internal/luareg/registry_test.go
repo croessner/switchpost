@@ -72,18 +72,14 @@ func TestReplyAction(t *testing.T) {
 	}
 }
 
-// TestUnprovided: rcpt_options is filled at outbound.rcpt only; limits
-// and findings nowhere.
+// TestUnprovided: every field a row may read is filled, but the limits of a
+// route that is not known yet.
 func TestUnprovided(t *testing.T) {
-	for _, c := range []struct {
-		stage, field string
-		want         bool
-	}{
-		{"inbound.rcpt", "rcpt_options", true}, {"outbound.rcpt", "rcpt_options", false},
-		{"outbound.rcpt", "limits", true}, {"outbound.capabilities", "findings", true}, {"outbound.rcpt", "recipient", false},
-	} {
-		if Unprovided(c.stage, c.field) != c.want {
-			t.Errorf("%s %s", c.stage, c.field)
+	for _, r := range Registry {
+		for _, k := range r.Read {
+			if want := r.Stage == "outbound.route" && k == "limits"; Unprovided(r.Stage, k) != want {
+				t.Errorf("%s %s", r.Stage, k)
+			}
 		}
 	}
 }
