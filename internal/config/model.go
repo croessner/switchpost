@@ -574,10 +574,10 @@ type Instance struct {
 	RecipientDelimiter string `cfg:"lookup.recipient_delimiter,maxlen=8,reload=next_transaction,view=receive"`
 	// Canonical rewrites envelope addresses one to one
 	// (ARCHITECTURE "Canonical rewriting and automatic blind copies").
-	CanonicalClasses   []string `cfg:"canonical.classes,draft,enum=envelope_sender|envelope_recipient,later=header_sender|header_recipient,max=2,reload=next_transaction,view=receive"`
-	CanonicalSenderMap string   `cfg:"canonical.sender_map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
-	CanonicalRcptMap   string   `cfg:"canonical.recipient_map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
-	CanonicalMap       string   `cfg:"canonical.map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
+	CanonicalClasses   []string `cfg:"canonical.classes,enum=envelope_sender|envelope_recipient|header_sender|header_recipient,max=4,reload=next_transaction,view=receive"`
+	CanonicalSenderMap string   `cfg:"canonical.sender_map_ref,maxlen=255,reload=next_transaction,view=receive"`
+	CanonicalRcptMap   string   `cfg:"canonical.recipient_map_ref,maxlen=255,reload=next_transaction,view=receive"`
+	CanonicalMap       string   `cfg:"canonical.map_ref,maxlen=255,reload=next_transaction,view=receive"`
 	// BccRules add hidden automatic copies (ARCHITECTURE "Canonical
 	// rewriting and automatic blind copies").
 	BccRules        []BccRule       `cfg:"bcc.rules,draft,max=64,reload=next_transaction,view=receive"`

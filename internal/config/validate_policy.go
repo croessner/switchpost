@@ -345,14 +345,28 @@ func validateCanonical(in Instance, ip Path, fail func(Code, Path, string, ...So
 
 	for i, c := range in.CanonicalClasses {
 		specific := in.CanonicalSenderMap
-		if c == "envelope_recipient" {
+		if strings.HasSuffix(c, "_recipient") {
 			specific = in.CanonicalRcptMap
+		}
+
+		if strings.HasPrefix(c, "header_") && !hasSubmission(in) {
+			fail(CodeConflict, ip.Child("canonical.classes").Index(i), "a listener with smtpd.protocol submission; header addresses of other mail are not rewritten")
 		}
 
 		if specific == "" && in.CanonicalMap == "" {
 			fail(CodeRequired, ip.Child("canonical.classes").Index(i), "canonical.map_ref or the class's own map")
 		}
 	}
+}
+
+func hasSubmission(in Instance) bool {
+	for _, l := range in.Listeners {
+		if l.Protocol == "submission" {
+			return true
+		}
+	}
+
+	return false
 }
 
 func validateCanonicalMap(in Instance, ip Path, key, name string, fail func(Code, Path, string, ...Source)) {

@@ -181,7 +181,7 @@ func visibleSenders(section []byte, maxTokens int) (from, sender []string, ok bo
 
 	// Display names are irrelevant here: an unknown charset must not
 	// make a valid mailbox unparseable.
-	p := mail.AddressParser{WordDecoder: &mime.WordDecoder{CharsetReader: func(_ string, in io.Reader) (io.Reader, error) { return in, nil }}}
+	p := mail.AddressParser{WordDecoder: &lenientWords}
 
 	for _, v := range slices.Concat(h.Values("From"), h.Values("Sender")) {
 		if maxTokens > 0 && addressTokens(v) > maxTokens {
@@ -230,6 +230,9 @@ func addressTokens(v string) int {
 
 	return n
 }
+
+// lenientWords decodes display names without judging their character set.
+var lenientWords = mime.WordDecoder{CharsetReader: func(_ string, in io.Reader) (io.Reader, error) { return in, nil }}
 
 // headerStage reports whether the end_of_headers stage runs in a session.
 func (r *rules) headerStage(account string) bool {

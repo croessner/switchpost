@@ -1212,9 +1212,9 @@ func aliasCanonicalVariants(t *testing.T, src string) {
 		"canonical bad key":     {`"@legacy.example"`, `"legacy"`, CodeInvalidValue, in + "lookup.maps/rcpt-names/lookup.entries/legacy"},
 		"canonical colliding keys": {`          "Old.Name@example.test": ["new@example.test"]`, `          "Old.Name@example.test": ["new@example.test"]
           "Old.Name@EXAMPLE.test": ["new@example.test"]`, CodeConflict, in + "lookup.maps/names/lookup.entries/Old.Name@example.test"},
-		"class without map":  {"    canonical.map_ref: names\n", "", CodeRequired, in + "canonical.classes/0"},
-		"unknown canonical":  {"canonical.map_ref: names", "canonical.map_ref: nope", CodeUnknownReference, in + "canonical.map_ref"},
-		"header class later": {"[envelope_sender, envelope_recipient]", "[header_sender]", CodeValueNotImplemented, in + "canonical.classes/0"},
+		"class without map":               {"    canonical.map_ref: names\n", "", CodeRequired, in + "canonical.classes/0"},
+		"unknown canonical":               {"canonical.map_ref: names", "canonical.map_ref: nope", CodeUnknownReference, in + "canonical.map_ref"},
+		"header class without submission": {"[envelope_sender, envelope_recipient]", "[header_sender]", CodeConflict, in + "canonical.classes/0"},
 	} {
 		if !strings.Contains(fx, tc.old) {
 			t.Fatalf("%s: fixture lacks %q", name, tc.old)

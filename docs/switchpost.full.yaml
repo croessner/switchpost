@@ -2998,9 +2998,7 @@ core.instances:
 #         lookup.type: static
 #         lookup.entries:
 #           "support@example.org": "audit@company.example"
-#     # Implemented (M3.2, draft): envelope_sender and envelope_recipient.
-#     # header_sender and header_recipient are refused until M3.3. bcc.rules are implemented
-#     # (draft); bcc.archive: true is refused until the archive profile exists.
+#     # The header classes rewrite From, Sender and Reply-To, or To and Cc, of submitted mail only (M10.5).
 #     canonical.classes: [envelope_sender, envelope_recipient, header_sender, header_recipient]
 #     canonical.sender_map_ref: sender-names
 #     canonical.recipient_map_ref: recipient-names

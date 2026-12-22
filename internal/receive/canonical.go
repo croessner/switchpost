@@ -19,6 +19,17 @@ type canonical struct {
 	sender, recipient bool
 	senderMaps        []namedMap
 	rcptMaps          []namedMap
+	// headers are the field names of each header class in use (M10.5).
+	headers map[string][]string
+}
+
+// headerMaps are the maps of a header class: those of its envelope class.
+func (c *canonical) headerMaps(class string) []namedMap {
+	if class == "header_recipient" {
+		return c.rcptMaps
+	}
+
+	return c.senderMaps
 }
 
 type namedMap struct {
@@ -48,6 +59,13 @@ func compileCanonical(r *rules, ic config.Instance, lk *lookups) {
 		recipient:  slices.Contains(ic.CanonicalClasses, "envelope_recipient"),
 		senderMaps: named(ic.CanonicalSenderMap, ic.CanonicalMap),
 		rcptMaps:   named(ic.CanonicalRcptMap, ic.CanonicalMap),
+		headers:    map[string][]string{},
+	}
+
+	for _, class := range ic.CanonicalClasses {
+		if names, ok := headerClasses[class]; ok {
+			r.canonical.headers[class] = names
+		}
 	}
 }
 

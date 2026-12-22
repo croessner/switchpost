@@ -801,7 +801,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 	// the decision.
 	// DKIM2 verification needs the message as received, too (M3.5
 	// WP-7c3).
-	if (s.p.Rules != nil && s.p.Rules.endOfMessage.needsContent()) || s.verifies() || s.removeBcc || s.addMissingHeaders {
+	if (s.p.Rules != nil && s.p.Rules.endOfMessage.needsContent()) || s.changesContent() {
 		s.pending, s.ready = all, true
 
 		return smtp.Reply{}
@@ -1048,11 +1048,17 @@ func (s *session) data(ctx context.Context, body io.Reader) smtp.DataResult {
 	return s.outcome(m)
 }
 
+// changesContent reports whether the session itself needs the whole message:
+// to verify it, or to change its header.
+func (s *session) changesContent() bool {
+	return s.verifies() || s.removeBcc || s.addMissingHeaders || s.rewritesHeaders()
+}
+
 // contentSpool opens the spool a content-stage entry or DKIM2
 // verification needs; nil when the content streams through.
 func (s *session) contentSpool(ctx context.Context) (*spool, smtp.Reply) {
 	sp, err := s.openSpool()
-	if err != nil && !s.verifies() && !s.removeBcc && !s.addMissingHeaders && !s.p.Rules.endOfMessage.enforcedNeedsContent() {
+	if err != nil && !s.changesContent() && !s.p.Rules.endOfMessage.enforcedNeedsContent() {
 		// Only observed entries wanted the content: they go without it
 		// and the message streams as usual.
 		s.p.Rules.log.Warn("spool unavailable, observed entries see no content", "error", err)
@@ -1088,11 +1094,18 @@ func (s *session) beforePublication(ctx context.Context, scan *headerScan, sp *s
 		return r, rp
 	}
 
+	rewritten, rp := s.canonicalHeaders(ctx, scan, sp)
+	if rp.Code != 0 {
+		return r, rp
+	}
+
 	// The end_of_headers rules see the header without the forged
 	// fields and with the added ones, as filters and hooks do, which
 	// read the spool.
-	if (added || r != nil && len(r.removed) > 0) && scan != nil {
+	if (added || rewritten || r != nil && len(r.removed) > 0) && scan != nil {
 		if scan = s.headerScan(); scan != nil {
+			scan.recheck = rewritten
+
 			if _, err := io.Copy(scanWriter{scan}, io.NewSectionReader(sp.f, 0, sp.n)); err != nil {
 				return r, replyDataDefer
 			}
