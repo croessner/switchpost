@@ -48,15 +48,21 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 
 cp contrib/image/example/* "$run/"
-# A short retry interval, so the crash phase does not wait five minutes, and
-# the size limit under test.
+# A short retry interval, so the crash phase does not wait five minutes, the
+# size limit under test, and an admission budget the single synthetic client
+# never reaches, so the load phase measures the host, not the per-client
+# connection and recipient limits.
 sed -e 's/queue.initial_interval: "5m"/queue.initial_interval: "5s"/' \
 	-e "s/^    smtp.ehlo_name: \"mx.example.test\"\$/&\\
     smtpd.limits:\\
-      smtpd.max_message_bytes: $SIZE_LIMIT/" \
+      smtpd.max_message_bytes: $SIZE_LIMIT\\
+    smtpd.admission:\\
+      smtpd.max_connection_starts: 10000000\\
+      smtpd.max_rcpt_attempts: 10000000/" \
 	contrib/image/example/switchpost.yaml >"$run/switchpost.yaml"
 grep -q 'initial_interval: "5s"' "$run/switchpost.yaml" || fail "the example has no retry interval to shorten"
 grep -q "max_message_bytes: $SIZE_LIMIT" "$run/switchpost.yaml" || fail "the size limit was not set"
+grep -q "max_connection_starts: 10000000" "$run/switchpost.yaml" || fail "the admission budget was not set"
 # The peer announces the same limit, or the messages would fail locally.
 sed "s|\"-defer-file\", \"/out/defer\"\]|\"-defer-file\", \"/out/defer\", \"-max-size\", \"$SIZE_LIMIT\"]|" \
 	contrib/image/example/compose.yaml >"$run/compose.yaml"
@@ -133,11 +139,22 @@ arrived s1 300
 echo "hostrun: the queue process is killed while messages are offered"
 "$probe" send -server "$addr" -run c1 -to a@example.test,b@example.test -count 400 -workers 4 -size 16000 -out "$run/sent-c1.jsonl" >/dev/null 2>&1 &
 sender=$!
-sleep 2
+# The crash must hit while messages are offered: some accepted, the sender
+# still running.
+i=0
+until [ "$(wc -l <"$run/sent-c1.jsonl" 2>/dev/null | tr -d ' ')" -ge 40 ] 2>/dev/null; do
+	i=$((i + 1))
+	[ "$i" -lt 600 ] || fail "the crash phase accepted no messages"
+	sleep 0.1
+done
 "$DOCKER" kill -s KILL "$(compose ps -q queue)" >/dev/null
+before=$(wc -l <"$run/sent-c1.jsonl" | tr -d ' ')
+kill -0 "$sender" 2>/dev/null || fail "the sender finished before the crash"
 sleep 2
 compose start queue >/dev/null 2>&1
 wait "$sender" || true
+after=$(wc -l <"$run/sent-c1.jsonl" | tr -d ' ')
+[ "$after" -gt "$before" ] || fail "no message was accepted after the restart"
 arrived c1 300
 i=0
 until n=$(openjobs) && [ "$n" = 0 ]; do
@@ -145,14 +162,19 @@ until n=$(openjobs) && [ "$n" = 0 ]; do
 	[ "$i" -lt 120 ] || fail "the queue holds ${n:-unknown} jobs after the crash phase"
 	sleep 1
 done
-echo "hostrun: accepted $(wc -l <"$run/sent-c1.jsonl" | tr -d ' ') of 400 around the crash, all delivered once"
+# A recovered job may deliver late: every run is checked again once the
+# queue is empty.
+for r in l1 s1 c1; do
+	"$probe" check -sent "$run/sent-$r.jsonl" -run "$r" "$run/smoke/received.jsonl" >/dev/null || fail "run $r did not arrive exactly once after the drain"
+done
+echo "hostrun: accepted $after of 400 around the crash ($before before it), all delivered once"
 
 kill "$sampler" 2>/dev/null || true
 sampler=""
 echo "hostrun: peak resident memory per role"
 for r in queue cleanup deliver receive; do
 	# MemUsage reads "12.3MiB / 1.9GiB"; the peak in MiB, from KiB, MiB or GiB.
-	grep -- "-$r-" "$run/mem.txt" | awk '{ v = $2; u = v; sub(/[0-9.]+/, "", u); sub(/[A-Za-z]+/, "", v);
+	grep -- "-$r-" "$run/mem.txt" | awk '{ v = $2; u = v; sub(/[0-9.]+/, "", u); sub(/[A-Za-z]+/, "", v); v += 0;
 		if (u == "KiB") v /= 1024; else if (u == "GiB") v *= 1024; else if (u == "B") v /= 1048576;
 		if (v > m) m = v } END { printf "hostrun:   %s %.0f MiB\n", r, m }' r="$r"
 done
