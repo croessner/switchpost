@@ -267,7 +267,7 @@ func (s *session) reportDKIM2(sp *spool, acts []dkim2.Action, strip bool) ([]uin
 
 		for _, f := range fields {
 			if strings.EqualFold(f.name, arField) {
-				if seen++; sameAuthserv(arAuthserv(f.milterValue()), s.p.DKIM2.AuthservID) {
+				if seen++; sameAuthserv(arAuthserv(f.milterValue(false)), s.p.DKIM2.AuthservID) {
 					removed = append(removed, seen)
 
 					continue

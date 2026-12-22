@@ -102,11 +102,14 @@ const (
 	pNRUnkn    uint32 = 0x20000
 	pNREOH     uint32 = 0x40000
 	pNRBody    uint32 = 0x80000
+	// pHdrLeadSpc (SMFIP_HDR_LEADSPC): header values travel exactly as
+	// they stand after the colon, in both directions. Filters that sign
+	// or hash the exact field need it.
+	pHdrLeadSpc uint32 = 0x100000
 	// offered is every step SwitchPost can honor. It does not offer
-	// rejected-recipient notification, leading-space headers or larger
-	// body chunks.
+	// rejected-recipient notification or larger body chunks.
 	offered = pNoConnect | pNoHelo | pNoMail | pNoRcpt | pNoBody | pNoHdrs | pNoEOH | pNRHdr | pNoUnknown | pNoData | pSkip |
-		pNRConn | pNRHelo | pNRMail | pNRRcpt | pNRData | pNRUnkn | pNREOH | pNRBody
+		pNRConn | pNRHelo | pNRMail | pNRRcpt | pNRData | pNRUnkn | pNREOH | pNRBody | pHdrLeadSpc
 )
 
 // Macro stages of a symbol list (SMFIM_*).
@@ -167,6 +170,9 @@ type Modification struct {
 	Value string // header value, address, quarantine reason
 	Args  string // ESMTP arguments of chgfrom and addrcpt_par
 	Body  []byte // replacement body chunk
+	// Verbatim: Value is everything after the colon (SMFIP_HDR_LEADSPC);
+	// otherwise the MTA puts one space before it.
+	Verbatim bool
 }
 
 // Session is one negotiated dialogue.
@@ -397,8 +403,8 @@ func (s *Session) Data(ctx context.Context, m Macros) (Response, error) {
 	return s.event(ctx, evData, m, nil)
 }
 
-// Header sends one field; value is unfolded text without the leading
-// space after the colon.
+// Header sends one field; value is the text after the colon, without
+// one leading space unless LeadingSpace.
 func (s *Session) Header(ctx context.Context, name, value string) (Response, error) {
 	return s.event(ctx, evHeader, nil, nulList([]string{name, value}))
 }
@@ -416,6 +422,10 @@ func (s *Session) Body(ctx context.Context, chunk []byte) (Response, error) {
 
 	return s.event(ctx, evBody, nil, chunk)
 }
+
+// LeadingSpace reports whether the filter negotiated header values with
+// their leading space.
+func (s *Session) LeadingSpace() bool { return s.proto&pHdrLeadSpc != 0 }
 
 // WantsBody reports whether the filter asked for body chunks.
 func (s *Session) WantsBody() bool { return s.proto&pNoBody == 0 }
@@ -733,6 +743,8 @@ func (s *Session) modification(cmd byte, data []byte) (Modification, error) {
 		m.Index = binary.BigEndian.Uint32(data)
 		data = data[4:]
 	}
+
+	m.Verbatim = need&(ActAddHeaders|ActChgHeaders) != 0 && s.LeadingSpace()
 
 	parts, err := splitNUL(data)
 	if err != nil {

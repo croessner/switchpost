@@ -464,3 +464,84 @@ func TestMilterContextRcptAbort(t *testing.T) {
 		t.Errorf("i: %q, %q", a, b)
 	}
 }
+
+// TestMilterLeadingSpace: a filter that negotiates SMFIP_HDR_LEADSPC sees
+// each header value exactly as it stands after the colon, and its own
+// values are stored without an added space. A signature over the exact
+// field depends on both. Another filter in the same stage without the
+// option keeps the one-space rule.
+func TestMilterLeadingSpace(t *testing.T) {
+	edits := func(prefix string) func(miltertest.Event) []miltertest.Packet {
+		return func(e miltertest.Event) []miltertest.Packet {
+			if e.Cmd != 'E' {
+				return []miltertest.Packet{miltertest.Continue}
+			}
+
+			return []miltertest.Packet{
+				miltertest.InsHeader(0, prefix+"-Ins", " a;\n\tb"), miltertest.AddHeader(prefix+"-Add", "tight"),
+				miltertest.ChgHeader(1, prefix+"-Old", "  two"), miltertest.ChgHeader(1, prefix+"-Gone", ""), miltertest.Continue,
+			}
+		}
+	}
+
+	actions := milter.ActAddHeaders | milter.ActChgHeaders
+	exact := miltertest.Start(t, miltertest.Options{Actions: actions, Protocol: 0x100000, Answer: edits("Exact")})
+	plain := miltertest.Start(t, miltertest.Options{Actions: actions, Answer: edits("Plain")})
+
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.MilterFilters = map[string]config.MilterFilter{"exact": milterConfig(exact), "plain": milterConfig(plain)}
+		ic.EndOfMessageRules = []config.StageRule{
+			{ID: "exact", Mode: "enforce", MilterRef: "exact"}, {ID: "plain", Mode: "enforce", MilterRef: "plain"},
+		}
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	expect(t, c.cmd("EHLO client.example.test"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<good@example.test>"), "250 ")
+
+	got := sendMessage(t, c, "From: a@example.org\r\nSubject:none\r\nX-Two:  two\r\nX-Fold: a\r\n b\r\n"+
+		"Exact-Old: 1\r\nPlain-Old: 1\r\nExact-Gone: 1\r\nPlain-Gone: 1\r\n\r\nbody\r\n")
+
+	qid := strings.TrimPrefix(got, "250 2.0.0 Queued as ")
+	if qid == got {
+		t.Fatalf("end of message: %q", got)
+	}
+
+	stored := readContent(t, st, qid)
+	for _, want := range []string{
+		"\nExact-Ins: a;\r\n\tb\r\n", "\nExact-Add:tight\r\n", "\nExact-Old:  two\r\n",
+		"\nPlain-Ins:  a;\r\n\tb\r\n", "\nPlain-Add: tight\r\n", "\nPlain-Old:   two\r\n",
+	} {
+		if !strings.Contains("\n"+stored, want) {
+			t.Errorf("missing %q in %q", want, stored)
+		}
+	}
+
+	if strings.Contains(stored, "-Gone") {
+		t.Errorf("deleted field stored: %q", stored)
+	}
+
+	expect(t, c.cmd("QUIT"), "221")
+	time.Sleep(100 * time.Millisecond)
+
+	for name, tc := range map[string]struct {
+		events [][]miltertest.Event
+		want   []string
+	}{
+		"exact": {exact.Events(), []string{" a@example.org", "none", "  two", " a\n b"}},
+		"plain": {plain.Events(), []string{"a@example.org", "none", " two", "a\n b"}},
+	} {
+		values := map[string]string{}
+
+		for _, e := range tc.events[0] {
+			if e.Cmd == 'L' {
+				values[e.Args[0]] = e.Args[1]
+			}
+		}
+
+		if got := []string{values["From"], values["Subject"], values["X-Two"], values["X-Fold"]}; !slices.Equal(got, tc.want) {
+			t.Errorf("%s saw %q, want %q", name, got, tc.want)
+		}
+	}
+}

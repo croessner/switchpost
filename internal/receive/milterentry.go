@@ -474,7 +474,7 @@ func (d *dialogues) headers(ctx context.Context, dl *dialogue, fields []headerFi
 	}
 
 	for _, h := range fields {
-		rp, err := dl.ms.Header(ctx, h.name, h.milterValue())
+		rp, err := dl.ms.Header(ctx, h.name, h.milterValue(dl.ms.LeadingSpace()))
 		if err != nil {
 			return "", false, err
 		}

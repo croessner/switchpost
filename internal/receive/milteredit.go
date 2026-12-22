@@ -29,12 +29,15 @@ type headerField struct {
 }
 
 // milterValue is the field value as Milter sends it: without the
-// colon and one leading space, folded lines joined by LF, no last line
-// end.
-func (h headerField) milterValue() string {
+// colon and, unless the filter negotiated the leading space, without
+// one leading space; folded lines joined by LF, no last line end.
+func (h headerField) milterValue(leadingSpace bool) string {
 	v := h.raw[len(h.name)+1:]
 	v = bytes.TrimSuffix(v, []byte("\r\n"))
-	v = bytes.TrimPrefix(v, []byte(" "))
+
+	if !leadingSpace {
+		v = bytes.TrimPrefix(v, []byte(" "))
+	}
 
 	return strings.ReplaceAll(string(v), "\r\n", "\n")
 }
@@ -223,7 +226,12 @@ func editHeader(fields []headerField, m milter.Modification) ([]headerField, err
 		return nil, errors.New("invalid header change")
 	}
 
-	field := headerField{name: m.Name, raw: []byte(m.Name + ": " + strings.ReplaceAll(m.Value, "\n", "\r\n") + "\r\n")}
+	sep := ": "
+	if m.Verbatim {
+		sep = ":"
+	}
+
+	field := headerField{name: m.Name, raw: []byte(m.Name + sep + strings.ReplaceAll(m.Value, "\n", "\r\n") + "\r\n")}
 
 	switch m.Kind {
 	case milter.ModAddHeader:
