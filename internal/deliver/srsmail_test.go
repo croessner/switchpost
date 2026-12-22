@@ -1552,39 +1552,59 @@ func TestSRSMailProducerAliasOnly(t *testing.T) {
 	}
 }
 
-// TestSRSMailProducerAliasDKIM2Removed: an alias forward whose DKIM2
-// fields were removed after receipt never reaches srsmail, which could
-// take it for a message that had none; one that kept them does.
-func TestSRSMailProducerAliasDKIM2Removed(t *testing.T) {
+// TestSRSMailProducerAliasReceivedDKIM2: an alias expansion states
+// whether the message arrived with DKIM2 fields, also when the queued
+// copy no longer has them; a relayed redirect states nothing.
+func TestSRSMailProducerAliasReceivedDKIM2(t *testing.T) {
+	const plain = "Subject: s\r\n\r\nbody\r\n"
+
+	alias := queue.Envelope{From: "sender@origin.test", Recipients: []queue.Recipient{
+		{Original: "team@hosted.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "team@hosted.test", Rule: "alias", Path: []string{"x@remote.test"}}}},
+	}}
+
 	for _, test := range []struct {
 		name, content string
 		received      bool
-		state         queue.State
+		want          string
 	}{
-		{"removed", "Subject: s\r\n\r\nbody\r\n", true, queue.StateFailed},
-		{"kept", "DKIM2-Signature: i=1\r\nSubject: s\r\n\r\nbody\r\n", true, queue.StateRelayed},
-		{"never", "Subject: s\r\n\r\nbody\r\n", false, queue.StateRelayed},
+		{"removed", plain, true, "present"},
+		{"kept", "DKIM2-Signature: i=1\r\n" + plain, true, "present"},
+		{"queued", "Message-Instance: m=1\r\n" + plain, false, "present"},
+		{"never", plain, false, "absent"},
+		{"redirect", marked, false, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
 			srs := &fakeSRSMail{}
 			sock := srs.listen(t)
 
-			qid := f.publishEnv(queue.Envelope{From: "sender@origin.test", DKIM2: test.received, Recipients: []queue.Recipient{
-				{Original: "team@hosted.test", Effective: "x@remote.test", Route: "forward", Via: []queue.Via{{Origin: 0, Address: "team@hosted.test", Rule: "alias", Path: []string{"x@remote.test"}}}},
-			}}, test.content, "forward")
+			var qid queue.QueueID
+
+			if test.name == "redirect" {
+				qid = f.publishRedirect("sender@origin.test", test.content, "forward", "x@remote.test")
+			} else {
+				e := alias
+				e.DKIM2 = test.received
+				qid = f.publishEnv(e, test.content, "forward")
+			}
+
 			f.deliverer(srsRoutes(sock, "direct"))
 
-			j := f.waitFinal(qid, settled(1))
-			if j.Rcpts[0].State != test.state || test.state == queue.StateFailed && j.Rcpts[0].Reason != reasonSRSDKIM2 {
+			if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].State != queue.StateRelayed {
 				t.Fatalf("rcpt %+v", j.Rcpts[0])
 			}
 
 			srs.mu.Lock()
 			defer srs.mu.Unlock()
 
-			if (len(srs.contexts) == 0) != (test.state == queue.StateFailed) {
+			if len(srs.contexts) != 1 {
 				t.Fatalf("contexts %d", len(srs.contexts))
+			}
+
+			for _, c := range srs.contexts {
+				if c.ReceivedDKIM2 != test.want {
+					t.Fatalf("received_dkim2 %q, want %q", c.ReceivedDKIM2, test.want)
+				}
 			}
 		})
 	}

@@ -83,7 +83,6 @@ const (
 	reasonSRSMarkerChanged = "srsmail.marker_changed"
 	reasonSRSRouteChanged  = "srsmail.route_changed"
 	reasonSRSORCPT         = "srsmail.orcpt"
-	reasonSRSDKIM2         = "srsmail.dkim2_removed"
 	reasonSRSSize          = "srsmail.size"
 	reasonSRSBusy          = "srsmail.busy"
 	reasonSRSUnconfirmed   = "srsmail.unconfirmed"
@@ -324,17 +323,13 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 
 	plan := a.srsPlan(content, from)
 
-	// srsmail may forward an alias expansion without DKIM2 fields on the
-	// classic path and sees only this copy: a message that lost its
-	// fields here must not pass as one that never had any.
-	if aliasPlan && signed && !dkim2Fields(plan.message) {
-		a.s.cfg.Log.Warn("alias forward refused, its DKIM2 fields were removed", "queue_id", a.l.QueueID, "route", a.l.Route)
-
-		for _, k := range sendIdx {
-			results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeFailed, 554, "5.3.0", reasonSRSDKIM2
+	if aliasPlan {
+		// srsmail sees only this copy: it may forward it without DKIM2 only
+		// on the statement that no such field arrived.
+		plan.received = srsDKIM2Absent
+		if signed {
+			plan.received = srsDKIM2Present
 		}
-
-		return results
 	}
 
 	for _, k := range sendIdx {
@@ -747,7 +742,16 @@ type srsPlan struct {
 	// operation is the srsmail context operation: a relayed redirect
 	// unless the producer expanded an alias.
 	operation string
+	// received states whether the message arrived with DKIM2 fields, for
+	// an alias expansion only.
+	received string
 }
+
+// The values of received_dkim2.
+const (
+	srsDKIM2Absent  = "absent"
+	srsDKIM2Present = "present"
+)
 
 // The srsmail context operations SwitchPost registers.
 const (
@@ -971,6 +975,7 @@ type srsContext struct {
 	Complete      bool            `json:"complete"`
 	Message       []byte          `json:"message"`
 	MessageSHA256 string          `json:"message_sha256"`
+	ReceivedDKIM2 string          `json:"received_dkim2,omitempty"`
 	Incoming      srsEnvelope     `json:"incoming"`
 	Branches      []srsBranchSpec `json:"branches"`
 }
@@ -1048,7 +1053,7 @@ func (a *run) srsContext(s *SRSMail, plan srsPlan, k int) srsContext {
 
 	return srsContext{
 		Version: 3, ID: "sp-" + a.srsDerive("switchpost-srsmail-context", k)[:40], Generation: "sp-" + a.srsDerive("switchpost-srsmail-generation", k),
-		Instance: s.Instance, Operation: plan.operation, Complete: true, Message: plan.message, MessageSHA256: plan.digest,
+		Instance: s.Instance, Operation: plan.operation, Complete: true, Message: plan.message, MessageSHA256: plan.digest, ReceivedDKIM2: plan.received,
 		Incoming: srsEnvelope{Attributes: plan.attrs, MailFrom: a.receivedFrom(), Recipients: []srsInputs{{ID: srsInput, Address: plan.from, DSN: unknown}}},
 		Branches: []srsBranchSpec{{
 			ID: srsBranch, Kind: "external", MailFrom: a.l.From, Recipient: r.Address, NativeOriginalAddress: plan.from,

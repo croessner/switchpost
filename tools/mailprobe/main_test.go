@@ -743,9 +743,9 @@ func TestSinkBareLFLMTP(t *testing.T) {
 	}
 }
 
-// TestSinkHeaders: a sink with headers journals the header section as
-// received, dot-unstuffed and without the body; without it, none.
-func TestSinkHeaders(t *testing.T) {
+// TestSinkContent: a sink with content journals the message as
+// received, dot-unstuffed; without it, none.
+func TestSinkContent(t *testing.T) {
 	for _, keep := range []bool{true, false} {
 		path := filepath.Join(t.TempDir(), "r.jsonl")
 
@@ -754,7 +754,7 @@ func TestSinkHeaders(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		s, _ := dialGreeted(t, startSink(t, &peer{j: j, name: "p", headers: keep}))
+		s, _ := dialGreeted(t, startSink(t, &peer{j: j, name: "p", content: keep}))
 		for _, step := range [][2]string{{"EHLO x", "250"}, {"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@y>", "250"}, {"DATA", "354"},
 			{"Message-ID: <h1@x>\r\n..X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n\r\nbody line\r\n.", "250"}} {
 			if err := s.expect(step[0], step[1]); err != nil {
@@ -769,11 +769,40 @@ func TestSinkHeaders(t *testing.T) {
 
 		want := ""
 		if keep {
-			want = "Message-ID: <h1@x>\r\n.X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n"
+			want = "Message-ID: <h1@x>\r\n.X-Dot: 1\r\nDKIM2-Signature: i=1;\r\n d=x\r\n\r\nbody line\r\n"
 		}
 
-		if got := recs[0].Header; got != want {
-			t.Fatalf("keep=%v: header %q, want %q", keep, got, want)
+		if got := recs[0].Content; got != want {
+			t.Fatalf("keep=%v: content %q, want %q", keep, got, want)
 		}
+	}
+}
+
+// TestLoadLargeContent reads back a journal record whose content is
+// longer than a line scanner's default limit, and refuses a cut record.
+func TestLoadLargeContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "received.jsonl")
+	want := record{MessageID: "<t1.1@probe.test>", Content: strings.Repeat("X-Long: \"value\"\r\n", 10000)}
+
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw = append(raw, '\n')
+	if err := os.WriteFile(path, append(raw, raw...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if recs, err := load(path, ""); err != nil || len(recs) != 2 || recs[1].Content != want.Content {
+		t.Fatalf("%d records, %v", len(recs), err)
+	}
+
+	if err := os.WriteFile(path, raw[:len(raw)/2], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := load(path, ""); err == nil {
+		t.Fatal("cut record accepted")
 	}
 }
