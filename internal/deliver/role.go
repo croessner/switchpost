@@ -76,7 +76,7 @@ func buildRoutes(c config.Config, ic config.Instance) (map[string]Route, error) 
 			return nil, fmt.Errorf("deliver: route %s: %w", name, err)
 		}
 
-		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
+		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", Discard: r.Transport == "discard", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
 			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies)}
 
@@ -284,7 +284,7 @@ func routeTLS(r config.Route, profiles map[string]config.TLSProfile) (*smtp.Clie
 	policy := r.TLSPolicy
 	if policy == "" {
 		policy = "may"
-		if strings.HasPrefix(r.NextHop, "unix:") {
+		if strings.HasPrefix(r.NextHop, "unix:") || r.Transport == "discard" {
 			policy = "none"
 		}
 	}

@@ -43,7 +43,10 @@ const (
 
 // Route is a resolved route of the deliver view.
 type Route struct {
-	LMTP          bool
+	LMTP bool
+	// Discard reports each recipient delivered without a connection
+	// (M5.3, routing.transport discard).
+	Discard       bool
 	NextHop       string // host:port, [v6]:port or unix:/path
 	FinalDelivery bool
 	// Headers are the fields added to the outbound copy (M4.1 WP-1).

@@ -313,6 +313,11 @@ smtp.rate_limits:
 # 05 | One transport and one logical next hop per route. Resolve route-local map references in the using instance.
 routing.routes:
 
+  # M5.3: a discard route reports each recipient delivered and sends nothing, like Postfix discard. It has
+  # no next hop, TLS, login, binding or EHLO name.
+  # void:
+  #   routing.transport: discard
+
   # ShardPost must use server.lmtp_delivered_to: none and server.lmtp_return_path: true for this pairing.
   # Split by recipient, check loops, and require proof of final storage before reporting delivered.
   mailbox:

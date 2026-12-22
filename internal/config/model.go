@@ -130,12 +130,15 @@ type AdminRole struct {
 type Route struct {
 	// Transport srsmail (M6.1) hands each relayed redirect to the srsmail
 	// forwarding service, whose private API is the Unix socket NextHop.
-	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp|srsmail,later=grpc,reload=next_attempt,view=receive|queue|deliver"`
+	// Transport discard (M5.3, Postfix discard) reports each recipient
+	// delivered without a connection; it has no next hop.
+	Transport string `cfg:"routing.transport,required,enum=smtp|lmtp|srsmail|discard,later=grpc,reload=next_attempt,view=receive|queue|deliver"`
 	// NextHop is a fixed host:port, a Unix socket, or mx: the recipient
 	// domain's mail exchangers on port 25 (M3.4 WP-2b).
 	// Receive sees it for an srsmail route's egress identity, the
 	// provider that validates return addresses (M6.1).
-	NextHop       string `cfg:"smtp.next_hop,required,format=nexthop,reload=next_attempt,view=receive|queue|deliver"`
+	// Required except with transport discard (validateRouteNextHop).
+	NextHop       string `cfg:"smtp.next_hop,format=nexthop,reload=next_attempt,view=receive|queue|deliver"`
 	FinalDelivery bool   `cfg:"smtp.final_delivery,default=false,reload=next_attempt"`
 	// TemporaryReplies (M5) are regular expressions (RE2) over
 	// "phase code text" of a permanent reply of the next hop, the text

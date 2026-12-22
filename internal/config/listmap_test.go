@@ -104,3 +104,44 @@ func TestUnlistedSenderRule(t *testing.T) {
 		}
 	}
 }
+
+// TestDiscardRouteConfig: a discard route (M5.3) takes no next hop, TLS,
+// login, binding or EHLO name, is final, and has no egress identity;
+// every other route still needs its next hop.
+func TestDiscardRouteConfig(t *testing.T) {
+	const anchor = "  \"relay.example.test\":\n"
+
+	void := "  void:\n    routing.transport: discard\n"
+	g := mustCompile(t, validWith(t, anchor, void+anchor))
+
+	if r := g.model.Routes["void"]; r.Transport != "discard" || EgressIdentity("void", r, Instance{Hostname: "mx.example.test"}) != "" {
+		t.Fatalf("route %+v", r)
+	}
+
+	for name, tc := range map[string]struct {
+		add  string
+		code Code
+	}{
+		"next hop": {"    smtp.next_hop: \"[2001:db8::25]:25\"\n", CodeConflict},
+		"tls":      {"    smtp.tls_policy: encrypt\n", CodeConflict},
+		"ehlo":     {"    smtp.ehlo_name: out.example.test\n", CodeConflict},
+		"binding":  {"    smtp.bind_ipv4: disabled\n", CodeConflict},
+		"smtp hop": {"", CodeRequired},
+	} {
+		src := void + tc.add
+		if name == "smtp hop" {
+			src = "  void:\n    routing.transport: smtp\n"
+		}
+
+		_, diags := compileString(validWith(t, anchor, src+anchor))
+
+		found := false
+		for _, d := range diags {
+			found = found || d.Code == tc.code
+		}
+
+		if !found {
+			t.Errorf("%s: %v, want %s", name, diags, tc.code)
+		}
+	}
+}

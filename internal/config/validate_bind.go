@@ -35,6 +35,10 @@ func validateBind(c *Config, fail func(Code, Path, string, ...Source)) {
 			}
 		}
 
+		if r.Transport == "discard" {
+			continue
+		}
+
 		if strings.HasPrefix(r.NextHop, "unix:") {
 			if r.BindIPv4 != "" || r.BindIPv6 != "" {
 				fail(CodeConflict, rp.Child("smtp.next_hop"), "a TCP next hop for a source binding")
@@ -90,7 +94,7 @@ func EgressIdentity(name string, r Route, in Instance) string {
 		return "route=" + name + " srsmail=" + r.NextHop + " instance=" + r.SRSMail.Instance + " mode=" + r.SRSMail.Mode + " marker=" + strings.ToLower(r.SRSMail.MarkerField)
 	}
 
-	if strings.HasPrefix(r.NextHop, "unix:") {
+	if strings.HasPrefix(r.NextHop, "unix:") || r.Transport == "discard" {
 		return ""
 	}
 

@@ -442,7 +442,7 @@ func finalRoutes(routes map[string]config.Route) map[string]bool {
 	final := map[string]bool{}
 
 	for name, r := range routes {
-		final[name] = r.FinalDelivery || r.Transport == "lmtp"
+		final[name] = r.FinalDelivery || r.Transport == "lmtp" || r.Transport == "discard"
 	}
 
 	return final

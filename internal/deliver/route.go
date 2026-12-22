@@ -53,6 +53,9 @@ const (
 	// reasonArchiveReserved defers visible recipients queued on a route
 	// that now serves archive copies only (M4.3 WP-2).
 	reasonArchiveReserved = "route.archive_reserved"
+	// reasonDiscarded marks a recipient a discard route reported
+	// delivered without a connection (M5.3).
+	reasonDiscarded = "route.discarded"
 	// reasonLimited (queue.ReasonLimited) marks a recipient the peer's
 	// LIMITS left out; the queue makes it due again at once.
 	reasonLimited = "limits.recipients"

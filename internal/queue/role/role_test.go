@@ -261,13 +261,13 @@ func TestForwardReturn(t *testing.T) {
 	}
 }
 
-// TestFinalRoutes: final delivery and LMTP routes are final.
+// TestFinalRoutes: final delivery, LMTP and discard routes are final.
 func TestFinalRoutes(t *testing.T) {
 	got := finalRoutes(map[string]config.Route{
-		"relay": {Transport: "smtp"}, "store": {Transport: "smtp", FinalDelivery: true}, "lmtp": {Transport: "lmtp"},
+		"relay": {Transport: "smtp"}, "store": {Transport: "smtp", FinalDelivery: true}, "lmtp": {Transport: "lmtp"}, "void": {Transport: "discard"},
 	})
 
-	if got["relay"] || !got["store"] || !got["lmtp"] {
+	if got["relay"] || !got["store"] || !got["lmtp"] || !got["void"] {
 		t.Fatalf("final %v", got)
 	}
 }

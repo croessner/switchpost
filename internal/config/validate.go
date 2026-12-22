@@ -626,6 +626,7 @@ func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
 			fail(CodeInvalidValue, Path{"routing.routes", name}, "a route name of 1 to 64 characters a-z, 0-9, '_', '.' or '-'")
 		}
 
+		validateRouteNextHop(c.Routes[name], Path{"routing.routes", name}, fail)
 		validateRouteTLS(c.Routes[name], Path{"routing.routes", name}, c.TLS, fail)
 		validateRouteAuth(c.Routes[name], Path{"routing.routes", name}, fail)
 		validateRouteSRSMail(c.Routes, name, fail)
@@ -662,6 +663,21 @@ func validateRemovedFields(names []string, p Path, fail func(Code, Path, string,
 		}
 
 		seen[l] = true
+	}
+}
+
+// validateRouteNextHop requires a next hop, except on a discard route
+// (M5.3), which connects nowhere and so takes no next hop, TLS, login or
+// source binding.
+func validateRouteNextHop(r Route, p Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case r.Transport != "discard" && r.NextHop == "":
+		fail(CodeRequired, p.Child("smtp.next_hop"), "the next hop of the route")
+	case r.Transport != "discard":
+	case r.NextHop != "":
+		fail(CodeConflict, p.Child("smtp.next_hop"), "no next hop on a discard route")
+	case r.TLSPolicy != "" || r.TLSProfile != "" || r.Auth.Set() || r.BindIPv4 != "" || r.BindIPv6 != "" || r.EHLOName != "":
+		fail(CodeConflict, p, "no TLS, login, source binding or EHLO name on a discard route, which connects nowhere")
 	}
 }
 

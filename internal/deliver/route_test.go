@@ -517,3 +517,31 @@ func (w testWriter) Write(p []byte) (int, error) {
 
 	return len(p), nil
 }
+
+// TestDiscardRoute: a discard route (M5.3) reports every recipient
+// delivered without a connection, while another route of the same
+// deliverer still sends.
+func TestDiscardRoute(t *testing.T) {
+	f := newFixture(t)
+	_, b, sentB := countingPeer(t)
+
+	gone := f.publish("a@example.test", message, "void", "x@example.com", "y@example.com")
+	kept := f.publish("a@example.test", message, "out", "z@partner.test")
+	f.delivererSel(map[string]Route{"void": {Discard: true, NextHop: b}, "out": {NextHop: b}}, nil)
+
+	j := f.waitFinal(gone, settled(2))
+	for _, r := range j.Rcpts {
+		if r.State != queue.StateDelivered || r.Reason != reasonDiscarded {
+			t.Fatalf("discarded: %+v", r)
+		}
+	}
+
+	if j := f.waitFinal(kept, settled(1)); j.Rcpts[0].State != queue.StateRelayed || !slices.Equal(sentB(), []string{"z@partner.test"}) {
+		t.Fatalf("kept: %+v sent %v", j.Rcpts[0], sentB())
+	}
+
+	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"void": {Transport: "discard"}, "out": {Transport: "smtp", NextHop: b, TLSPolicy: "none"}}}, config.Instance{})
+	if err != nil || !routes["void"].Discard || routes["out"].Discard {
+		t.Fatalf("routes %+v %v", routes, err)
+	}
+}

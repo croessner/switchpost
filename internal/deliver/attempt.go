@@ -869,9 +869,20 @@ func stopReason(ctx context.Context, held bool, r *queuewire.Result) {
 	}
 }
 
+// discarded reports the recipients sent on a discard route delivered
+// (M5.3), like Postfix discard: the message goes nowhere.
+func discarded(sendIdx []int, results []queuewire.Result) []queuewire.Result {
+	for _, k := range sendIdx {
+		results[k].Outcome, results[k].Code, results[k].Enhanced, results[k].Reason = queuewire.OutcomeDelivered, 250, "2.0.0", reasonDiscarded
+	}
+
+	return results
+}
+
 // viaForwarding settles what the forwarding overlay owns (M6.1): a
 // redirect whose relay host lost its srsmail route waits, an srsmail
-// route sends its own way. done reports that nothing else runs.
+// route sends its own way, and a discard route sends nothing. done
+// reports that nothing else runs.
 func (a *run) viaForwarding(ctx context.Context, route Route, env *smtp.Envelope, sendIdx []int, results []queuewire.Result) ([]queuewire.Result, bool) {
 	if a.redirectRouteLost(route, sendIdx, results) {
 		return results, true
@@ -879,6 +890,11 @@ func (a *run) viaForwarding(ctx context.Context, route Route, env *smtp.Envelope
 
 	if route.SRSMail != nil {
 		return a.viaSRSMail(ctx, route, env, sendIdx, results), true
+	}
+
+	// A discard route (M5.3) sends nothing either.
+	if route.Discard {
+		return discarded(sendIdx, results), true
 	}
 
 	return nil, false
