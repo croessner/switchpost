@@ -635,7 +635,7 @@ type peer struct {
 	deferFile string
 	refuse    string      // local part refused with 550; empty refuses none
 	tls       *tls.Config // offers STARTTLS when set
-	maxSize   int64       // announced with SIZE; 0 announces defaultMaxSize
+	maxSize   int64       // announced with SIZE and enforced; 0 means defaultMaxSize
 	content   bool        // journals the message content
 }
 
@@ -827,7 +827,7 @@ func (ss *sinkSession) data() bool {
 
 	ss.w("354 go ahead")
 
-	id, size, content, err := readContent(ss.r, ss.p.content)
+	id, size, content, err := readContent(ss.r, ss.p.content, ss.p.limit())
 	if errors.Is(err, errBareLF) {
 		// The rest of the content is unread, so the session ends; LMTP
 		// still owes one reply per accepted recipient (RFC 2033 §4.2).
@@ -844,7 +844,9 @@ func (ss *sinkSession) data() bool {
 
 	reply := "250 2.0.0 stored"
 
-	if err := ss.p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: ss.from, To: ss.to, Size: size, Peer: ss.p.name, TLS: ss.tls, Content: content}); err != nil {
+	if int64(size) > ss.p.limit() {
+		reply = "552 5.3.4 message too big"
+	} else if err := ss.p.j.add(record{Time: time.Now().UTC(), MessageID: id, From: ss.from, To: ss.to, Size: size, Peer: ss.p.name, TLS: ss.tls, Content: content}); err != nil {
 		// Without its record the message is not taken over.
 		fmt.Fprintln(os.Stderr, "mailprobe: journal:", err)
 
@@ -858,6 +860,15 @@ func (ss *sinkSession) data() bool {
 	ss.reset()
 
 	return true
+}
+
+// limit is the largest message the peer takes.
+func (p *peer) limit() int64 {
+	if p.maxSize <= 0 {
+		return defaultMaxSize
+	}
+
+	return p.maxSize
 }
 
 // other answers the greeting commands, NOOP and anything unknown, and
@@ -880,12 +891,7 @@ func (p *peer) other(up string, w func(string), offerTLS bool) bool {
 			w("250-STARTTLS")
 		}
 
-		size := p.maxSize
-		if size <= 0 {
-			size = defaultMaxSize
-		}
-
-		w("250 SIZE " + strconv.FormatInt(size, 10))
+		w("250 SIZE " + strconv.FormatInt(p.limit(), 10))
 
 		return true
 	case smtp:
@@ -918,8 +924,8 @@ func address(arg string) string {
 
 // readContent reads dot-stuffed content up to the terminator and returns
 // the Message-ID field's value, the content size and, with keep, the
-// content itself.
-func readContent(r *bufio.Reader, keep bool) (string, int, []byte, error) {
+// content itself, which it drops once the size passes limit.
+func readContent(r *bufio.Reader, keep bool, limit int64) (string, int, []byte, error) {
 	var (
 		id   string
 		kept bytes.Buffer
@@ -949,6 +955,10 @@ func readContent(r *bufio.Reader, keep bool) (string, int, []byte, error) {
 		t := strings.TrimRight(l, "\r\n")
 		if header && t == "" {
 			header = false
+		}
+
+		if int64(size) > limit {
+			keep, kept = false, bytes.Buffer{}
 		}
 
 		if keep {

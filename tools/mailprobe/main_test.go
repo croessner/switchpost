@@ -524,7 +524,6 @@ func tlsSink(t *testing.T) (string, *testpki.CA, string) {
 	return startSink(t, &peer{j: j, name: "p", tls: conf}), ca, path
 }
 
-// TestSinkStartTLSOffer offers STARTTLS only with a certificate and ends
 // TestSinkMaxSize: the sink announces -max-size with SIZE, and its
 // default without one.
 func TestSinkMaxSize(t *testing.T) {
@@ -541,6 +540,33 @@ func TestSinkMaxSize(t *testing.T) {
 	}
 }
 
+// TestSinkRefusesOversize: content over -max-size gets one refusal, no
+// record, and leaves the session usable.
+func TestSinkRefusesOversize(t *testing.T) {
+	for _, content := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "r.jsonl")
+
+		j, err := openJournal(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s, _ := dialGreeted(t, startSink(t, &peer{j: j, name: "p", maxSize: 40, content: content}))
+		for _, step := range [][2]string{{"EHLO x", "250"},
+			{"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@y>", "250"}, {"DATA", "354"}, {"Message-ID: <big@x>\r\n\r\n" + strings.Repeat("x", 40) + "\r\n.", "552"},
+			{"MAIL FROM:<a@x>", "250"}, {"RCPT TO:<b@y>", "250"}, {"DATA", "354"}, {"Message-ID: <small@x>\r\n\r\nx\r\n.", "250"}} {
+			if err := s.expect(step[0], step[1]); err != nil {
+				t.Fatalf("%.20s: %v", step[0], err)
+			}
+		}
+
+		if recs, err := load(path, "", true); err != nil || len(recs) != 1 || recs[0].MessageID != "<small@x>" {
+			t.Fatalf("content=%v: %+v %v", content, recs, err)
+		}
+	}
+}
+
+// TestSinkStartTLSOffer offers STARTTLS only with a certificate and ends
 // the session on a command pipelined after STARTTLS (RFC 3207 §4.2).
 func TestSinkStartTLSOffer(t *testing.T) {
 	j, err := openJournal(filepath.Join(t.TempDir(), "r.jsonl"))
