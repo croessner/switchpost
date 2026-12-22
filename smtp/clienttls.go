@@ -132,7 +132,7 @@ func (c *client) startTLS() bool {
 	}
 
 	tc := tls.Client(nc, cfg)
-	_ = nc.SetDeadline(c.cfg.Now().Add(c.cfg.HelloTimeout))
+	_ = nc.SetDeadline(c.cfg.Now().Add(c.cfg.TLSTimeout))
 
 	start := time.Now()
 	err = tc.HandshakeContext(c.ctx)

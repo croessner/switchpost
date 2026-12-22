@@ -113,9 +113,9 @@ func (c *client) auth() bool {
 	case 334:
 		// A challenge after a complete response: cancel (RFC 4954 §4)
 		// and defer with a local code, since 334 is no failure; the reply to "*" is read and dropped.
-		if _, err := io.WriteString(c.w, "*\r\n"); err == nil && c.flush(c.cfg.HelloTimeout) == nil {
+		if _, err := io.WriteString(c.w, "*\r\n"); err == nil && c.flush(c.cfg.AuthTimeout) == nil {
 			c.expect("AUTH", -1, false)
-			_, _ = c.read(c.cfg.HelloTimeout, c.ext.enhanced)
+			_, _ = c.read(c.cfg.AuthTimeout, c.ext.enhanced)
 		}
 
 		c.setErr(fmt.Errorf("%w: unexpected challenge", ErrAuthRefused))
@@ -170,13 +170,13 @@ func (c *client) authLine(line string) (Reply, bool) {
 		return Reply{}, c.failAll(PhaseAuth, writeFailure(err))
 	}
 
-	if err := c.flush(c.cfg.HelloTimeout); err != nil {
+	if err := c.flush(c.cfg.AuthTimeout); err != nil {
 		return Reply{}, c.failAll(PhaseAuth, err)
 	}
 
 	c.expect("AUTH", -1, false)
 
-	rp, err := c.read(c.cfg.HelloTimeout, c.ext.enhanced)
+	rp, err := c.read(c.cfg.AuthTimeout, c.ext.enhanced)
 	if err != nil {
 		return Reply{}, c.failAll(PhaseAuth, err)
 	}

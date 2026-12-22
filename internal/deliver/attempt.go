@@ -24,7 +24,11 @@ import (
 // records the risk, a data connection streams the content. Every lease
 // ends with a report; when the report cannot be sent the lease expires
 // and the queue decides from the recorded risk.
-func (s *Service) attempt(hard context.Context, l queuewire.Lease) error {
+func (s *Service) attempt(hard context.Context, l queuewire.Lease, h *hand) error {
+	// A connection kept from the last attempt that this one did not take
+	// ends with it.
+	defer h.expire(h.link)
+
 	ctrl, err := s.dialQueue(hard)
 	if err != nil {
 		return err
@@ -35,11 +39,11 @@ func (s *Service) attempt(hard context.Context, l queuewire.Lease) error {
 	pin := s.gens.Acquire()
 	defer s.gens.Release(pin)
 
-	a := &run{s: s, g: pin.Value, l: l, ctrl: ctrl, deadline: l.Deadline}
+	a := &run{s: s, g: pin.Value, gen: pin.ID, l: l, ctrl: ctrl, deadline: l.Deadline, hand: h}
 
 	// The attempt must end in time to report before the fixed end, and at
 	// the end of the shutdown budget (see Run).
-	ctx, cancel := context.WithDeadline(hard, l.FixedEnd.Add(-resultReserve))
+	ctx, cancel := context.WithDeadline(hard, pin.Value.attemptEnd(l.FixedEnd.Add(-resultReserve)))
 	defer cancel()
 
 	ctx, span := attemptTrace(ctx, l)
@@ -166,6 +170,8 @@ func (a *run) report(hard context.Context, results []queuewire.Result) error {
 type run struct {
 	s    *Service
 	g    gen // the generation pinned for this attempt (M3.6 WP-1)
+	gen  uint64
+	hand *hand // the connection kept by this slot
 	l    queuewire.Lease
 	ctrl *queueConn
 	// srsPending: an srsmail route classifies its recipients by the
@@ -401,7 +407,9 @@ func (a *run) viaHop(ctx context.Context, route Route, env smtp.Envelope, sendId
 		return luaDeferFill(results, sendIdx)
 	}
 
-	conn, err := a.s.dialHop(ctx, route.Source, nw, addr)
+	lk, err := a.connect(ctx, a.hopKey(route), func(ctx context.Context) (net.Conn, error) {
+		return a.s.dialHop(ctx, route.Source, nw, addr)
+	})
 	if err != nil {
 		if errors.Is(err, errOwnEndpoint) {
 			a.s.cfg.Log.Error("the route leads back to this instance", "route", a.l.Route, "next_hop", route.NextHop)
@@ -410,7 +418,7 @@ func (a *run) viaHop(ctx context.Context, route Route, env smtp.Envelope, sendId
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, dialReason(ctx, err))
 	}
 
-	res := a.transact(ctx, route, route.TLS, conn, hopHost(route.NextHop), env, sendIdx, data)
+	res := a.transact(ctx, route, route.TLS, lk, hopHost(route.NextHop), env, sendIdx, data)
 	if unsupported(res) {
 		return failRequireTLS(results, sendIdx, reasonRequireTLSUnsupported)
 	}
@@ -461,42 +469,34 @@ func (a *run) fetch(ctx context.Context, env *smtp.Envelope, sendIdx []int, resu
 	return data, sendIdx
 }
 
-// transact runs one SMTP or LMTP transaction on conn and closes it.
-func (a *run) transact(ctx context.Context, route Route, ct *smtp.ClientTLS, conn net.Conn, host string, env smtp.Envelope, sendIdx []int, data *queueConn) smtp.Result {
-	defer conn.Close()
+// transact runs one SMTP or LMTP transaction on lk, which it then keeps for
+// another one or ends.
+func (a *run) transact(ctx context.Context, route Route, ct *smtp.ClientTLS, lk *link, host string, env smtp.Envelope, sendIdx []int, data *queueConn) smtp.Result {
+	conn := lk.conn
 
 	// After the terminator the client ignores cancellation and waits for
 	// the final replies. At the shutdown budget, the fixed end or a lost
 	// lease the connection is closed instead: the outcome is then
 	// uncertain and reported as such (D2).
 	stopPeer := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stopPeer()
+	defer func() {
+		a.finish(route, lk, stopPeer())
+	}()
 
 	stopConn := context.AfterFunc(ctx, func() { _ = data.c.SetDeadline(time.Unix(1, 0)) })
 	defer stopConn()
 
-	local := route.LocalName
-	if local == "" {
-		local = a.g.local
-	}
+	if lk.sess == nil {
+		cc, stop := a.client(ctx, route, ct, conn, host)
+		if stop {
+			// No budget was asked for this session: an earlier exchanger's
+			// waits do not apply to it.
+			a.waits, a.waitScope, a.budgetDown = nil, nil, false
 
-	ct, stop := a.luaTLS(ctx, ct, conn, host)
-	if stop {
-		// No budget was asked for this session: an earlier exchanger's
-		// waits do not apply to it.
-		a.waits, a.waitScope, a.budgetDown = nil, nil, false
+			return luaDeferAll(len(sendIdx))
+		}
 
-		return luaDeferAll(len(sendIdx))
-	}
-
-	cc := smtp.ClientConfig{LocalName: local, LMTP: route.LMTP, TLS: ct, ToASCII: toASCII}
-	if !route.MX {
-		// Credentials stay with their fixed next hop, never an exchanger.
-		cc.Auth = route.Auth
-	}
-
-	if a.s.cfg.Client != nil {
-		a.s.cfg.Client(&cc)
+		lk.sess, lk.auth = cc.NewSession(conn), cc.Auth != nil
 	}
 
 	content := a.copyContent(data)
@@ -515,15 +515,43 @@ func (a *run) transact(ctx context.Context, route Route, ct *smtp.ClientTLS, con
 			return a.risk(subIdx, accepted)
 		}
 
-		res := cc.Send(ctx, conn, sub, content, hooks)
-		a.s.cfg.Telemetry.session(a.l.Route, cc.Auth != nil, res)
+		res := lk.sess.Send(ctx, sub, content, hooks)
+		a.s.cfg.Telemetry.session(a.l.Route, lk.auth, res)
 
-		if cc.Auth != nil {
+		if lk.auth {
 			a.authWarn(res)
 		}
 
 		return res
 	})
+}
+
+// client is the configuration of a new session; stop reports that
+// outbound.tls deferred it.
+func (a *run) client(ctx context.Context, route Route, ct *smtp.ClientTLS, conn net.Conn, host string) (smtp.ClientConfig, bool) {
+	local := route.LocalName
+	if local == "" {
+		local = a.g.local
+	}
+
+	ct, stop := a.luaTLS(ctx, ct, conn, host)
+	if stop {
+		return smtp.ClientConfig{}, true
+	}
+
+	cc := smtp.ClientConfig{LocalName: local, LMTP: route.LMTP, TLS: ct, ToASCII: toASCII, Chunking: route.Chunking}
+	a.g.setTimeouts(&cc)
+
+	if !route.MX {
+		// Credentials stay with their fixed next hop, never an exchanger.
+		cc.Auth = route.Auth
+	}
+
+	if a.s.cfg.Client != nil {
+		a.s.cfg.Client(&cc)
+	}
+
+	return cc, false
 }
 
 // authWarn tells the operator once per attempt that a route with a

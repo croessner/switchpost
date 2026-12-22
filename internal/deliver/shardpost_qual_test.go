@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,6 +205,7 @@ func TestShardPostQualification(t *testing.T) {
 	t.Run("shardpost defaults", qualShardPostHeaders)
 	t.Run("shardpost loop check", qualShardPostLoop)
 	t.Run("disconnect after first result", qualDisconnect)
+	t.Run("chunking and reuse", qualChunkingReuse)
 	t.Run("ceph restart", qualCephRestart)
 	t.Run("ceph restart after a partial result", qualCephPartial)
 }
@@ -605,4 +608,73 @@ func cutConn(c net.Conn, target string) {
 			return
 		}
 	}
+}
+
+// M11.1 and M11.2: ShardPost takes content in BDAT chunks, more than one
+// for a large message, and several transactions on one connection; each
+// message is stored once and whole.
+func qualChunkingReuse(t *testing.T) {
+	sp := startShardPost(t, "final", true)
+	f := newFixture(t)
+	big := "Subject: big\r\n\r\n" + strings.Repeat(".a line that begins with a dot\r\n", 20000)
+
+	var (
+		ids []queue.QueueID
+		mu  sync.Mutex
+		all []*verbConn
+	)
+
+	for _, m := range []string{qualMessage, big, qualMessage} {
+		ids = append(ids, f.publishEnv(qualEnv("a@example.test", "box@example.test=box@example.test"), m, ""))
+	}
+
+	f.delivererCfg(map[string]Route{"mbox": {LMTP: true, FinalDelivery: true, NextHop: "unix:" + sp.sock, Chunking: true,
+		Reuse: config.ConnectionReuse{Enabled: true, MaxTransactions: 50}}}, func(c *Config) {
+		c.Parallel = 1
+		c.Dial = func(ctx context.Context, nw, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, nw, addr)
+			if err != nil {
+				return nil, err
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			v := &verbConn{Conn: conn}
+			all = append(all, v)
+
+			return v, nil
+		}
+	})
+
+	for _, id := range ids {
+		checkStates(t, f.waitFinal(id, func(j filestore.Job) bool { return j.Rcpts[0].State.Final() }), map[int]string{0: "delivered 2.0.0"})
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if len(all) != 1 || all[0].bdat.Load() != 5 {
+		t.Errorf("%d connections, %d chunks on the first; want 1 and 5", len(all), all[0].bdat.Load())
+	}
+
+	box := sp.stored(t, "box")
+	if len(box) != 3 || !slices.ContainsFunc(box, func(m string) bool { return strings.HasSuffix(m, big) }) {
+		t.Errorf("%d messages stored, or the large one is not whole", len(box))
+	}
+}
+
+// verbConn counts the BDAT commands with content.
+type verbConn struct {
+	net.Conn
+
+	bdat atomic.Int32
+}
+
+func (c *verbConn) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("BDAT ")) && !bytes.HasPrefix(p, []byte("BDAT 0 ")) {
+		c.bdat.Add(1)
+	}
+
+	return c.Conn.Write(p)
 }

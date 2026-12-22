@@ -29,6 +29,9 @@ type Limits struct {
 	// Route holds a route's own smtp.max_concurrency, which replaces
 	// PerRoute for it (M5).
 	Route map[string]int
+	// Interval is the least time between two leases of a route
+	// (smtp.min_transaction_interval, M11.2).
+	Interval map[string]time.Duration
 }
 
 // routeLimit is the concurrent lease limit of route; 0 sets none.
@@ -170,12 +173,15 @@ type Reported struct {
 
 // Service is the queue role.
 type Service struct {
-	cfg      Config
-	out      *outages
-	pick     sync.Mutex // serializes reservations so limits hold
-	failOnce sync.Once
-	draining atomic.Bool
-	closing  atomic.Bool // connections are being cut at the end of the drain
+	cfg  Config
+	out  *outages
+	pick sync.Mutex // serializes reservations so limits hold
+	// nextStart is when a route with a start interval may lease again;
+	// guarded by pick.
+	nextStart map[string]time.Time
+	failOnce  sync.Once
+	draining  atomic.Bool
+	closing   atomic.Bool // connections are being cut at the end of the drain
 	// bindWarned holds "qid/route" keys already reported to
 	// OnBindingWait; it is cleared when it reaches maxBindWarned, so a
 	// long wait may be reported again.
@@ -256,7 +262,12 @@ func New(cfg Config) *Service {
 		cfg.OnReport = func(Reported) {}
 	}
 
-	s := &Service{cfg: cfg, out: newOutages(cfg.Outage)}
+	s := &Service{cfg: cfg, out: newOutages(cfg.Outage), nextStart: map[string]time.Time{}}
+	for route, d := range cfg.Limits.Interval {
+		// The last start before a restart is not known.
+		s.nextStart[route] = cfg.Clock.Now().Add(d)
+	}
+
 	s.Reload(Live{SoftBounce: cfg.SoftBounce, DSNMaxAge: cfg.DSNMaxAge, Reports: cfg.Reports, Classes: cfg.Classes})
 
 	return s

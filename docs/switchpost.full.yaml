@@ -354,6 +354,10 @@ routing.routes:
     # M5: at most this many concurrent deliveries on the route instead of queue.max_per_next_hop, like Postfix
     # transport_destination_concurrency_limit (0, the default, keeps the instance's limit; restart only).
     smtp.max_concurrency: 4
+    # M11.2: at least this long between two starts on the route, over all workers (default 0, off; restart only).
+    smtp.min_transaction_interval: "1s"
+    # M11.1: BDAT instead of DATA where the next hop offers CHUNKING (default false).
+    smtp.chunking: true
   # Alternative (M4.4 WP-3b): a fixed relay host with a service login. PLAIN only, only after verified
   # STARTTLS and the second EHLO, before MAIL; never on mx, LMTP or a Unix socket. A refused login defers
   # (smtp.auth) without MAIL and logs a warning; the password file is read again at every reload.
@@ -1246,7 +1250,8 @@ core.instances:
     # stage must be listed. Deliver takes it at start. A tempfail scanner at route or transmit defers without
     # counting an attempt; an uncertain handoff is never shown at delivery.
     smtp.outbound_hooks: [outbound]
-    smtp.timeouts:  # draft
+    # M11.2: limits of the steps of outbound sessions. smtp.attempt ends an attempt before its terminator; 0 leaves it to the lease.
+    smtp.timeouts:
       smtp.connect: "30s"
       smtp.greeting: "5m"
       smtp.mail: "5m"
@@ -1825,7 +1830,8 @@ core.instances:
     smtp.ehlo_name: "mail.example.org"
     smtp.self_endpoints: ["mail.example.org:465", "10.20.0.10:587", "192.0.2.30:465", "[2001:db8::30]:465"]
     smtp.max_parallel: 32
-    smtp.timeouts:  # draft
+    # M11.2: limits of the steps of outbound sessions. smtp.attempt ends an attempt before its terminator; 0 leaves it to the lease.
+    smtp.timeouts:
       smtp.connect: "30s"
       smtp.greeting: "5m"
       smtp.mail: "5m"
@@ -2077,7 +2083,8 @@ core.instances:
     smtp.ehlo_name: "gateway.example.org"
     smtp.self_endpoints: ["gateway.example.org:25", "192.0.2.40:25", "10.20.4.10:2525"]
     smtp.max_parallel: 32
-    smtp.timeouts:  # draft
+    # M11.2: limits of the steps of outbound sessions. smtp.attempt ends an attempt before its terminator; 0 leaves it to the lease.
+    smtp.timeouts:
       smtp.connect: "30s"
       smtp.greeting: "5m"
       smtp.mail: "5m"
@@ -2410,7 +2417,8 @@ core.instances:
     smtp.self_endpoints: ["egress-west.internal.example.org:25", "192.0.2.10:25", "192.0.2.11:25", "[2001:db8::10]:25"]
     smtp.max_parallel: 32
     smtp.outbound_hooks: [customer-routing, audit]
-    smtp.timeouts:  # draft
+    # M11.2: limits of the steps of outbound sessions. smtp.attempt ends an attempt before its terminator; 0 leaves it to the lease.
+    smtp.timeouts:
       smtp.connect: "30s"
       smtp.greeting: "5m"
       smtp.mail: "5m"
@@ -2907,23 +2915,23 @@ core.instances:
 #       smtp.delivered_to: false
 #       smtp.x_original_to: true
 #       smtp.return_path: false
-#     smtp.max_recipients_per_transaction: 1
+#     smtp.max_recipients: 1
 #   archive-in:
 #     routing.transport: smtp
 #     smtp.next_hop: "archive.example.org:2525"
 #     smtp.tls_policy: verify
-#     smtp.max_recipients_per_transaction: 1
+#     smtp.max_recipients: 1
 #   archive-out:
 #     routing.transport: smtp
 #     smtp.next_hop: "archive.example.org:2526"
 #     smtp.tls_policy: verify
-#     smtp.max_recipients_per_transaction: 1
+#     smtp.max_recipients: 1
 #   paced-relay:
 #     routing.transport: smtp
 #     smtp.next_hop: "delayed.example.org:25"
 #     smtp.tls_policy: verify
 #     smtp.min_transaction_interval: "2s"
-#     smtp.max_recipients_per_transaction: 1
+#     smtp.max_recipients: 1
 # core.instances:
 #   ingress:
 #     routing.defaults:

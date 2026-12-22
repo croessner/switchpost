@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -523,6 +524,8 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 		complete = true
 	)
 
+	targets = a.preferOpen(route, targets)
+
 	for i, t := range targets {
 		if i >= m.MaxAddresses || sessions >= m.MaxSessions || ctx.Err() != nil {
 			return res, sessions, last, false
@@ -534,7 +537,9 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 			break
 		}
 
-		conn, err := a.s.dialAddr(ctx, route.Source, netip.AddrPortFrom(t.addr, m.Port))
+		lk, err := a.connect(ctx, a.exchangerKey(route, t), func(ctx context.Context) (net.Conn, error) {
+			return a.s.dialAddr(ctx, route.Source, netip.AddrPortFrom(t.addr, m.Port))
+		})
 		if err != nil {
 			var bind *bindError
 
@@ -547,9 +552,9 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 
 		sessions++
 		last = t
-		local, ct := conn.LocalAddr(), t.clientTLS(route.TLS)
+		local, ct, reused := lk.conn.LocalAddr(), t.clientTLS(route.TLS), lk.sess != nil
 		a.tlsFrom = t.policySources()
-		res = a.transact(ctx, route, ct, conn, t.host, env, sendIdx, data)
+		res = a.transact(ctx, route, ct, lk, t.host, env, sendIdx, data)
 
 		if errors.Is(res.Err, errBudgetWait) || errors.Is(res.Err, errBudgetUnavailable) {
 			// Nothing was sent; the budget is this egress's, not the
@@ -560,10 +565,7 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 		// Recipients the budget held back were not in the session.
 		sent := a.sent(res, sendIdx)
 
-		if ct != nil {
-			// Without TLS by the route's choice there is nothing to report.
-			m.sessionFinding(env.To[0].Domain, t, local, sent)
-		}
+		m.sessionFinding(env.To[0].Domain, t, local, sent, ct != nil && !reused)
 
 		if unsupported(res) && !luaStopped(res) {
 			continue

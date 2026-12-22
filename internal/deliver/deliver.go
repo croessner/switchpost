@@ -83,6 +83,10 @@ type Route struct {
 	// of LimitProfiles.
 	LimitMap      string
 	LimitProfiles map[string][]Limit
+	// Chunking allows BDAT, Reuse further transactions on a connection
+	// (M11).
+	Chunking bool
+	Reuse    config.ConnectionReuse
 	// Auth is the service login of a fixed relay host (M4.4 WP-3b); nil
 	// never sends AUTH. The configuration allows it only with a fixed TCP
 	// next hop and verify.
@@ -106,8 +110,10 @@ type Config struct {
 	// QueueUID is the user that must serve QueueSocket.
 	QueueUID  uint32
 	LocalName string
-	Parallel  int
-	Routes    map[string]Route
+	// Timeouts bound the steps of a session; a zero one keeps its default.
+	Timeouts config.SMTPTimeouts
+	Parallel int
+	Routes   map[string]Route
 	// Selection is smtp.route_selection in order (M3.4 WP-9a).
 	Selection []Choice
 	// SelectionMaps holds the lookup clients of Selection's transport
@@ -153,8 +159,9 @@ type Config struct {
 
 // Service runs the slots.
 type Service struct {
-	cfg  Config
-	gens *generation.Set[gen]
+	cfg   Config
+	gens  *generation.Set[gen]
+	links *links // connections kept between transactions (M11.2)
 	// closed is a test hook called when a generation closed.
 	closed func(id uint64)
 }
@@ -168,6 +175,7 @@ type gen struct {
 	selection []Choice
 	hooks     []*hookhost.Reg
 	local     string
+	timeouts  config.SMTPTimeouts
 	lua       *luaStages // outbound Lua call sites (M4.4 WP-3); nil without
 	maps      *lookupconn.Set
 	limits    map[string]lookup.Map
@@ -182,12 +190,13 @@ type Update struct {
 	LimitMaps map[string]lookup.Map
 	Hooks     []*hookhost.Reg
 	LocalName string
+	Timeouts  config.SMTPTimeouts
 	Lua       *luaStages
 }
 
 // Activate makes u the generation of new attempts.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, maps: u.Maps, limits: u.LimitMaps, hooks: u.Hooks, local: u.LocalName, lua: u.Lua})
+	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, maps: u.Maps, limits: u.LimitMaps, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua})
 }
 
 // Generation is the id of the active generation.
@@ -220,10 +229,24 @@ func connectTimed(ctx context.Context, network string, dial func(context.Context
 	return c, err
 }
 
+// connectLimit bounds one connection attempt by smtp.connect.
+func (s *Service) connectLimit(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := connectTime
+	if _, g := s.gens.Current(); g.timeouts.Connect > 0 {
+		d = g.timeouts.Connect.Std()
+	}
+
+	return context.WithTimeout(ctx, d)
+}
+
 // New returns a service.
 func New(cfg Config) *Service {
+	s := &Service{}
+
 	if cfg.Dial == nil {
-		cfg.Dial = cfg.Own.dial
+		cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			return cfg.Own.dialer(netip.Addr{}).DialContext(ctx, network, address)
+		}
 	}
 
 	if cfg.OnError == nil {
@@ -238,9 +261,15 @@ func New(cfg Config) *Service {
 
 	dial, from := cfg.Dial, cfg.DialFrom
 	cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		ctx, cancel := s.connectLimit(ctx)
+		defer cancel()
+
 		return connectTimed(ctx, network, func(ctx context.Context) (net.Conn, error) { return dial(ctx, network, address) })
 	}
 	cfg.DialFrom = func(ctx context.Context, local netip.Addr, network, address string) (net.Conn, error) {
+		ctx, cancel := s.connectLimit(ctx)
+		defer cancel()
+
 		return connectTimed(ctx, network, func(ctx context.Context) (net.Conn, error) { return from(ctx, local, network, address) })
 	}
 
@@ -268,8 +297,8 @@ func New(cfg Config) *Service {
 		cfg.MX.Log = cfg.Log
 	}
 
-	s := &Service{cfg: cfg}
-	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, hooks: cfg.Hooks, local: cfg.LocalName, lua: cfg.Lua}, func(id uint64, g gen) {
+	s.cfg, s.links = cfg, newLinks(cfg.Parallel)
+	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, hooks: cfg.Hooks, local: cfg.LocalName, timeouts: cfg.Timeouts, lua: cfg.Lua}, func(id uint64, g gen) {
 		closeHooks(id, g)
 
 		if s.closed != nil {
@@ -292,6 +321,7 @@ func (s *Service) Run(ctx, hard context.Context) error {
 	}
 
 	wg.Wait()
+	s.links.shut()
 
 	return nil
 }
@@ -299,6 +329,9 @@ func (s *Service) Run(ctx, hard context.Context) error {
 // slot reserves and runs one attempt at a time until ctx ends.
 func (s *Service) slot(ctx, hard context.Context) {
 	var q *queueConn
+
+	h := &hand{links: s.links}
+	defer h.release()
 
 	defer func() {
 		if q != nil {
@@ -319,7 +352,7 @@ func (s *Service) slot(ctx, hard context.Context) {
 			q = c
 		}
 
-		wait, err := s.once(hard, q)
+		wait, err := s.once(hard, q, h)
 		if err != nil {
 			s.cfg.OnError("slot", err)
 			q.close()
@@ -345,8 +378,13 @@ func sleep(ctx context.Context, d time.Duration) {
 
 // once reserves one lease and runs it. It returns how long to wait before
 // the next reservation.
-func (s *Service) once(hard context.Context, q *queueConn) (time.Duration, error) {
+func (s *Service) once(hard context.Context, q *queueConn, h *hand) (time.Duration, error) {
 	m, err := q.call(queuewire.OpReserve, queuewire.Reserve{}, time.Now().Add(connectTime))
+	if err != nil || m.Op != queuewire.OpLease {
+		// No work is ready at once for the last connection.
+		h.release()
+	}
+
 	if err != nil {
 		return 0, err
 	}
@@ -369,7 +407,7 @@ func (s *Service) once(hard context.Context, q *queueConn) (time.Duration, error
 
 		// A panic ends this attempt only; its lease expires and the queue
 		// decides from the recorded risk.
-		return 0, worker.Protect("deliver", "attempt", func() error { return s.attempt(hard, l) })
+		return 0, worker.Protect("deliver", "attempt", func() error { return s.attempt(hard, l, h) })
 	case queuewire.OpError:
 		return errorBackoff, nil
 	default:

@@ -111,7 +111,7 @@ func (s *tlsScript) serve(t *testing.T) string {
 				if !s.login(line, r, write) {
 					return
 				}
-			case "MAIL", "RCPT":
+			case "MAIL", "RCPT", "RSET":
 				write("250 ok\r\n")
 			case "DATA":
 				write("354 go\r\n")

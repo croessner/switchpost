@@ -150,7 +150,7 @@ func (o own) control(network, address string, _ syscall.RawConn) error {
 
 // dialer connects to a next hop, never to an own input.
 func (o own) dialer(local netip.Addr) *net.Dialer {
-	d := &net.Dialer{Timeout: connectTime, Control: o.control}
+	d := &net.Dialer{Control: o.control}
 	if local.IsValid() {
 		d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(local, 0))
 	}
@@ -159,5 +159,8 @@ func (o own) dialer(local netip.Addr) *net.Dialer {
 }
 
 func (o own) dial(ctx context.Context, network, address string) (net.Conn, error) {
-	return o.dialer(netip.Addr{}).DialContext(ctx, network, address)
+	d := o.dialer(netip.Addr{})
+	d.Timeout = connectTime
+
+	return d.DialContext(ctx, network, address)
 }

@@ -256,6 +256,7 @@ type peer struct {
 	messages []string
 	dots     int
 	conns    int
+	quits    int
 }
 
 func (p *peer) listen(t *testing.T, network, addr string) string {
@@ -371,11 +372,14 @@ func (p *peer) session(raw net.Conn) {
 
 			c, r, upgraded = tc, bufio.NewReader(tc), true
 		case cmd == "QUIT":
+			p.mu.Lock()
+			p.quits++
+			p.mu.Unlock()
 			w("221 bye")
 
 			return
 		default:
-			w("500 unknown")
+			w(map[bool]string{true: "250 2.0.0 ok", false: "500 unknown"}[cmd == "RSET"])
 		}
 	}
 }

@@ -97,7 +97,7 @@ func buildRoutes(c config.Config, ic config.Instance, gate *relayGate) (map[stri
 
 		routes[name] = Route{Auth: auth, LMTP: r.Transport == "lmtp", Discard: r.Transport == "discard", NextHop: r.NextHop, FinalDelivery: r.FinalDelivery, Headers: r.DeliveryHeaders, MaxRecipients: int(r.MaxRecipients), TLS: ct, MX: r.NextHop == "mx", DANEOnly: r.TLSPolicy == "dane_only",
 			LocalName: r.EHLOName, Source: ParseSource(config.Inherit(r.BindIPv4, ic.BindIPv4), config.Inherit(r.BindIPv6, ic.BindIPv6)),
-			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies)}
+			Binding: config.EgressIdentity(name, r, ic), Archive: archive[name], Temporary: temporaryReplies(r.TemporaryReplies), Chunking: r.Chunking, Reuse: r.ConnectionReuse}
 
 		if r.Transport == "srsmail" {
 			s, err := routeSRSMail(r)
@@ -421,7 +421,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, SelectionMaps: plan.maps, LimitMaps: plan.limits, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
+		LocalName: local, Timeouts: ic.SMTPTimeouts, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, SelectionMaps: plan.maps, LimitMaps: plan.limits, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},

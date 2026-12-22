@@ -199,7 +199,7 @@ func Run(ctx context.Context, o Options) error {
 		},
 		Limits: service.Limits{
 			MaxActive: int(ic.Concurrency.MaxActive), PerDomain: int(ic.Concurrency.PerRecipientDom), PerRoute: int(ic.Concurrency.PerNextHop),
-			Route: routeConcurrency(o.Routes),
+			Route: routeConcurrency(o.Routes), Interval: routeIntervals(o.Routes),
 		},
 		OnFailed: func(err error) { cancel(fmt.Errorf("%w: %w", ErrStoreFailed, err)) },
 		OnError: func(component string, err error) {
@@ -490,6 +490,19 @@ func routeConcurrency(routes map[string]config.Route) map[string]int {
 	for name, r := range routes {
 		if r.MaxConcurrency > 0 {
 			out[name] = int(r.MaxConcurrency)
+		}
+	}
+
+	return out
+}
+
+// routeIntervals holds the routes' smtp.min_transaction_interval (M11.2).
+func routeIntervals(routes map[string]config.Route) map[string]time.Duration {
+	out := map[string]time.Duration{}
+
+	for name, r := range routes {
+		if r.MinTransactionInterval > 0 {
+			out[name] = r.MinTransactionInterval.Std()
 		}
 	}
 

@@ -171,9 +171,11 @@ func (m MXConfig) testingResult(t target, cs *tls.ConnectionState) (string, stri
 	return tlsrpt.ValidationFailure, "sts.certificate", true
 }
 
-// sessionFinding records the finding of one session to t.
-func (m MXConfig) sessionFinding(domain string, t target, local net.Addr, res smtp.Result) {
-	if m.Report == nil {
+// sessionFinding records the finding of one session to t. counts is false
+// without TLS by the route's choice, which leaves nothing to report, and for
+// a further transaction of a session that was reported.
+func (m MXConfig) sessionFinding(domain string, t target, local net.Addr, res smtp.Result, counts bool) {
+	if m.Report == nil || !counts {
 		return
 	}
 

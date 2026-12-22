@@ -2,6 +2,7 @@ package smtp
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -10,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -39,6 +39,9 @@ type ClientConfig struct {
 	DataBlockTimeout time.Duration // per content write, default 3m
 	DataFinalTimeout time.Duration // default 10m
 	QuitTimeout      time.Duration // default 10s
+	ResetTimeout     time.Duration // RSET before another transaction, default 30s
+	TLSTimeout       time.Duration // the TLS handshake, default HelloTimeout
+	AuthTimeout      time.Duration // each reply of the login, default HelloTimeout
 
 	// MaxReplyLine bounds a reply line; see ReplyOptions.
 	MaxReplyLine int
@@ -240,6 +243,7 @@ const (
 	defaultDataBlockTimeout = 3 * time.Minute
 	defaultDataFinalTimeout = 10 * time.Minute
 	defaultQuitTimeout      = 10 * time.Second
+	defaultResetTimeout     = 30 * time.Second
 )
 
 func (c ClientConfig) withDefaults() ClientConfig {
@@ -255,6 +259,8 @@ func (c ClientConfig) withDefaults() ClientConfig {
 		{&c.MailTimeout, defaultMailTimeout}, {&c.RcptTimeout, defaultRcptTimeout},
 		{&c.DataStartTimeout, defaultDataStartTimeout}, {&c.DataBlockTimeout, defaultDataBlockTimeout},
 		{&c.DataFinalTimeout, defaultDataFinalTimeout}, {&c.QuitTimeout, defaultQuitTimeout},
+		{&c.ResetTimeout, defaultResetTimeout}, {&c.TLSTimeout, cmp.Or(max(c.HelloTimeout, 0), defaultHelloTimeout)},
+		{&c.AuthTimeout, cmp.Or(max(c.HelloTimeout, 0), defaultHelloTimeout)},
 	} {
 		if *d.v <= 0 {
 			*d.v = d.def
@@ -287,16 +293,18 @@ type peerExtensions struct {
 	// rcptMax and rcptDomainMax are the peer's LIMITS RCPTMAX and
 	// RCPTDOMAINMAX (RFC 9422 §4.2, §4.3), 0 when not given or invalid.
 	rcptMax, rcptDomainMax int
-	pipelining             bool
-	smtputf8               bool
-	eightBit               bool
-	chunking               bool
-	enhanced               bool
-	size                   bool
-	maxSize                int64
-	startTLS               bool
-	requireTLS             bool
-	dsn                    bool
+	// mailMax is MAILMAX (§4.1): the MAIL commands one session takes.
+	mailMax    int
+	pipelining bool
+	smtputf8   bool
+	eightBit   bool
+	chunking   bool
+	enhanced   bool
+	size       bool
+	maxSize    int64
+	startTLS   bool
+	requireTLS bool
+	dsn        bool
 	// keywords are the offered extension keywords in capitals.
 	keywords []string
 	// mechanisms are the SASL mechanisms of AUTH, in capitals.
@@ -326,6 +334,11 @@ type client struct {
 	// synced is false once the reply stream cannot be trusted; no QUIT
 	// is sent then.
 	synced bool
+	// ready: the greeting, the hello, TLS and the login succeeded, so MAIL
+	// may follow. closing: the peer announced the end with 421. mails counts
+	// the MAIL commands of the connection.
+	ready, closing bool
+	mails          int
 }
 
 // Send runs one transaction on conn: greeting, EHLO (HELO when EHLO is
@@ -335,50 +348,7 @@ type client struct {
 // DataFinalTimeout, since the outcome is decided there. Send does not close
 // conn.
 func (c ClientConfig) Send(ctx context.Context, conn Conn, env Envelope, content io.Reader, hooks Hooks) Result {
-	cfg := c.withDefaults()
-	cl := &client{cfg: cfg, ctx: ctx, conn: conn, r: NewReader(conn, 0), synced: true, hooks: hooks, idx: -1, since: time.Now()}
-	cl.w = bufio.NewWriter(deadlineWriter{cl})
-	cl.res.Recipients = make([]RecipientResult, len(env.To))
-	cl.res.RcptWritten = make([]bool, len(env.To))
-
-	done := make(chan struct{})
-	after := context.AfterFunc(ctx, func() {
-		defer close(done)
-
-		past := time.Unix(1, 0)
-		_ = conn.SetReadDeadline(past)
-		_ = conn.SetWriteDeadline(past)
-	})
-
-	// stop reports, once and for every later call, whether the
-	// cancellation was stopped before it ran.
-	stop := sync.OnceValue(after)
-
-	// Send never returns while the cancellation still touches conn.
-	defer func() {
-		if !stop() {
-			<-done
-		}
-	}()
-
-	if len(env.To) == 0 {
-		return cl.res
-	}
-
-	accepted, ok := cl.envelope(env)
-	if ok && len(accepted) > 0 && cl.hooks.BeforeData != nil && cl.hooks.BeforeData(accepted) != nil {
-		cl.hookDefer(PhaseData, accepted)
-
-		ok = false
-	}
-
-	if ok && len(accepted) > 0 {
-		cl.data(content, accepted, hooks, stop)
-	}
-
-	cl.quit()
-
-	return cl.res
+	return c.NewSession(conn).send(ctx, env, content, hooks, true)
 }
 
 // deadlineWriter arms the current write timeout for every write to the
@@ -407,25 +377,10 @@ func (c *client) interrupted() error {
 	return nil
 }
 
-// envelope runs greeting, hello, MAIL and RCPT. It returns the accepted
+// envelope runs MAIL and RCPT, in a new session after its start. It returns the accepted
 // recipient indexes and whether the transaction can continue.
 func (c *client) envelope(env Envelope) ([]int, bool) {
-	c.expect("GREETING", -1, false)
-
-	rp, err := c.read(c.cfg.GreetingTimeout, false)
-	if err != nil {
-		return nil, c.failAll(PhaseGreeting, err)
-	}
-
-	if rp.Code != 220 {
-		return nil, c.decideAll(PhaseGreeting, rp)
-	}
-
-	if c.hooks.Greeting != nil && c.hooks.Greeting(rp) != nil {
-		return nil, c.hookDefer(PhaseGreeting, c.open())
-	}
-
-	if !c.hello() || !c.startTLS() || !c.helloHook() || !c.auth() {
+	if c.ready && !c.helloHook() || !c.ready && !c.start() {
 		return nil, false
 	}
 
@@ -455,6 +410,28 @@ func (c *client) envelope(env Envelope) ([]int, bool) {
 	}
 
 	return c.mailRcpt(env, skip)
+}
+
+// start opens the session: greeting, hello, TLS and login.
+func (c *client) start() bool {
+	c.expect("GREETING", -1, false)
+
+	rp, err := c.read(c.cfg.GreetingTimeout, false)
+	if err != nil {
+		return c.failAll(PhaseGreeting, err)
+	}
+
+	if rp.Code != 220 {
+		return c.decideAll(PhaseGreeting, rp)
+	}
+
+	if c.hooks.Greeting != nil && c.hooks.Greeting(rp) != nil {
+		return c.hookDefer(PhaseGreeting, c.open())
+	}
+
+	c.ready = c.hello() && c.startTLS() && c.helloHook() && c.auth()
+
+	return c.ready
 }
 
 // rcptHooks runs Hooks.BeforeRcpt for the recipients still to send and
@@ -554,8 +531,7 @@ func (c *client) helloHook() bool {
 // limit marks the recipients the peer's LIMITS do not admit in this
 // transaction and records them as Limited (RFC 9422 §4.2, §4.3): at most
 // RCPTMAX RCPT commands, counted whether accepted or not (§3.3), and at
-// most RCPTDOMAINMAX different domains. The client sends one transaction
-// per session, so MAILMAX (§4.1) never binds.
+// most RCPTDOMAINMAX different domains. MAILMAX ends a Session.
 func (c *client) limit(env Envelope) []bool {
 	skip := make([]bool, len(env.To))
 	domains := map[string]bool{}
@@ -600,6 +576,8 @@ func parseLimits(e *peerExtensions, params []string) {
 		}
 
 		switch strings.ToUpper(name) {
+		case "MAILMAX":
+			e.mailMax = n
 		case "RCPTMAX":
 			e.rcptMax = n
 		case "RCPTDOMAINMAX":
@@ -837,6 +815,8 @@ func (c *client) rcptParams(env Envelope, i int) []Param {
 // mailRcpt sends MAIL and the RCPT commands of the recipients not
 // skipped.
 func (c *client) mailRcpt(env Envelope, skip []bool) ([]int, bool) {
+	c.mails++
+
 	ext := Extensions{Size: c.ext.size, DSN: c.ext.dsn, SMTPUTF8: env.SMTPUTF8}
 	if err := EncodeMail(c.w, env.From, c.mailParams(env), ext); err != nil {
 		return nil, c.encodeFailure(PhaseMail, err)
@@ -1247,6 +1227,8 @@ func (c *client) read(timeout time.Duration, enhanced bool) (Reply, error) {
 	if err != nil {
 		c.synced = false
 	}
+
+	c.closing = c.closing || rp.Code == 421
 
 	if err == nil && c.hooks.Reply != nil {
 		c.hooks.Reply(c.verb, c.idx, c.fin, rp)

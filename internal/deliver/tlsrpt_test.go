@@ -226,11 +226,11 @@ func TestTLSReportResults(t *testing.T) {
 	got := &findings{}
 	mr := MXConfig{Report: got.add}
 	ok := smtp.Result{TLS: &tls.ConnectionState{}, Recipients: []smtp.RecipientResult{{Outcome: smtp.OutcomeAccepted, Phase: smtp.PhaseData}}}
-	mr.sessionFinding("example.net", tg, nil, ok)
+	mr.sessionFinding("example.net", tg, nil, ok, true)
 
 	withSTS := tg
 	withSTS.dane.sts = &mtasts.Policy{Mode: mtasts.ModeEnforce, MX: []string{"mx.example.net"}, MaxAge: time.Hour}
-	mr.sessionFinding("example.net", withSTS, nil, ok)
+	mr.sessionFinding("example.net", withSTS, nil, ok, true)
 
 	if k := got.keys(); !slices.Equal(k, []string{"sts example.net success ", "tlsa example.net tlsa-invalid mx.example.net"}) {
 		t.Errorf("unusable-only set: %v", k)

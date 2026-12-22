@@ -144,6 +144,34 @@ type AdminRole struct {
 	Instances []string `cfg:"admin.instances,max=64,maxlen=64,reload=restart"`
 }
 
+// ConnectionReuse bounds the reuse of an outbound connection. IdleTimeout 0
+// keeps it only for work that is ready at once.
+type ConnectionReuse struct {
+	Enabled         bool     `cfg:"smtp.enabled,default=false,reload=next_attempt"`
+	MaxTransactions int64    `cfg:"smtp.max_transactions,min=1,max=10000,default=50,reload=next_attempt"`
+	IdleTimeout     Duration `cfg:"smtp.idle_timeout,max=5m,reload=next_attempt"`
+}
+
+// SMTPTimeouts bound the steps of outbound sessions (M11.2, RFC 5321
+// §4.5.3.2). Attempt bounds a whole attempt up to the terminator; 0 leaves
+// it to the lease.
+type SMTPTimeouts struct {
+	Connect      Duration `cfg:"smtp.connect,min=1s,max=10m,default=30s,reload=next_attempt"`
+	Greeting     Duration `cfg:"smtp.greeting,min=1s,max=30m,default=5m,reload=next_attempt"`
+	EHLO         Duration `cfg:"smtp.ehlo,min=1s,max=30m,default=5m,reload=next_attempt"`
+	TLSHandshake Duration `cfg:"smtp.tls_handshake,min=1s,max=30m,default=5m,reload=next_attempt"`
+	Auth         Duration `cfg:"smtp.auth,min=1s,max=30m,default=5m,reload=next_attempt"`
+	Mail         Duration `cfg:"smtp.mail,min=1s,max=30m,default=5m,reload=next_attempt"`
+	Rcpt         Duration `cfg:"smtp.rcpt,min=1s,max=30m,default=5m,reload=next_attempt"`
+	DataStart    Duration `cfg:"smtp.data_start,min=1s,max=30m,default=2m,reload=next_attempt"`
+	DataBlock    Duration `cfg:"smtp.data_block,min=1s,max=30m,default=3m,reload=next_attempt"`
+	DataFinal    Duration `cfg:"smtp.data_final,min=1m,max=30m,default=10m,reload=next_attempt"`
+	LMTPFinal    Duration `cfg:"smtp.lmtp_final,min=1m,max=30m,default=10m,reload=next_attempt"`
+	Reset        Duration `cfg:"smtp.reset,min=1s,max=30m,default=30s,reload=next_attempt"`
+	Quit         Duration `cfg:"smtp.quit,min=1s,max=1m,default=10s,reload=next_attempt"`
+	Attempt      Duration `cfg:"smtp.attempt,max=2h,reload=next_attempt"`
+}
+
 // Route is one transport and one logical next hop.
 type Route struct {
 	// Transport srsmail (M6.1) hands each relayed redirect to the srsmail
@@ -174,6 +202,16 @@ type Route struct {
 	// queue.max_per_next_hop. The queue enforces it, so a change needs a
 	// restart of the queue.
 	MaxConcurrency int64 `cfg:"smtp.max_concurrency,min=0,max=100000,default=0,reload=restart"`
+	// MinTransactionInterval spaces the starts of deliveries on the route
+	// over every worker of the queue (M11.2, Postfix
+	// transport_destination_rate_delay); the queue enforces it.
+	MinTransactionInterval Duration `cfg:"smtp.min_transaction_interval,max=1h,reload=restart"`
+	// Chunking sends the content with BDAT where the next hop offers
+	// CHUNKING (RFC 3030, M11.1), otherwise with DATA.
+	Chunking bool `cfg:"smtp.chunking,default=false,reload=next_attempt"`
+	// ConnectionReuse lets one connection carry several transactions
+	// (M11.2, ARCHITECTURE "Reusing outbound SMTP connections").
+	ConnectionReuse ConnectionReuse `cfg:"smtp.connection_reuse,reload=next_attempt"`
 	// DeliveryHeaders are the fields deliver adds to the outbound copy
 	// (M4.1 WP-1, ARCHITECTURE "Final delivery and delivery headers per
 	// route").
@@ -638,6 +676,8 @@ type Instance struct {
 	BindIPv4            string   `cfg:"smtp.bind_ipv4,maxlen=64,reload=next_attempt,view=queue|deliver"`
 	BindIPv6            string   `cfg:"smtp.bind_ipv6,maxlen=64,reload=next_attempt,view=queue|deliver"`
 	MaxParallel         int64    `cfg:"smtp.max_parallel,min=1,max=10000,default=32,reload=restart,view=deliver"`
+	// Timeouts bound the steps of outbound sessions (M11.2).
+	SMTPTimeouts SMTPTimeouts `cfg:"smtp.timeouts,reload=next_attempt,view=deliver"`
 	// OutboundHooks are the registrations called at the outbound stages
 	// route, transmit and delivery, in this order (MTA Hooks -03 §2.4;
 	// M3.3 WP-7). Deliver takes them at start.

@@ -762,6 +762,7 @@ func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
 		validateRouteAuth(c.Routes[name], Path{"routing.routes", name}, fail)
 		validateRouteSRSMail(c.Routes, name, fail)
 		validateRouteGRPC(c, c.Routes[name], Path{"routing.routes", name}, fail)
+		validateRouteSession(c.Routes[name], Path{"routing.routes", name}, fail)
 		validateRemovedFields(c.Routes[name].DeliveryHeaders.Remove, Path{"routing.routes", name, "smtp.delivery_headers", "smtp.remove"}, fail)
 
 		for i, e := range c.Routes[name].TemporaryReplies {
@@ -769,6 +770,22 @@ func validateRouteNames(c *Config, fail func(Code, Path, string, ...Source)) {
 				fail(CodeInvalidValue, Path{"routing.routes", name, "smtp.temporary_replies"}.Index(i), "a regular expression in RE2 syntax")
 			}
 		}
+	}
+}
+
+// validateRouteSession allows the settings of SMTP sessions only where the
+// route opens one.
+func validateRouteSession(r Route, p Path, fail func(Code, Path, string, ...Source)) {
+	if r.Transport == "smtp" || r.Transport == "lmtp" {
+		return
+	}
+
+	if r.Chunking {
+		fail(CodeConflict, p.Child("smtp.chunking"), "routing.transport: smtp or lmtp")
+	}
+
+	if r.ConnectionReuse.Enabled {
+		fail(CodeConflict, p.Child("smtp.connection_reuse"), "routing.transport: smtp or lmtp")
 	}
 }
 

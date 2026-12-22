@@ -288,7 +288,7 @@ func (s *Service) reserve() (queuewire.Lease, bool, error) {
 		keep := func(c *queue.Candidate) bool {
 			// A paused endpoint is skipped here, before Lease, so it costs
 			// no attempt and no cursor step.
-			if c.Retry != retry || lim.full(c, perRoute, fullClass) || !s.out.allow(c.Route, now) {
+			if c.Retry != retry || lim.full(c, perRoute, fullClass) || !s.out.allow(c.Route, now) || now.Before(s.nextStart[c.Route]) {
 				return false
 			}
 
@@ -362,6 +362,10 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		}
 
 		s.out.granted(c.Route, queue.Token(l.Token), now)
+
+		if d := s.cfg.Limits.Interval[c.Route]; d > 0 {
+			s.nextStart[c.Route] = now.Add(d)
+		}
 
 		// Read again: the lease changed attempts and bindings.
 		if j, _, err = st.Job(ctx, c.QID); err != nil {
