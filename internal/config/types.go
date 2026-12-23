@@ -23,7 +23,7 @@ func parseDuration(s string) (Duration, bool) {
 	}
 
 	d, err := time.ParseDuration(s)
-	if err != nil || d <= 0 {
+	if err != nil || d < 0 {
 		return 0, false
 	}
 

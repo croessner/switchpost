@@ -1,0 +1,166 @@
+package config
+
+import (
+	"cmp"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// WriteReference writes the field reference of the configuration format as Markdown:
+// every field the loader takes with its type, bounds, default, reload class and the
+// roles that see it. The compiler's own schema is its only source.
+func WriteReference(w io.Writer) error {
+	r := &reference{w: w}
+
+	r.printf("# Configuration reference\n\nEvery field the loader takes, written by `make generate-config-reference` from the schema the programs use. " +
+		"[Configuration](configuration.md) explains the fields, and the [master example](switchpost.full.yaml) shows them together.\n\n" +
+		"`<name>` stands for a name the operator chooses and `[]` for an entry of a list. A change takes effect at the next message, attempt or session, " +
+		"or needs a restart, as the column *Change* says. *Seen by* names the roles whose view holds the field; the others neither read nor log it.\n")
+	r.section(rootSpec(), nil)
+
+	return r.err
+}
+
+type reference struct {
+	w   io.Writer
+	err error
+}
+
+func (r *reference) printf(format string, a ...any) {
+	if r.err == nil {
+		_, r.err = fmt.Fprintf(r.w, format, a...)
+	}
+}
+
+// section writes the plain fields of a mapping as one table and each nested mapping
+// as a section of its own behind it.
+func (r *reference) section(sp *spec, path []string) {
+	title := "Top level"
+	if len(path) > 0 {
+		title = "`" + strings.Join(path, " → ") + "`"
+	}
+
+	r.printf("\n## %s\n\n| Field | Value | Default | Change | Seen by |\n|---|---|---|---|---|\n", title)
+
+	type nested struct {
+		sp   *spec
+		path []string
+	}
+
+	var below []nested
+
+	for _, f := range sp.fields {
+		inner, at := f, f.key
+
+		for inner.kind == kMap || inner.kind == kList {
+			if inner.elem.kind != kStruct && inner.elem.kind != kMap && inner.elem.kind != kList {
+				break
+			}
+
+			at += map[kind]string{kMap: " → <name>", kList: "[]"}[inner.kind]
+			inner = inner.elem
+		}
+
+		value := referenceValue(f)
+		if inner.kind == kStruct {
+			value = map[kind]string{kStruct: "a mapping", kMap: "a mapping from names to mappings", kList: "a list of mappings"}[f.kind] + ", below"
+
+			below = append(below, nested{inner, append(slices.Clone(path), strings.Split(at, " → ")...)})
+		}
+
+		r.printf("| `%s` | %s | %s | %s | %s |\n", f.key, value, referenceDefault(f), strings.ReplaceAll(f.reload, "_", " "), referenceRoles(f))
+	}
+
+	for _, n := range below {
+		r.section(n.sp, n.path)
+	}
+}
+
+// referenceValue says what a field without nested mappings takes.
+func referenceValue(sp *spec) string {
+	var v string
+
+	switch sp.kind {
+	case kList:
+		v = "a list: " + referenceValue(sp.elem)
+	case kMap:
+		v = "a mapping from names to: " + referenceValue(sp.elem)
+	case kInt:
+		v = rangeText(sp)
+	case kDuration:
+		v = "a duration"
+		if sp.min != nil || sp.max != nil {
+			v += ", " + shortDurations(durationRange(sp))
+		}
+	case kSecret:
+		v = "a protected file, `${file:/path}`"
+	default:
+		v = expectedText(sp)
+	}
+
+	if sp.kind == kRef || sp.ref != "" {
+		v = "a name in `" + cmp.Or(referencedKeys[sp.ref], sp.ref) + "`"
+	}
+
+	if notes := referenceNotes(sp); len(notes) > 0 {
+		v += " (" + strings.Join(notes, "; ") + ")"
+	}
+
+	return strings.ReplaceAll(v, "|", "\\|")
+}
+
+func referenceNotes(sp *spec) []string {
+	var notes []string
+
+	if sp.kind == kString && sp.maxLen > 0 && sp.maxLen != defaultMaxLen && len(sp.enum) == 0 {
+		notes = append(notes, "at most "+strconv.Itoa(sp.maxLen)+" octets")
+	}
+
+	if (sp.kind == kList || sp.kind == kMap) && sp.max != nil {
+		notes = append(notes, "at most "+strconv.FormatInt(*sp.max, 10)+" entries")
+	}
+
+	if sp.set != "" {
+		notes = append(notes, "or a condition set")
+	}
+
+	if sp.nullable {
+		notes = append(notes, "`null` clears an inherited value")
+	}
+
+	return notes
+}
+
+// shortDurations leaves out the empty minutes and seconds of 1h0m0s.
+func shortDurations(s string) string {
+	return regexp.MustCompile(`(\dh)0m0s|(\dm)0s`).ReplaceAllString(s, "$1$2")
+}
+
+// referencedKeys are the keys behind the short names of a reference's target.
+var referencedKeys = map[string]string{
+	"tls_profiles": "tls.profiles", "routes": "routing.routes", "rate_limits": "smtp.rate_limits", "postgresql_profiles": "postgresql.profiles",
+	"dns_profiles": "dns.profiles", "dsn_templates": "dsn.templates", "tlsrpt_organizations": "tlsrpt.organizations",
+}
+
+func referenceDefault(sp *spec) string {
+	switch {
+	case sp.required:
+		return "**required**"
+	case sp.def != nil && *sp.def != "":
+		return "`" + *sp.def + "`"
+	}
+
+	return ""
+}
+
+func referenceRoles(sp *spec) string {
+	if len(sp.views) == 0 {
+		return "as its parent"
+	}
+
+	return strings.Join(sp.views, ", ")
+}

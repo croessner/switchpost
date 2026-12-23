@@ -18,7 +18,8 @@ func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
 
 	for _, name := range sortedKeys(c.Instances) {
 		in, ip := c.Instances[name], Path{"core.instances", name}
-		limited := len(in.SourceIPLimits) > 0 || slices.ContainsFunc(sortedKeys(c.Routes), func(r string) bool { return c.Routes[r].DefaultDestinationLimit != "" })
+		used := RoutesUsed(*c, in)
+		limited := len(in.SourceIPLimits) > 0 || slices.ContainsFunc(sortedKeys(used), func(r string) bool { return c.Routes[r].DefaultDestinationLimit != "" })
 
 		for _, m := range sortedKeys(in.Maps) {
 			if !maps[m] {
@@ -129,12 +130,9 @@ func validateRouteBudgets(c *Config, fail func(Code, Path, string, ...Source)) m
 			fail(CodeRequired, rp.Child("smtp.default_destination_limit_ref"), "the profile for domains the destination map does not list")
 		}
 
-		// Every instance's deliver role compiles every route, so each
-		// instance needs the map; a missing one would stop that role at
-		// start instead of at load.
 		for _, in := range sortedKeys(c.Instances) {
-			if _, ok := c.Instances[in].Maps[r.DestinationLimitMap]; !ok {
-				fail(CodeUnknownReference, rp.Child("smtp.destination_limit_map_ref"), "the name of a lookup.maps entry of every instance, since every instance delivers on every route; instance "+in+" lacks it")
+			if _, ok := c.Instances[in].Maps[r.DestinationLimitMap]; !ok && RoutesUsed(*c, c.Instances[in])[name] {
+				fail(CodeUnknownReference, rp.Child("smtp.destination_limit_map_ref"), "the name of a lookup.maps entry of every instance that uses the route; instance "+in+" lacks it")
 			}
 		}
 	}

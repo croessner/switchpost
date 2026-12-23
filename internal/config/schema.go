@@ -17,6 +17,7 @@ import (
 //
 //	required        the field must be present (after defaults)
 //	nullable        an explicit null is a value that clears the field
+//	zero            a duration may be written as 0s
 //	nonempty        a list or map must have at least one element
 //	scalar          a single scalar is accepted as a one-element list
 //	min=N, max=N    integer range, element count for lists and maps, or a
@@ -67,6 +68,7 @@ type spec struct {
 	kind     kind
 	required bool
 	nullable bool
+	zero     bool // a duration may be 0s
 	nonempty bool
 	scalar   bool   // a scalar stands for a one-element list
 	min, max *int64 // integers, element counts, or nanoseconds for durations
@@ -90,6 +92,9 @@ type spec struct {
 	env      bool             // overridable by SWITCHPOST_<KEY>
 	flag     string           // overridable by --<flag>
 }
+
+// defaultMaxLen bounds a string without a bound of its own, in octets.
+const defaultMaxLen = 1024
 
 // knownModules lists every module of the configuration format. A key whose
 // module is absent here is unknown.
@@ -273,7 +278,7 @@ func elemSpec(parent *spec, t reflect.Type) *spec {
 
 func parseTag(tag string, inherited []string) *spec { //nolint:gocyclo // one case per option
 	parts := strings.Split(tag, ",")
-	sp := &spec{key: parts[0], maxLen: 1024, views: inherited}
+	sp := &spec{key: parts[0], maxLen: defaultMaxLen, views: inherited}
 
 	for _, opt := range parts[1:] {
 		name, val, hasVal := strings.Cut(opt, "=")
@@ -327,6 +332,8 @@ func (sp *spec) setFlag(name string) {
 		sp.required = true
 	case "nullable":
 		sp.nullable = true
+	case "zero":
+		sp.zero = true
 	case "nonempty":
 		sp.nonempty = true
 	case "scalar":

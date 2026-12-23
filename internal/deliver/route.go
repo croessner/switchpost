@@ -948,11 +948,12 @@ func (p *plans) openMaps(files *lookup.Files, instance string, ic config.Instanc
 	}
 
 	for _, r := range routes {
-		if r.DestinationLimitMap != "" && !plainMap(ic.Maps[r.DestinationLimitMap]) {
+		if _, ok := ic.Maps[r.DestinationLimitMap]; ok && !plainMap(ic.Maps[r.DestinationLimitMap]) {
 			need(limited, r.DestinationLimitMap)
 		}
 
-		if r.PolicyMap != "" {
+		// Without the map a job on a route this instance does not use waits.
+		if _, ok := ic.Maps[r.PolicyMap]; ok {
 			need(policy, r.PolicyMap)
 		}
 	}

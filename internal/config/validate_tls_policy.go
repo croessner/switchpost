@@ -1,7 +1,7 @@
 package config
 
 // validatePolicyMaps checks smtp.tls_profiles and the maps that name them
-// (M12.2): every instance delivers on every route, so each needs the map of
+// (M12.2): every instance that uses a route needs the map of
 // a route, and a value known at load names one of its profiles.
 func validatePolicyMaps(c *Config, fail func(Code, Path, string, ...Source)) {
 	// used says whether a map serves an mx route, whose keys are domains.
@@ -20,8 +20,8 @@ func validatePolicyMaps(c *Config, fail func(Code, Path, string, ...Source)) {
 		used[r.PolicyMap][r.NextHop == "mx"] = true
 
 		for _, in := range sortedKeys(c.Instances) {
-			if _, ok := c.Instances[in].Maps[r.PolicyMap]; !ok {
-				fail(CodeUnknownReference, Path{"routing.routes", name, "smtp.policy_map_ref"}, "the name of a lookup.maps entry of every instance, since every instance delivers on every route; instance "+in+" lacks it")
+			if _, ok := c.Instances[in].Maps[r.PolicyMap]; !ok && RoutesUsed(*c, c.Instances[in])[name] {
+				fail(CodeUnknownReference, Path{"routing.routes", name, "smtp.policy_map_ref"}, "the name of a lookup.maps entry of every instance that uses the route; instance "+in+" lacks it")
 			}
 		}
 	}

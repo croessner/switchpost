@@ -613,6 +613,9 @@ func openBudgets(ctx context.Context, o RoleOptions, ic config.Instance, routes 
 	}
 }
 
+// unusedLimits names no map: the limits of a route this instance does not use.
+const unusedLimits = "(route not used by this instance)"
+
 // routeLimits sets the routes' destination profiles and returns the
 // longest window among them.
 func routeLimits(c config.Config, ic config.Instance, routes map[string]Route) (time.Duration, error) {
@@ -635,6 +638,16 @@ func routeLimits(c config.Config, ic config.Instance, routes map[string]Route) (
 
 	for name, r := range c.Routes {
 		rt := routes[name]
+
+		// A job an operator moved here waits: this instance keeps no counters for a
+		// route it does not use.
+		if ic.UsesRoutes != nil && !ic.UsesRoutes[name] && (r.DefaultDestinationLimit != "" || r.DestinationLimitMap != "") {
+			rt.LimitMap = unusedLimits
+			routes[name] = rt
+
+			continue
+		}
+
 		rt.DefaultLimits = limits(c.RateLimits[string(r.DefaultDestinationLimit)])
 		widest(rt.DefaultLimits)
 

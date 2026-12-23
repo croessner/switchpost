@@ -1,7 +1,9 @@
 package config
 
 import (
+	"net"
 	"net/netip"
+	"strings"
 )
 
 // validateSenderRoutes checks the instances' route groups and sender routes
@@ -122,7 +124,8 @@ func validateAllowedNetworks(r Route, p Path, fail func(Code, Path, string, ...S
 
 	p = p.Child("routing.allowed_networks")
 
-	if _, _, tcp := hopAddress(r.NextHop); !tcp || r.Transport != "smtp" && r.Transport != "lmtp" || r.TLSPolicy != "verify" {
+	// A name is as good as an address: what it resolves to is checked when dialed.
+	if _, _, err := net.SplitHostPort(r.NextHop); err != nil || strings.HasPrefix(r.NextHop, "unix:") || r.Transport != "smtp" && r.Transport != "lmtp" || r.TLSPolicy != "verify" {
 		fail(CodeConflict, p, "a fixed host:port next hop over smtp or lmtp with smtp.tls_policy: verify")
 	}
 

@@ -369,6 +369,10 @@ const ResultReserve = Duration(10 * time.Second)
 
 // validateLoad checks the lease terms and the overload thresholds (M15.1).
 func validateLoad(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	if len(in.Listeners) == 0 && in.GRPCRelay.Listen == "" && !in.JMAPSubmit.Enabled {
+		fail(CodeRequired, ip.Child("smtpd.listeners"), "a listener, or grpc.relay or jmap.submit as the instance's only input")
+	}
+
 	l, lp := in.Lease, ip.Child("queue.lease")
 
 	// Two renewals may fail before a lease ends.
@@ -384,14 +388,7 @@ func validateLoad(in Instance, ip Path, fail func(Code, Path, string, ...Source)
 		fail(CodeConflict, ip.Child("smtp.timeouts").Child("smtp.attempt"), "less than queue.max_duration of queue.lease with ten seconds left to record the result")
 	}
 
-	// A default above a lowered total has no effect and is no mistake.
-	if q, d := in.Concurrency, defaultConcurrency(); q.PerNextHop > max(q.MaxActive, d.PerNextHop) || q.PerRecipientDom > max(q.MaxActive, d.PerRecipientDom) {
-		fail(CodeConflict, ip.Child("queue.concurrency"), "queue.max_per_next_hop and queue.max_per_recipient_domain at most queue.max_active_deliveries")
-	}
-
-	if in.TargetOutage.MaxProbes > in.Concurrency.MaxActive {
-		fail(CodeConflict, ip.Child("smtp.target_outage").Child("smtp.max_probes"), "at most queue.max_active_deliveries")
-	}
+	validateConcurrency(in, ip, fail)
 
 	o, op := in.Overload, ip.Child("queue.overload")
 	if o.ThrottlePercent > 0 && o.RefusePercent > 0 && o.ThrottlePercent >= o.RefusePercent {
@@ -405,6 +402,18 @@ func validateLoad(in Instance, ip Path, fail func(Code, Path, string, ...Source)
 
 	if lowest > 0 && o.ReleasePercent >= lowest {
 		fail(CodeConflict, op.Child("queue.release_percent"), "below the lowest threshold in use")
+	}
+}
+
+// validateConcurrency checks the bounds of parallel deliveries against their total.
+func validateConcurrency(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	// A default above a lowered total has no effect and is no mistake.
+	if q, d := in.Concurrency, defaultConcurrency(); q.PerNextHop > max(q.MaxActive, d.PerNextHop) || q.PerRecipientDom > max(q.MaxActive, d.PerRecipientDom) {
+		fail(CodeConflict, ip.Child("queue.concurrency"), "queue.max_per_next_hop and queue.max_per_recipient_domain at most queue.max_active_deliveries")
+	}
+
+	if in.TargetOutage.MaxProbes > in.Concurrency.MaxActive {
+		fail(CodeConflict, ip.Child("smtp.target_outage").Child("smtp.max_probes"), "at most queue.max_active_deliveries")
 	}
 }
 

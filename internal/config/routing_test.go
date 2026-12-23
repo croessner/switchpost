@@ -106,10 +106,16 @@ func TestAllowedNetworksChecks(t *testing.T) {
 		path string
 	}{
 		"verified":   {"\n    smtp.tls_policy: verify\n    routing.allowed_networks: [\"2001:db8::/32\"]", "", ""},
+		"by name":    {"\n    smtp.tls_policy: verify\n    routing.allowed_networks: [\"2001:db8::/32\"]", "", ""},
 		"unverified": {"\n    routing.allowed_networks: [\"2001:db8::/32\"]", CodeConflict, "routing.allowed_networks"},
 		"unbounded":  {"\n    smtp.tls_policy: verify\n    routing.allowed_networks: [\"0.0.0.0/0\"]", CodeOutOfRange, "routing.allowed_networks/0"},
 	} {
-		_, _, diags := compile(strings.Replace(base, relay, relay+tc.add, 1))
+		src := strings.Replace(base, relay, relay+tc.add, 1)
+		if name == "by name" {
+			src = strings.Replace(src, "[2001:db8::25]:2525", "relay.example.test:2525", 1)
+		}
+
+		_, _, diags := compile(src)
 		if tc.code == "" && diags.HasErrors() || tc.code != "" && !hasDiag(diags, tc.code, "routing.routes/relay.example.test/"+tc.path) {
 			t.Errorf("%s: %v", name, diags)
 		}

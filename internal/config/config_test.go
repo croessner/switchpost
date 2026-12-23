@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -476,22 +478,81 @@ func TestDiagnosticsAreCapped(t *testing.T) {
 	}
 }
 
-// TestMasterExample compiles the reference document. It must not validate
-// in this build, and every key must belong to a known module.
+// TestMasterExample: every active field of the reference document is implemented and
+// the whole is a valid configuration. Its commented parts name no field the loader
+// does not know, but for the recorded deferrals.
 func TestMasterExample(t *testing.T) {
-	g, diags := Compile(Options{Getenv: noEnv, Path: filepath.Join("..", "..", "docs", "switchpost.full.yaml"), uncapped: true})
-	if g != nil {
-		t.Fatal("master example validated although it holds drafts")
+	path := filepath.Join("..", "..", "docs", "switchpost.full.yaml")
+
+	if _, diags := Compile(Options{Getenv: noEnv, Path: path, Offline: true, uncapped: true}); diags.HasErrors() {
+		for _, d := range diags {
+			if d.Level == LevelError {
+				t.Error(d)
+			}
+		}
 	}
 
-	for _, d := range diags {
-		if len(d.Path) > 0 && loaderKeys[d.Path[0]] {
-			t.Errorf("loader section of the master example refused: %v", d)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	known := schemaKeys(rootSpec(), map[string]bool{"core.op": true, "core.path": true, "core.value": true, "core.required": true, "core.optional": true, "core.env": true})
+	maps.Copy(known, loaderKeys)
+
+	// Deferred by decision (docs/developers/conformance.md): RedisQueueStore.
+	deferred := map[string]bool{
+		"redis.mode": true, "redis.master_name": true, "redis.read_timeout": true, "redis.write_timeout": true,
+		"redis.content_directory": true, "redis.aof_local": true, "redis.aof_replicas": true,
+	}
+
+	key := regexp.MustCompile(`^\s*#\s*(?:- )?([a-z0-9]+\.[a-z0-9_]+):(?: |$)`)
+
+	for n, line := range strings.Split(string(raw), "\n") {
+		m := key.FindStringSubmatch(line)
+		if m == nil || known[m[1]] || deferred[m[1]] || !knownModules[m[1][:strings.IndexByte(m[1], '.')]] {
+			continue
 		}
 
-		if d.Code == CodeUnknownModule {
-			t.Errorf("unknown module: %v", d)
+		t.Errorf("line %d names %s, which the loader does not know", n+1, m[1])
+	}
+
+	for k := range deferred {
+		if known[k] && k != "redis.mode" {
+			t.Errorf("%s is implemented and no deferral any more", k)
 		}
+	}
+}
+
+// schemaKeys adds every key below sp to out.
+func schemaKeys(sp *spec, out map[string]bool) map[string]bool {
+	for _, f := range sp.fields {
+		out[f.key] = true
+		if f.set != "" {
+			out[f.key+"_ref"] = true
+		}
+
+		inner := f
+		for inner.elem != nil {
+			inner = inner.elem
+		}
+
+		schemaKeys(inner, out)
+	}
+
+	return out
+}
+
+// TestConfigurationReference: the field reference is what the schema says.
+func TestConfigurationReference(t *testing.T) {
+	var b bytes.Buffer
+	if err := WriteReference(&b); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(filepath.Join("..", "..", "docs", "configuration-reference.md"))
+	if err != nil || !bytes.Equal(got, b.Bytes()) {
+		t.Errorf("docs/configuration-reference.md is not up to date: make generate-config-reference (%v)", err)
 	}
 }
 

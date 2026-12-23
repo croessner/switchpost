@@ -297,6 +297,7 @@ func (g *Generation) View(role string) Config {
 
 	for name, in := range out.Instances {
 		in.LuaDigests = g.model.Instances[name].LuaDigests
+		in.UsesRoutes = RoutesUsed(g.model, g.model.Instances[name])
 		out.Instances[name] = in
 	}
 

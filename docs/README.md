@@ -4,11 +4,11 @@
 
 ## Developer documentation
 
-[UML views and developer guide](developers/README.md) · [Configuration compiler: implemented subset](configuration.md) · [Queue management API contract](api/admin-v1.yaml) · [Proposed milestones and acceptance evidence](../ARCHITECTURE.md#proposed-development-milestones) · [Detailed milestone plan](developers/milestones.md) · [Container deployment](deployment.md)
+[UML views and developer guide](developers/README.md) · [Configuration compiler: implemented subset](configuration.md) · [Queue management API contract](api/admin-v1.yaml) · [Detailed milestone plan](developers/milestones.md) · [Container deployment](deployment.md)
 
 ## Full configuration reference
 
-[Open the master YAML example](switchpost.full.yaml). This is the single configuration design fixture for SwitchPost. The [architecture](../ARCHITECTURE.md#yaml-includes-and-effective-values) defines behavior. Its shorter excerpts illustrate individual cases. Use the full example to see how they fit together. It is not a production configuration or a guarantee that a parser accepts these settings.
+[Open the master YAML example](switchpost.full.yaml). It shows every part of the configuration together, is valid as it stands (`config check --offline`) and marks in its comments the few settings that are deferred. The [configuration reference](configuration-reference.md) lists every field with its type, bounds, default and reload class, and [configuration](configuration.md) explains them.
 
 | Search in the file | What to follow |
 |---|---|
@@ -18,12 +18,12 @@
 | 09 · gateway | Client certificate identity, trusted internal hop, partner pin rotation and an explicit DSN lifetime override |
 | 10 · egress | Shared PostgreSQL queue, lease and hold limits, stable routes, local IP budgets, TLS policy and reporting |
 | 11 · alternatives | Commented substitutions A–Z and the Lua v1 callback index. Replace the indicated subtree rather than pasting a second definition |
-| 12 · [Mailstack migration](../ARCHITECTURE.md#mailstack-migration-gates) | Optional draft overlay for scoped forwarding, observed mailbox delivery, archives and paced transport. Merge by named block in a separate test configuration. |
+| 12 · [Mailstack migration](../ARCHITECTURE.md#mailstack-migration-gates) | Optional overlay for observed mailbox delivery, archives and paced transport. Merge by named block in a separate test configuration. |
 | 13 · [Canonical and automatic BCC](../ARCHITECTURE.md#canonical-rewriting-and-automatic-blind-copies) | Independent submission overlay with separate envelope and header scopes, unconditional and map-selected copies. |
 
 **Production safeguards.** See [SMTP framing and admission](../ARCHITECTURE.md#smtp-framing-and-admission-safeguards), [Postmaster delivery](../ARCHITECTURE.md#receiving-mail-for-postmaster) and [network boundaries and MX selection](../ARCHITECTURE.md#network-boundaries-and-mx-selection). Sections 07–09 show pre-acceptance budgets separately from quotas. Section 07 shows a role mailbox. Sections 07–10 show MX and outage budgets. Section 05 restricts fixed internal relays to example networks. Replace the subnets and provision the actual role mailbox before qualification.
 
-**How to read it.** The active example uses one file with optional includes. The final patch selects JSON logging. Field names marked `# draft` and their subtrees illustrate additional syntax where the design describes behavior but does not yet fix a configuration shape. The master uses [canonical dotted keys](../ARCHITECTURE.md#required-notation-and-resolution-rules) throughout. A route overrides `smtp.bind_ipv4` and `smtp.bind_ipv6` independently. Each omitted field inherits the instance setting. The sample values do not set project-wide defaults.
+**How to read it.** The active example uses one file with optional includes. The final patch selects JSON logging. Every active field is implemented; a comment that starts with "Deferred" shows syntax the loader refuses. The master uses [canonical dotted keys](../ARCHITECTURE.md#required-notation-and-resolution-rules) throughout. A route overrides `smtp.bind_ipv4` and `smtp.bind_ipv6` independently. Each omitted field inherits the instance setting. The sample values do not set project-wide defaults.
 
 **External prerequisites.** Replace every example address, certificate, placeholder pin and secret reference. Provide the referenced directories, local maps, scripts, trusted services and policy mappings. Only one owner may use a file spool. Distinct instances must not share a writable queue namespace or an exclusive egress IP. Select a store through a planned migration. Disabled integrations are illustrations until their interoperability gates pass.
 

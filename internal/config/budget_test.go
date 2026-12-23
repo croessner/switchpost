@@ -15,7 +15,8 @@ func TestRouteBudgetsMapInEveryInstance(t *testing.T) {
 		RateLimits: map[string]RateProfile{"std": {}},
 		Instances: map[string]Instance{
 			"a": {Maps: map[string]LookupMap{"lim": limits}},
-			"b": {},
+			"b": {InboundDomains: []InboundDomain{{Route: "r"}}},
+			"c": {}, // uses another route
 		},
 	}
 

@@ -50,7 +50,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 .DEFAULT_GOAL := build
 
 .PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual postfix-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual lua-jit-qual sign-qual image image-smoke image-rehearsal image-hostrun \
-	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli man check-generate check-workflows check-scripts \
+	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli generate-config-reference man check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
 
@@ -240,6 +240,11 @@ check-cli:
 ## generate-cli: regenerate docs/cli from the command trees.
 generate-cli:
 	@./scripts/check-cli.sh --write
+
+## generate-config-reference: write docs/configuration-reference.md from the configuration schema.
+## The tests of internal/config compare it.
+generate-config-reference:
+	go run ./tools/configref
 
 ## man: write the manual pages of every program with a command tree to $(DIST_DIR)/man/man8.
 man: check-dist-dir

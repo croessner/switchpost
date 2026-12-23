@@ -182,7 +182,7 @@ type OutboundTLS struct {
 type ConnectionReuse struct {
 	Enabled         bool     `cfg:"smtp.enabled,default=false,reload=next_attempt"`
 	MaxTransactions int64    `cfg:"smtp.max_transactions,min=1,max=10000,default=50,reload=next_attempt"`
-	IdleTimeout     Duration `cfg:"smtp.idle_timeout,max=5m,reload=next_attempt"`
+	IdleTimeout     Duration `cfg:"smtp.idle_timeout,zero,max=5m,reload=next_attempt"`
 }
 
 // RouteProvenance chooses XCLIENT, which the next hop's access rules use,
@@ -538,6 +538,10 @@ type Instance struct {
 	// them, by lua.file: what a generation is judged and signed with is what it
 	// runs, also when a rollback builds it again.
 	LuaDigests map[string]string `cfg:"-"`
+	// UsesRoutes are the routes the whole configuration can send this instance's
+	// mail on (RoutesUsed), computed when a role's view is made; nil in an instance
+	// made by hand, which may use every route.
+	UsesRoutes map[string]bool `cfg:"-"`
 
 	Hostname   string `cfg:"core.hostname,required,format=hostname,reload=restart"`
 	Postmaster string `cfg:"core.postmaster,format=address,maxlen=320,reload=next_session,view=receive|queue"`
@@ -581,14 +585,15 @@ type Instance struct {
 	// everything this build serves but CHUNKING (M11.1), which is offered
 	// only where it is listed.
 	Extensions []string            `cfg:"smtpd.extensions,enum=SIZE|8BITMIME|PIPELINING|ENHANCEDSTATUSCODES|SMTPUTF8|DSN|STARTTLS|REQUIRETLS|LIMITS|AUTH|CHUNKING,later=BINARYMIME,max=16,reload=next_session,view=receive"`
-	Listeners  map[string]Listener `cfg:"smtpd.listeners,required,nonempty,reload=next_session,view=receive"`
+	Listeners  map[string]Listener `cfg:"smtpd.listeners,reload=next_session,view=receive"`
 	Limits     SessionLimits       `cfg:"smtpd.limits,reload=next_session,view=receive"`
 	// Admission bounds what one client may try across its sessions and
 	// the instance's listeners (M4.5f, ARCHITECTURE "SMTP framing and
 	// admission safeguards", "Work before acceptance").
-	Admission      Admission       `cfg:"smtpd.admission,reload=next_session,view=receive"`
-	Timeouts       SessionTimeouts `cfg:"smtpd.timeouts,reload=next_session,view=receive"`
-	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,required,nonempty,reload=next_transaction,view=receive|cleanup|queue"`
+	Admission Admission       `cfg:"smtpd.admission,reload=next_session,view=receive"`
+	Timeouts  SessionTimeouts `cfg:"smtpd.timeouts,reload=next_session,view=receive"`
+	// InboundDomains are the domains served; an instance that only relays has none.
+	InboundDomains []InboundDomain `cfg:"smtpd.inbound_domains,reload=next_transaction,view=receive|cleanup|queue"`
 	RelayDefault   string          `cfg:"smtpd.relay_default,enum=reject|permit,default=reject,reload=next_transaction,view=receive"`
 	// RelayRules decide each recipient before it is accepted; the first
 	// matching rule applies, else RelayDefault. Without rules an instance

@@ -421,8 +421,10 @@ func (d *decoder) plainText(sp *spec, n *cnode, path Path) bool {
 }
 
 func (d *decoder) decodeDuration(sp *spec, n *cnode, v reflect.Value, path Path) {
+	// Zero is a value only where the field says so; elsewhere an omitted field
+	// says the same more clearly.
 	dur, ok := parseDuration(n.Value)
-	if !ok {
+	if !ok || dur == 0 && !sp.zero {
 		d.report(CodeInvalidValue, path, n, "a duration such as 30s, 5m or 1h30m")
 
 		return
