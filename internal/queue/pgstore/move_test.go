@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,13 @@ func fill(t *testing.T, s queue.Store, clk *clock.Manual) {
 	})
 	report(copied, false, queue.Result{Recipient: 1, Outcome: queue.OutcomeFailed, Code: 550, Enhanced: "5.0.0", Reason: "smtp.rcpt"})
 
+	native := publish(func(e *queue.Envelope) {
+		e.Submission = &queue.Submission{ID: "job", Binding: "b", FirstDispatch: clk.Now(), Retain: queue.SubmissionClaim}
+	})
+	report(native, false,
+		queue.Result{Recipient: 1, Outcome: queue.OutcomeRelayed, Code: 250},
+		queue.Result{Recipient: 0, Outcome: queue.OutcomeFailed, Code: 550, Enhanced: "5.1.1"})
+
 	if err := s.Abort(ctx, queue.NewAcceptanceID(), clk.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +193,7 @@ func TestMoveBothWays(t *testing.T) {
 	}
 
 	back := moveAll(t, src, dst)
-	if back != first || first.Jobs != 7 || first.Finished != 1 || first.Damaged != 0 {
+	if back != first || first.Jobs != 8 || first.Finished != 1 || first.Damaged != 0 {
 		t.Errorf("moved %+v, back %+v", first, back)
 	}
 
@@ -290,6 +298,8 @@ func moveAll(t *testing.T, src queue.Movable, dst queue.MoveTarget) queue.MoveCo
 		t.Errorf("beside the jobs:\n%+v\n%+v", a, b)
 	}
 
+	sameSubmissions(t, a.Submissions, b.Submissions)
+
 	if err := src.Retire(ctx, "m1"); err != nil {
 		t.Fatal(err)
 	}
@@ -298,4 +308,23 @@ func moveAll(t *testing.T, src queue.Movable, dst queue.MoveTarget) queue.MoveCo
 	closeStore(t, dst)
 
 	return n
+}
+
+func sameSubmissions(t *testing.T, a, b []queue.SubmissionRecord) {
+	t.Helper()
+
+	if len(a) != 1 || len(a[0].Statuses) != 2 || !reflect.DeepEqual(toMicro(a), toMicro(b)) {
+		t.Errorf("submissions:\n%+v\n%+v", a, b)
+	}
+}
+
+// toMicro cuts the times to what both stores keep.
+func toMicro(list []queue.SubmissionRecord) []queue.SubmissionRecord {
+	for _, r := range list {
+		for i := range r.Statuses {
+			r.Statuses[i].At = r.Statuses[i].At.Truncate(time.Microsecond)
+		}
+	}
+
+	return list
 }

@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 47
+const schemaVersion = 48
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -371,6 +371,33 @@ var schema = []string{
 	// Version 47 (M15.2): which write of an acceptance's content its blocks
 	// belong to, so that two managers never mix theirs.
 	`ALTER TABLE sp_acceptance ADD COLUMN IF NOT EXISTS writer text NOT NULL DEFAULT ''`,
+
+	// Version 48 (M17.1): the record of a native submission
+	// (queue.SubmissionRecord), which outlives its job, and the latest outcome
+	// of each of its recipients.
+	`CREATE TABLE IF NOT EXISTS sp_submission (
+		namespace text NOT NULL,
+		id text NOT NULL,
+		binding text NOT NULL,
+		qid text NOT NULL,
+		retain bigint NOT NULL,
+		ended bigint,
+		seq bigint NOT NULL DEFAULT 0,
+		origins text NOT NULL,
+		PRIMARY KEY (namespace, id))`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS sp_submission_qid ON sp_submission (namespace, qid)`,
+	`CREATE INDEX IF NOT EXISTS sp_submission_over ON sp_submission (namespace, (ended + retain)) WHERE ended IS NOT NULL`,
+	`CREATE TABLE IF NOT EXISTS sp_submission_status (
+		namespace text NOT NULL,
+		id text NOT NULL,
+		r integer NOT NULL,
+		seq bigint NOT NULL,
+		state text NOT NULL,
+		code integer NOT NULL,
+		enhanced text NOT NULL,
+		at bigint NOT NULL,
+		PRIMARY KEY (namespace, id, r),
+		FOREIGN KEY (namespace, id) REFERENCES sp_submission (namespace, id) ON DELETE CASCADE)`,
 }
 
 // migrate creates or checks the schema under the migration lock.

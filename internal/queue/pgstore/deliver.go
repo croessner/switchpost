@@ -743,13 +743,20 @@ func (s *Store) event(ctx context.Context, tx pgx.Tx, qid string, r int, attempt
 }
 
 // pruneEvents keeps the newest queue.MaxEvents events of each named
-// recipient, in one statement for all of them.
+// recipient and, for a native submission, makes the newest one the recipient's
+// status, in one statement for all of them.
 func (s *Store) pruneEvents(ctx context.Context, tx pgx.Tx, qid string, rcpts []int) error {
 	if len(rcpts) == 0 {
 		return nil
 	}
 
-	_, err := tx.Exec(ctx, `DELETE FROM sp_event WHERE id IN (
+	_, err := tx.Exec(ctx, `WITH sub AS (UPDATE sp_submission SET seq = seq + cardinality($3::integer[]) WHERE namespace = $1 AND qid = $2
+			RETURNING id, seq - cardinality($3::integer[]) AS base),
+		st AS (INSERT INTO sp_submission_status (namespace, id, r, seq, state, code, enhanced, at)
+			SELECT $1, sub.id, e.r, sub.base + row_number() OVER (ORDER BY e.id), e.state, e.code, e.enhanced, e.at
+			FROM sub, (SELECT DISTINCT ON (r) * FROM sp_event WHERE namespace = $1 AND qid = $2 AND r = ANY($3) ORDER BY r, id DESC) e
+			ON CONFLICT (namespace, id, r) DO UPDATE SET seq = excluded.seq, state = excluded.state, code = excluded.code, enhanced = excluded.enhanced, at = excluded.at)
+		DELETE FROM sp_event WHERE id IN (
 		SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY r ORDER BY id DESC) AS n FROM sp_event
 			WHERE namespace = $1 AND qid = $2 AND r = ANY($3)) x WHERE n > $4)`,
 		s.cfg.Namespace, qid, rcpts, queue.MaxEvents)

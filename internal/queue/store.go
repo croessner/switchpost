@@ -123,6 +123,9 @@ type Store interface {
 	// at most MaxEvents per recipient; ErrNoJob for an unknown job (M4.5
 	// WP-2c). A caller pages by recipient, so a page stays bounded.
 	Events(ctx context.Context, qid QueueID, from, count int) ([]Event, error)
+	// Submission returns the record of a native submission with at most limit
+	// statuses after after; ErrNoSubmission without one (M17.1).
+	Submission(ctx context.Context, id string, after int64, limit int) (SubmissionRecord, error)
 	// CopyFailures lists up to limit durable failure records of
 	// automatic copies with a sequence number above after, in order;
 	// pending lists only those not yet escalated. EscalateCopyFailures

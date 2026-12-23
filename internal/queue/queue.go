@@ -110,6 +110,9 @@ type Envelope struct {
 	// Copy is the grant a prepared copy was submitted under (M6.1); nil
 	// without one. A job read back does not carry it.
 	Copy *Copy `json:"copy,omitempty"`
+	// Submission identifies a native submission (M17.1); like Copy it is
+	// kept beside the job.
+	Submission *Submission `json:"submission,omitempty"`
 	// DKIM2 reports DKIM2-Signature or Message-Instance fields in the
 	// message as received, before a Milter, hook or rule changed it: a
 	// classic srsmail return needs their proven absence (M6.1).

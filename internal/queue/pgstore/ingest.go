@@ -526,7 +526,7 @@ func (s *Store) Publish(ctx context.Context, acc queue.AcceptanceID, env queue.E
 			return queue.ErrConflict
 		}
 
-		first, err := s.claimCopy(ctx, tx, env.Copy, a.qid)
+		first, err := s.firstOf(ctx, tx, &env, a.qid)
 		if err != nil {
 			return err
 		}
@@ -550,6 +550,16 @@ func (s *Store) Publish(ctx context.Context, acc queue.AcceptanceID, env queue.E
 	default:
 		return qid, nil
 	}
+}
+
+// firstOf records what makes a repetition of env known, or returns the queue ID
+// of its first publication.
+func (s *Store) firstOf(ctx context.Context, tx pgx.Tx, env *queue.Envelope, qid string) (queue.QueueID, error) {
+	if first, err := s.claimCopy(ctx, tx, env.Copy, qid); err != nil || first != "" {
+		return first, err
+	}
+
+	return s.claimSubmission(ctx, tx, env, qid)
 }
 
 // claimCopy records the receipt of a prepared copy for qid in the release
@@ -645,6 +655,8 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 	j := queue.Job{QID: qid, Acc: string(acc), Env: env, Len: length, Sum: sum, AcceptedAt: now, Expires: now.Add(policy.MaxAge), MaxAttempts: policy.MaxAttempts}
 	expand := env.ExpandedOrigins()
 
+	var removed []int
+
 	for i, r := range env.Recipients {
 		st := env.Initial(i, now, j.Expires)
 		st.ExpandPending = len(expand[i]) > 0
@@ -655,7 +667,13 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 			if err := s.insertEvent(ctx, tx, qid, e); err != nil {
 				return err
 			}
+
+			removed = append(removed, i)
 		}
+	}
+
+	if err := s.pruneEvents(ctx, tx, qid, removed); err != nil {
+		return err
 	}
 
 	if err := s.insertJob(ctx, tx, j); err != nil {
@@ -1066,7 +1084,9 @@ func (s *Store) Sweep(ctx context.Context) (bool, error) {
 		}
 	}
 
-	return len(accs) == batch, nil
+	more, err := s.sweepSubmissions(ctx, now)
+
+	return more || len(accs) == batch, err
 }
 
 func (s *Store) sweepOne(ctx context.Context, acc queue.AcceptanceID, now time.Time) error {
@@ -1133,6 +1153,10 @@ func (s *Store) forget(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, q
 	ns := s.cfg.Namespace
 
 	if qid != "" {
+		if _, err := tx.Exec(ctx, "UPDATE sp_submission SET ended = $3 WHERE namespace = $1 AND qid = $2", ns, qid, micro(s.now())); err != nil {
+			return err
+		}
+
 		for _, q := range []string{
 			"DELETE FROM sp_event WHERE namespace = $1 AND qid = $2",
 			"DELETE FROM sp_recipient WHERE namespace = $1 AND qid = $2",

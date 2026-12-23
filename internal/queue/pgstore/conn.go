@@ -533,6 +533,7 @@ func (s *Store) end(ctx context.Context, op string, tx pgx.Tx) error {
 func sentinel(err error) bool {
 	for _, e := range []error{
 		queue.ErrUnknownAcceptance, queue.ErrAborted, queue.ErrReleased, queue.ErrConflict, queue.ErrFull, queue.ErrRateLimited, queue.ErrRateLimitExceeded, queue.ErrCopyConflict, queue.ErrCopyExpired,
+		queue.ErrSubmissionConflict, queue.ErrSubmissionStale, queue.ErrNoSubmission,
 		queue.ErrStaleToken, queue.ErrNotDue, queue.ErrRaced, queue.ErrPaced, queue.ErrFailed, queue.ErrHeld, queue.ErrNoJob, queue.ErrInvalid, queue.ErrStale, queue.ErrNoReport, queue.ErrMoved, errNoRow,
 	} {
 		if errors.Is(err, e) {

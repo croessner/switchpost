@@ -163,6 +163,10 @@ func (t target) Ledger(context.Context) (queue.Ledger, error) {
 		l.Receipts = append(l.Receipts, queue.MovedReceipt{ID: id, Binding: r.Binding, QID: r.QID, Expires: r.Expires})
 	}
 
+	for _, id := range slices.Sorted(maps.Keys(st.Submissions)) {
+		l.Submissions = append(l.Submissions, *st.Submissions[id])
+	}
+
 	for _, key := range slices.Sorted(maps.Keys(st.Quota)) {
 		for _, e := range st.Quota[key] {
 			l.Charges = append(l.Charges, queue.MovedCharge{Key: key, Event: e})
@@ -237,6 +241,14 @@ func (t target) Complete(_ context.Context, l queue.Ledger, done queue.MovePhase
 
 	for _, r := range l.Receipts {
 		s.st.Receipts[r.ID] = Receipt{Binding: r.Binding, QID: r.QID, Expires: r.Expires}
+	}
+
+	if len(l.Submissions) > 0 {
+		s.st.Submissions = map[string]*queue.SubmissionRecord{}
+	}
+
+	for _, r := range l.Submissions {
+		s.st.Submissions[r.ID] = &r
 	}
 
 	if len(l.Charges) > 0 {

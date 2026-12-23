@@ -73,6 +73,8 @@ type Ledger struct {
 	Copies   []CopyFailure
 	Receipts []MovedReceipt
 	Charges  []MovedCharge
+	// Submissions are the records of native submissions with all statuses.
+	Submissions []SubmissionRecord
 }
 
 // MovedAbort is an aborted acceptance.

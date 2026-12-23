@@ -147,6 +147,10 @@ func (c contract) Events(_ context.Context, qid queue.QueueID, from, count int) 
 	return c.s.Events(qid, from, count)
 }
 
+func (c contract) Submission(_ context.Context, id string, after int64, limit int) (queue.SubmissionRecord, error) {
+	return c.s.Submission(id, after, limit)
+}
+
 func (c contract) Active(context.Context) ([]queue.ActiveLease, error) { return c.s.Active(), nil }
 
 // Expire and Sweep finish their work in one call.

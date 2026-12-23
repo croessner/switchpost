@@ -640,6 +640,10 @@ func (s *Store) Publish(acc queue.AcceptanceID, env queue.Envelope, length int64
 		return first, err
 	}
 
+	if first, err := s.st.submission(env.Submission, now); err != nil {
+		return first, err
+	}
+
 	if !s.holdable(&env, length) {
 		return "", queue.ErrHoldFull
 	}
@@ -969,7 +973,7 @@ func (s *Store) Sweep() error {
 		case a.State == queue.ClarifyAborted:
 			r = &record{T: recForget, Acc: acc}
 		case a.State == queue.ClarifyReleased && s.done(a.QID):
-			r = &record{T: recForget, Acc: acc, QID: a.QID}
+			r = &record{T: recForget, Acc: acc, QID: a.QID, At: now}
 		}
 
 		if r != nil {
@@ -1027,6 +1031,7 @@ func (s *Store) rotate() error {
 
 	s.st.pruneQuota(s.now())
 	s.st.pruneReceipts(s.now())
+	s.st.pruneSubmissions(s.now())
 
 	snap, err := json.Marshal(struct {
 		Seq   uint64 `json:"seq"`

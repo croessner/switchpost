@@ -79,7 +79,7 @@ func Source(ctx context.Context, cfg Config) (queue.Movable, error) {
 
 // namespaceTables hold a namespace's queue; sp_owner and sp_counter stay.
 var namespaceTables = []string{
-	"sp_acceptance", "sp_block", "sp_job", "sp_recipient", "sp_lease", "sp_deletion", "sp_quota", "sp_event", "sp_copy_failure", "sp_copy_receipt", "sp_pace",
+	"sp_acceptance", "sp_block", "sp_job", "sp_recipient", "sp_lease", "sp_deletion", "sp_quota", "sp_event", "sp_copy_failure", "sp_copy_receipt", "sp_pace", "sp_submission_status", "sp_submission",
 }
 
 // Target opens an empty namespace to be filled. What an unfinished move or one
@@ -286,7 +286,11 @@ func (s *Store) Ledger(ctx context.Context) (queue.Ledger, error) {
 			}
 		}
 
-		return nil
+		var err error
+
+		l.Submissions, err = s.movedSubmissions(ctx, tx)
+
+		return err
 	})
 
 	return l, err
@@ -369,6 +373,10 @@ func (s *Store) Complete(ctx context.Context, l queue.Ledger, done queue.MovePha
 				ns, f.QID, f.Recipient, f.Route, f.Code, f.Enhanced, f.Reason, micro(f.At), f.Escalated); err != nil {
 				return err
 			}
+		}
+
+		if err := s.takeSubmissions(ctx, tx, l.Submissions); err != nil {
+			return err
 		}
 
 		if _, err := tx.Exec(ctx, "UPDATE sp_counter SET cursor = $2, attempt = $3 WHERE namespace = $1", ns, l.Cursor, l.Attempt); err != nil {

@@ -197,6 +197,11 @@ type state struct {
 	// release record carries the copy, so a replayed journal rebuilds
 	// them.
 	Receipts map[string]Receipt `json:"receipts,omitempty"`
+	// Submissions are the records of native submissions by
+	// queue.Submission.ID (M17.1), rebuilt like Receipts.
+	Submissions map[string]*queue.SubmissionRecord `json:"submissions,omitempty"`
+	// submitted finds a job's submission, built on first use.
+	submitted map[string]string
 	// qids are the queue IDs of Accs, built on first use.
 	qids map[string]bool
 }
@@ -241,6 +246,69 @@ func (s *state) copyReceipt(c *queue.Copy, now time.Time) (queue.QueueID, error)
 		return "", queue.ErrCopyConflict
 	default:
 		return queue.QueueID(r.QID), queue.ErrReplayed
+	}
+}
+
+// submission answers a native submission that has a record, or whose time is
+// over, as copyReceipt does.
+func (s *state) submission(c *queue.Submission, now time.Time) (queue.QueueID, error) {
+	if c == nil {
+		return "", nil
+	}
+
+	r := s.Submissions[c.ID]
+
+	switch {
+	case r == nil || r.Over(now):
+		if c.Stale(now) {
+			return "", queue.ErrSubmissionStale
+		}
+
+		return "", nil
+	case r.Binding != c.Binding:
+		return "", queue.ErrSubmissionConflict
+	default:
+		return queue.QueueID(r.QID), queue.ErrReplayed
+	}
+}
+
+// submit records the native submission a release publishes.
+func (s *state) submit(r *record) {
+	c := r.Env.Submission
+	if c == nil {
+		return
+	}
+
+	if s.Submissions == nil {
+		s.Submissions = map[string]*queue.SubmissionRecord{}
+	}
+
+	s.Submissions[c.ID] = &queue.SubmissionRecord{ID: c.ID, Binding: c.Binding, QID: r.QID, Retain: c.Retain, Origins: r.Env.SubmittedOrigins()}
+
+	if s.submitted != nil {
+		s.submitted[r.QID] = c.ID
+	}
+}
+
+// submissionOf is the record of the job's submission, nil without one.
+func (s *state) submissionOf(qid string) *queue.SubmissionRecord {
+	if s.submitted == nil {
+		s.submitted = make(map[string]string, len(s.Submissions))
+		for id, r := range s.Submissions {
+			s.submitted[r.QID] = id
+		}
+	}
+
+	return s.Submissions[s.submitted[qid]]
+}
+
+// pruneSubmissions drops the records that ended.
+func (s *state) pruneSubmissions(now time.Time) {
+	for id, r := range s.Submissions {
+		if r.Over(now) {
+			delete(s.Submissions, id)
+			delete(s.submitted, r.QID)
+		}
 	}
 }
 
@@ -363,6 +431,10 @@ func (s *state) applyRemoval(r *record) {
 	case recForget:
 		if a := s.Accs[r.Acc]; a != nil {
 			delete(s.qids, a.QID)
+		}
+
+		if sub := s.submissionOf(r.QID); sub != nil {
+			sub.Ended = r.At
 		}
 
 		delete(s.Accs, r.Acc)
@@ -535,6 +607,10 @@ func (s *state) applyRelease(r *record) error {
 		Rcpts: make([]RecipientInfo, len(r.Env.Recipients)),
 	}
 
+	s.submit(r)
+
+	j.Env.Submission = nil
+
 	for i := range j.Rcpts {
 		j.Rcpts[i] = j.Env.Initial(i, r.AcceptedAt, r.Expires)
 
@@ -632,13 +708,22 @@ func (s *state) record(r *record, j *Job) {
 		attempt = l.Attempt
 	}
 
-	ev := s.eventsOf(r.QID)
-
 	for _, u := range r.Updates {
-		ev[u.R] = queue.AppendEvent(ev[u.R], queue.Event{
+		s.happened(r.QID, queue.Event{
 			Recipient: u.R, Attempt: attempt, At: r.At, Route: j.RouteOf(u.R),
 			State: u.State, Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason, Evidence: u.Evidence,
 		})
+	}
+}
+
+// happened adds one outcome to the job's events and to the status of its
+// native submission.
+func (s *state) happened(qid string, e queue.Event) {
+	ev := s.eventsOf(qid)
+	ev[e.Recipient] = queue.AppendEvent(ev[e.Recipient], e)
+
+	if sub := s.submissionOf(qid); sub != nil {
+		sub.Put(e)
 	}
 }
 
@@ -657,9 +742,9 @@ func (s *state) eventsOf(qid string) map[int][]queue.Event {
 
 // removed records the disposition of a recipient that never was due.
 func (s *state) removed(j *Job, i int, source string, at time.Time) {
-	r, ev := j.Rcpts[i], s.eventsOf(j.QID)
+	r := j.Rcpts[i]
 
-	ev[i] = queue.AppendEvent(ev[i], queue.Event{
+	s.happened(j.QID, queue.Event{
 		Recipient: i, At: at, Route: j.RouteOf(i), State: r.State, Code: r.Code, Enhanced: r.Enhanced, Reason: r.Reason, Evidence: queue.RemovalEvidence(source),
 	})
 }

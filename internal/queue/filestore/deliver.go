@@ -695,6 +695,26 @@ func (s *Store) Events(qid queue.QueueID, from, count int) ([]queue.Event, error
 	return out, nil
 }
 
+// Submission is queue.Store's.
+func (s *Store) Submission(id string, after int64, limit int) (queue.SubmissionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.failed {
+		return queue.SubmissionRecord{}, queue.ErrFailed
+	}
+
+	r := s.st.Submissions[id]
+	if r == nil || r.Over(s.now()) {
+		return queue.SubmissionRecord{}, queue.ErrNoSubmission
+	}
+
+	out := *r
+	out.Statuses = r.Since(after, limit)
+
+	return out, nil
+}
+
 // CopyFailures lists up to limit copy failure records after seq after,
 // only pending ones when pending is set (M4.5f).
 func (s *Store) CopyFailures(after int64, limit int, pending bool) ([]queue.CopyFailure, error) {
