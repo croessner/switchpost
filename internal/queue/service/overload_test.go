@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,11 +59,11 @@ func TestOverloadStates(t *testing.T) {
 type loadStore struct {
 	queue.Store
 
-	messages int64
+	messages atomic.Int64
 }
 
 func (s *loadStore) Occupancy(context.Context) (queue.Occupancy, error) {
-	return queue.Occupancy{Messages: s.messages}, nil
+	return queue.Occupancy{Messages: s.messages.Load()}, nil
 }
 
 // TestOverloadAdmission: a throttled queue asks receive to slow down, a refusing
@@ -75,14 +77,23 @@ func TestOverloadAdmission(t *testing.T) {
 	})
 	in := f.dial(f.ingestP, queuewire.RoleCleanup)
 
-	var changes []string
+	// The service watches the load on its own, too.
+	var (
+		mu      sync.Mutex
+		changes []string
+	)
 
 	live := *f.svc.live()
-	live.Overload = Overload{Throttle: 50, Refuse: 80, Release: 30, Delay: time.Second, MaxMessages: 100, OnChange: func(a Admission, _ int64) { changes = append(changes, a.String()) }}
+	live.Overload = Overload{Throttle: 50, Refuse: 80, Release: 30, Delay: time.Second, MaxMessages: 100, OnChange: func(a Admission, _ int64) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		changes = append(changes, a.String())
+	}}
 	f.svc.Reload(live)
 
 	ask := func(messages int64, report bool) (time.Duration, string) {
-		load.messages = messages
+		load.messages.Store(messages)
 
 		f.svc.watchLoad()
 
@@ -103,6 +114,9 @@ func TestOverloadAdmission(t *testing.T) {
 			t.Errorf("step %d: wait %v, code %q", i, d, code)
 		}
 	}
+
+	mu.Lock()
+	defer mu.Unlock()
 
 	if len(changes) != 3 || changes[0] != "throttled" || changes[1] != "refused" || changes[2] != "open" {
 		t.Errorf("changes %v", changes)
