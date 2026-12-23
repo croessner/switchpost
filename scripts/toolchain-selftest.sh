@@ -44,7 +44,8 @@ ok() {
 
 bad() {
 	echo "selftest: FAIL: $1"
-	sed 's/^/    /' "$tmp/out" | tail -n 8
+	# The failed tests may stand far above the end.
+	{ grep -E '^ *--- FAIL|_test\.go:[0-9]+: |DATA RACE|^panic: ' "$tmp/out" | head -n 20 || true; tail -n 8 "$tmp/out"; } | sed 's/^/    /'
 	fail=$((fail + 1))
 }
 

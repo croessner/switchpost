@@ -67,13 +67,15 @@ func (s *loadStore) Occupancy(context.Context) (queue.Occupancy, error) {
 // TestOverloadAdmission: a throttled queue asks receive to slow down, a refusing
 // one takes reports only, and it says so once per change.
 func TestOverloadAdmission(t *testing.T) {
-	f := newFixture(t, Limits{})
+	load := &loadStore{}
+	f := newWrappedFixture(t, Limits{}, func(s queue.Store) queue.Store {
+		load.Store = s
+
+		return load
+	})
 	in := f.dial(f.ingestP, queuewire.RoleCleanup)
 
 	var changes []string
-
-	load := &loadStore{Store: f.svc.cfg.Store}
-	f.svc.cfg.Store = load
 
 	live := *f.svc.live()
 	live.Overload = Overload{Throttle: 50, Refuse: 80, Release: 30, Delay: time.Second, MaxMessages: 100, OnChange: func(a Admission, _ int64) { changes = append(changes, a.String()) }}
