@@ -7,6 +7,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/relay/relayv1"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -67,7 +68,7 @@ func TestHandoffCopy(t *testing.T) {
 }
 
 // TestHandoffMerged: recipients handed over that reach one mailbox get one copy, for the
-// longer of their lifetimes, and hidden ones stay hidden, whatever comes first.
+// longer of their lifetimes, and hidden ones stay hidden and apart.
 func TestHandoffMerged(t *testing.T) {
 	s := newSession(&Policy{Rules: &rules{}}, "192.0.2.1", false)
 	h := &handoffSession{s: s}
@@ -79,10 +80,10 @@ func TestHandoffMerged(t *testing.T) {
 		h.handed(m, &relayv1.Recipient{Address: address, Hidden: hidden, RemainingMs: left.Milliseconds()})
 	}
 
-	add("archive1@example.test", true, time.Minute)
-	add("archive2@example.test", true, time.Hour)
 	add("a@example.test", false, time.Hour)
 	add("b@example.test", false, time.Minute)
+	add("archive1@example.test", true, time.Minute)
+	add("archive2@example.test", true, time.Hour)
 	add("archive3@example.test", true, time.Minute)
 
 	vias := make([][]queuewire.Via, 0, 2)
@@ -95,13 +96,19 @@ func TestHandoffMerged(t *testing.T) {
 		}
 	}
 
-	if len(vias) != 2 || !vias[0][0].Hidden || len(vias[1]) != 2 || !queuewire.ConsistentOrigins(vias) || s.origins != 2 || len(s.sources) != 2 {
-		t.Fatalf("%+v, %d origins", vias, s.origins)
+	if len(vias) != 2 || len(vias[0]) != 2 || !vias[1][0].Hidden || !queuewire.ConsistentOrigins(vias) || s.sources[1].hidden || !s.sources[2].hidden {
+		t.Fatalf("%+v, sources %+v", vias, s.sources)
+	}
+
+	s.p.Rules.bcc = []bccRule{{id: "all", source: "recipient", m: lookup.Static{"@example.test": {"copy@example.test"}}, allowed: []string{"example.test"}, route: "r"}}
+
+	if c, ok := s.copies(t.Context()); !ok || len(c) != 1 || len(c[0].Via) != 2 {
+		t.Errorf("copies of the copies: %+v %t", c, ok)
 	}
 
 	add("c@example.test", false, 0)
 
-	if !s.rcpts[1].Expires.IsZero() {
-		t.Errorf("a recipient without a limit ends at %v", s.rcpts[1].Expires)
+	if !s.rcpts[0].Expires.IsZero() {
+		t.Errorf("a recipient without a limit ends at %v", s.rcpts[0].Expires)
 	}
 }

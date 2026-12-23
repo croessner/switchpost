@@ -359,7 +359,19 @@ func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Rep
 		return all(rp)
 	}
 
-	for i, r := range b.GetRecipients() {
+	// Copies come last, so that the visible recipients are numbered without them.
+	order := make([]int, 0, len(b.GetRecipients()))
+	for _, hidden := range []bool{false, true} {
+		for i, r := range b.GetRecipients() {
+			if r.GetHidden() == hidden {
+				order = append(order, i)
+			}
+		}
+	}
+
+	for _, i := range order {
+		r := b.GetRecipients()[i]
+
 		path, ok := relay.Mailbox(r.GetAddress(), b.GetSmtputf8())
 		if !ok {
 			out[i] = replyRelaySyntax
@@ -408,15 +420,10 @@ func sourceOf(b *relayv1.Begin) *queuewire.Accepted {
 }
 
 // handoffMark is the transaction before a RCPT.
-type handoffMark struct{ rcpts, origins, edits int }
+type handoffMark struct{ rcpts, origins int }
 
 func (h *handoffSession) mark() handoffMark {
-	m := handoffMark{rcpts: len(h.s.rcpts), origins: h.s.origins}
-	if h.s.milters != nil {
-		m.edits = len(h.s.milters.edits)
-	}
-
-	return m
+	return handoffMark{rcpts: len(h.s.rcpts), origins: h.s.origins}
 }
 
 // handed gives the recipients the RCPT since m reached what the source instance knows
@@ -460,9 +467,8 @@ func longer(a, b time.Time) time.Time {
 }
 
 // hide makes the RCPT since m an automatic copy as it was at the source: no report
-// about it leaves, nobody else on the message learns of it, it is not copied again,
-// and it is no RCPT of the transaction, so that the visible ones are numbered without
-// it. One mailbox gets one copy.
+// about it leaves, nobody else on the message learns of it, and it is not copied
+// again. One mailbox gets one copy.
 func (h *handoffSession) hide(m handoffMark, address string, end time.Time) {
 	s := h.s
 	of := func(v queuewire.Via) bool { return v.Origin == m.origins }
@@ -492,13 +498,9 @@ func (h *handoffSession) hide(m handoffMark, address string, end time.Time) {
 	}
 
 	s.rcpts = kept
-	if s.origins > m.origins {
-		s.origins = m.origins
-		s.sources = s.sources[:len(s.sources)-1]
-	}
 
-	if s.milters != nil {
-		s.milters.edits = s.milters.edits[:m.edits]
+	if m.origins < len(s.sources) {
+		s.sources[m.origins].hidden = true
 	}
 }
 

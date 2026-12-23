@@ -41,6 +41,9 @@ type origin struct {
 	// gone marks an RCPT a filter removed: no recipient rule copies it, and
 	// its position still numbers the origins (M13.2).
 	gone bool
+	// hidden marks an automatic copy another instance handed over: it is not
+	// copied again, and its position still numbers the origins.
+	hidden bool
 }
 
 func compileBcc(r *rules, ic config.Instance, lk *lookups) {
@@ -165,7 +168,7 @@ func (p *copyPlan) sender(ctx context.Context, b bccRule, from, canonical string
 // recipients applies a recipient rule to each accepted RCPT.
 func (p *copyPlan) recipients(ctx context.Context, b bccRule, origins []origin) bool {
 	for i, o := range origins {
-		if o.gone || p.r.srsSource(o) {
+		if o.gone || o.hidden || p.r.srsSource(o) {
 			// An SRS return is no business mail (ARCHITECTURE "Automatic
 			// BCC"): no copy and no lookup.
 			continue
