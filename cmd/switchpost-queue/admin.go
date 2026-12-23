@@ -119,14 +119,25 @@ func addAdminCommands(root *cobra.Command) {
 		},
 	}
 
-	var hfrom, hlimit int
+	adm.AddCommand(listCommand(client, write), configCommand("check", client, write), configCommand("activate", client, write), historyCommand(client, write), explainCommand(client, write), copyFailuresCommand(client, write))
+	adm.AddCommand(status, inspect, bulkCommand(client, write))
 
-	history := &cobra.Command{
+	for _, name := range []string{"hold", "release", "retry", "cancel"} {
+		adm.AddCommand(mutateCommand(name, client, write))
+	}
+
+	root.AddCommand(adm)
+}
+
+func historyCommand(client func(*cobra.Command) (*admin.Client, error), write func(io.Writer, any, func(io.Writer)) error) *cobra.Command {
+	var from, limit int
+
+	cmd := &cobra.Command{
 		Use:   "history QUEUE-ID",
 		Short: "Show a job's recorded recipient outcomes with their evidence IDs, a page of recipients at a time",
 		Args:  oneArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if hfrom < 0 || cmd.Flags().Changed("limit") && (hlimit < 1 || hlimit > admin.MaxPage) {
+			if from < 0 || cmd.Flags().Changed("limit") && (limit < 1 || limit > admin.MaxPage) {
 				return cli.UsageError(fmt.Errorf("--from must not be negative and --limit must be 1 to %d", admin.MaxPage))
 			}
 
@@ -135,7 +146,7 @@ func addAdminCommands(root *cobra.Command) {
 				return err
 			}
 
-			h, err := c.History(cmd.Context(), args[0], hfrom, hlimit)
+			h, err := c.History(cmd.Context(), args[0], from, limit)
 			if err != nil {
 				return err
 			}
@@ -144,52 +155,46 @@ func addAdminCommands(root *cobra.Command) {
 		},
 	}
 
-	history.Flags().IntVar(&hfrom, "from", 0, "first recipient index of the page (the previous page's next)")
-	history.Flags().IntVar(&hlimit, "limit", 0, "recipients per page (1 to 100, default 50)")
-	adm.AddCommand(listCommand(client, write), configCommand("check", client, write), configCommand("activate", client, write), history, explainCommand(client, write), copyFailuresCommand(client, write))
-	adm.AddCommand(status, inspect, mutateCommand("hold", "Hold recipients of a job (all when none is named)", client, write),
-		mutateCommand("release", "Release a hold of recipients of a job (all when none is named)", client, write))
-	root.AddCommand(adm)
+	cmd.Flags().IntVar(&from, "from", 0, "first recipient index of the page (the previous page's next)")
+	cmd.Flags().IntVar(&limit, "limit", 0, "recipients per page (1 to 100, default 50)")
+
+	return cmd
 }
 
-func mutateCommand(name, short string, client func(*cobra.Command) (*admin.Client, error), write func(io.Writer, any, func(io.Writer)) error) *cobra.Command {
+func mutateCommand(name string, client func(*cobra.Command) (*admin.Client, error), write func(io.Writer, any, func(io.Writer)) error) *cobra.Command {
 	var m admin.Mutation
 
 	cmd := &cobra.Command{
 		Use:   name + " QUEUE-ID --reason TEXT --version VERSION",
-		Short: short,
+		Short: mutations[name].short,
 		Args:  oneArg,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if m.Reason == "" || m.ExpectedVersion == "" {
-				return cli.UsageError(errors.New("--reason and --version are required"))
-			}
-
-			c, err := client(cmd)
-			if err != nil {
-				return err
-			}
-
-			call := c.Hold
-			if name == "release" {
-				call = c.Release
-			}
-
-			r, err := call(cmd.Context(), args[0], m)
-			if err != nil {
-				return err
-			}
-
-			return write(cmd.OutOrStdout(), r, func(w io.Writer) {
-				_, _ = fmt.Fprintf(w, "%s: %d recipients changed %v, version %s\n", name, len(r.Changed), r.Changed, r.Version)
-			})
-		},
 	}
-	cmd.Flags().StringVar(&m.Reason, "reason", "", "audited reason (1 to 200 characters)")
+	check := mutationFlags(cmd, name, &m)
 	cmd.Flags().StringVar(&m.ExpectedVersion, "version", "", "the job version inspect showed; a changed job is refused")
 	cmd.Flags().IntSliceVar(&m.Recipients, "recipient", nil, "recipient index (repeatable; default every recipient)")
 
-	if name == "release" {
-		cmd.Flags().StringVar(&m.Lock, "lock", "", "the lock to release: operator (default) or quarantine, the hold of the acceptance")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if m.ExpectedVersion == "" {
+			return cli.UsageError(errors.New("--reason and --version are required"))
+		}
+
+		if err := check(); err != nil {
+			return err
+		}
+
+		c, err := client(cmd)
+		if err != nil {
+			return err
+		}
+
+		r, err := mutations[name].call(c, cmd.Context(), args[0], m)
+		if err != nil {
+			return err
+		}
+
+		return write(cmd.OutOrStdout(), r, func(w io.Writer) {
+			_, _ = fmt.Fprintf(w, "%s: %d recipients changed %v, version %s\n", name, len(r.Changed), r.Changed, r.Version)
+		})
 	}
 
 	return cmd
@@ -242,7 +247,7 @@ func listCommand(client func(*cobra.Command) (*admin.Client, error), write func(
 
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List one page of queued jobs, optionally by recipient state or hold",
+		Short: "List one page of queued jobs, optionally by state, hold, route, domain or age",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("limit") && (o.Limit < 1 || o.Limit > admin.MaxPage) {
@@ -278,8 +283,7 @@ func listCommand(client func(*cobra.Command) (*admin.Client, error), write func(
 	}
 	cmd.Flags().StringVar(&o.After, "after", "", "continue after this queue ID")
 	cmd.Flags().IntVar(&o.Limit, "limit", 0, "jobs to scan (1 to 100, default 50)")
-	cmd.Flags().StringVar(&o.State, "state", "", "keep jobs with a recipient in this state")
-	cmd.Flags().StringVar(&o.Held, "held", "", "true or false: keep held or unheld jobs")
+	listFilters(cmd, &o, "")
 
 	return cmd
 }

@@ -609,3 +609,104 @@ func TestAdminCopyFailures(t *testing.T) {
 
 	e.adminOK(`"failures": []`, "copy-failures", "--pending")
 }
+
+// TestQueueAdministration (M16.2): against running roles an operator finds stuck
+// mail by its destination, sends one message another way, retries another at once
+// and cancels the rest in bulk, once with the report the sender is owed; without
+// the right, and with an outdated preview, nothing changes.
+func TestQueueAdministration(t *testing.T) {
+	e := startConfig(t, "1h", func(cfg, _ string) string {
+		return cfg + fmt.Sprintf("admin.roles:\n  ops:\n    admin.permissions: [inspect, queue_mutate, queue_cancel]\n    admin.users: [\"%d\"]\n", os.Getuid())
+	})
+
+	var later atomic.Bool
+
+	later.Store(true)
+
+	e.relay.mu.Lock()
+	e.relay.rcpt = func(string) string {
+		if later.Load() {
+			return "451 4.7.1 try again later"
+		}
+
+		return "250 2.1.5 ok"
+	}
+	e.relay.mu.Unlock()
+
+	ids := e.stuck(t, 5)
+
+	e.adminOK(ids[0], "list", "--domain", "relay.example.test", "--state", "deferred", "--newer-than", "1h")
+
+	// One goes to the mailbox route instead, one is retried on its own.
+	e.adminOK(`"changed": [`, "retry", ids[0], "--route", "mailbox", "--reason", "the partner is down", "--version", e.inspect(ids[0]).Version)
+
+	if got := e.lmtp.wait(t, 1); got[0].to[0] != "far0@relay.example.test" {
+		t.Errorf("moved to %v", got[0].to)
+	}
+
+	later.Store(false)
+	e.adminOK(`"changed": [`, "retry", ids[1], "--reason", "try now", "--version", e.inspect(ids[1]).Version)
+	e.relay.wait(t, 1)
+
+	// The rest is cancelled in bulk, by what the preview showed.
+	filter := []string{"bulk", "cancel", "--on-route", "relay", "--state", "deferred", "--report", "--reason", "given up"}
+
+	first := e.bulk(filter...)
+	if first.Jobs != 3 || first.Recipients != 3 || first.Applied {
+		t.Fatalf("preview: %+v", first)
+	}
+
+	e.adminOK(`"changed": [`, "cancel", ids[2], "--no-report", "--reason", "quietly", "--version", e.inspect(ids[2]).Version)
+
+	if out, _, err := e.admin(append(filter, "--confirm", first.Token)...); err == nil {
+		t.Errorf("an outdated preview was carried out: %s", out)
+	}
+
+	second := e.bulk(filter...)
+	if done := e.bulk(append(filter, "--confirm", second.Token)...); second.Jobs != 2 || !done.Applied || done.Changed != 2 {
+		t.Fatalf("second preview %+v, done %+v", second, done)
+	}
+
+	// Two reports reach the sender's mailbox, none for the quiet one.
+	got := e.lmtp.wait(t, 3)
+	for _, d := range got[1:] {
+		if d.from != "" || !strings.Contains(d.data, "Action: failed") {
+			t.Errorf("no failure report: %+v", d)
+		}
+	}
+}
+
+type bulkAnswer struct {
+	Jobs, Recipients, Changed int
+	Token                     string
+	Applied                   bool
+}
+
+func (e *env) bulk(args ...string) bulkAnswer {
+	e.t.Helper()
+
+	out, errOut, err := e.admin(args...)
+
+	var a bulkAnswer
+	if jerr := json.Unmarshal([]byte(out), &a); err != nil || jerr != nil {
+		e.t.Fatalf("%v: %v %v\n%s%s", args, err, jerr, out, errOut)
+	}
+
+	return a
+}
+
+// stuck queues n messages to the relay and waits until each was tried once.
+func (e *env) stuck(t *testing.T, n int) []string {
+	t.Helper()
+
+	var ids []string
+	for i := range n {
+		ids = append(ids, queuedID(t, send(t, e.dialWhenReady(), "sender@example.test", []string{fmt.Sprintf("far%d@relay.example.test", i)}, message)))
+	}
+
+	for _, id := range ids {
+		eventually(t, "the first attempt of "+id, func() bool { return e.inspect(id).Recipients[0].State == "deferred" })
+	}
+
+	return ids
+}

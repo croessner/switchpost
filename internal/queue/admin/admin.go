@@ -3,8 +3,8 @@
 // that identifies each peer by its user ID. The contract is
 // docs/api/admin-v1.yaml; server and client here are tested against it.
 //
-// Rights are split: inspect reads queue state, queue_mutate holds and
-// releases recipients, simulate plans a configuration candidate and
+// Rights are split: inspect reads queue state, queue_mutate holds, releases,
+// retries and moves recipients, queue_cancel ends them (M16.2), simulate plans a configuration candidate and
 // activate activates it (M4.5 WP-2b). A mutation carries an audited reason and the job
 // version the operator saw; a stale version is refused. Message content is
 // never returned.
@@ -37,6 +37,7 @@ const Lock = "operator"
 const (
 	PermInspect  = "inspect"
 	PermMutate   = "queue_mutate"
+	PermCancel   = "queue_cancel"
 	PermSimulate = "simulate"
 	PermActivate = "activate"
 )
@@ -64,7 +65,11 @@ const (
 
 // JobSummary is one entry of GET /v1/jobs.
 type JobSummary struct {
-	QueueID    string         `json:"queue_id"`
+	QueueID string `json:"queue_id"`
+	// Version is what a mutation of the listed state expects; Matched are the
+	// recipients that a filter by state, route or domain selects (M16.2).
+	Version    string         `json:"version"`
+	Matched    []int          `json:"matched,omitempty"`
 	AcceptedAt time.Time      `json:"accepted_at"`
 	Size       int64          `json:"size"`
 	Recipients int            `json:"recipients"`
@@ -260,6 +265,11 @@ type Mutation struct {
 	// Lock is the lock to release: operator (the default) or quarantine, the
 	// hold of the acceptance. A hold sets the operator's only.
 	Lock string `json:"lock,omitempty"`
+	// Route of a retry moves the recipients to this route (M16.2).
+	Route string `json:"route,omitempty"`
+	// Report of a cancellation says whether the sender gets a failure report; a
+	// cancellation without it is refused.
+	Report *bool `json:"report,omitempty"`
 }
 
 // Result answers a mutation: the recipients that changed and the job's
@@ -328,7 +338,7 @@ func utc(t time.Time) time.Time {
 
 // summary is a job's entry in a listing.
 func summary(j queue.Job) JobSummary {
-	out := JobSummary{QueueID: j.QID, AcceptedAt: j.AcceptedAt.UTC(), Size: j.Len, Recipients: len(j.Rcpts), Held: j.Held, States: map[string]int{}}
+	out := JobSummary{QueueID: j.QID, Version: Version(j), AcceptedAt: j.AcceptedAt.UTC(), Size: j.Len, Recipients: len(j.Rcpts), Held: j.Held, States: map[string]int{}}
 
 	for _, r := range j.Rcpts {
 		out.States[string(r.State)]++

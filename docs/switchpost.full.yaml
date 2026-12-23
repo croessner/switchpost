@@ -543,7 +543,7 @@ dsn.templates:
 # version inspect shows. Remote access is opt-in per instance (admin.remote, mutual TLS); see Q.
 admin.roles:
   operations:
-    admin.permissions: [inspect, queue_mutate, simulate, activate]
+    admin.permissions: [inspect, queue_mutate, queue_cancel, simulate, activate]
     admin.users: ["mailops"]
   support:
     admin.permissions: [inspect]

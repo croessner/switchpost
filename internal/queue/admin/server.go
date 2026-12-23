@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/timing"
@@ -33,6 +35,7 @@ import (
 type Store interface {
 	Job(ctx context.Context, qid queue.QueueID) (queue.Job, bool, error)
 	HoldChecked(ctx context.Context, qid queue.QueueID, rcpts []int, lock string, release bool, version string) ([]int, string, error)
+	ChangeChecked(ctx context.Context, qid queue.QueueID, rcpts []int, c queue.Change, version string) ([]int, string, error)
 	Jobs(ctx context.Context, after queue.QueueID, limit int) ([]queue.QueueID, error)
 	Events(ctx context.Context, qid queue.QueueID, from, count int) ([]queue.Event, error)
 	CopyFailures(ctx context.Context, after int64, limit int, pending bool) ([]queue.CopyFailure, error)
@@ -79,6 +82,11 @@ type Server struct {
 	Config ConfigControl
 	// Explain answers GET /v1/jobs/{qid}/explain; nil answers not found.
 	Explain Explainer
+	// Route reports a route of the active configuration, to which an operator
+	// may move recipients; nil knows none.
+	Route func(name string) bool
+	// Now is the clock of the age filters; nil is the host's.
+	Now func() time.Time
 	// Grants are the permissions of each admitted user ID.
 	Grants map[uint32][]string
 	// Principals are the permissions of each client certificate name on
@@ -354,8 +362,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/copy-failures", timed("copy_failures", s.guard(PermInspect, s.copyFailures)))
 	mux.HandleFunc("POST /v1/config/check", timed("config_check", s.guard(PermSimulate, s.configCheck)))
 	mux.HandleFunc("POST /v1/config/activate", timed("config_activate", s.guard(PermActivate, s.configActivate)))
-	mux.HandleFunc("POST /v1/jobs/{qid}/hold", timed("hold", s.guard(PermMutate, s.mutate(false))))
-	mux.HandleFunc("POST /v1/jobs/{qid}/release", timed("release", s.guard(PermMutate, s.mutate(true))))
+	mux.HandleFunc("POST /v1/jobs/{qid}/hold", timed("hold", s.guard(PermMutate, s.mutate("hold"))))
+	mux.HandleFunc("POST /v1/jobs/{qid}/release", timed("release", s.guard(PermMutate, s.mutate("release"))))
+	mux.HandleFunc("POST /v1/jobs/{qid}/retry", timed("retry", s.guard(PermMutate, s.mutate("retry"))))
+	mux.HandleFunc("POST /v1/jobs/{qid}/cancel", timed("cancel", s.guard(PermCancel, s.mutate("cancel"))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound, CodeNotFound, "no such operation")
 	})
@@ -621,8 +631,14 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, p Peer) {
 
 		// A job may end, or its content be released, between the listing
 		// and its read.
-		if ok && !j.ContentReleased && lq.matches(j) {
-			out.Jobs = append(out.Jobs, summary(j))
+		if !ok || j.ContentReleased {
+			continue
+		}
+
+		if rcpts, ok := lq.matches(j, s.now()); ok {
+			m := summary(j)
+			m.Matched = rcpts
+			out.Jobs = append(out.Jobs, m)
 		}
 	}
 
@@ -699,7 +715,7 @@ func (s *Server) copyFailures(w http.ResponseWriter, r *http.Request, p Peer) {
 // first invalid one.
 func listQuery(r *http.Request) (ListOptions, string) {
 	q := r.URL.Query()
-	o := ListOptions{After: q.Get("after"), State: q.Get("state"), Held: q.Get("held"), Limit: DefaultPage}
+	o := ListOptions{After: q.Get("after"), State: q.Get("state"), Held: q.Get("held"), Route: q.Get("route"), Domain: q.Get("domain"), Limit: DefaultPage}
 
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -719,16 +735,68 @@ func listQuery(r *http.Request) (ListOptions, string) {
 		return o, "held must be true or false"
 	}
 
-	return o, ""
+	msg := o.moreFilters(q)
+
+	return o, msg
 }
 
-// matches applies the state and hold filters.
-func (o ListOptions) matches(j queue.Job) bool {
-	if o.Held != "" && j.Held != (o.Held == "true") {
-		return false
+// moreFilters reads the filters by route, domain and age.
+func (o *ListOptions) moreFilters(q url.Values) string {
+	switch {
+	case !validName(o.Route):
+		return "malformed route name"
+	case len(o.Domain) > 255 || !printable(o.Domain):
+		return "malformed domain"
 	}
 
-	return o.State == "" || slices.ContainsFunc(j.Rcpts, func(ri queue.RecipientInfo) bool { return ri.State == queue.State(o.State) })
+	for name, d := range map[string]*time.Duration{"older_than": &o.OlderThan, "newer_than": &o.NewerThan} {
+		if v := q.Get(name); v != "" {
+			var err error
+			if *d, err = time.ParseDuration(v); err != nil || *d <= 0 {
+				return name + " must be a duration such as 36h"
+			}
+		}
+	}
+
+	return ""
+}
+
+// matches applies the filters. With one that selects recipients it returns those
+// that match all of them.
+func (o ListOptions) matches(j queue.Job, now time.Time) ([]int, bool) {
+	age := now.Sub(j.AcceptedAt)
+
+	if o.Held != "" && j.Held != (o.Held == "true") || o.OlderThan > 0 && age < o.OlderThan || o.NewerThan > 0 && age > o.NewerThan {
+		return nil, false
+	}
+
+	if o.State == "" && o.Route == "" && o.Domain == "" {
+		return nil, true
+	}
+
+	var out []int
+
+	for i := range j.Rcpts {
+		if o.selects(j, i) {
+			out = append(out, i)
+		}
+	}
+
+	return out, len(out) > 0
+}
+
+// selects reports that recipient i matches the state, route and domain.
+func (o ListOptions) selects(j queue.Job, i int) bool {
+	return (o.State == "" || j.Rcpts[i].State == queue.State(o.State)) && (o.Route == "" || j.RouteOf(i) == o.Route) &&
+		(o.Domain == "" || queue.Domain(j.Env.Recipients[i].Effective) == config.DomainKey(o.Domain))
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+
+	return time.Now()
 }
 
 // states are the recipient states a listing filters by.
@@ -865,12 +933,9 @@ func (s *Server) load(w http.ResponseWriter, r *http.Request) (queue.Job, bool) 
 	return j, true
 }
 
-func (s *Server) mutate(release bool) func(http.ResponseWriter, *http.Request, Peer) {
-	op := "hold"
-	if release {
-		op = "release"
-	}
-
+// mutate serves one operation on a job's recipients. Every request leaves an audit
+// record, refused ones too.
+func (s *Server) mutate(op string) func(http.ResponseWriter, *http.Request, Peer) {
 	return func(w http.ResponseWriter, r *http.Request, p Peer) {
 		qid := r.PathValue("qid")
 		if !validQID(qid) {
@@ -878,26 +943,29 @@ func (s *Server) mutate(release bool) func(http.ResponseWriter, *http.Request, P
 		}
 
 		audit := func(m Mutation, outcome string, changed []int) {
-			s.audit().Info("admin audit", p.attr(), "operation", op, "qid", qid, "recipients", m.Recipients,
-				"lock", m.Lock, "reason", m.Reason, "expected_version", m.ExpectedVersion, "outcome", outcome, "changed", changed)
+			attrs := []any{p.attr(), "operation", op, "qid", qid, "recipients", m.Recipients, "lock", m.Lock, "reason", m.Reason, "expected_version", m.ExpectedVersion, "outcome", outcome, "changed", changed}
+
+			if m.Route != "" {
+				attrs = append(attrs, "route", m.Route)
+			}
+
+			if m.Report != nil {
+				attrs = append(attrs, "report", *m.Report)
+			}
+
+			s.audit().Info("admin audit", attrs...)
 		}
 
 		m, msg := decode(r)
+		if msg != "" {
+			m = Mutation{} // nothing of it was checked
+		} else if msg = s.unfit(op, qid, m); msg == "" && (op == "hold" || op == "release") {
+			m.Lock = cmp.Or(m.Lock, Lock)
+		}
 
-		switch {
-		case msg != "":
-			audit(Mutation{}, CodeInvalid, nil)
+		if msg != "" {
+			audit(m, CodeInvalid, nil)
 			problem(w, http.StatusBadRequest, CodeInvalid, msg)
-
-			return
-		case qid == "":
-			audit(m, CodeInvalid, nil)
-			problem(w, http.StatusBadRequest, CodeInvalid, "malformed queue ID")
-
-			return
-		case !release && m.Lock != Lock:
-			audit(m, CodeInvalid, nil)
-			problem(w, http.StatusBadRequest, CodeInvalid, "a hold sets the operator lock")
 
 			return
 		}
@@ -905,7 +973,7 @@ func (s *Server) mutate(release bool) func(http.ResponseWriter, *http.Request, P
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.timeout())
 		defer cancel()
 
-		changed, version, err := s.Store.HoldChecked(ctx, queue.QueueID(qid), m.Recipients, m.Lock, release, m.ExpectedVersion)
+		changed, version, err := s.change(ctx, op, queue.QueueID(qid), m)
 		if err != nil {
 			code, status := mutationError(err)
 			audit(m, code, nil)
@@ -917,6 +985,41 @@ func (s *Server) mutate(release bool) func(http.ResponseWriter, *http.Request, P
 		audit(m, "applied", changed)
 		answer(w, http.StatusOK, Result{Changed: nonNil(changed), Version: version})
 	}
+}
+
+// unfit is why a well-formed mutation does not fit its operation.
+func (s *Server) unfit(op, qid string, m Mutation) string {
+	holds := op == "hold" || op == "release"
+
+	switch {
+	case qid == "":
+		return "malformed queue ID"
+	case op == "hold" && m.Lock != "" && m.Lock != Lock:
+		return "a hold sets the operator lock"
+	case m.Lock != "" && !holds:
+		return "lock belongs to a hold or a release"
+	case (m.Report != nil) != (op == "cancel"):
+		return "report belongs to a cancellation, which has to say whether the sender gets a failure report"
+	case m.Route == "":
+		return ""
+	case op != "retry":
+		return "route belongs to a retry"
+	case s.Route == nil || !s.Route(m.Route):
+		return "no such route in the active configuration"
+	}
+
+	return ""
+}
+
+func (s *Server) change(ctx context.Context, op string, qid queue.QueueID, m Mutation) ([]int, string, error) {
+	switch op {
+	case "retry":
+		return s.Store.ChangeChecked(ctx, qid, m.Recipients, queue.Change{Route: m.Route}, m.ExpectedVersion)
+	case "cancel":
+		return s.Store.ChangeChecked(ctx, qid, m.Recipients, queue.Change{Cancel: true, Report: *m.Report}, m.ExpectedVersion)
+	}
+
+	return s.Store.HoldChecked(ctx, qid, m.Recipients, m.Lock, op == "release", m.ExpectedVersion)
 }
 
 func (s *Server) audit() *slog.Logger {
@@ -972,6 +1075,8 @@ func decode(r *http.Request) (Mutation, string) {
 		ExpectedVersion string          `json:"expected_version"`
 		Recipients      json.RawMessage `json:"recipients"`
 		Lock            string          `json:"lock"`
+		Route           string          `json:"route"`
+		Report          *bool           `json:"report"`
 	}
 
 	if err := dec.Decode(&raw); err != nil || !ended(dec) {
@@ -987,17 +1092,19 @@ func decode(r *http.Request) (Mutation, string) {
 		return m, "recipients must be an array of recipient indexes"
 	}
 
-	m = Mutation{Reason: raw.Reason, ExpectedVersion: raw.ExpectedVersion, Recipients: rcpts, Lock: cmp.Or(raw.Lock, Lock)}
+	m = Mutation{Reason: raw.Reason, ExpectedVersion: raw.ExpectedVersion, Recipients: rcpts, Lock: raw.Lock, Route: raw.Route, Report: raw.Report}
 
 	switch {
 	case !validReason(m.Reason):
 		return m, "reason must be 1 to 200 printable characters"
 	case m.ExpectedVersion == "":
 		return m, "expected_version is required"
-	case m.Lock != Lock && m.Lock != queue.LockQuarantine:
+	case m.Lock != "" && m.Lock != Lock && m.Lock != queue.LockQuarantine:
 		return m, "lock must be operator or quarantine"
 	case len(m.Recipients) > 10000:
 		return m, "too many recipients"
+	case !validName(m.Route):
+		return m, "malformed route name"
 	}
 
 	return m, ""
@@ -1069,6 +1176,9 @@ func validReason(s string) bool {
 	// display.
 	return !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })
 }
+
+// validName admits an omitted name or the characters of a route's.
+func validName(s string) bool { return s == "" || len(s) <= 64 && validQID(s) }
 
 // validQID admits the characters queue IDs use.
 func validQID(s string) bool {

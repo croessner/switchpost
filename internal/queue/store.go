@@ -83,6 +83,10 @@ type Store interface {
 	// mismatch is ErrStale and changes nothing. It returns the changed
 	// recipients and the version afterwards (M4.5 WP-2).
 	HoldChecked(ctx context.Context, qid QueueID, rcpts []int, lock string, release bool, version string) ([]int, string, error)
+	// ChangeChecked carries out an operator's change on condition of version, as
+	// HoldChecked does (M16.2). A changed recipient is due at once, or failed
+	// with ReasonCancelled; attempts, failures and the last reply stay.
+	ChangeChecked(ctx context.Context, qid QueueID, rcpts []int, c Change, version string) ([]int, string, error)
 	LeaseInfo(ctx context.Context, token Token) (ActiveLease, bool, error)
 	OpenContent(ctx context.Context, token Token) (io.ReadCloser, int64, string, error)
 	// PendingReports lists up to limit jobs with a report obligation

@@ -170,3 +170,7 @@ func (c contract) Occupancy(context.Context) (queue.Occupancy, error) { return c
 
 // Lead is always true: the store has one owner.
 func (c contract) Lead(context.Context, time.Duration) (bool, error) { return true, nil }
+
+func (c contract) ChangeChecked(_ context.Context, qid queue.QueueID, rcpts []int, ch queue.Change, version string) ([]int, string, error) {
+	return c.s.ChangeChecked(qid, rcpts, ch, version)
+}

@@ -127,7 +127,7 @@ func serveAdmin(ctx context.Context, o Options, st queue.Store, generation func(
 		return nil
 	}
 
-	s := &admin.Server{Store: st, Instance: o.Instance, Generation: generation, Config: control, Explain: explain, Grants: g, Principals: pr, Log: o.Log, Audit: o.Audit}
+	s := &admin.Server{Store: st, Instance: o.Instance, Generation: generation, Config: control, Explain: explain, Route: func(name string) bool { _, ok := o.Routes[name]; return ok }, Grants: g, Principals: pr, Log: o.Log, Audit: o.Audit}
 
 	var (
 		wg   sync.WaitGroup

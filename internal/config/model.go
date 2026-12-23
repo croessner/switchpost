@@ -123,16 +123,17 @@ type AdminRemote struct {
 	TLSProfile Ref `cfg:"admin.tls_profile_ref,required,ref=tls_profiles,reload=restart"`
 	// Permissions caps what a remote peer may do, whatever its roles
 	// grant; empty means inspect only.
-	Permissions []string `cfg:"admin.permissions,enum=inspect|queue_mutate|simulate|activate,max=4,reload=restart"`
+	Permissions []string `cfg:"admin.permissions,enum=inspect|queue_mutate|queue_cancel|simulate|activate,max=5,reload=restart"`
 }
 
 // AdminRole is a set of rights for local users on named instances.
 type AdminRole struct {
 	// Permissions are the granted rights: inspect reads queue state and
-	// lists jobs, queue_mutate holds and releases recipients, simulate
+	// lists jobs, queue_mutate holds, releases, retries and moves recipients,
+	// queue_cancel ends them (M16.2), simulate
 	// plans the configuration candidate on disk and activate activates
 	// it (M4.5 WP-2b).
-	Permissions []string `cfg:"admin.permissions,required,nonempty,enum=inspect|queue_mutate|simulate|activate,max=4,reload=restart"`
+	Permissions []string `cfg:"admin.permissions,required,nonempty,enum=inspect|queue_mutate|queue_cancel|simulate|activate,max=5,reload=restart"`
 	// Users are local user names or numeric user IDs, resolved when the
 	// queue manager starts; the socket identifies a peer by its user ID.
 	Users []string `cfg:"admin.users,max=64,maxlen=32,reload=restart"`

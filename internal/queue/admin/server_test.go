@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -31,6 +32,8 @@ type fakeStore struct {
 	jobs   map[string]queue.Job
 	events map[string][]queue.Event
 	err    error
+	// changes are the operator's changes asked for.
+	changes []queue.Change
 }
 
 func (f *fakeStore) CopyFailures(_ context.Context, after int64, limit int, pending bool) ([]queue.CopyFailure, error) {
@@ -149,6 +152,29 @@ func (f *fakeStore) HoldChecked(_ context.Context, qid queue.QueueID, rcpts []in
 	return changed, queue.HoldVersion(f.jobs[string(qid)].Rcpts), nil
 }
 
+func (f *fakeStore) ChangeChecked(_ context.Context, qid queue.QueueID, rcpts []int, c queue.Change, version string) ([]int, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.err != nil {
+		return nil, "", f.err
+	}
+
+	j, ok := f.jobs[string(qid)]
+
+	switch {
+	case !ok:
+		return nil, "", queue.ErrNoJob
+	case queue.HoldVersion(j.Rcpts) != version:
+		return nil, "", queue.ErrStale
+	}
+
+	f.changes = append(f.changes, c)
+	changed, err := queue.ChangePlan(j.Rcpts, rcpts, c, time.Unix(1700000000, 0))
+
+	return changed, version, err
+}
+
 func (f *fakeStore) Jobs(_ context.Context, after queue.QueueID, limit int) ([]queue.QueueID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -203,7 +229,8 @@ func newHarness(t *testing.T) *harness {
 	cfg := &fakeConfig{plan: ConfigPlan{Generation: "1", Changed: []string{}, Restart: []string{}}}
 	s := &Server{
 		Store: st, Instance: "mx1", Generation: func() uint64 { return 7 }, Config: cfg, Explain: fakeExplainer{}, Log: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Grants: map[uint32][]string{100: {PermInspect}, 200: {PermInspect, PermMutate}, 300: {PermMutate}, 400: {PermSimulate}, 500: {PermActivate}},
+		Grants: map[uint32][]string{100: {PermInspect}, 200: {PermInspect, PermMutate}, 300: {PermMutate}, 400: {PermSimulate}, 500: {PermActivate}, 600: {PermCancel}},
+		Route:  func(name string) bool { return name == "hub" }, Now: func() time.Time { return time.Unix(1700000000, 0) },
 	}
 
 	return &harness{t: t, store: st, cfg: cfg, h: s.Handler(), logs: &logs}
@@ -673,5 +700,72 @@ func TestExplain(t *testing.T) {
 
 	if code, b := h.do(100, "GET", "/v1/jobs/Q1/explain", nil); code != http.StatusNotFound {
 		t.Fatalf("without an explainer: %d %s", code, b)
+	}
+}
+
+// TestRetryAndCancel (M16.2): each operation takes its own settings only, a
+// cancellation says what the sender is told and needs its own right, and every
+// request is audited with what it asked for.
+func TestRetryAndCancel(t *testing.T) {
+	h := newHarness(t)
+	v, yes, no := Version(testJob()), true, false
+
+	for _, tc := range []struct {
+		uid  uint32
+		op   string
+		m    Mutation
+		code int
+	}{
+		{300, "retry", Mutation{}, 200}, {300, "retry", Mutation{Route: "hub"}, 200}, {600, "cancel", Mutation{Report: &yes}, 200}, {600, "cancel", Mutation{Report: &no, Recipients: []int{0}}, 200},
+		{300, "retry", Mutation{Route: "nowhere"}, 400}, {300, "retry", Mutation{Route: "a b"}, 400}, {300, "retry", Mutation{Report: &yes}, 400}, {300, "retry", Mutation{Lock: Lock}, 400},
+		{600, "cancel", Mutation{}, 400}, {600, "cancel", Mutation{Report: &no, Route: "hub"}, 400}, {600, "cancel", Mutation{Report: &no, Recipients: []int{7}}, 400},
+		{300, "cancel", Mutation{Report: &no}, 403}, {600, "retry", Mutation{}, 403}, {300, "hold", Mutation{Route: "hub"}, 400},
+	} {
+		tc.m.Reason, tc.m.ExpectedVersion = "because", v
+
+		if code, b := h.do(tc.uid, "POST", "/v1/jobs/Q1/"+tc.op, tc.m); code != tc.code {
+			t.Errorf("%s %+v by %d: %d %s", tc.op, tc.m, tc.uid, code, b)
+		}
+	}
+
+	if want := []queue.Change{{}, {Route: "hub"}, {Cancel: true, Report: true}, {Cancel: true}, {Cancel: true}}; !slices.Equal(h.store.changes, want) {
+		t.Errorf("asked for %+v", h.store.changes)
+	}
+
+	if logs := h.logs.String(); !strings.Contains(logs, `"operation":"cancel"`) || !strings.Contains(logs, `"report":true`) || !strings.Contains(logs, `"route":"hub"`) {
+		t.Errorf("audit: %s", logs)
+	}
+}
+
+// TestListFilters (M16.2): the filters by state, route and domain have to match one
+// recipient together, which the listing names; age is counted from acceptance.
+func TestListFilters(t *testing.T) {
+	h := newHarness(t)
+
+	for query, want := range map[string]string{
+		"": "[]", "route=out": "[0 1]", "route=out&state=deferred": "[0]", "domain=EXAMPLE.test.": "[0 1]", "state=delivered&domain=example.test": "[1]", "older_than=2h": "[]", "newer_than=3h": "[]", "older_than=2h&route=out": "[0 1]",
+		"route=hub": "", "domain=other.test": "", "state=failed&route=out": "", "older_than=3h": "", "newer_than=2h": "",
+		"older_than=soon": "400", "newer_than=-1h": "400", "route=a%20b": "400",
+	} {
+		code, b := h.do(100, "GET", "/v1/jobs?"+query, nil)
+		got := strconv.Itoa(code)
+
+		if code == 200 {
+			var l JobList
+			if err := json.Unmarshal(b, &l); err != nil {
+				t.Fatal(err)
+			}
+
+			got = ""
+			if len(l.Jobs) == 1 {
+				if got = fmt.Sprint(l.Jobs[0].Matched); l.Jobs[0].Version != Version(testJob()) {
+					t.Errorf("%s: version %s", query, l.Jobs[0].Version)
+				}
+			}
+		}
+
+		if got != want {
+			t.Errorf("%s: %s, want %s", query, got, want)
+		}
 	}
 }

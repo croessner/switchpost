@@ -58,6 +58,10 @@ paths:
           in: query
           description: true keeps jobs with at least one open recipient under a lock (operator or integrity), false the others.
           schema: {type: boolean}
+        - {name: route, in: query, description: "Keep jobs with a recipient on this route. One recipient has to match state, route and domain together.", schema: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}}
+        - {name: domain, in: query, description: "Keep jobs with a recipient at this domain.", schema: {type: string, maxLength: 255}}
+        - {name: older_than, in: query, description: "Keep jobs accepted longer ago than this duration, such as 36h.", schema: {type: string}}
+        - {name: newer_than, in: query, description: "Keep jobs accepted within this duration.", schema: {type: string}}
       responses:
         "200":
           description: The page.
@@ -167,6 +171,54 @@ paths:
         during the hold becomes due now. Other locks, such as the integrity lock of content
         that failed its checksum, stay.
       x-permission: queue_mutate
+      parameters:
+        - $ref: "#/components/parameters/QueueID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Mutation"}
+      responses:
+        "200": {$ref: "#/components/responses/Mutated"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/jobs/{qid}/retry:
+    post:
+      operationId: retry
+      summary: Make open recipients due now, or move them to another route (M16.2).
+      description: |
+        Only recipients that wait for their next attempt change; attempts, failures and the
+        lifetime stay. One under way, held or final stays as it is. With `route` they are
+        bound to that route of the active configuration and leave their egress identity;
+        a recipient that may already have been handed over is not moved.
+      x-permission: queue_mutate
+      parameters:
+        - $ref: "#/components/parameters/QueueID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Mutation"}
+      responses:
+        "200": {$ref: "#/components/responses/Mutated"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/jobs/{qid}/cancel:
+    post:
+      operationId: cancel
+      summary: End open recipients without another attempt (M16.2).
+      description: |
+        They fail with the reason `admin.cancelled` and keep their last reply. `report` is
+        required and says whether the sender gets a failure report where one is owed. A
+        recipient whose attempt is under way does not change: what is being transferred
+        cannot be recalled. Held recipients are cancelled too.
+      x-permission: queue_cancel
       parameters:
         - $ref: "#/components/parameters/QueueID"
       requestBody:
@@ -383,6 +435,8 @@ components:
           maxItems: 10000
           items: {type: integer, minimum: 0}
         lock: {type: string, enum: [operator, quarantine], description: "The lock to release: the operator's (default) or the hold of the acceptance. A hold sets the operator's only."}
+        route: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$", description: "The route a retry moves the recipients to."}
+        report: {type: boolean, description: "Whether a cancellation owes the sender a failure report; required there."}
     Result:
       type: object
       additionalProperties: false
@@ -395,9 +449,14 @@ components:
     JobSummary:
       type: object
       additionalProperties: false
-      required: [queue_id, accepted_at, size, recipients, held, states]
+      required: [queue_id, version, accepted_at, size, recipients, held, states]
       properties:
         queue_id: {type: string}
+        version: {type: string, pattern: "^[0-9a-f]{16}$", description: "What a mutation of the listed state expects."}
+        matched:
+          type: array
+          description: The recipients a filter by state, route or domain selects; absent without one.
+          items: {type: integer}
         accepted_at: {type: string, format: date-time}
         size: {type: integer}
         recipients: {type: integer}

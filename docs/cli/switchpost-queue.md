@@ -68,6 +68,197 @@ Inherited flags:
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
 | `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
 
+## switchpost-queue admin bulk
+
+Hold, release, retry or cancel every recipient a filter selects.
+
+```text
+switchpost-queue admin bulk [flags]
+```
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin bulk cancel
+
+First show what the filter hits, then with the token shown cancel exactly that.
+
+```text
+switchpost-queue admin bulk cancel FILTER... --reason TEXT [--confirm TOKEN] [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--confirm string` | the token of the preview: change what it showed |
+| `--domain string` | keep jobs with a recipient at this domain |
+| `--held string` | true or false: keep held or unheld jobs |
+| `--newer-than duration` | keep jobs accepted more recently; default `0s` |
+| `--no-report` | end them without telling the sender |
+| `--older-than duration` | keep jobs accepted longer ago, such as 36h; default `0s` |
+| `--on-route string` | keep jobs with a recipient on this route |
+| `--reason string` | audited reason (1 to 200 characters) |
+| `--report` | send the failure report the sender is owed |
+| `--state string` | keep jobs with a recipient in this state |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin bulk hold
+
+First show what the filter hits, then with the token shown hold exactly that.
+
+```text
+switchpost-queue admin bulk hold FILTER... --reason TEXT [--confirm TOKEN] [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--confirm string` | the token of the preview: change what it showed |
+| `--domain string` | keep jobs with a recipient at this domain |
+| `--held string` | true or false: keep held or unheld jobs |
+| `--newer-than duration` | keep jobs accepted more recently; default `0s` |
+| `--older-than duration` | keep jobs accepted longer ago, such as 36h; default `0s` |
+| `--on-route string` | keep jobs with a recipient on this route |
+| `--reason string` | audited reason (1 to 200 characters) |
+| `--state string` | keep jobs with a recipient in this state |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin bulk release
+
+First show what the filter hits, then with the token shown release exactly that.
+
+```text
+switchpost-queue admin bulk release FILTER... --reason TEXT [--confirm TOKEN] [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--confirm string` | the token of the preview: change what it showed |
+| `--domain string` | keep jobs with a recipient at this domain |
+| `--held string` | true or false: keep held or unheld jobs |
+| `--lock string` | the lock to release: operator (default) or quarantine, the hold of the acceptance |
+| `--newer-than duration` | keep jobs accepted more recently; default `0s` |
+| `--older-than duration` | keep jobs accepted longer ago, such as 36h; default `0s` |
+| `--on-route string` | keep jobs with a recipient on this route |
+| `--reason string` | audited reason (1 to 200 characters) |
+| `--state string` | keep jobs with a recipient in this state |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin bulk retry
+
+First show what the filter hits, then with the token shown retry exactly that.
+
+```text
+switchpost-queue admin bulk retry FILTER... --reason TEXT [--confirm TOKEN] [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--confirm string` | the token of the preview: change what it showed |
+| `--domain string` | keep jobs with a recipient at this domain |
+| `--held string` | true or false: keep held or unheld jobs |
+| `--newer-than duration` | keep jobs accepted more recently; default `0s` |
+| `--older-than duration` | keep jobs accepted longer ago, such as 36h; default `0s` |
+| `--on-route string` | keep jobs with a recipient on this route |
+| `--reason string` | audited reason (1 to 200 characters) |
+| `--route string` | move the recipients to this route; without it they stay on theirs |
+| `--state string` | keep jobs with a recipient in this state |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin cancel
+
+End open recipients of a job without another attempt.
+
+```text
+switchpost-queue admin cancel QUEUE-ID --reason TEXT --version VERSION [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--no-report` | end them without telling the sender |
+| `--reason string` | audited reason (1 to 200 characters) |
+| `--recipient intSlice` | recipient index (repeatable; default every recipient) |
+| `--report` | send the failure report the sender is owed |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
 ## switchpost-queue admin config-check
 
 Plan the configuration on disk against the running generation without activating it.
@@ -226,7 +417,7 @@ Inherited flags:
 
 ## switchpost-queue admin list
 
-List one page of queued jobs, optionally by recipient state or hold.
+List one page of queued jobs, optionally by state, hold, route, domain or age.
 
 ```text
 switchpost-queue admin list [flags]
@@ -237,8 +428,12 @@ Flags:
 | Flag | Meaning |
 |---|---|
 | `--after string` | continue after this queue ID |
+| `--domain string` | keep jobs with a recipient at this domain |
 | `--held string` | true or false: keep held or unheld jobs |
 | `--limit int` | jobs to scan (1 to 100, default 50) |
+| `--newer-than duration` | keep jobs accepted more recently; default `0s` |
+| `--older-than duration` | keep jobs accepted longer ago, such as 36h; default `0s` |
+| `--route string` | keep jobs with a recipient on this route |
 | `--state string` | keep jobs with a recipient in this state |
 
 Inherited flags:
@@ -269,6 +464,35 @@ Flags:
 | `--lock string` | the lock to release: operator (default) or quarantine, the hold of the acceptance |
 | `--reason string` | audited reason (1 to 200 characters) |
 | `--recipient intSlice` | recipient index (repeatable; default every recipient) |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin retry
+
+Make open recipients of a job due now, or move them to another route.
+
+```text
+switchpost-queue admin retry QUEUE-ID --reason TEXT --version VERSION [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--reason string` | audited reason (1 to 200 characters) |
+| `--recipient intSlice` | recipient index (repeatable; default every recipient) |
+| `--route string` | move the recipients to this route; without it they stay on theirs |
 
 Inherited flags:
 

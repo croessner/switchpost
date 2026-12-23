@@ -2410,6 +2410,8 @@ Above a configured occupancy limit, the receiver throttles new transactions. Abo
 
 The administration offers search by instance, queue ID, recipient status, destination and age as well as an explanation based on the existing operational events. Mass actions first show the hit count and bind the execution to the checked selection and version. A hold stops new reservations. Already transferred data cannot be recalled. A final administrative cancellation requires a separate permission, justification and decision on reporting obligations. A new submission receives a new ID with reference to the original.
 
+**Implementation status (M16.2, December 23, 2026).** `queue.Change` is the operator's change of open recipients in both stores: due now, bound to another route, or ended with `admin.cancelled` and a decision on the failure report. A recipient under way keeps its result, and one that may have been handed over is never moved to another route. Cancelling is the separate right `queue_cancel`. The bulk commands list first, name what they showed by a digest of queue IDs, versions and recipients, and change it with one audited request per job on condition of the version listed. Instead of a new submission with a new ID, a retry keeps the job, its ID, history and obligations.
+
 ### Example with two recipients
 
 A logged-in sender submits a message to anna@example.net and ben@example.org. Both RCPT commands receive 250. After durable storage, SwitchPost confirms DATA with 250 and the queue ID Q17. As in the [telemetry example](docs/telemetry.md), this instance uses a 30-minute first retry interval with no jitter for this trace. The default initial interval is five minutes.

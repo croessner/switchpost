@@ -53,7 +53,7 @@ func keys(n *yamlsrc.Node) []string {
 func TestContract(t *testing.T) {
 	doc := contract(t)
 	h := newHarness(t)
-	perms := map[string]uint32{PermInspect: 100, PermMutate: 300, PermSimulate: 400, PermActivate: 500}
+	perms := map[string]uint32{PermInspect: 100, PermMutate: 300, PermCancel: 600, PermSimulate: 400, PermActivate: 500}
 	documented := 0
 
 	for _, p := range keys(get(doc, "paths")) {
@@ -65,8 +65,14 @@ func TestContract(t *testing.T) {
 			perm := get(op, "x-permission").Value
 
 			var body any
+
 			if m == "post" {
-				body = Mutation{Reason: "contract", ExpectedVersion: "0000000000000000"}
+				m := Mutation{Reason: "contract", ExpectedVersion: "0000000000000000"}
+				if strings.HasSuffix(p, "/cancel") {
+					m.Report = new(bool)
+				}
+
+				body = m
 			}
 
 			if strings.HasPrefix(p, "/v1/config/") {
@@ -95,8 +101,8 @@ func TestContract(t *testing.T) {
 		}
 	}
 
-	if documented != 10 {
-		t.Errorf("%d documented operations, the server has 10", documented)
+	if documented != 12 {
+		t.Errorf("%d documented operations, the server has 12", documented)
 	}
 }
 
@@ -214,12 +220,16 @@ func TestContractResponses(t *testing.T) {
 		},
 	}
 
-	for _, op := range []string{"hold", "release"} {
-		p := "/v1/jobs/Q1/" + op
+	for op, uid := range map[string]uint32{"hold": 300, "release": 300, "retry": 300, "cancel": 600} {
+		p, ok, stale := "/v1/jobs/Q1/"+op, ok, stale
+		if op == "cancel" {
+			ok.Report, stale.Report = new(bool), new(bool)
+		}
+
 		cases["/v1/jobs/{qid}/"+op+" post"] = map[string]call{
-			"200": {uid: 300, path: p, body: ok}, "400": {uid: 300, path: p, body: `{"reason":""}`}, "403": {uid: 100, path: p, body: ok},
-			"404": {uid: 300, path: "/v1/jobs/Q9/" + op, body: ok}, "409": {uid: 300, path: p, body: stale},
-			"503": {uid: 300, path: p, body: ok, broken: true},
+			"200": {uid: uid, path: p, body: ok}, "400": {uid: uid, path: p, body: `{"reason":""}`}, "403": {uid: 100, path: p, body: ok},
+			"404": {uid: uid, path: "/v1/jobs/Q9/" + op, body: ok}, "409": {uid: uid, path: p, body: stale},
+			"503": {uid: uid, path: p, body: ok, broken: true},
 		}
 	}
 
@@ -270,8 +280,8 @@ func TestContractResponses(t *testing.T) {
 		}
 	}
 
-	if seen != 2+5+5+5+6+6+4+4+4+5 {
-		t.Errorf("%d statuses driven, want 46", seen)
+	if seen != 2+5+5+5+6+6+6+6+4+4+4+5 {
+		t.Errorf("%d statuses driven, want 58", seen)
 	}
 }
 

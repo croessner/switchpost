@@ -114,6 +114,28 @@ func (c *Client) Release(ctx context.Context, qid string, m Mutation) (Result, e
 	return r, c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/release", m, &r)
 }
 
+// Retry is POST /v1/jobs/{qid}/retry, Cancel its /cancel (M16.2).
+func (c *Client) Retry(ctx context.Context, qid string, m Mutation) (Result, error) {
+	var r Result
+
+	return r, c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/retry", m, &r)
+}
+
+// Cancel is POST /v1/jobs/{qid}/cancel.
+func (c *Client) Cancel(ctx context.Context, qid string, m Mutation) (Result, error) {
+	var r Result
+
+	return r, c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/cancel", m, &r)
+}
+
+func span(d time.Duration) string {
+	if d == 0 {
+		return ""
+	}
+
+	return d.String()
+}
+
 func (c *Client) call(ctx context.Context, method, path string, body, out any) error {
 	var rd io.Reader
 
@@ -179,13 +201,18 @@ type ListOptions struct {
 	State string
 	// Held is "true", "false" or empty for both.
 	Held string
+	// Route and Domain keep jobs with a recipient on that route or at that
+	// domain; with State, one recipient has to match all of them. OlderThan and
+	// NewerThan compare the age since acceptance (M16.2).
+	Route, Domain        string
+	OlderThan, NewerThan time.Duration
 }
 
 // List reads one page of the job listing.
 func (c *Client) List(ctx context.Context, o ListOptions) (JobList, error) {
 	q := url.Values{}
 
-	for k, v := range map[string]string{"after": o.After, "state": o.State, "held": o.Held} {
+	for k, v := range map[string]string{"after": o.After, "state": o.State, "held": o.Held, "route": o.Route, "domain": o.Domain, "older_than": span(o.OlderThan), "newer_than": span(o.NewerThan)} {
 		if v != "" {
 			q.Set(k, v)
 		}

@@ -866,6 +866,73 @@ func (s *Store) HoldChecked(qid queue.QueueID, rcpts []int, lock string, release
 	return changed, queue.HoldVersion(s.st.Jobs[string(qid)].Rcpts), nil
 }
 
+// ChangeChecked is queue.Store's.
+func (s *Store) ChangeChecked(qid queue.QueueID, rcpts []int, c queue.Change, version string) ([]int, string, error) {
+	changed, version, err := s.change(string(qid), rcpts, c, version)
+
+	s.mu.Lock()
+	ended := s.ended
+	s.ended = nil
+	s.mu.Unlock()
+
+	if s.cfg.CopyEnded != nil {
+		for _, e := range ended {
+			s.cfg.CopyEnded(e)
+		}
+	}
+
+	return changed, version, err
+}
+
+func (s *Store) change(qid string, rcpts []int, c queue.Change, version string) ([]int, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.failed {
+		return nil, "", queue.ErrFailed
+	}
+
+	j := s.st.Jobs[qid]
+
+	switch {
+	case j == nil:
+		return nil, "", queue.ErrNoJob
+	case queue.HoldVersion(j.Rcpts) != version:
+		return nil, "", queue.ErrStale
+	}
+
+	now := s.now()
+
+	changed, err := queue.ChangePlan(j.Rcpts, rcpts, c, now)
+	if err != nil || len(changed) == 0 {
+		return nil, version, err
+	}
+
+	if !c.Cancel {
+		err = s.commit(&record{T: recDue, QID: qid, Rcpts: changed, At: now, Route: c.Route})
+
+		return changed, queue.HoldVersion(j.Rcpts), err
+	}
+
+	ups := make([]update, 0, len(changed))
+
+	for _, i := range changed {
+		r := j.Rcpts[i]
+		ups = append(ups, update{
+			R: i, State: queue.StateFailed, Attempts: r.Attempts, Failures: r.Failures, Code: r.Code, Enhanced: r.Enhanced, Reason: queue.ReasonCancelled,
+			ReportPending: c.Report && j.Env.OwesFailureReport(i),
+		})
+	}
+
+	if err := s.commit(&record{T: recUpdate, QID: qid, Updates: ups, At: now}); err != nil {
+		return nil, "", err
+	}
+
+	s.endedCopies(j, ups)
+
+	return changed, queue.HoldVersion(j.Rcpts), s.releaseContent(j)
+}
+
 // hold validates and writes one hold or unhold record.
 func (s *Store) hold(t, qid string, rcpts []int, lock string) ([]int, error) {
 	if s.failed {

@@ -1111,24 +1111,9 @@ func (s *Store) HoldChecked(ctx context.Context, qid queue.QueueID, rcpts []int,
 // With a version, the recipients read under the lock must match it
 // (ErrStale otherwise); it returns the version afterwards.
 func (s *Store) hold(ctx context.Context, tx pgx.Tx, qid string, rcpts []int, lock string, release bool, version string) ([]int, string, error) {
-	var one int
-
-	err := tx.QueryRow(ctx, "SELECT 1 FROM sp_job WHERE namespace = $1 AND qid = $2 FOR UPDATE", s.cfg.Namespace, qid).Scan(&one)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, "", queue.ErrNoJob
-	}
-
+	all, err := s.lockedVersion(ctx, tx, qid, version)
 	if err != nil {
 		return nil, "", err
-	}
-
-	all, err := s.lifetimes(ctx, tx, qid)
-	if err != nil {
-		return nil, "", err
-	}
-
-	if version != "" && queue.HoldVersion(all) != version {
-		return nil, "", queue.ErrStale
 	}
 
 	now := s.now().Truncate(time.Microsecond)
@@ -1167,7 +1152,7 @@ func nonNil(s []string) []string {
 // lifetimes reads the state, due time, lifetime and hold of every
 // recipient of qid in index order.
 func (s *Store) lifetimes(ctx context.Context, tx pgx.Tx, qid string) ([]queue.RecipientInfo, error) {
-	rows, err := tx.Query(ctx, `SELECT state, due, expires, locks, paused_at, remaining FROM sp_recipient
+	rows, err := tx.Query(ctx, `SELECT state, due, expires, locks, paused_at, remaining, doubt FROM sp_recipient
 		WHERE namespace = $1 AND qid = $2 ORDER BY r`, s.cfg.Namespace, qid)
 	if err != nil {
 		return nil, err
@@ -1181,8 +1166,8 @@ func (s *Store) lifetimes(ctx context.Context, tx pgx.Tx, qid string) ([]queue.R
 		remaining       int64
 	)
 
-	_, err = pgx.ForEachRow(rows, []any{&st, &due, &exp, &ri.Locks, &pause, &remaining}, func() error {
-		r := queue.RecipientInfo{State: queue.State(st), Locks: slices.Clone(ri.Locks), Remaining: time.Duration(remaining)}
+	_, err = pgx.ForEachRow(rows, []any{&st, &due, &exp, &ri.Locks, &pause, &remaining, &ri.Doubt}, func() error {
+		r := queue.RecipientInfo{State: queue.State(st), Doubt: ri.Doubt, Locks: slices.Clone(ri.Locks), Remaining: time.Duration(remaining)}
 
 		r.Due, r.Expires, r.PausedAt = optMicro(due), optMicro(exp), optMicro(pause)
 		if len(r.Locks) == 0 {
@@ -1592,45 +1577,11 @@ func (s *Store) expireJobs(ctx context.Context, now time.Time) (bool, error) {
 				return err
 			}
 
-			// The lifetime end is recorded with attempt 0 and the last
-			// reply, in the same statement (M4.5 WP-2c).
-			rows, err := tx.Query(ctx, `WITH up AS (UPDATE sp_recipient r SET state = 'failed', due = NULL, base = 0,
-					report_pending = ((j.env_from <> '' OR j.report_of IS NOT NULL) AND NOT r.hidden AND NOT r.no_report), delay_pending = false, reason = CASE WHEN r.state = 'uncertain' OR r.doubt THEN 'handoff.uncertain' ELSE 'expired' END
-				FROM sp_job j WHERE j.namespace = r.namespace AND j.qid = r.qid AND r.namespace = $1 AND r.qid = $2
-					AND r.token IS NULL AND r.state IN ('ready', 'deferred', 'uncertain') AND cardinality(r.locks) = 0 AND r.expires <= $3
-				RETURNING r.r, r.route, r.reason, r.hidden, r.code, r.enhanced),
-				ev AS (INSERT INTO sp_event (namespace, qid, r, attempt, at, route, state, code, enhanced, reason)
-					SELECT $1, $2, up.r, 0, $3, up.route, 'failed', up.code, up.enhanced, up.reason FROM up),
-				cf AS (INSERT INTO sp_copy_failure (namespace, qid, r, route, code, enhanced, reason, at)
-					SELECT $1, $2, up.r, up.route, up.code, up.enhanced, up.reason, $3 FROM up WHERE up.hidden
-					ON CONFLICT (namespace, qid, r) DO NOTHING)
-				SELECT r, route, reason, hidden FROM up`,
-				s.cfg.Namespace, qid, micro(now))
+			var err error
+
+			ended, err = s.endRecipients(ctx, tx, qid, now, `CASE WHEN r.state = 'uncertain' OR r.doubt THEN 'handoff.uncertain' ELSE 'expired' END`, "true",
+				"cardinality(r.locks) = 0 AND r.expires <= $3")
 			if err != nil {
-				return err
-			}
-
-			var (
-				r             int
-				route, reason string
-				hidden        bool
-			)
-
-			var lifetime []int
-
-			if _, err := pgx.ForEachRow(rows, []any{&r, &route, &reason, &hidden}, func() error {
-				lifetime = append(lifetime, r)
-
-				if hidden {
-					ended = append(ended, queue.EndedCopy{QID: qid, Recipient: r, Route: route, Reason: reason})
-				}
-
-				return nil
-			}); err != nil {
-				return err
-			}
-
-			if err := s.pruneEvents(ctx, tx, qid, lifetime); err != nil {
 				return err
 			}
 
@@ -1643,6 +1594,126 @@ func (s *Store) expireJobs(ctx context.Context, now time.Time) (bool, error) {
 	}
 
 	return len(qids) == batch, nil
+}
+
+// endRecipients fails the open recipients of qid without a lease that where
+// selects, records each end with attempt 0 and the last reply in the same
+// statement (M4.5 WP-2c), and returns the automatic copies among them. reason and
+// report are SQL over the row, args the parameters from $4 on.
+func (s *Store) endRecipients(ctx context.Context, tx pgx.Tx, qid string, now time.Time, reason, report, where string, args ...any) ([]queue.EndedCopy, error) {
+	rows, err := tx.Query(ctx, `WITH up AS (UPDATE sp_recipient r SET state = 'failed', due = NULL, base = 0,
+			report_pending = (`+report+` AND (j.env_from <> '' OR j.report_of IS NOT NULL) AND NOT r.hidden AND NOT r.no_report), delay_pending = false, reason = `+reason+`
+		FROM sp_job j WHERE j.namespace = r.namespace AND j.qid = r.qid AND r.namespace = $1 AND r.qid = $2
+			AND r.token IS NULL AND r.state IN ('ready', 'deferred', 'uncertain') AND $3::bigint IS NOT NULL AND `+where+`
+		RETURNING r.r, r.route, r.reason, r.hidden, r.code, r.enhanced),
+		ev AS (INSERT INTO sp_event (namespace, qid, r, attempt, at, route, state, code, enhanced, reason)
+			SELECT $1, $2, up.r, 0, $3, up.route, 'failed', up.code, up.enhanced, up.reason FROM up),
+		cf AS (INSERT INTO sp_copy_failure (namespace, qid, r, route, code, enhanced, reason, at)
+			SELECT $1, $2, up.r, up.route, up.code, up.enhanced, up.reason, $3 FROM up WHERE up.hidden
+			ON CONFLICT (namespace, qid, r) DO NOTHING)
+		SELECT r, route, reason, hidden FROM up`,
+		append([]any{s.cfg.Namespace, qid, micro(now)}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		r          int
+		route, why string
+		hidden     bool
+		done       []int
+		ended      []queue.EndedCopy
+	)
+
+	if _, err := pgx.ForEachRow(rows, []any{&r, &route, &why, &hidden}, func() error {
+		done = append(done, r)
+
+		if hidden {
+			ended = append(ended, queue.EndedCopy{QID: qid, Recipient: r, Route: route, Reason: why})
+		}
+
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	return ended, s.pruneEvents(ctx, tx, qid, done)
+}
+
+// ChangeChecked is queue.Store's, in one transaction with the job row locked.
+func (s *Store) ChangeChecked(ctx context.Context, qid queue.QueueID, rcpts []int, c queue.Change, version string) ([]int, string, error) {
+	var (
+		changed []int
+		after   string
+		ended   []queue.EndedCopy
+	)
+
+	err := s.inTx(ctx, "change", func(tx pgx.Tx) error {
+		all, err := s.lockedVersion(ctx, tx, string(qid), version)
+		if err != nil {
+			return err
+		}
+
+		now := s.now()
+
+		if changed, err = queue.ChangePlan(all, rcpts, c, now); err != nil {
+			return err
+		}
+
+		if after = version; len(changed) == 0 {
+			return nil
+		}
+
+		if c.Cancel {
+			ended, err = s.endRecipients(ctx, tx, string(qid), now, "'"+queue.ReasonCancelled+"'", "$4::boolean", "r.r = ANY($5)", c.Report, changed)
+			if err == nil {
+				err = s.releaseContent(ctx, tx, string(qid))
+			}
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE sp_recipient SET due = $4, route = coalesce(nullif($5, ''), route), selected = selected OR $5 <> '',
+					binding = CASE WHEN $5 = '' THEN binding END, override = CASE WHEN $5 = '' THEN override ELSE '' END
+				WHERE namespace = $1 AND qid = $2 AND r = ANY($3)`, s.cfg.Namespace, string(qid), changed, micro(now), c.Route)
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if all, err = s.lifetimes(ctx, tx, string(qid)); err == nil {
+			after = queue.HoldVersion(all)
+		}
+
+		return err
+	})
+	if err != nil {
+		return nil, "", err
+	}
+
+	s.endedCopies(ended)
+
+	return changed, after, nil
+}
+
+// lockedVersion locks the job against concurrent leases and reads its recipients,
+// whose state version must be version unless that is empty.
+func (s *Store) lockedVersion(ctx context.Context, tx pgx.Tx, qid, version string) ([]queue.RecipientInfo, error) {
+	var one int
+
+	err := tx.QueryRow(ctx, "SELECT 1 FROM sp_job WHERE namespace = $1 AND qid = $2 FOR UPDATE", s.cfg.Namespace, qid).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, queue.ErrNoJob
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	all, err := s.lifetimes(ctx, tx, qid)
+	if err == nil && version != "" && queue.HoldVersion(all) != version {
+		return nil, queue.ErrStale
+	}
+
+	return all, err
 }
 
 // OpenContent opens the content of a valid lease's job and returns its

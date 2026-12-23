@@ -78,6 +78,7 @@ func Run(t *testing.T, b Backend) {
 		{"a chosen queue ID", testPrepareAs, Env{}},
 		{"what hooks keep with a message", testHookData, Env{}},
 		{"occupancy, staged limit and lease terms", testTuning, Env{MaxBytes: 1000, Tuning: queue.Tuning{MaxStagedBytes: 100, OrphanGrace: 2 * time.Minute, LeaseDuration: 30 * time.Second, LeaseMax: time.Minute}}},
+		{"an operator retries, moves and cancels", testChange, Env{}},
 		{"route properties bind with the route", testRouteOverride, Env{}},
 		{"a removed recipient has a final state", testRemovedRecipient, Env{}},
 		{"a hold at acceptance", testAcceptHold, Env{Hold: queue.HoldLimits{MaxMessages: 2, MaxBytes: 1000}}},

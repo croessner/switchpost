@@ -27,6 +27,7 @@ const (
 	recForget   = "forget"
 	recHold     = "hold"
 	recUnhold   = "unhold"
+	recDue      = "due" // recipients due at At, on Route if set (M16.2)
 	recSnapshot = "segment_start"
 	// recDelay records delay notice obligations (M3.5 WP-3b).
 	recDelay = "delay"
@@ -84,6 +85,8 @@ type record struct {
 	// Receipt of a receipt record: the copy whose receipt now ends at
 	// Expires.
 	Receipt string `json:"receipt,omitempty"`
+	// Route of a due record is the recipients' new one.
+	Route string `json:"route,omitempty"`
 }
 
 // delayMark names the recipients of one job a delay record marks.
@@ -325,13 +328,17 @@ func (s *state) apply(r *record) error {
 	return nil
 }
 
-// applyKept applies the records of facts kept with a job.
+// applyKept applies the records of facts kept with a job and of an operator's
+// change.
 func (s *state) applyKept(r *record) error {
-	if r.T != recHookData {
-		return fmt.Errorf("%w: unknown record type", ErrCorrupt)
+	switch r.T {
+	case recHookData:
+		return s.applyHookData(r)
+	case recDue:
+		return s.applyDue(r)
 	}
 
-	return s.applyHookData(r)
+	return fmt.Errorf("%w: unknown record type", ErrCorrupt)
 }
 
 func (s *state) applyPrepare(r *record) {
@@ -778,4 +785,28 @@ func remaining(rcpts []int, ups []update) []int {
 	}
 
 	return out
+}
+
+// applyDue makes recipients due, on another route if the record names one: the
+// egress identity and the properties bound with the old one go.
+func (s *state) applyDue(r *record) error {
+	j := s.Jobs[r.QID]
+	if j == nil {
+		return fmt.Errorf("%w: due record for an unknown job", ErrCorrupt)
+	}
+
+	for _, i := range r.Rcpts {
+		if i < 0 || i >= len(j.Rcpts) {
+			return fmt.Errorf("%w: due record for an unknown recipient", ErrCorrupt)
+		}
+
+		ri := &j.Rcpts[i]
+		ri.Due = r.At
+
+		if r.Route != "" {
+			ri.Route, ri.Selected, ri.Binding, ri.Override = r.Route, true, "", ""
+		}
+	}
+
+	return nil
 }
