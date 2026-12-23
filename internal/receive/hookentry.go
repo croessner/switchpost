@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/hooks"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/mailobj"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -515,10 +516,8 @@ func (h *hookEntry) apply(ctx context.Context, sub hooks.Subscription, stage str
 		return err
 	}
 
-	if stage == hooks.StageData {
-		if err := h.applyData(req, m, orig, root, mayDiscard(sub)); err != nil {
-			return err
-		}
+	if err := h.applyMessage(stage, req, m, orig, root, mayDiscard(sub)); err != nil {
+		return err
 	}
 
 	if id, ok := root["traceId"].(string); ok {
@@ -556,22 +555,9 @@ func (h *hookEntry) apply(ctx context.Context, sub hooks.Subscription, stage str
 // applyData stages the header and envelope changes of a valid data
 // result; an envelope it cannot carry out makes the result invalid.
 func (h *hookEntry) applyData(req extRequest, m *mailobj.Message, orig any, root map[string]any, discard bool) error {
-	v := envelopeView(req.facts)
-	to, _ := hooks.Get2(hooks.Get2(orig, "envelope"), "to").([]any)
-
-	envelope, err := hookEnvelope(hooks.Get2(orig, "envelope"), root["envelope"], v, len(to)-len(v.added), discard)
+	envelope, _, err := h.envelopeChange(req, orig, root, discard)
 	if err != nil {
 		return err
-	}
-
-	if len(envelope) > 0 {
-		if req.facts.milters == nil {
-			return errors.New("no session")
-		}
-
-		if _, err := v.apply(envelope); err != nil {
-			return err
-		}
 	}
 
 	if msg, ok := root["message"].(map[string]any); m != nil {
@@ -584,8 +570,60 @@ func (h *hookEntry) applyData(req extRequest, m *mailobj.Message, orig any, root
 		}
 	}
 
+	h.stageEnvelope(req, envelope)
+
+	return nil
+}
+
+// applyMessage stages what a result changes in the transaction.
+func (h *hookEntry) applyMessage(stage string, req extRequest, m *mailobj.Message, orig any, root map[string]any, discard bool) error {
+	switch stage {
+	case hooks.StageMail, hooks.StageRcpt:
+		return h.applyCommand(req, orig, root, discard)
+	case hooks.StageData:
+		return h.applyData(req, m, orig, root, discard)
+	}
+
+	return nil
+}
+
+// envelopeChange reads the envelope changes of a result and checks them against
+// the envelope the scanner saw.
+func (h *hookEntry) envelopeChange(req extRequest, orig any, root map[string]any, discard bool) ([]luaapi.Change, string, error) {
+	v := envelopeView(req.facts)
+
+	envelope, pending, err := hookEnvelope(hooks.Get2(orig, "envelope"), root["envelope"], v, len(req.facts.hooks.rcpts), discard)
+	if err != nil || len(envelope) == 0 && pending == "" {
+		return nil, "", err
+	}
+
+	if req.facts.milters == nil {
+		return nil, "", errors.New("no session")
+	}
+
+	_, err = v.apply(envelope)
+
+	return envelope, pending, err
+}
+
+func (h *hookEntry) stageEnvelope(req extRequest, envelope []luaapi.Change) {
 	if len(envelope) > 0 {
 		req.facts.milters.edits = append(req.facts.milters.edits, milterEdits{filter: "hook " + h.r.Name, envelope: envelope, decider: h.r.Label, silent: true})
+	}
+}
+
+// applyCommand stages the envelope changes of a result at mail or rcpt; like
+// those at data they are resolved again at the end of the message.
+func (h *hookEntry) applyCommand(req extRequest, orig any, root map[string]any, discard bool) error {
+	envelope, pending, err := h.envelopeChange(req, orig, root, discard)
+	if err != nil {
+		return err
+	}
+
+	h.stageEnvelope(req, envelope)
+
+	if pending != "" {
+		req.facts.prepend.stage([]string{mapMark + "hook " + h.r.Name + "\x00" + h.r.Label + "\x00" + pending})
 	}
 
 	return nil
@@ -719,29 +757,17 @@ func (h *hookEntry) describe(st map[string]any, stage string, req extRequest, su
 func hookEnvelopeOf(stage string, req extRequest, hs *hookSession) map[string]any {
 	f := req.facts
 
-	var from any
-	if f.sender != "" {
-		from = f.sender
+	// The changes of earlier entries show (M3.4 WP-9c).
+	v := envelopeView(f)
+
+	from := orNull(f.sender)
+	if v.senderChanged {
+		from = v.sender
 	}
 
-	to := hooks.Clone(hs.rcpts).([]any)
-	if to == nil {
-		to = []any{}
-	}
-
+	to := hookRecipients(hs.rcpts, v)
 	if stage == hooks.StageRcpt {
 		to = append(to, map[string]any{"address": req.rcpt, "parameters": esmtpParameters(f.rcptParams), "status": "pending", "decidedBy": "mta", "response": nil, "expansion": nil})
-	}
-
-	// At data the envelope shows the changes of earlier entries
-	// (M3.4 WP-9c): the outbound sender and the added recipients.
-	if stage == hooks.StageData {
-		v := envelopeView(f)
-		if v.senderChanged {
-			from = v.sender
-		}
-
-		to = hookRecipients(hs.rcpts, v)
 	}
 
 	return map[string]any{"from": map[string]any{"address": from, "parameters": esmtpParameters(f.mailParams)}, "to": to}

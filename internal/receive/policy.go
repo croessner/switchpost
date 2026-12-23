@@ -173,6 +173,9 @@ type prependSet struct {
 	heldLabel string
 	// dropRcpt is the scanner that discards the RCPT just accepted.
 	dropRcpt string
+	// mapRcpt is the scanner that gives it another address, its label and the
+	// address.
+	mapRcpt string
 }
 
 // list is the kept fields; nil without any.

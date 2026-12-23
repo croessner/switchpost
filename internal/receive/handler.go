@@ -413,13 +413,18 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	return s.finish(phaseMail, rp)
 }
 
-// mail decides MAIL FROM in the generation Mail pinned.
-func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
+// begins starts a transaction's own state; a refused MAIL opens none, and what it
+// left ends here.
+func (s *session) begins(from smtp.MailFrom) {
 	s.txn++
 	// The message's queue ID from here on (ARCHITECTURE "Milter protocol 6
 	// and standard macros"); it confirms no acceptance (M13.2).
 	s.qid = queuewire.NewID()
 	s.mailParams = from.Params
+
+	if s.milters != nil {
+		s.milters.edits = nil // a refused MAIL leaves none behind
+	}
 
 	s.prepend = &prependSet{log: s.logger(), noBcc: s.removeBcc}
 	// A fresh budget: an observation of the last message still queued
@@ -429,6 +434,11 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	// (draft-03 §5.8): a refused MAIL opens none, so nothing it wrote
 	// may reach the next one.
 	s.hooks.reset()
+}
+
+// mail decides MAIL FROM in the generation Mail pinned.
+func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
+	s.begins(from)
 
 	sender := ""
 	if !from.Path.Null {
@@ -518,7 +528,7 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	raw, dropped := s.rcpt(ctx, to), false
 	if raw.Code == 0 {
 		s.prepend.commit()
-		dropped = s.dropAccepted()
+		dropped = s.changeAccepted()
 	} else {
 		s.prepend.discard()
 	}

@@ -30,6 +30,9 @@ const (
 	opRemove        = "remove_recipient" // Lua: the ID of a listed final recipient
 	opRemoveAddress = "remove_address"   // Milter: the RCPT's or the final address
 	opRemoveOrigin  = "remove_origin"    // MTA hook: the number of the accepted RCPT
+	// opReplaceOrigin puts another address in the place of an accepted RCPT,
+	// with what its sender asked to be told (MTA hook, draft-03 §6.5).
+	opReplaceOrigin = "replace_origin"
 )
 
 // gone is the removal of one recipient of the view: by whom, in which entry,
@@ -66,13 +69,15 @@ func (v *envView) remove(c luaapi.Change) error {
 		}
 
 		v.mark(i)
-	case opRemoveOrigin:
+	case opRemoveOrigin, opReplaceOrigin:
 		i := position(c.ID, "o", v.origins)
-		if i < 0 || v.originGone(i) {
+		if i < 0 || !v.takeOut(i) {
 			return errEnvelope
 		}
 
-		v.removeOrigin(i)
+		if c.Op == opReplaceOrigin {
+			v.stand(i, c.Address)
+		}
 	case opRemoveAddress:
 		if !v.removeAddress(c.Address) {
 			v.ignored++
@@ -81,6 +86,43 @@ func (v *envView) remove(c luaapi.Change) error {
 
 	return nil
 }
+
+// takeOut ends an accepted RCPT, or the address that stands in its place; false
+// when it is out already.
+func (v *envView) takeOut(o int) bool {
+	if k, ok := v.stands[o]; ok {
+		i := len(v.accepted) + k
+		if _, out := v.gone[i]; out {
+			return false
+		}
+
+		v.mark(i)
+
+		return true
+	}
+
+	if v.originGone(o) {
+		return false
+	}
+
+	v.removeOrigin(o)
+
+	return true
+}
+
+// stand adds an address in the place of an RCPT.
+func (v *envView) stand(o int, addr string) {
+	if v.stands = maps.Clone(v.stands); v.stands == nil {
+		v.stands = map[int]int{}
+	}
+
+	v.stands[o] = len(v.added)
+	v.added = append(v.added, addr)
+	v.placed = append(slices.Clone(v.placed), len(v.added)-1)
+}
+
+// inPlace reports an added address that stands, or stood, for an RCPT.
+func (v envView) inPlace(added int) bool { return slices.Contains(v.placed, added) }
 
 func (v *envView) mark(i int) {
 	if v.gone == nil {
@@ -204,12 +246,22 @@ func (v envView) owes(g gone) bool { return !g.silent && !v.replaced(g.entry) }
 // its entry removed (RFC 3461 §4.1): what any of them asked to be told of,
 // NEVER only from all, and the original recipient of a single one.
 func (v envView) inherited(added int) (notify, orcpt string) {
+	for o, k := range v.stands {
+		if k == added {
+			via, _ := v.viaOf(o)
+
+			return via.Notify, via.ORCPT
+		}
+	}
+
 	words, asked, vias := map[string]bool{}, map[string]bool{}, map[int]queuewire.Via{}
 
 	for i, g := range v.gone {
 		if i < len(v.final) && g.entry == v.addedIn[added] {
 			for _, via := range v.final[i].Via {
-				vias[via.Origin] = via
+				if _, ok := v.stands[via.Origin]; !ok {
+					vias[via.Origin] = via
+				}
 			}
 		}
 	}
@@ -236,6 +288,19 @@ func (v envView) inherited(added int) (notify, orcpt string) {
 	}
 
 	return strings.Join(slices.Sorted(maps.Keys(words)), ","), orcpt
+}
+
+// viaOf is a path of an accepted RCPT, which carries its DSN parameters.
+func (v envView) viaOf(o int) (queuewire.Via, bool) {
+	for _, r := range v.final {
+		for _, via := range r.Via {
+			if via.Origin == o {
+				return via, true
+			}
+		}
+	}
+
+	return queuewire.Via{}, false
 }
 
 // defaultNotify is what an RCPT without NOTIFY asks for (RFC 3461 §4.1).
@@ -349,9 +414,10 @@ func removalAddress(m milter.Modification) (string, bool) {
 	return addr, m.Args == "" && addr != "" && (len(addr) == len(m.Value)-2 || addr == m.Value)
 }
 
-// hookRecipients is the recipient list a scanner sees at data: the RCPT
+// hookRecipients is the recipient list a scanner sees from the RCPTs on: the
 // commands with their outcome, then the added addresses, each removed one
-// with the status discarded (draft-03 §6.5: recipients never disappear).
+// with the status discarded (draft-03 §6.5: recipients never disappear) and a
+// replaced one with its new address and the one given in RCPT TO.
 func hookRecipients(rcpts []any, v envView) []any {
 	to, _ := hooks.Clone(rcpts).([]any)
 	if to == nil {
@@ -366,42 +432,67 @@ func hookRecipients(rcpts []any, v envView) []any {
 			continue
 		}
 
-		if v.originGone(origin) {
+		if k, ok := v.stands[origin]; ok {
+			m["originalRecipient"], m["address"], m["decidedBy"] = m["address"], v.added[k], v.addedBy[k]
+			m["status"] = v.statusOf(k)
+		} else if v.originGone(origin) {
 			m["status"] = "discarded"
 		}
 
 		origin++
 	}
 
-	for i, a := range v.added {
-		status := "accepted"
-		if _, ok := v.gone[len(v.accepted)+i]; ok {
-			status = "discarded"
-		}
-
-		to = append(to, map[string]any{"address": a, "parameters": map[string]any{}, "status": status, "decidedBy": v.addedBy[i], "response": nil, "expansion": nil})
+	for _, i := range v.tail() {
+		to = append(to, map[string]any{"address": v.added[i], "parameters": map[string]any{}, "status": v.statusOf(i), "decidedBy": v.addedBy[i], "response": nil, "expansion": nil})
 	}
 
 	return to
 }
 
-// hookRemoval is the change that discards recipient i of the list a scanner
-// saw; nothing else about an existing recipient may change.
-func hookRemoval(to []any, i, added int, after any, v envView) (luaapi.Change, bool) {
+// tail are the added addresses that stand for no RCPT, in order.
+func (v envView) tail() []int {
+	var out []int
+
+	for i := range v.added {
+		if !v.inPlace(i) {
+			out = append(out, i)
+		}
+	}
+
+	return out
+}
+
+func (v envView) statusOf(added int) string {
+	if _, ok := v.gone[len(v.accepted)+added]; ok {
+		return "discarded"
+	}
+
+	return "accepted"
+}
+
+// hookChange is what a scanner made of recipient i of the list it saw: it
+// discarded it, or gave an accepted RCPT another address. Nothing else about an
+// existing recipient may change. rcpts are the RCPT commands in the list.
+func hookChange(to []any, i, rcpts int, after any, v envView) (luaapi.Change, bool) {
 	before, _ := to[i].(map[string]any)
 	m, _ := hooks.Clone(after).(map[string]any)
 
-	if before["status"] != "accepted" || m["status"] != "discarded" {
+	addr, _ := m["address"].(string)
+	discarded := m["status"] == "discarded" && addr == before["address"]
+
+	if before["status"] != "accepted" || !discarded && m["status"] != "accepted" {
 		return luaapi.Change{}, false
 	}
 
-	m["status"], m["decidedBy"] = before["status"], before["decidedBy"]
+	m["status"], m["address"], m["decidedBy"] = before["status"], before["address"], before["decidedBy"]
 	if !hooks.Equal(before, m) {
 		return luaapi.Change{}, false
 	}
 
-	if i >= added {
-		return luaapi.Change{Op: opRemove, ID: "r" + strconv.Itoa(len(v.accepted)+i-added+1)}, true
+	if i >= rcpts {
+		k := len(v.accepted) + v.tail()[i-rcpts] + 1
+
+		return luaapi.Change{Op: opRemove, ID: "r" + strconv.Itoa(k)}, discarded
 	}
 
 	origin := 0
@@ -412,7 +503,12 @@ func hookRemoval(to []any, i, added int, after any, v envView) (luaapi.Change, b
 		}
 	}
 
-	return luaapi.Change{Op: opRemoveOrigin, ID: "o" + strconv.Itoa(origin)}, true
+	c := luaapi.Change{Op: opRemoveOrigin, ID: "o" + strconv.Itoa(origin)}
+	if !discarded {
+		c.Op, c.Address = opReplaceOrigin, addr
+	}
+
+	return c, true
 }
 
 // mayDiscard reports the exact grant that lets a scanner discard recipients:

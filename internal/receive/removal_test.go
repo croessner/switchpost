@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -357,4 +358,125 @@ func TestRemovedOriginCopies(t *testing.T) {
 	if !ok || len(c) != 1 || len(c[0].Via) != 1 || c[0].Via[0].Origin != 1 {
 		t.Errorf("copies: %+v %t", c, ok)
 	}
+}
+
+// TestHookAddressChange (M14, draft-03 §6.5): a scanner gives the sender another
+// address at mail and a recipient one at rcpt and again at data. The recipient
+// keeps its place and shows the address of RCPT TO; the new one is resolved
+// like an added one and takes over NOTIFY. A refused RCPT leaves no change, and
+// parameters are not the scanner's.
+func TestHookAddressChange(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		atData string
+		shown  []string
+	)
+
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		env, _ := body["envelope"].(map[string]any)
+		from, _ := env["from"].(map[string]any)
+		to, _ := env["to"].([]any)
+
+		switch body["stage"] {
+		case "mail":
+			return 200, `[{"op":"replace","path":"/envelope/from/address","value":"b@example.org"}]`
+		case "rcpt":
+			last, _ := to[len(to)-1].(map[string]any)
+			if last["address"] == "user@example.test" || last["address"] == "nobody@example.test" {
+				return 200, `[{"op":"replace","path":"/envelope/to/` + strconv.Itoa(len(to)-1) + `/address","value":"extra@example.test"}]`
+			}
+
+			return 204, ""
+		}
+
+		shown = append([]string{from["address"].(string)}, rcptViews(to)...)
+
+		if atData != "" {
+			return 200, atData
+		}
+
+		return 204, ""
+	})
+
+	reg := hookRegistration(t, s, config.HookSub{Stages: []string{"mail", "rcpt", "data"}, Properties: []string{"/envelope"}, OnFailure: "tempfail",
+		Grants: []config.HookGrant{{Path: "/envelope/from/address", Max: -1}, {Path: "/envelope/to/*/address", Max: -1}, {Path: "/envelope/to/*/parameters", Max: -1}, {Path: "/envelope/to/*/status", Values: []string{"discarded"}, Max: -1}}})
+
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		removalConfig(ic)
+
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.MailFromRules = []config.MailFromRule{{ID: "hook", Mode: "enforce", HookRef: "scanner"}}
+		ic.RcptRules = append([]config.RcptRule{{ID: "hook", Mode: "enforce", HookRef: "scanner"}}, ic.RcptRules...)
+		ic.EndOfMessageRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+	}, nil)
+
+	run := func(data string) string {
+		t.Helper()
+
+		mu.Lock()
+		atData = data
+		mu.Unlock()
+
+		c := dial(t, addrs["mx"])
+		defer func() { _ = c.c.Close() }()
+
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<other@example.test>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<nobody@example.test>"), "550 ")
+		expect(t, c.cmd("RCPT TO:<user@example.test> NOTIFY=NEVER"), "250 ")
+
+		return sendMessage(t, c, "Subject: t\r\n\r\nbody\r\n")
+	}
+
+	job := func(got string) queue.Job {
+		t.Helper()
+		expect(t, got, "250 2.0.0 Queued as ")
+
+		j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+
+		return j
+	}
+
+	j := job(run(""))
+	if ends(j) != "other,user-,extra" || origins(j) != "0 1:NEVER -1:NEVER" || j.Env.From != "a@example.org" || j.Env.Sender != "b@example.org" {
+		t.Errorf("replaced at rcpt: %s, %s, from %s for %s", ends(j), origins(j), j.Env.Sender, j.Env.From)
+	}
+
+	if got := strings.Join(shown, " "); got != "b@example.org other@example.test/<nil>/accepted/mta nobody@example.test/<nil>/failed/mta extra@example.test/user@example.test/accepted/scan" {
+		t.Errorf("shown at data: %s", got)
+	}
+
+	if j := job(run(`[{"op":"replace","path":"/envelope/to/2/address","value":"team@example.test"}]`)); ends(j) != "other,user-,user,extra" {
+		t.Errorf("replaced again: %s", ends(j))
+	}
+
+	if j := job(run(`[{"op":"replace","path":"/envelope/to/2/status","value":"discarded"}]`)); ends(j) != "other,user-" {
+		t.Errorf("discarded after all: %s", ends(j))
+	}
+
+	for name, p := range map[string]string{
+		"a refused RCPT": `[{"op":"replace","path":"/envelope/to/1/address","value":"extra@example.test"}]`,
+		"no mailbox":     `[{"op":"replace","path":"/envelope/to/0/address","value":"postmaster"}]`,
+		"no directory":   `[{"op":"replace","path":"/envelope/to/0/address","value":"nobody@example.test"}]`,
+		"parameters":     `[{"op":"add","path":"/envelope/to/0/parameters/NOTIFY","value":"NEVER"}]`,
+	} {
+		if got := run(p); !strings.HasPrefix(got, "451 ") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
+func rcptViews(to []any) []string {
+	var out []string
+
+	for _, r := range to {
+		m, _ := r.(map[string]any)
+		out = append(out, fmt.Sprintf("%v/%v/%v/%v", m["address"], m["originalRecipient"], m["status"], m["decidedBy"]))
+	}
+
+	return out
 }

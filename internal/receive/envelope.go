@@ -52,8 +52,10 @@ type envView struct {
 	gone        map[int]gone
 	goneOrigins map[int]gone
 	ignored     int
-	entries     int   // entries applied so far
-	addedIn     []int // per added address: the entry
+	stands      map[int]int // origin: the added address in its place
+	placed      []int       // the added addresses that stand or stood so
+	entries     int         // entries applied so far
+	addedIn     []int       // per added address: the entry
 }
 
 // addresses are the visible recipients of the view, in order.
@@ -102,7 +104,13 @@ func (v envView) apply(changes []luaapi.Change) (envView, error) {
 	out.gone, out.goneOrigins, out.ignored = maps.Clone(v.gone), maps.Clone(v.goneOrigins), 0
 
 	for _, c := range changes {
-		if c.Op == opRemove || c.Op == opRemoveAddress || c.Op == opRemoveOrigin {
+		if c.Op == opReplaceOrigin {
+			if _, err := smtp.ParseMailbox(c.Address); err != nil {
+				return v, errEnvelope
+			}
+		}
+
+		if c.Op == opRemove || c.Op == opRemoveAddress || c.Op == opRemoveOrigin || c.Op == opReplaceOrigin {
 			if err := out.remove(c); err != nil {
 				return v, err
 			}
@@ -175,72 +183,92 @@ func milterEnvelope(mods []milter.Modification) ([]milter.Modification, []luaapi
 	return content, envelope, nil
 }
 
-// hookEnvelope turns an MTA hook's resulting envelope at data into
-// envelope operations (M3.4 WP-9c): a changed sender address sets the
-// outbound sender; recipients appended with status accepted, an
-// address and no parameters are added. Any other envelope change is
-// not carried out and makes the result invalid: sender parameters, a
-// member of an existing recipient other than the status discarded where
-// the grant names it (M13.2), or an added recipient with more. added is the
-// position of the first recipient an earlier entry added.
-func hookEnvelope(before, after any, v envView, added int, discard bool) ([]luaapi.Change, error) {
+// hookEnvelope turns an MTA hook's resulting envelope into envelope operations
+// (M3.4 WP-9c, M13.2, M14): a changed sender address sets the outbound sender,
+// an accepted recipient is discarded where the grant names that status or gets
+// another address, and at data recipients appended with status accepted, an
+// address and no parameters are added. Anything else is not carried out and
+// makes the result invalid. pending is the new address of the RCPT under way,
+// which counts once it is accepted; rcpts are the RCPT commands in the list.
+func hookEnvelope(before, after any, v envView, rcpts int, discard bool) (out []luaapi.Change, pending string, err error) {
 	if hooks.Equal(before, after) {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	b, _ := before.(map[string]any)
 	a, _ := after.(map[string]any)
 
-	var out []luaapi.Change
-
-	bf, _ := b["from"].(map[string]any)
-	af, _ := a["from"].(map[string]any)
-
-	if !hooks.Equal(bf["parameters"], af["parameters"]) || len(af) != len(bf) {
-		return nil, errEnvelope
-	}
-
-	if !hooks.Equal(bf["address"], af["address"]) {
-		addr, ok := af["address"].(string)
-		if !ok {
-			return nil, errEnvelope
-		}
-
-		out = append(out, luaapi.Change{Op: "set_sender", Address: addr})
+	if out, err = hookSender(b["from"], a["from"]); err != nil {
+		return nil, "", err
 	}
 
 	bt, _ := b["to"].([]any)
 	at, _ := a["to"].([]any)
 
 	if len(at) < len(bt) {
-		return nil, errEnvelope
+		return nil, "", errEnvelope
 	}
 
 	for i, r := range at {
-		if i < len(bt) {
-			if hooks.Equal(bt[i], r) {
-				continue
+		switch {
+		case i >= len(bt):
+			addr, ok := addedRecipient(r)
+			if !ok {
+				return nil, "", errEnvelope
 			}
 
-			c, ok := hookRemoval(bt, i, added, r, v)
-			if !ok || !discard {
-				return nil, errEnvelope
+			out = append(out, luaapi.Change{Op: "add_recipient", Address: addr})
+		case hooks.Equal(bt[i], r):
+		case hooks.Get2(bt[i], "status") == "pending":
+			if pending, err = pendingAddress(bt[i], r); err != nil {
+				return nil, "", err
+			}
+		default:
+			c, ok := hookChange(bt, i, rcpts, r, v)
+			if !ok || c.Op != opReplaceOrigin && !discard {
+				return nil, "", errEnvelope
 			}
 
 			out = append(out, c)
-
-			continue
 		}
-
-		addr, ok := addedRecipient(r)
-		if !ok {
-			return nil, errEnvelope
-		}
-
-		out = append(out, luaapi.Change{Op: "add_recipient", Address: addr})
 	}
 
-	return out, nil
+	return out, pending, nil
+}
+
+func hookSender(before, after any) ([]luaapi.Change, error) {
+	b, _ := before.(map[string]any)
+	a, _ := after.(map[string]any)
+
+	if !hooks.Equal(b["parameters"], a["parameters"]) || len(a) != len(b) {
+		return nil, errEnvelope
+	}
+
+	if hooks.Equal(b["address"], a["address"]) {
+		return nil, nil
+	}
+
+	addr, ok := a["address"].(string)
+	if !ok {
+		return nil, errEnvelope
+	}
+
+	return []luaapi.Change{{Op: "set_sender", Address: addr}}, nil
+}
+
+// pendingAddress is the new address of the RCPT under way; nothing else of it
+// is the scanner's to change.
+func pendingAddress(before, after any) (string, error) {
+	b, _ := before.(map[string]any)
+	m, _ := hooks.Clone(after).(map[string]any)
+	addr, _ := m["address"].(string)
+
+	m["address"], m["decidedBy"] = b["address"], b["decidedBy"]
+	if _, err := smtp.ParseMailbox(addr); err != nil || !hooks.Equal(b, m) {
+		return "", errEnvelope
+	}
+
+	return addr, nil
 }
 
 // addedRecipient is the address of an appended recipient: status

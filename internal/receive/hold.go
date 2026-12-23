@@ -25,6 +25,8 @@ const (
 	holdMark = "\x00hold\x00"
 	// dropMark marks the discard of the RCPT under way (M14).
 	dropMark = "\x00drop\x00"
+	// mapMark marks a new address for the RCPT under way.
+	mapMark = "\x00map\x00"
 	// labelMark stands before the label of a scanner that holds.
 	labelMark = "\x00label\x00"
 )
@@ -97,6 +99,12 @@ func (p *prependSet) discardMessage(source string) {
 
 // keep puts a staged hold of an accepted command into force.
 func (p *prependSet) keep(staged string) bool {
+	if change, ok := strings.CutPrefix(staged, mapMark); ok {
+		p.mapRcpt = change
+
+		return true
+	}
+
 	if source, ok := strings.CutPrefix(staged, dropMark); ok {
 		p.dropRcpt = source
 
@@ -116,20 +124,31 @@ func (p *prependSet) keep(staged string) bool {
 	return ok
 }
 
-// dropAccepted ends the RCPT just accepted where a scanner discarded it: it
-// is published with its recorded end and without a report (draft-03 §6.4).
-func (s *session) dropAccepted() bool {
-	if s.prepend == nil || s.prepend.dropRcpt == "" || s.milters == nil {
+// changeAccepted carries out what a scanner decided about the RCPT just
+// accepted: another address in its place, or its end, with its recorded end and
+// without a report (draft-03 §§6.4, 6.5).
+func (s *session) changeAccepted() (dropped bool) {
+	if s.prepend == nil || s.milters == nil {
 		return false
 	}
 
-	s.milters.edits = append(s.milters.edits, milterEdits{
-		filter: s.prepend.dropRcpt, silent: true,
-		envelope: []luaapi.Change{{Op: opRemoveOrigin, ID: "o" + strconv.Itoa(s.origins)}},
-	})
-	s.prepend.dropRcpt = ""
+	id := "o" + strconv.Itoa(s.origins)
 
-	return true
+	if p := s.prepend.mapRcpt; p != "" {
+		filter, rest, _ := strings.Cut(p, "\x00")
+		label, addr, _ := strings.Cut(rest, "\x00")
+
+		s.milters.edits = append(s.milters.edits, milterEdits{filter: filter, silent: true, decider: label, envelope: []luaapi.Change{{Op: opReplaceOrigin, ID: id, Address: addr}}})
+	}
+
+	if source := s.prepend.dropRcpt; source != "" {
+		s.milters.edits = append(s.milters.edits, milterEdits{filter: source, silent: true, envelope: []luaapi.Change{{Op: opRemoveOrigin, ID: id}}})
+		dropped = true
+	}
+
+	s.prepend.mapRcpt, s.prepend.dropRcpt = "", ""
+
+	return dropped
 }
 
 // held records a HOLD result of a rule of the later stages, whose message is

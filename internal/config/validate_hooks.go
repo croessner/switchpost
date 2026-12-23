@@ -330,6 +330,9 @@ func validateDSNGrant(s HookSub, g HookGrant, gp Path, fail func(Code, Path, str
 	}
 }
 
+// outsideTransaction reports a stage without a sender or recipients.
+func outsideTransaction(st string) bool { return st != "mail" && st != "rcpt" && st != "data" }
+
 // contentGrant reports a change of the message.
 func contentGrant(path string) bool { return path == "/message" || below(path, contentGrants) }
 
@@ -455,7 +458,7 @@ func validateHookGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 		validateActionValues(s, g.Values, p.Child("hooks.values"), fail)
 	}
 
-	if g.Relax && (g.Path != "/action" || slices.ContainsFunc(s.Stages, func(st string) bool { return st != "mail" && st != "rcpt" && st != "data" })) {
+	if g.Relax && (g.Path != "/action" || slices.ContainsFunc(s.Stages, outsideTransaction)) {
 		fail(CodeConflict, p.Child("hooks.relax"), "on /action in a subscription for mail, rcpt or data only: a quarantine is all there is to relax, since a refusal ends the list before the scanner")
 	}
 
@@ -476,19 +479,21 @@ func validateGrantPath(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 	content := contentGrant(g.Path)
 	// Envelope changes at data (M3.4 WP-9c): a new outbound sender and
 	// added recipients, resolved again like a Lua change.
-	envelope := slices.Contains([]string{"/envelope/from/address", "/envelope/to/*", discardGrant}, g.Path)
+	envelope := slices.Contains([]string{"/envelope/from/address", "/envelope/to/*", "/envelope/to/*/address", discardGrant}, g.Path)
 
 	switch {
 	case slices.ContainsFunc(s.Stages, outboundStage):
 		// validateOutboundSub checks outbound grants.
-	case (content || envelope) && (len(s.Stages) != 1 || s.Stages[0] != "data"):
+	case content:
 		only(s, "data", p, fail)
+	case envelope && slices.ContainsFunc(s.Stages, outsideTransaction):
+		fail(CodeConflict, p.Child("hooks.path"), "an envelope grant in a subscription for mail, rcpt or data only")
 	case g.Path == discardGrant && (len(g.Values) != 1 || g.Values[0] != "discarded"):
 		fail(CodeInvalidValue, p.Child("hooks.values"), "[discarded]: the only status change at data (draft-03 §6.5)")
 	case below(g.Path, []string{"/capabilities"}):
 		only(s, "ehlo", p, fail)
-	case !content && !envelope && !below(g.Path, hookGrantable):
-		fail(CodeValueNotImplemented, p.Child("hooks.path"), "/action, /response, /ext, "+strings.Join(contentGrants, ", ")+" or a path below one, /message, /capabilities, /envelope/from/address, /envelope/to/* or /envelope/to/*/status; other changes are not carried out yet")
+	case !envelope && !below(g.Path, hookGrantable):
+		fail(CodeValueNotImplemented, p.Child("hooks.path"), "/action, /response, /ext, "+strings.Join(contentGrants, ", ")+" or a path below one, /message, /capabilities, /envelope/from/address, /envelope/to/*, /envelope/to/*/address or /envelope/to/*/status; other changes are not carried out yet")
 	}
 }
 
