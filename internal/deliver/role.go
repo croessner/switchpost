@@ -392,7 +392,7 @@ func routeTLS(r config.Route, profiles map[string]config.TLSProfile) (*smtp.Clie
 		// DANE applies per exchanger on top (deliver/dane.go).
 		return unverifiedTLS(host, policy == "encrypt"), nil
 	case "fingerprint":
-		return pinnedTLS(host, r.SPKI), nil
+		return pinVerifiedTLS(host, r.SPKI), nil
 	}
 
 	cfg, err := credfile.ClientTLS(profiles[string(r.TLSProfile)], host)

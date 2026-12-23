@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -192,6 +193,30 @@ func (o own) dialer(local netip.Addr) *net.Dialer {
 	}
 
 	return d
+}
+
+// connect dials a name's addresses. When none answers and one of them is an own
+// input, that is the reason, not what another address said.
+func (o own) connect(ctx context.Context, network, address string) (net.Conn, error) {
+	var met atomic.Bool
+
+	d := o.dialer(netip.Addr{})
+	control := d.ControlContext
+	d.ControlContext = func(ctx context.Context, network, address string, c syscall.RawConn) error {
+		err := control(ctx, network, address, c)
+		if errors.Is(err, errOwnEndpoint) {
+			met.Store(true)
+		}
+
+		return err
+	}
+
+	c, err := d.DialContext(ctx, network, address)
+	if err != nil && met.Load() {
+		return nil, errOwnEndpoint
+	}
+
+	return c, err
 }
 
 func (o own) dial(ctx context.Context, network, address string) (net.Conn, error) {

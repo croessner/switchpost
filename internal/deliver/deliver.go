@@ -306,7 +306,7 @@ func New(cfg Config) *Service {
 
 	if cfg.Dial == nil {
 		cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			return s.own.Load().dialer(netip.Addr{}).DialContext(ctx, network, address)
+			return s.own.Load().connect(ctx, network, address)
 		}
 	}
 

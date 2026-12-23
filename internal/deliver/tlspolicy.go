@@ -105,9 +105,9 @@ func authenticates(ct *smtp.ClientTLS) bool {
 	return ct != nil && ct.Required && ct.Config != nil && (!ct.Config.InsecureSkipVerify || ct.Config.VerifyConnection != nil)
 }
 
-// pinnedTLS trusts exactly the public keys whose SHA-256 it lists: the pins
+// pinVerifiedTLS trusts exactly the public keys whose SHA-256 it lists: the pins
 // replace the chain and the name, and no valid chain replaces them.
-func pinnedTLS(host string, pins []string) *smtp.ClientTLS {
+func pinVerifiedTLS(host string, pins []string) *smtp.ClientTLS {
 	keys := make([]string, len(pins))
 	for i, p := range pins {
 		keys[i] = config.FingerprintKey(p)

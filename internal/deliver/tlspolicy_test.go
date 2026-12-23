@@ -107,7 +107,7 @@ func TestPolicyMapMX(t *testing.T) {
 	}
 
 	verify := &smtp.ClientTLS{Config: &tls.Config{RootCAs: ca.Pool(), MinVersion: tls.VersionTLS12}, Required: true}
-	profiles := map[string]tlsProfile{"verified": {tls: verify}, "pinned": {tls: pinnedTLS("", []string{pinOf(t, wrong)})}}
+	profiles := map[string]tlsProfile{"verified": {tls: verify}, "pinned": {tls: pinVerifiedTLS("", []string{pinOf(t, wrong)})}}
 	policies := map[string]lookup.Map{"m": lookup.Static{"good.test": {"verified"}, "wrong.test": {"verified"}, "pins.test": {"pinned"}, "shared.test": {"verified"}}}
 
 	ids := map[string]queue.QueueID{}
@@ -141,7 +141,7 @@ func TestPolicyMapMX(t *testing.T) {
 // and no published policy weakens the operator's.
 func TestExchangerTLS(t *testing.T) {
 	verify := &smtp.ClientTLS{Config: &tls.Config{MinVersion: tls.VersionTLS12}, Required: true}
-	pins := pinnedTLS("", []string{"aa"})
+	pins := pinVerifiedTLS("", []string{"aa"})
 	may := unverifiedTLS("", false)
 
 	for name, tc := range map[string]struct {

@@ -143,15 +143,23 @@ func (s *Service) dialHop(ctx context.Context, src Source, network, addr string)
 		return nil, errFamilyDisabled
 	}
 
+	return s.dialEach(ctx, src, ordered, uint16(port))
+}
+
+// dialEach tries a next hop's addresses in order. An own input among them is the
+// reason of a failure, whatever the others said.
+func (s *Service) dialEach(ctx context.Context, src Source, addrs []netip.Addr, port uint16) (net.Conn, error) {
 	var last error
 
-	for _, a := range ordered {
-		c, err := s.dialAddr(ctx, src, netip.AddrPortFrom(a, uint16(port)))
+	for _, a := range addrs {
+		c, err := s.dialAddr(ctx, src, netip.AddrPortFrom(a, port))
 		if err == nil {
 			return c, nil
 		}
 
-		last = err
+		if last == nil || !errors.Is(last, errOwnEndpoint) {
+			last = err
+		}
 	}
 
 	return nil, last
