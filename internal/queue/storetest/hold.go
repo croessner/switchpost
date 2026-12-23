@@ -1030,3 +1030,48 @@ func checkRemoved(t *testing.T, j queue.Job, ev []queue.Event) {
 		t.Errorf("evidence %+v", ev)
 	}
 }
+
+// testHookData (M14): what scanners keep is published with a message and
+// survives a restart; a lease adds and removes namespaces without touching the
+// others, and a stale one changes nothing.
+func testHookData(f *fixture) {
+	t := f.t
+	env := envelope(2, "a")
+	env.Recipients[1].Route = "b"
+	env.HookData = `{"ext":{"org.a":{"n":1}}}`
+
+	_, qid := f.publish(env, body)
+	f.reopen()
+
+	is := func(want string) {
+		t.Helper()
+
+		if got := f.job(qid).Env.HookData; got != want {
+			t.Errorf("hook data %s, want %s", got, want)
+		}
+	}
+	is(env.HookData)
+
+	one, two := f.leaseOf(qid, "a", 0), f.leaseOf(qid, "b", 1)
+
+	if err := f.s.KeepHookData(f.ctx, queue.Token(one.Token), `{"traceId":"t1","ext":{"org.b":{"x":"y"}}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.s.KeepHookData(f.ctx, queue.Token(two.Token), `{"traceId":"t2","ext":{"org.a":null,"org.c":{}}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	f.reopen()
+	is(`{"traceId":"t1","ext":{"org.b":{"x":"y"},"org.c":{}}}`)
+
+	if err := f.s.KeepHookData(f.ctx, queue.Token(one.Token), `{"ext":{"org.d":1}}`); !errors.Is(err, queue.ErrConflict) {
+		t.Errorf("no object: %v", err)
+	}
+
+	f.report(one, 0, queue.OutcomeDelivered)
+
+	if err := f.s.KeepHookData(f.ctx, queue.Token(one.Token), `{"ext":{"org.d":{}}}`); !errors.Is(err, queue.ErrStaleToken) {
+		t.Errorf("stale lease: %v", err)
+	}
+}

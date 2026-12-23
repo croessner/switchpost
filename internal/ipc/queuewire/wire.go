@@ -438,6 +438,9 @@ type Envelope struct {
 	From       string      `json:"from"`
 	Recipients []Recipient `json:"recipients"`
 	EightBit   bool        `json:"eight_bit,omitempty"`
+	// HookData is what scanners keep with the message (HookData.Encode, M14); an
+	// older queue refuses it.
+	HookData string `json:"hook_data,omitempty"`
 	// Provenance is the message's origin (Provenance.Encode); an older
 	// queue refuses it as an unknown field.
 	Provenance string `json:"provenance,omitempty"`
@@ -699,6 +702,13 @@ type LeaseRecipient struct {
 	// the hosted address Original (M6.1): srsmail forwards it as the
 	// producer's own alias expansion.
 	Alias bool `json:"alias,omitempty"`
+	// Due is when this attempt was scheduled, DelayAt when the next delay
+	// notice is, LastAt and Last the time and Evidence of the last attempt,
+	// for outbound hooks (M14). An older deliver refuses them.
+	Due     time.Time `json:"due,omitzero"`
+	DelayAt time.Time `json:"delay_at,omitzero"`
+	LastAt  time.Time `json:"last_at,omitzero"`
+	Last    string    `json:"last,omitempty"`
 }
 
 // Lease answers Reserve.
@@ -752,6 +762,9 @@ type Lease struct {
 	Trace   string  `json:"trace,omitempty"`
 	Attempt int64   `json:"attempt,omitempty"`
 	Prior   []int64 `json:"prior,omitempty"`
+	// HookData is what scanners keep with the message (M14); an older deliver
+	// refuses it.
+	HookData string `json:"hook_data,omitempty"`
 	// Provenance is the message's origin (Provenance.Encode), present only
 	// when it was recorded; an older deliver refuses it.
 	Provenance string `json:"provenance,omitempty"`
@@ -890,6 +903,9 @@ func ValidEvidence(s string) bool {
 type Report struct {
 	Token   string   `json:"token"`
 	Results []Result `json:"results"`
+	// HookData are the namespaces outbound hooks changed (MergeHookData, M14);
+	// an older queue refuses them.
+	HookData string `json:"hook_data,omitempty"`
 }
 
 // Reported answers a Report. Brakes are accepted queue.pace advice for

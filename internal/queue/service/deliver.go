@@ -105,6 +105,13 @@ func (s *Service) report(c *ipc.Conn, m ipc.Message) error {
 			}
 		}
 
+		// What scanners keep is lost rather than the outcome of the attempt.
+		if req.HookData != "" {
+			if kerr := s.cfg.Store.KeepHookData(ctx, queue.Token(req.Token), req.HookData); kerr != nil && s.cfg.OnHookData != nil {
+				s.cfg.OnHookData(string(info.QID), kerr)
+			}
+		}
+
 		if err = s.cfg.Store.Report(ctx, queue.Token(req.Token), stored); err == nil && known && ierr == nil {
 			s.out.report(info.Route, queue.Token(req.Token), res, s.cfg.Clock.Now())
 			s.reported(ctx, info, res, soft)
@@ -391,6 +398,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		}
 
 		w := wireLease(j, c, l)
+		s.history(ctx, j, &w)
 		w.Unadmitted = unadmitted
 
 		s.traceLease(ctx, &w, j, l)
@@ -615,10 +623,34 @@ func firstDomain(c *queue.Candidate) {
 	c.Rcpts, c.Addrs = rcpts, addrs
 }
 
+// history adds the last attempt of the lease's recipients, for outbound hooks.
+// Only a retry has one; without it the lease goes on.
+func (s *Service) history(ctx context.Context, j queue.Job, w *queuewire.Lease) {
+	for k := range w.Recipients {
+		r := &w.Recipients[k]
+		if j.Rcpts[r.Index].Attempts <= 1 {
+			continue
+		}
+
+		ev, err := s.cfg.Store.Events(ctx, queue.QueueID(j.QID), r.Index, 1)
+		if err != nil {
+			return
+		}
+
+		for _, e := range slices.Backward(ev) {
+			if e.Recipient == r.Index && e.Evidence != "" {
+				r.LastAt, r.Last = e.At, e.Evidence
+
+				break
+			}
+		}
+	}
+}
+
 func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	w := queuewire.Lease{
 		Token: l.Token, QueueID: string(c.QID), Route: c.Route, Deadline: l.Deadline, FixedEnd: l.FixedEnd,
-		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, RedirectInput: j.Env.RedirectInput, RedirectMarker: j.Env.RedirectMarker, RedirectRoute: j.Env.RedirectRoute, SRSMode: srsMode(j.Env, c.Route), Prepared: j.Env.Prepared, DKIM2: j.Env.DKIM2, Provenance: j.Env.Provenance, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
+		From: j.Env.From, EightBit: j.Env.EightBit, SMTPUTF8: j.Env.SMTPUTF8, UTF8Header: j.Env.UTF8Header, RequireTLS: j.Env.RequireTLS, TLSOptional: j.Env.TLSOptional, RedirectInput: j.Env.RedirectInput, RedirectMarker: j.Env.RedirectMarker, RedirectRoute: j.Env.RedirectRoute, SRSMode: srsMode(j.Env, c.Route), Prepared: j.Env.Prepared, DKIM2: j.Env.DKIM2, Provenance: j.Env.Provenance, HookData: j.Env.HookData, Ret: j.Env.Ret, EnvID: j.Env.EnvID, Length: j.Len, SHA256: j.Sum,
 	}
 
 	// An administrative alert is no DSN: it passes the ordinary
@@ -653,7 +685,7 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 		lr := queuewire.LeaseRecipient{
 			Index: i, Address: r.Effective, Attempts: max(info.Attempts-1, 0),
 			Code: info.Code, Enhanced: info.Enhanced, Expires: info.Expires, Hidden: r.Hidden(), Binding: info.Binding,
-			Selected: info.Selected,
+			Selected: info.Selected, Due: info.Due, DelayAt: info.DelayAt,
 		}
 
 		// Alias status is the paths' own, even when the expansion led

@@ -6,22 +6,27 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/hookhost"
+	"github.com/croessner/switchpost/internal/hooks"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
+	"github.com/croessner/switchpost/internal/queue/service"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -113,6 +118,7 @@ func (s *scanner) regAs(t *testing.T, name string, subs ...config.HookSub) *hook
 		RegistrationURL: s.srv.URL + "/registrations", LoopbackPlaintext: true, Bearer: config.SecretFile(token),
 		Timeout: config.Duration(2 * time.Second), TTL: config.Duration(time.Hour), RenewBefore: config.Duration(time.Minute),
 		MaxReplyBytes: 65536, MaxRetries: 0, RetryInterval: config.Duration(20 * time.Millisecond), Subscriptions: subs,
+		MaxMessageBytes: 1 << 20, WorkingSetBytes: 1 << 26,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -643,5 +649,172 @@ func TestHookStateReport(t *testing.T) {
 		if h.status != want || (h.response == nil) != (report != "") {
 			t.Errorf("report %q: status %s response %v, want %s", report, h.status, h.response, want)
 		}
+	}
+}
+
+// TestOutboundHookData (M14, draft-03 §§5.2, 5.4, 5.8): outbound scanners see
+// what was kept with the message, its parameters and, on a retry, the last
+// attempt; what they add is there for the next attempt.
+func TestOutboundHookData(t *testing.T) {
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if ext, _ := body["ext"].(map[string]any); body["stage"] == "route" && ext["org.out"] == nil {
+			return 200, `[{"op":"add","path":"/ext/org.out","value":{"seen":1}},{"op":"replace","path":"/traceId","value":"T-1"}]`
+		}
+
+		return 204, ""
+	})
+
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) {
+		c.Retry = queue.RetryPolicy{InitialInterval: 50 * time.Millisecond, MaxInterval: time.Second, MaxAttempts: 5, MaxAge: time.Hour}
+	})
+
+	var tries atomic.Int32
+
+	p := &peer{rcpt: func(string) string {
+		if tries.Add(1) == 1 {
+			return "451 4.3.0 later"
+		}
+
+		return "250 2.1.5 ok"
+	}, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
+	addr := p.listen(t, "tcp", "127.0.0.1:0")
+
+	qid := f.publish("a@example.test", message, "relay", "a@remote.test")
+	f.delivererWith(map[string]Route{"relay": {NextHop: addr}}, s.reg(t, config.HookSub{
+		Stages: []string{"route", "delivery"}, Properties: []string{"/envelope", "/ext", "/traceId"}, OnFailure: "tempfail",
+		Grants: []config.HookGrant{{Path: "/ext", Max: -1}, {Path: "/traceId", Max: -1}},
+	}))
+
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State.Final() })
+	if j.Env.HookData != `{"traceId":"T-1","ext":{"org.out":{"seen":1}}}` {
+		t.Errorf("kept %s", j.Env.HookData)
+	}
+
+	at := func(body map[string]any, path string) string {
+		ptr, _ := hooks.ParsePointer(path)
+		v, _ := hooks.Get(body, ptr)
+		b, _ := json.Marshal(v)
+
+		return string(b)
+	}
+
+	route, delivery := s.requests("route"), s.requests("delivery")
+	if len(route) != 2 || len(delivery) != 2 {
+		t.Fatalf("%d route and %d delivery requests", len(route), len(delivery))
+	}
+
+	host, port, _ := net.SplitHostPort(addr)
+
+	for i, tc := range []struct {
+		body map[string]any
+		want map[string]string
+	}{
+		{route[0], map[string]string{"/traceId": "null", "/ext": "{}", "/envelope/to/0/lastAttempt": "null", "/envelope/from/parameters/SIZE": `"` + strconv.Itoa(len(message)) + `"`}},
+		{delivery[0], map[string]string{"/traceId": `"T-1"`, "/ext/org.out/seen": "1", "/envelope/to/0/lastAttempt/remote/port": port, "/envelope/to/0/response/code": "451"}},
+		{route[1], map[string]string{
+			"/traceId": `"T-1"`, "/ext/org.out/seen": "1", "/envelope/to/0/attempts": "1", "/envelope/to/0/lastAttempt/remote/ip": `"` + host + `"`,
+			"/envelope/to/0/lastAttempt/remote/port": port, "/envelope/to/0/lastAttempt/sourceIp": `"127.0.0.1"`, "/envelope/to/0/lastAttempt/tls": "null",
+		}},
+	} {
+		for path, want := range tc.want {
+			if got := at(tc.body, path); got != want {
+				t.Errorf("request %d %s: %s, want %s", i, path, got, want)
+			}
+		}
+	}
+}
+
+// TestOutboundHookContent (M14, draft-03 §6.7): at transmit a scanner changes the
+// copy of this transaction only, the next attempt starts from the queued
+// message; at dsn it changes the report. A message above its limit fails the
+// scanner, never the filter that looks into it.
+func TestOutboundHookContent(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		texts []string
+	)
+
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		ptr, _ := hooks.ParsePointer("/message/bodyValues/1/value")
+		v, _ := hooks.Get(body, ptr)
+		text, _ := v.(string)
+		texts = append(texts, fmt.Sprint(body["stage"], ":", text))
+
+		return 200, `[{"op":"replace","path":"/message/bodyValues/1/value","value":"changed at ` + fmt.Sprint(body["stage"]) + `"},` +
+			`{"op":"add","path":"/message/headers/0","value":{"name":"X-Scan","value":" ` + strconv.Itoa(len(texts)) + `"}}]`
+	})
+
+	run := func(limit int64, p *peer) (*fixture, *hookhost.Reg) {
+		f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) {
+			c.Retry = queue.RetryPolicy{InitialInterval: 50 * time.Millisecond, MaxInterval: time.Second, MaxAttempts: 5, MaxAge: time.Hour}
+		})
+
+		sub := func(stage string) config.HookSub {
+			return config.HookSub{Stages: []string{stage}, Properties: []string{"/message/bodyValues"}, Grants: []config.HookGrant{{Path: "/message", Max: -1}}, OnFailure: "tempfail",
+				Filter: config.HookFilter{HookCondition: config.HookCondition{Subject: "synthetic"}}}
+		}
+
+		reg := s.reg(t, sub("transmit"), sub("dsn"))
+		reg.MaxMessage = limit
+		f.delivererWith(map[string]Route{"relay": {NextHop: p.listen(t, "tcp", "127.0.0.1:0")}}, reg)
+
+		return f, reg
+	}
+
+	tries := 0
+	p := &peer{rcpt: func(a string) string {
+		if a == "x@remote.test" {
+			return "550 5.1.1 unknown"
+		}
+
+		return "250 2.1.5 ok"
+	}, final: func([]string) []string {
+		if tries++; tries == 1 {
+			return []string{"451 4.3.0 later"}
+		}
+
+		return []string{"250 2.0.0 queued"}
+	}}
+
+	f, _ := run(1<<20, p)
+	failed := f.publish("a@example.test", message, "relay", "x@remote.test")
+	f.waitFinal(failed, func(j filestore.Job) bool { return j.Rcpts[0].State.Final() })
+
+	qid := f.publish("a@example.test", message, "relay", "a@remote.test")
+	f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].State.Final() })
+
+	rep := f.publishEnv(queue.Envelope{Report: &queue.ReportOf{QueueID: failed, Recipients: []int{0}}}, message, "relay", "a@example.test")
+	f.waitFinal(rep, func(j filestore.Job) bool { return j.Rcpts[0].State.Final() })
+
+	changed := func(n int, stage string) string {
+		return "X-Scan: " + strconv.Itoa(n) + "\r\nSubject: synthetic\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\nMIME-Version: 1.0\r\n\r\nchanged at " + stage + "\r\n"
+	}
+
+	p.mu.Lock()
+	if want := []string{changed(2, "transmit"), changed(3, "transmit"), changed(4, "dsn")}; !slices.Equal(p.messages, want) {
+		t.Errorf("sent %q, want %q", p.messages, want)
+	}
+	p.mu.Unlock()
+
+	mu.Lock()
+	if want := []string{"transmit:.leading dot\nbody\n", "transmit:.leading dot\nbody\n", "transmit:.leading dot\nbody\n", "dsn:.leading dot\nbody\n"}; !slices.Equal(texts, want) {
+		t.Errorf("shown %q", texts)
+	}
+	mu.Unlock()
+
+	// Too large for the scanner: tempfail keeps the message, unsent.
+	q := &peer{rcpt: p.rcpt, final: p.final}
+	f, _ = run(10, q)
+	qid = f.publish("a@example.test", message, "relay", "a@remote.test")
+	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Failures > 0 })
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if j.Rcpts[0].Reason != reasonHookSkipped || len(q.messages) != 0 {
+		t.Errorf("too large: %+v, sent %q", j.Rcpts[0], q.messages)
 	}
 }

@@ -3,6 +3,7 @@ package deliver
 import (
 	"crypto/tls"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -73,7 +74,38 @@ func (a *run) evidence(route Route, t *target, conn net.Conn, ct *smtp.ClientTLS
 		add("tls", "none")
 	}
 
+	add("cipher", cipherName(res.TLS))
+
+	port, source := endpoints(conn)
+	add("port", port)
+	add("source", source)
+
 	return b.String()
+}
+
+func cipherName(st *tls.ConnectionState) string {
+	if st == nil {
+		return ""
+	}
+
+	return tls.CipherSuiteName(st.CipherSuite)
+}
+
+// endpoints are the peer's port and the local address of a TCP connection.
+func endpoints(conn net.Conn) (port, source string) {
+	if conn == nil || conn.RemoteAddr() == nil || conn.RemoteAddr().Network() != "tcp" {
+		return "", ""
+	}
+
+	if ap, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil {
+		port = strconv.Itoa(int(ap.Port()))
+	}
+
+	if local := conn.LocalAddr(); local != nil {
+		source = hostOf(local.String())
+	}
+
+	return port, source
 }
 
 // prove records the last session's evidence with the results it decided.

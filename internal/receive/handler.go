@@ -886,7 +886,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		QueueID: s.qid,
-		Trace:   s.trace.SpanContext().String(), Provenance: s.provenance(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
+		Trace:   s.trace.SpanContext().String(), Provenance: s.provenance(), HookData: s.hooks.kept(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
 		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
@@ -949,7 +949,7 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 // routes and return bindings (up to 16 of 512 bytes, M6.1), many findings
 // or the origin of the message.
 func crowded(b cleanupwire.Begin) bool {
-	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0 || len(b.Findings) > 8 || b.Provenance != ""
+	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0 || len(b.Findings) > 8 || b.Provenance != "" || b.HookData != ""
 }
 
 // splitBegin decides which recipient batches go in their own frames and

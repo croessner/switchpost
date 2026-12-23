@@ -195,7 +195,8 @@ func Run(ctx context.Context, o Options) error {
 		Reports: reports,
 		Advice:  lua, Classes: classLimits(ic),
 		OnPublish: tel.onPublish, OnReplay: tel.onReplay, OnReport: tel.onReport, OnCopyFailure: tel.copyFailed, OneDomain: mx, SignSubmitted: ic.DKIM2.Enabled && ic.DKIM2.Sign, SignNullSender: ic.DKIM2.NullSenderAccounts, ForwardReturn: forwardReturn(ic.DKIM2), AliasReturn: ic.AliasForwardReturn, ForwardBatch: forwardBatch(ic.DKIM2), FinalRoutes: finalRoutes(o.Routes), SRSModes: srsModes(o.Routes), SRSMarkers: srsMarkers(o.Routes), OneRecipient: perRecipient(o.Routes), RecipientCaps: recipientCaps(o.Routes), Bindings: bindings, OnBindingWait: tel.onBindingWait,
-		Store: st, Retry: policy, SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Instance: o.Instance, Generation: o.Generation, Drain: ShutdownBudget,
+		OnHookData: func(qid string, err error) { o.Log.Warn("hook data not kept", "queue_id", qid, "error", err) },
+		Store:      st, Retry: policy, SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Instance: o.Instance, Generation: o.Generation, Drain: ShutdownBudget,
 		Outage: service.Outage{
 			Threshold: int(ic.TargetOutage.FailureThreshold), Pause: ic.TargetOutage.Pause.Std(), MaxProbes: int(ic.TargetOutage.MaxProbes),
 			OnPause: tel.onPause, OnProbe: tel.onProbe,

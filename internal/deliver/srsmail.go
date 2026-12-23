@@ -276,6 +276,9 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 		// edited copy's growth is reserved before it is built.
 		queued := content
 
+		content, sendIdx = a.hookMessage(ctx, content, nil, sendIdx)
+		a.envTo(env, sendIdx)
+
 		content, sendIdx, release := a.luaReserved(ctx, s, route, env, content, srsSize(queued), sendIdx, results)
 		if len(sendIdx) == 0 {
 			return results
@@ -304,6 +307,9 @@ func (a *run) viaSRSMail(ctx context.Context, route Route, env *smtp.Envelope, s
 	a.envTo(env, sendIdx)
 
 	queued := content
+
+	content, sendIdx = a.hookMessage(ctx, content, nil, sendIdx)
+	a.envTo(env, sendIdx)
 
 	content, sendIdx, release := a.luaReserved(ctx, s, route, env, content, 0, sendIdx, results)
 	if len(sendIdx) == 0 {

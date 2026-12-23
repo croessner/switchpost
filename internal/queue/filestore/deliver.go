@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
@@ -280,6 +281,24 @@ func (s *Store) MarkRisk(token queue.Token, rcpts []int) error {
 	}
 
 	return s.commit(&record{T: recRisk, QID: l.QID, Token: string(token), Rcpts: rcpts})
+}
+
+// KeepHookData merges what outbound hooks changed into the job (M14).
+func (s *Store) KeepHookData(token queue.Token, changed string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	l, err := s.lease(token, s.now())
+	if err != nil {
+		return err
+	}
+
+	data, err := queuewire.MergeHookData(s.st.Jobs[l.QID].Env.HookData, changed)
+	if err != nil {
+		return queue.ErrConflict
+	}
+
+	return s.commit(&record{T: recHookData, QID: l.QID, HookData: data})
 }
 
 func subset(a, b []int) bool {

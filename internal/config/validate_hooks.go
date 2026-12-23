@@ -55,7 +55,7 @@ var hookProperties = []string{"/session", "/envelope", "/message", "/rawMessage"
 
 // hookGrantable are the grant paths whose changes SwitchPost carries
 // out; changes elsewhere are refused at load rather than dropped.
-var hookGrantable = []string{"/action", "/response", "/ext"}
+var hookGrantable = []string{"/action", "/response", "/ext", "/traceId"}
 
 // validateHookRegistration checks one registration.
 func validateHookRegistration(name string, h HookRegistration, p Path, profiles map[string]TLSProfile, fail func(Code, Path, string, ...Source)) {
@@ -306,28 +306,32 @@ func outboundStage(st string) bool {
 
 // outboundProperties are the properties deliver fills; the session is
 // not kept with a queued message.
-var outboundProperties = []string{"/queue", "/envelope"}
+var outboundProperties = []string{"/queue", "/envelope", "/ext", "/traceId"}
 
 // outboundGrants are the recipient members whose changes deliver carries
 // out, the route by name since M3.4 WP-9a and the delay notice schedule
 // since M3.5 WP-7. Direct route fields are not; a grant covering them is
 // refused rather than dropped.
-var outboundGrants = []string{"/envelope/to/*/status", "/envelope/to/*/response", "/envelope/to/*/nextAttemptAt", "/envelope/to/*/nextDsnAt", routeNameGrant}
+var outboundGrants = []string{"/envelope/to/*/status", "/envelope/to/*/response", "/envelope/to/*/nextAttemptAt", "/envelope/to/*/nextDsnAt", routeNameGrant, "/ext", "/traceId"}
 
 // validateDSNGrant checks a grant of a dsn subscription: the dsn stage
-// stands alone, since a report passes no other outbound stage, and only
-// discarding a report recipient is possible there (draft-03 §6.5 Table
-// 5; M3.5 WP-7b).
+// stands alone, since a report passes no other outbound stage. There a report's
+// recipient may only be discarded (draft-03 §6.5 Table 5; M3.5 WP-7b), and its
+// message changed as at transmit (§6.7).
 func validateDSNGrant(s HookSub, g HookGrant, gp Path, fail func(Code, Path, string, ...Source)) {
 	switch {
 	case len(s.Stages) != 1:
 		fail(CodeConflict, gp.Child("hooks.path"), "a dsn grant in a subscription for the dsn stage only: a generated report passes no other outbound stage")
+	case below(g.Path, []string{"/ext", "/traceId"}) || contentGrant(g.Path):
 	case g.Path != "/envelope/to/*/status":
-		fail(CodeConflict, gp.Child("hooks.path"), "/envelope/to/*/status at the dsn stage: only discarding a report recipient is possible there")
+		fail(CodeConflict, gp.Child("hooks.path"), "/envelope/to/*/status, the message, /ext or /traceId at the dsn stage")
 	case len(g.Values) != 1 || g.Values[0] != "discarded":
 		fail(CodeInvalidValue, gp.Child("hooks.values"), "[discarded]: the only status change at the dsn stage (draft-03 §6.5)")
 	}
 }
+
+// contentGrant reports a change of the message.
+func contentGrant(path string) bool { return path == "/message" || below(path, contentGrants) }
 
 // validateOutboundSub checks a subscription with an outbound stage. Its
 // stages must all be outbound: deliver and receive register separately.
@@ -341,8 +345,16 @@ func validateOutboundSub(s HookSub, p Path, fail func(Code, Path, string, ...Sou
 	}
 
 	for i, prop := range s.Properties {
+		if below(prop, []string{"/message", "/rawMessage"}) {
+			if !slices.ContainsFunc(s.Stages, messageStage) {
+				fail(CodeConflict, p.Child("hooks.properties").Index(i), "the message at the transmit or dsn stage only")
+			}
+
+			continue
+		}
+
 		if validPointer(prop) && !below(prop, outboundProperties) {
-			fail(CodeValueNotImplemented, p.Child("hooks.properties").Index(i), "/queue or /envelope or a path below one at outbound stages")
+			fail(CodeValueNotImplemented, p.Child("hooks.properties").Index(i), "/queue, /envelope, /ext or /traceId or a path below one at outbound stages")
 		}
 	}
 
@@ -363,6 +375,8 @@ func validateOutboundGrant(s HookSub, g HookGrant, gp Path, fail func(Code, Path
 	}
 
 	switch {
+	case contentGrant(g.Path):
+		only(s, "transmit", gp, fail)
 	case (g.Path == "/envelope/to/*/nextAttemptAt" || g.Path == "/envelope/to/*/nextDsnAt") && slices.Contains(s.Stages, "transmit"):
 		fail(CodeConflict, gp.Child("hooks.path"), "a schedule grant in a subscription for route or delivery only (draft-03 §6.5)")
 	case !below(g.Path, outboundGrants):
@@ -459,7 +473,7 @@ const discardGrant = "/envelope/to/*/status"
 // validateGrantPath checks that an inbound grant names what receive carries
 // out at the subscription's stages.
 func validateGrantPath(s HookSub, g HookGrant, p Path, fail func(Code, Path, string, ...Source)) {
-	content := below(g.Path, contentGrants) || g.Path == "/message"
+	content := contentGrant(g.Path)
 	// Envelope changes at data (M3.4 WP-9c): a new outbound sender and
 	// added recipients, resolved again like a Lua change.
 	envelope := slices.Contains([]string{"/envelope/from/address", "/envelope/to/*", discardGrant}, g.Path)

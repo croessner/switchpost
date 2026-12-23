@@ -22,6 +22,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dnsres"
 	"github.com/croessner/switchpost/internal/hooks"
+	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/receive/milter"
 	"github.com/croessner/switchpost/internal/receive/milter/miltertest"
@@ -917,4 +918,53 @@ func TestHookCounters(t *testing.T) {
 	if c.commands != 10 || c.transactions != 3 || c.accepted != 2 || c.rejected != 1 || c.errors != 3 || c.invalid != 1 {
 		t.Errorf("%+v", c)
 	}
+}
+
+// TestHookDataKept (M14, draft-03 §5.8): extension data from every stage and the
+// identifier a scanner set are published with the message; data the queue
+// cannot keep makes the result invalid.
+func TestHookDataKept(t *testing.T) {
+	big := false
+
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		switch {
+		case body["stage"] == "mail":
+			return 200, `[{"op":"add","path":"/ext/org.mail","value":{"n":1}},{"op":"replace","path":"/traceId","value":"T-1"}]`
+		case big:
+			return 200, `[{"op":"add","path":"/ext/org.data","value":{"n":"` + strings.Repeat("x", 17000) + `"}}]`
+		default:
+			return 200, `[{"op":"add","path":"/ext/org.data","value":{"n":2}}]`
+		}
+	})
+
+	reg := hookRegistration(t, s, config.HookSub{Stages: []string{"mail", "data"}, Properties: []string{"/ext"}, OnFailure: "tempfail", Grants: grants("/ext", "/traceId")})
+
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.MailFromRules = []config.MailFromRule{{ID: "hook", Mode: "enforce", HookRef: "scanner"}}
+		ic.EndOfMessageRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+	}, nil)
+
+	send := func() string {
+		c := dial(t, addrs["mx"])
+		defer func() { _ = c.c.Close() }()
+
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+
+		return sendMessage(t, c, "Subject: t\r\n\r\nbody\r\n")
+	}
+
+	got := send()
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+	if j.Env.HookData != `{"traceId":"T-1","ext":{"org.data":{"n":2},"org.mail":{"n":1}}}` {
+		t.Errorf("kept %s", j.Env.HookData)
+	}
+
+	big = true
+
+	expect(t, send(), "451 4.3.0")
 }

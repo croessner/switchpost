@@ -135,7 +135,7 @@ func joinNotify(flags map[string]bool) string {
 // for a later lease. The first recipient always stays: ingest bounds a
 // single entry.
 func fitFrame(j queue.Job, c *queue.Candidate) {
-	used := leaseOverhead + 2*len(j.Env.Provenance) // its quotes are escaped
+	used := leaseOverhead + 2*len(j.Env.Provenance) + 2*len(j.Env.HookData) // their quotes are escaped
 	splits := splitOrigins(j.Env)
 
 	for k, i := range c.Rcpts {

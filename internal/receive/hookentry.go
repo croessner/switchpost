@@ -16,6 +16,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/hooks"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/mailobj"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -130,6 +131,7 @@ func hookStage(stage string) string {
 type hookSession struct {
 	sessionExt map[string]any // written before MAIL
 	txnExt     map[string]any // copied from sessionExt at MAIL; nil before
+	traceID    string         // the message's, once a scanner set it
 	rcpts      []any          // Recipient objects of the RCPT commands so far
 	decider    string         // label of a hook that decided the current RCPT
 	conn       hookConn
@@ -154,7 +156,7 @@ type hookConn struct {
 // reset ends a transaction.
 func (h *hookSession) reset() {
 	if h != nil {
-		h.txnExt, h.rcpts, h.decider = nil, nil, ""
+		h.txnExt, h.rcpts, h.decider, h.traceID = nil, nil, "", ""
 	}
 }
 
@@ -227,6 +229,47 @@ func (h *hookSession) recordRcpt(to smtp.RcptTo, rp smtp.Reply, dropped bool, ex
 	}
 
 	h.rcpts = append(h.rcpts, r)
+}
+
+// kept is what the queue keeps with the message (queuewire.HookData).
+func (h *hookSession) kept() string {
+	if h == nil {
+		return ""
+	}
+
+	s, _ := encodeHookData(orNull(h.traceID), h.txnExt) // checked as it was written
+
+	return s
+}
+
+// encodeHookData checks what a result leaves against what the queue can keep.
+func encodeHookData(trace, ext any) (string, error) {
+	d := queuewire.HookData{Ext: map[string]json.RawMessage{}}
+
+	if trace != nil {
+		id, ok := trace.(string)
+		if !ok || id == "" {
+			return "", errors.New("traceId is no string")
+		}
+
+		d.TraceID = id
+	}
+
+	m, _ := ext.(map[string]any)
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+
+		b, err := json.Marshal(v)
+		if err != nil {
+			return "", err
+		}
+
+		d.Ext[k] = b
+	}
+
+	return d.Encode()
 }
 
 // capabilities is the offer of the hello under way, as the scanners before left
@@ -468,10 +511,18 @@ func hookAction(stage, action string, response any) string {
 func (h *hookEntry) apply(ctx context.Context, sub hooks.Subscription, stage string, req extRequest, hs *hookSession, m *mailobj.Message, orig any, root map[string]any) error {
 	// The data changes are checked first: an invalid result leaves no
 	// extension data behind.
+	if _, err := encodeHookData(root["traceId"], root["ext"]); err != nil {
+		return err
+	}
+
 	if stage == hooks.StageData {
 		if err := h.applyData(req, m, orig, root, mayDiscard(sub)); err != nil {
 			return err
 		}
+	}
+
+	if id, ok := root["traceId"].(string); ok {
+		hs.traceID = id
 	}
 
 	if ext, ok := root["ext"].(map[string]any); ok {
@@ -608,7 +659,7 @@ func (h *hookEntry) state(ctx context.Context, stage string, req extRequest, hs 
 	st := map[string]any{
 		"stage": stage, "action": hooks.ActionAccept, "decidedBy": "mta",
 		"timestamp": time.Now().UTC().Format(time.RFC3339), "timeoutMs": json.Number("0"),
-		"traceId": nil, "response": defaultResponse(stage, f.hostname),
+		"traceId": orNull(hs.traceID), "response": defaultResponse(stage, f.hostname),
 		"session": h.session(ctx, stage, f, hs, sub), "ext": hooks.Clone(hs.ext(stage)),
 	}
 

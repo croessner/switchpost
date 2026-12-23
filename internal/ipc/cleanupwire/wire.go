@@ -137,6 +137,9 @@ type Begin struct {
 	// Trace is the submission's sampled span context (W3C traceparent,
 	// internal/timing); empty without one. An older cleanup refuses it.
 	Trace string `json:"trace,omitempty"`
+	// HookData is what scanners keep with the message (queuewire.HookData, M14);
+	// an older cleanup refuses it.
+	HookData string `json:"hook_data,omitempty"`
 	// Provenance is the message's origin for a later hop (M11.3), a
 	// queuewire.Provenance in its stored form; an older cleanup refuses it.
 	Provenance string `json:"provenance,omitempty"`

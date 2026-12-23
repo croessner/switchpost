@@ -16,6 +16,7 @@ import (
 	"github.com/croessner/switchpost/internal/hooks"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/mailobj"
 	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -100,7 +101,7 @@ func attemptTrace(ctx context.Context, l queuewire.Lease) (context.Context, *tim
 // the lease ends or shortly after the shutdown budget.
 // Any other refusal is final: the queue decided.
 func (a *run) report(hard context.Context, results []queuewire.Result) error {
-	rep := queuewire.Report{Token: a.l.Token, Results: results}
+	rep := queuewire.Report{Token: a.l.Token, Results: results, HookData: a.changedData()}
 	c := a.ctrl
 
 	var cutoff time.Time
@@ -123,7 +124,7 @@ func (a *run) report(hard context.Context, results []queuewire.Result) error {
 
 			// An older queue refuses the field it does not know, but the
 			// outcome must be recorded.
-			if refusedAs(err, queuewire.CodeProtocol) && withoutEvidence(rep.Results) {
+			if refusedAs(err, queuewire.CodeProtocol) && withoutExtras(&rep) {
 				continue
 			}
 
@@ -177,6 +178,15 @@ func (a *run) advice(m ipc.Message) {
 	}
 }
 
+// withoutExtras removes what an older queue does not know, and reports whether
+// there was any.
+func withoutExtras(rep *queuewire.Report) bool {
+	had := withoutEvidence(rep.Results) || rep.HookData != ""
+	rep.HookData = ""
+
+	return had
+}
+
 // withoutEvidence removes the evidence and reports whether there was any.
 func withoutEvidence(results []queuewire.Result) bool {
 	had := false
@@ -215,6 +225,15 @@ type run struct {
 	// limits a rate reduction lowers (M7.1).
 	source netip.Addr
 
+	// sentAt is when the attempt began, ext and traceID what scanners keep with
+	// the message and kept what those of this attempt changed (M14).
+	// msg is the message at transmit and dsn, unread why there is none.
+	msg     *mailobj.Message
+	unread  error
+	sentAt  time.Time
+	ext     map[string]any
+	traceID string
+	kept    queuewire.HookData
 	// proof is the evidence of the last session (M12.3).
 	proof string
 	// bindFailed records a failed source bind during an mx pass, tried its
@@ -286,6 +305,8 @@ func (a *run) withHooks(ctx context.Context) []queuewire.Result {
 	}
 
 	a.hk = a.hookState()
+	a.sentAt = time.Now()
+	a.hookData()
 
 	all := make([]int, len(a.l.Recipients))
 	for k := range all {
@@ -295,7 +316,10 @@ func (a *run) withHooks(ctx context.Context) []queuewire.Result {
 	if a.l.Report != "" {
 		// A generated report passes the dsn stage only, as a whole,
 		// before each attempt (MTA Hooks -03 §§6.5, 6.7; M3.5 WP-7b).
-		a.stageHooks(ctx, hooks.StageDSN, all)
+		if _, waits := a.copyStage(); !waits {
+			a.stageHooks(ctx, hooks.StageDSN, all)
+		}
+
 		a.selectAfter()
 
 		return a.bind(a.hookResults(a.limited(ctx)))
@@ -517,6 +541,12 @@ func (a *run) fetch(ctx context.Context, env *smtp.Envelope, sendIdx []int, resu
 	sendIdx = a.capRecipients(a.g.routes[a.l.Route], env, sendIdx, results)
 
 	if sendIdx = a.luaTransmit(ctx, a.g.routes[a.l.Route], data, env, sendIdx, results); len(sendIdx) == 0 {
+		data.close()
+
+		return nil, nil
+	}
+
+	if sendIdx = a.hookCopy(ctx, data, env, sendIdx, results); len(sendIdx) == 0 {
 		data.close()
 
 		return nil, nil

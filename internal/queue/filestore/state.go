@@ -20,6 +20,7 @@ const (
 	recLease    = "lease"
 	recRenew    = "renew"
 	recRisk     = "risk"
+	recHookData = "hook_data"
 	recUpdate   = "update"
 	recContent  = "content_released"
 	recDeleted  = "content_deleted"
@@ -58,6 +59,8 @@ type record struct {
 	// that have none yet (M3.4 WP-6b).
 	Binding string   `json:"binding,omitempty"`
 	Updates []update `json:"updates,omitempty"`
+	// HookData of a hook_data record replaces the job's (M14).
+	HookData string `json:"hook_data,omitempty"`
 	// Lock and At belong to hold and unhold records. A hold record
 	// without them comes from before M2.3 (legacyHold).
 	Lock string    `json:"lock,omitempty"`
@@ -314,10 +317,19 @@ func (s *state) apply(r *record) error {
 		return s.extendReceipt(r)
 	case recSnapshot:
 	default:
-		return fmt.Errorf("%w: unknown record type", ErrCorrupt)
+		return s.applyKept(r)
 	}
 
 	return nil
+}
+
+// applyKept applies the records of facts kept with a job.
+func (s *state) applyKept(r *record) error {
+	if r.T != recHookData {
+		return fmt.Errorf("%w: unknown record type", ErrCorrupt)
+	}
+
+	return s.applyHookData(r)
 }
 
 func (s *state) applyPrepare(r *record) {
@@ -485,6 +497,17 @@ func (s *state) applyRisk(r *record) error {
 		// A possible handoff binds the route (ARCHITECTURE "Required stable mapping").
 		j.Rcpts[i].Risk, j.Rcpts[i].Selected = true, true
 	}
+
+	return nil
+}
+
+func (s *state) applyHookData(r *record) error {
+	j := s.Jobs[r.QID]
+	if j == nil {
+		return fmt.Errorf("%w: hook data for an unknown job", ErrCorrupt)
+	}
+
+	j.Env.HookData = r.HookData
 
 	return nil
 }

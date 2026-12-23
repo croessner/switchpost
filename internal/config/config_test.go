@@ -2740,6 +2740,7 @@ func TestOutboundHooks(t *testing.T) {
 	}{
 		"dsn with route":   {"[dsn]", "[route, dsn]", CodeConflict, tp + "hooks.grants/0/hooks.path"},
 		"dsn response":     {"[dsn]\n            hooks.grants:\n              - hooks.path: /envelope/to/*/status\n                hooks.values: [discarded]", "[dsn]\n            hooks.grants:\n              - hooks.path: /envelope/to/*/response", CodeConflict, tp + "hooks.grants/0/hooks.path"},
+		"dsn unknown":      {"/envelope/to/*/status\n                hooks.values: [discarded]", "/envelope/from\n                hooks.values: [discarded]", CodeConflict, tp + "hooks.grants/0/hooks.path"},
 		"dsn failed":       {"[dsn]\n            hooks.grants:\n              - hooks.path: /envelope/to/*/status\n                hooks.values: [discarded]", "[dsn]\n            hooks.grants:\n              - hooks.path: /envelope/to/*/status\n                hooks.values: [failed]", CodeInvalidValue, tp + "hooks.grants/0/hooks.values"},
 		"dsn status bare":  {"                hooks.values: [discarded]\n", "", CodeInvalidValue, tp + "hooks.grants/0/hooks.values"},
 		"dsn with inbound": {"[dsn]", "[data, dsn]", CodeConflict, tp + "hooks.stages"},

@@ -160,16 +160,20 @@ func (a *run) members(stage string, members []int) []int {
 }
 
 func (a *run) firstSub(reg *hookhost.Reg, stage string, ks []int) int {
-	f := hooks.Facts{HaveEnvelope: true, From: a.l.From}
+	f := hooks.Facts{HaveEnvelope: true, From: a.l.From, Message: a.msg}
 	for _, k := range ks {
 		f.To = append(f.To, a.l.Recipients[k].Address)
 	}
 
 	for i, s := range reg.Subs {
-		for _, st := range s.Stages {
-			if st == stage && s.Filter.Match(f) {
-				return i
-			}
+		if !slices.Contains(s.Stages, stage) {
+			continue
+		}
+
+		// Whether a filter on an unread message applies is unknown: its
+		// scanner fails (invoke) rather than being passed by.
+		if a.unread != nil && s.Filter.NeedsMessage() || s.Filter.Match(f) {
+			return i
 		}
 	}
 
@@ -180,10 +184,25 @@ func (a *run) firstSub(reg *hookhost.Reg, stage string, ks []int) int {
 // result; a failure follows the subscription's onFailure (§7.3).
 func (a *run) invoke(ctx context.Context, reg *hookhost.Reg, idx int, stage string, ks []int) {
 	state := a.state(stage, ks)
-	orig := hooks.Clone(state)
-	id := rand.Text()
+	inv := hooks.Invocation{Sub: idx, State: state, Context: a.l.QueueID, RequestID: rand.Text()}
 
-	patch, sub, err := reg.Client.Invoke(ctx, hooks.Invocation{Sub: idx, State: state, Context: a.l.QueueID, RequestID: id})
+	if a.msg != nil {
+		reg.Subs[idx].PutMessage(state, a.msg)
+		inv.Size = a.msg.Size()
+	}
+
+	var (
+		patch hooks.Patch
+		sub   hooks.Subscription
+		err   error
+		orig  = hooks.Clone(state)
+		id    = inv.RequestID
+	)
+
+	if err = a.unreadFor(&reg.Subs[idx]); err == nil {
+		patch, sub, err = reg.Client.Invoke(ctx, inv)
+	}
+
 	if err == nil {
 		var res any
 
@@ -192,11 +211,20 @@ func (a *run) invoke(ctx context.Context, reg *hookhost.Reg, idx int, stage stri
 			err = a.routeChoices(reg.Name, ks, &sub, patch, orig, res)
 		}
 
+		if err == nil {
+			err = keepable(res)
+		}
+
+		if err == nil {
+			err = a.changeCopy(reg, orig, res)
+		}
+
 		reg.Client.Checked(err)
 
 		if err == nil {
 			hooks.MarkDecided(orig, res, reg.Label)
 			a.apply(stage, reg.Label, ks, orig, res)
+			a.keep(orig, res)
 
 			return
 		}
@@ -229,41 +257,22 @@ func (a *run) invoke(ctx context.Context, reg *hookhost.Reg, idx int, stage stri
 	}
 }
 
-// state is the request of one invocation: the queue and the envelope
-// with the invocation's recipients (§§5.4, 5.7).
-func (a *run) state(stage string, ks []int) map[string]any {
-	var from any
-	if a.l.From != "" {
-		from = a.l.From
+// unreadFor is why a subscription cannot be shown the message it needs.
+func (a *run) unreadFor(s *hooks.Subscription) error {
+	if a.unread != nil && s.NeedsContent() {
+		return a.unread
 	}
 
+	return nil
+}
+
+// state is the request of one invocation: the queue, the envelope with the
+// invocation's recipients and what scanners kept with the message (§§5.4, 5.7,
+// 5.8).
+func (a *run) state(stage string, ks []int) map[string]any {
 	to := make([]any, 0, len(ks))
-
 	for _, k := range ks {
-		r, h := a.l.Recipients[k], a.hk[k]
-
-		var orig, resp, next, dsnAt any
-		if r.Original != "" {
-			orig = r.Original
-		}
-
-		if h.response != nil {
-			resp = hooks.Clone(h.response)
-		}
-
-		if h.next != "" {
-			next = h.next
-		}
-
-		if h.dsnAt != "" {
-			dsnAt = h.dsnAt
-		}
-
-		to = append(to, map[string]any{
-			"address": r.Address, "parameters": map[string]any{}, "status": h.status, "decidedBy": h.by,
-			"response": resp, "originalRecipient": orig, "attempts": json.Number(strconv.FormatInt(r.Attempts, 10)),
-			"nextAttemptAt": next, "nextDsnAt": dsnAt, "route": map[string]any{"name": a.routeName(k)}, "lastAttempt": nil,
-		})
+		to = append(to, a.recipientView(stage, k))
 	}
 
 	queueView := map[string]any{"id": a.l.QueueID, "expiresAt": a.expiresAt()}
@@ -276,8 +285,41 @@ func (a *run) state(stage string, ks []int) map[string]any {
 
 	return map[string]any{
 		"stage": stage, "timestamp": time.Now().UTC().Format(time.RFC3339), "timeoutMs": json.Number("0"),
-		"queue":    queueView,
-		"envelope": map[string]any{"from": map[string]any{"address": from, "parameters": map[string]any{}}, "to": to},
+		"queue": queueView, "traceId": orNull(a.traceID), "ext": hooks.Clone(a.ext),
+		"envelope": map[string]any{"from": map[string]any{"address": orNull(a.l.From), "parameters": a.mailParameters()}, "to": to},
+	}
+}
+
+func (a *run) recipientView(stage string, k int) map[string]any {
+	r, h := a.l.Recipients[k], a.hk[k]
+
+	var resp any
+	if h.response != nil {
+		resp = hooks.Clone(h.response)
+	}
+
+	next, dsnAt := orNull(h.next), orNull(h.dsnAt)
+	if next == nil && stage != hooks.StageDelivery {
+		next = utcDate(r.Due) // this attempt
+	}
+
+	if dsnAt == nil {
+		dsnAt = utcDate(r.DelayAt)
+	}
+
+	params := map[string]any{}
+	if r.Notify != "" {
+		params["NOTIFY"] = r.Notify
+	}
+
+	if r.ORCPT != "" {
+		params["ORCPT"] = r.ORCPT
+	}
+
+	return map[string]any{
+		"address": r.Address, "parameters": params, "status": h.status, "decidedBy": h.by,
+		"response": resp, "originalRecipient": orNull(r.Original), "attempts": json.Number(strconv.FormatInt(r.Attempts, 10)),
+		"nextAttemptAt": next, "nextDsnAt": dsnAt, "route": map[string]any{"name": a.routeName(k)}, "lastAttempt": a.lastAttempt(stage, k),
 	}
 }
 
@@ -438,10 +480,15 @@ func decided(idx int, outcome, reason string, resp map[string]any, code int, enh
 // and later attempts, a tempfail failure skips the transaction (§§6.7,
 // 7.3).
 func (a *run) transmit(ctx context.Context, sendIdx []int) []int {
-	if a.l.Report == "" {
+	if _, waits := a.copyStage(); a.l.Report == "" && !waits {
 		a.stageHooks(ctx, hooks.StageTransmit, sendIdx) // a report passes dsn only
 	}
 
+	return a.stillSent(sendIdx)
+}
+
+// stillSent keeps the positions no scanner took out of the transaction.
+func (a *run) stillSent(sendIdx []int) []int {
 	keep := sendIdx[:0:0]
 
 	for _, k := range sendIdx {

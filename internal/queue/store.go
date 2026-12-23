@@ -59,6 +59,9 @@ type Store interface {
 	Lease(ctx context.Context, c Candidate) (Lease, error)
 	Renew(ctx context.Context, token Token) (time.Time, error)
 	MarkRisk(ctx context.Context, token Token, rcpts []int) error
+	// KeepHookData merges what outbound hooks of a valid lease changed into
+	// Envelope.HookData (queuewire.MergeHookData).
+	KeepHookData(ctx context.Context, token Token, changed string) error
 	Report(ctx context.Context, token Token, results []Result) error
 	// Hold sets LockIntegrity on the open recipients of the lease's job:
 	// its stored content failed the checksum.

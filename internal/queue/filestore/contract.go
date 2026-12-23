@@ -60,6 +60,10 @@ func (c contract) Renew(_ context.Context, token queue.Token) (time.Time, error)
 	return c.s.Renew(token)
 }
 
+func (c contract) KeepHookData(_ context.Context, token queue.Token, changed string) error {
+	return c.s.KeepHookData(token, changed)
+}
+
 func (c contract) MarkRisk(_ context.Context, token queue.Token, rcpts []int) error {
 	return c.s.MarkRisk(token, rcpts)
 }

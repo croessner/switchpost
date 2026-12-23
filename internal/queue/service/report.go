@@ -827,6 +827,21 @@ func (s *Service) HoldDigest(ctx context.Context, n dsn.HoldNotice) string {
 	return reason
 }
 
+// keptWith is what scanners kept with the message a report is about: the dsn
+// stage sees it again (draft-03 §5.8, M14).
+func (s *Service) keptWith(ctx context.Context, link *queuewire.ReportOf) string {
+	if link == nil {
+		return ""
+	}
+
+	j, _, err := s.cfg.Store.Job(ctx, queue.QueueID(link.QueueID))
+	if err != nil {
+		return ""
+	}
+
+	return j.Env.HookData
+}
+
 // submitReport hands the report to cleanup's system path and returns the
 // report's queue ID, or a fixed reason when it was not published.
 func (s *Service) submitReport(ctx context.Context, to, route string, link *queuewire.ReportOf, b dsn.Built, requireTLS bool) (string, string) {
@@ -854,6 +869,7 @@ func (s *Service) submitReport(ctx context.Context, to, route string, link *queu
 	}
 
 	begin := cleanupwire.Begin{
+		HookData:   s.keptWith(ctx, link),
 		Trace:      timing.FromContext(ctx).String(),
 		Recipients: []cleanupwire.Recipient{{Original: to, Effective: to, Route: route}},
 		// A report to a UTF-8 sender is an SMTPUTF8 message (RFC 6533;

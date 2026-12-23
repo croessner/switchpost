@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
@@ -465,6 +466,31 @@ func (s *Store) MarkRisk(ctx context.Context, token queue.Token, rcpts []int) er
 		}
 
 		_, err = tx.Exec(ctx, "UPDATE sp_recipient SET risk = true, selected = true WHERE namespace = $1 AND qid = $2 AND r = ANY($3)", s.cfg.Namespace, l.qid, rcpts)
+
+		return err
+	})
+}
+
+// KeepHookData merges what outbound hooks changed into the job (M14); the job's
+// row lock orders the attempts that run at the same time.
+func (s *Store) KeepHookData(ctx context.Context, token queue.Token, changed string) error {
+	return s.inTx(ctx, "keep hook data", func(tx pgx.Tx) error {
+		l, err := s.validLease(ctx, tx, token, s.now())
+		if err != nil {
+			return err
+		}
+
+		var stored string
+		if err := tx.QueryRow(ctx, "SELECT hook_data FROM sp_job WHERE namespace = $1 AND qid = $2 FOR UPDATE", s.cfg.Namespace, l.qid).Scan(&stored); err != nil {
+			return err
+		}
+
+		data, err := queuewire.MergeHookData(stored, changed)
+		if err != nil {
+			return queue.ErrConflict
+		}
+
+		_, err = tx.Exec(ctx, "UPDATE sp_job SET hook_data = $3 WHERE namespace = $1 AND qid = $2", s.cfg.Namespace, l.qid, data)
 
 		return err
 	})
@@ -1284,9 +1310,9 @@ func (s *Store) Job(ctx context.Context, qid queue.QueueID) (queue.Job, bool, er
 
 		var reportOf, hold string
 
-		err := tx.QueryRow(ctx, `SELECT acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, content_released, COALESCE(env_account, ''), COALESCE(env_sender, ''), require_tls, COALESCE(env_ret, ''), COALESCE(env_envid, ''), COALESCE(report_of, ''), smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class, trace, provenance, COALESCE(hold, '')
+		err := tx.QueryRow(ctx, `SELECT acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, content_released, COALESCE(env_account, ''), COALESCE(env_sender, ''), require_tls, COALESCE(env_ret, ''), COALESCE(env_envid, ''), COALESCE(report_of, ''), smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class, trace, provenance, COALESCE(hold, ''), hook_data
 			FROM sp_job WHERE namespace = $1 AND qid = $2`, s.cfg.Namespace, string(qid)).Scan(
-			&j.Acc, &j.Env.From, &j.Env.EightBit, &j.Len, &j.Sum, &acc, &exp, &j.MaxAttempts, &j.ContentReleased, &j.Env.Account, &j.Env.Sender, &j.Env.RequireTLS, &j.Env.Ret, &j.Env.EnvID, &reportOf, &j.Env.SMTPUTF8, &j.Env.UTF8Header, &j.Env.TLSOptional, &j.Env.RedirectInput, &j.Env.Prepared, &j.Env.RedirectMarker, &j.Env.RedirectRoute, &j.Env.ReturnRoutes, &j.Env.ForwardRoutes, &j.Env.ReturnBindings, &j.Env.DKIM2, &j.Env.Class, &j.Env.Trace, &j.Env.Provenance, &hold)
+			&j.Acc, &j.Env.From, &j.Env.EightBit, &j.Len, &j.Sum, &acc, &exp, &j.MaxAttempts, &j.ContentReleased, &j.Env.Account, &j.Env.Sender, &j.Env.RequireTLS, &j.Env.Ret, &j.Env.EnvID, &reportOf, &j.Env.SMTPUTF8, &j.Env.UTF8Header, &j.Env.TLSOptional, &j.Env.RedirectInput, &j.Env.Prepared, &j.Env.RedirectMarker, &j.Env.RedirectRoute, &j.Env.ReturnRoutes, &j.Env.ForwardRoutes, &j.Env.ReturnBindings, &j.Env.DKIM2, &j.Env.Class, &j.Env.Trace, &j.Env.Provenance, &hold, &j.Env.HookData)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

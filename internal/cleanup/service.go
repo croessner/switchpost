@@ -763,7 +763,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 		err      = werr
 	)
 	if err == nil {
-		env := queuewire.Envelope{Hold: m.hold, Trace: m.b.Trace, Provenance: m.b.Provenance, Service: m.b.Service, ServiceBytes: m.received, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
+		env := queuewire.Envelope{Hold: m.hold, Trace: m.b.Trace, Provenance: m.b.Provenance, HookData: m.b.HookData, Service: m.b.Service, ServiceBytes: m.received, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
 		op, code, err = call(m.q, queuewire.OpPublish, queuewire.Publish{Acceptance: m.acc, Envelope: env, RecipientCount: len(m.b.Recipients), Length: length, SHA256: sum}, &r)
 	}
 
@@ -1064,6 +1064,10 @@ func validSystemBegin(b cleanupwire.Begin) bool {
 
 // sessionless reports a Begin without reverse-path and session facts.
 func validProvenance(b cleanupwire.Begin) bool {
+	if _, err := queuewire.DecodeHookData(b.HookData); err != nil {
+		return false
+	}
+
 	_, ok := queuewire.DecodeProvenance(b.Provenance)
 
 	return ok

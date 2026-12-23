@@ -98,9 +98,12 @@ type Config struct {
 	// because they are bound to another egress identity than their route
 	// has now. Nil ignores it.
 	OnBindingWait func(qid, route, bound, current string)
-	Store         queue.Store
-	Clock         clock.Clock
-	Retry         queue.RetryPolicy
+	// OnHookData is called when what outbound hooks keep with a message could
+	// not be stored (M14).
+	OnHookData func(qid string, err error)
+	Store      queue.Store
+	Clock      clock.Clock
+	Retry      queue.RetryPolicy
 	// DSNMaxAge is the lifetime of a generated report or alert from its
 	// own publication (queue.dsn_max_age); zero inherits Retry.MaxAge
 	// (M3.5 WP-4).

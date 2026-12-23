@@ -3,6 +3,7 @@ package deliver
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,7 +124,7 @@ func TestPolicyMapMX(t *testing.T) {
 		"good.test":  "host=good.mx addr=198.51.100.1 mx=secure addr_dnssec=secure tlsa=1/1 policy=verified tls=1.3 auth=dane",
 		"other.test": "host=wrong.mx addr=198.51.100.2 mx=secure addr_dnssec=secure tls=1.3 auth=none",
 	} {
-		if ev, err := f.st.Contract().Events(t.Context(), ids[dom], 0, 1); err != nil || len(ev) != 1 || ev[0].Evidence != want {
+		if ev, err := f.st.Contract().Events(t.Context(), ids[dom], 0, 1); err != nil || len(ev) != 1 || !strings.HasPrefix(ev[0].Evidence, want+" cipher=TLS_") {
 			t.Errorf("%s: %+v %v", dom, ev, err)
 		}
 	}
