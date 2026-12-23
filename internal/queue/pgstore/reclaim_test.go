@@ -16,6 +16,12 @@ import (
 	"github.com/croessner/switchpost/internal/queue/storetest"
 )
 
+// The block size and the blocks of one batch that the default settings give.
+const (
+	blockSize     = 1 << 20
+	reclaimBlocks = 16
+)
+
 // counters reads the namespace's capacity counters.
 func counters(t *testing.T, s *Store) (messages, bytes, prepared int64) {
 	t.Helper()
@@ -495,5 +501,34 @@ func TestIngestDelay(t *testing.T) {
 		if got != want {
 			t.Errorf("from %q: delay %v", from, got)
 		}
+	}
+}
+
+// TestChunkBytes (M15.1): content is stored in blocks of the configured size and
+// read back whole, also by a store with another one, and a batch deletes no more
+// than configured.
+func TestChunkBytes(t *testing.T) {
+	cfg := baseConfig(t)
+	cfg.Tuning = queue.Tuning{ChunkBytes: 1 << 16, ReclaimBatchBytes: 1 << 17}
+	s := open(t, cfg)
+
+	if n := s.reclaimBlocks(); n != 2 {
+		t.Errorf("%d blocks a batch", n)
+	}
+
+	body := bytes.Repeat([]byte("0123456789abcdef"), 3<<12)
+	acc := queue.NewAcceptanceID()
+
+	if _, err := s.Prepare(t.Context(), acc, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, _, err := s.WriteContent(t.Context(), acc, bytes.NewReader(body)); err != nil || n != int64(len(body)) {
+		t.Fatalf("wrote %d: %v", n, err)
+	}
+
+	var blocks, largest int
+	if err := s.pool.QueryRow(t.Context(), "SELECT count(*), max(len) FROM sp_block WHERE namespace = $1", cfg.Namespace).Scan(&blocks, &largest); err != nil || blocks != 3 || largest != 1<<16 {
+		t.Errorf("%d blocks of at most %d: %v", blocks, largest, err)
 	}
 }

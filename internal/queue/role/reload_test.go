@@ -86,7 +86,7 @@ func TestQueueLeavesClassified(t *testing.T) {
 		// activation (M4.5 WP-3).
 		"core.instances/*/lua.", "core.instances/*/lookup.maps/",
 		// Advice and class bounds follow the active generation (M7.1).
-		"core.instances/*/queue.classes/", "core.instances/*/queue.retry_profiles/", "core.instances/*/queue.max_pace_duration",
+		"core.instances/*/queue.classes/", "core.instances/*/queue.overload/", "core.instances/*/queue.retry_profiles/", "core.instances/*/queue.max_pace_duration",
 	}
 	refused := []string{
 		// Lease shapes and egress identities (startView).

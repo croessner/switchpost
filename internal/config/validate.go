@@ -324,7 +324,10 @@ func validateStore(in Instance, ip Path, c *Config, dirs map[string]Path, fail f
 		for _, f := range []struct {
 			set bool
 			key string
-		}{{in.Store.ProfileRef != "", "queue.profile_ref"}, {in.Store.Namespace != "", "queue.namespace"}} {
+		}{
+			{in.Store.ProfileRef != "", "queue.profile_ref"}, {in.Store.Namespace != "", "queue.namespace"}, {in.Store.ChunkBytes != 0, "queue.chunk_bytes"},
+			{in.Store.ReclaimBatchBytes != 0, "queue.reclaim_batch_bytes"}, {in.Store.ReclaimInterval != 0, "queue.reclaim_interval"},
+		} {
 			if f.set {
 				fail(CodeConflict, sp.Child(f.key), "no PostgreSQL field with queue.type file")
 			}
@@ -332,6 +335,10 @@ func validateStore(in Instance, ip Path, c *Config, dirs map[string]Path, fail f
 	case "postgresql":
 		if in.Store.Directory != "" {
 			fail(CodeConflict, sp.Child("queue.directory"), "no directory with queue.type postgresql")
+		}
+
+		if in.ReserveBytes != 0 {
+			fail(CodeConflict, ip.Child("queue.reserve_bytes"), "none with queue.type postgresql, whose server keeps the files")
 		}
 
 		if _, ok := c.PostgreSQL[string(in.Store.ProfileRef)]; !ok {
@@ -343,7 +350,40 @@ func validateStore(in Instance, ip Path, c *Config, dirs map[string]Path, fail f
 		}
 	}
 
+	validateLoad(in, ip, fail)
 	validateSpools(in, ip, dirs, fail, at)
+}
+
+// validateLoad checks the lease terms and the overload thresholds (M15.1).
+func validateLoad(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	l, lp := in.Lease, ip.Child("queue.lease")
+
+	// Two renewals may fail before a lease ends.
+	if l.RenewInterval*3 > l.Duration {
+		fail(CodeConflict, lp.Child("queue.renew_interval"), "at most a third of queue.duration")
+	}
+
+	if l.Duration > l.MaxDuration {
+		fail(CodeConflict, lp.Child("queue.duration"), "at most queue.max_duration")
+	}
+
+	if a := in.SMTPTimeouts.Attempt; a >= l.MaxDuration {
+		fail(CodeConflict, ip.Child("smtp.timeouts").Child("smtp.attempt"), "less than queue.max_duration of queue.lease")
+	}
+
+	o, op := in.Overload, ip.Child("queue.overload")
+	if o.ThrottlePercent > 0 && o.RefusePercent > 0 && o.ThrottlePercent >= o.RefusePercent {
+		fail(CodeConflict, op.Child("queue.throttle_percent"), "below queue.refuse_percent")
+	}
+
+	lowest := o.RefusePercent
+	if o.ThrottlePercent > 0 {
+		lowest = o.ThrottlePercent
+	}
+
+	if lowest > 0 && o.ReleasePercent >= lowest {
+		fail(CodeConflict, op.Child("queue.release_percent"), "below the lowest threshold in use")
+	}
 }
 
 // validateProfiles checks the PostgreSQL endpoints this build can use.

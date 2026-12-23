@@ -305,6 +305,7 @@ type role struct {
 	handshakes chan struct{} // smtpd.max_tls_handshakes
 	tel        *Telemetry
 	adm        *admission
+	load       queueLoad
 	o          RoleOptions
 	gens       *gens
 	instance   chan struct{}
@@ -545,7 +546,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.opened = opened
 	sess.peer, sess.proxied, sess.hideClient = peer, isProxied(c), lc.TraceClient == "hide"
 	sess.gens = r.gens
-	sess.tel = r.tel
+	sess.tel, sess.load = r.tel, &r.load
 	sess.hooks.adm, sess.hooks.rules = r.adm, g.p.Rules
 	sess.adm, sess.admLimits, sess.admExempt = r.adm, ic.Admission, rcptExempt(client, ic.Admission.RcptExemptClientIPs)
 

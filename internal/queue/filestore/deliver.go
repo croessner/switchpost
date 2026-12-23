@@ -184,14 +184,14 @@ func (s *Store) Lease(c Candidate) (Lease, error) {
 
 	// The fixed end bounds every renewal: the maximum attempt duration,
 	// capped by the shortest remaining lifetime of the leased recipients.
-	fixedEnd := now.Add(queue.LeaseMaxAttempt)
+	fixedEnd := now.Add(s.cfg.Tuning.LeaseMax)
 	for _, i := range c.Rcpts {
 		fixedEnd = minTime(fixedEnd, j.Rcpts[i].Expires)
 	}
 
 	r := &record{
 		T: recLease, QID: string(c.QID), Token: string(queue.NewAcceptanceID()), Attempt: s.st.Attempt + 1,
-		Deadline: minTime(now.Add(queue.LeaseDuration), fixedEnd), FixedEnd: fixedEnd,
+		Deadline: minTime(now.Add(s.cfg.Tuning.LeaseDuration), fixedEnd), FixedEnd: fixedEnd,
 		Rcpts: append([]int(nil), c.Rcpts...), Retry: retry, Binding: c.Binding,
 	}
 
@@ -249,7 +249,7 @@ func (s *Store) Renew(token queue.Token) (time.Time, error) {
 		return time.Time{}, err
 	}
 
-	d := minTime(now.Add(queue.LeaseDuration), l.FixedEnd)
+	d := minTime(now.Add(s.cfg.Tuning.LeaseDuration), l.FixedEnd)
 	if err := s.commit(&record{T: recRenew, Token: string(token), Deadline: d}); err != nil {
 		return time.Time{}, err
 	}

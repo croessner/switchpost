@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -179,5 +180,79 @@ func TestSaturationIndependent(t *testing.T) {
 		l, _ := bufio.NewReader(cn).ReadString('\n')
 
 		return strings.HasPrefix(l, "220 ")
+	})
+}
+
+// TestOverload (M15.1): as undeliverable mail fills the queue, new messages are
+// slowed down, then refused before any content, while the queue goes on with what
+// it has; once it has drained below the release threshold it takes mail again.
+func TestOverload(t *testing.T) {
+	e := startConfig(t, "1s", func(cfg, _ string) string {
+		cfg = strings.Replace(cfg, "    queue.store:\n", "    queue.store:\n      queue.max_messages: 10\n", 1)
+
+		return strings.Replace(cfg, `    core.hostname: "mx.example.test"`+"\n", `    core.hostname: "mx.example.test"`+`
+    queue.overload:
+      queue.throttle_percent: 40
+      queue.refuse_percent: 80
+      queue.release_percent: 30
+      queue.throttle_delay: 700ms
+`, 1)
+	})
+
+	var later atomic.Bool
+
+	later.Store(true)
+
+	e.relay.mu.Lock()
+	e.relay.rcpt = func(string) string {
+		if later.Load() {
+			return "451 4.7.1 try again later"
+		}
+
+		return "250 2.1.5 ok"
+	}
+	e.relay.mu.Unlock()
+
+	one := func() (string, time.Duration) {
+		c := e.dialWhenReady()
+		begin := time.Now()
+
+		for _, l := range []string{"MAIL FROM:<sender@example.org>", "RCPT TO:<far@relay.example.test>", "DATA"} {
+			if reply := c.cmd(l); reply[0] == '4' {
+				return reply, time.Since(begin)
+			}
+		}
+
+		return c.cmd(message + "."), time.Since(begin)
+	}
+
+	accepted, slowest := 0, time.Duration(0)
+
+	for range 40 {
+		reply, d := one()
+		slowest = max(slowest, d)
+
+		if !strings.HasPrefix(reply, "250 ") {
+			expect(t, reply, "452 4.3.1")
+
+			break
+		}
+
+		accepted++
+
+		time.Sleep(600 * time.Millisecond)
+	}
+
+	if accepted < 8 || accepted > 10 || slowest < 700*time.Millisecond {
+		t.Errorf("accepted %d messages, the slowest in %v", accepted, slowest)
+	}
+
+	later.Store(false)
+	e.relay.waitFor(t, accepted, time.Minute)
+
+	eventually(t, "mail is taken again", func() bool {
+		reply, _ := one()
+
+		return strings.HasPrefix(reply, "250 ")
 	})
 }

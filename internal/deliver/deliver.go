@@ -33,7 +33,7 @@ import (
 
 // Lease timing (design r2 §7).
 const (
-	renewInterval = 20 * time.Second
+	renewDefault  = 20 * time.Second
 	resultReserve = 10 * time.Second
 	connectTime   = 30 * time.Second
 	idleDefault   = time.Second
@@ -127,8 +127,10 @@ type Config struct {
 	LocalName string
 	// Timeouts bound the steps of a session; a zero one keeps its default.
 	Timeouts config.SMTPTimeouts
-	Parallel int
-	Routes   map[string]Route
+	// RenewInterval is queue.renew_interval of queue.lease; 0 is 20 s.
+	RenewInterval time.Duration
+	Parallel      int
+	Routes        map[string]Route
 	// Selection is smtp.route_selection in order (M3.4 WP-9a).
 	Selection []Choice
 	// Senders are smtp.sender_routes with their groups (M12.1).

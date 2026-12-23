@@ -38,6 +38,8 @@ type reloader struct {
 	cur *config.Generation
 	// activated counts an activation; nil counts none.
 	activated func()
+	// admission learns of a change of the overload state (M15.1).
+	admission func(service.Admission, int64)
 	// generation reports the active generation's sequence number.
 	generation func() uint64
 	// requests carries the management API's check and activate calls
@@ -241,7 +243,7 @@ func (r *reloader) activate(ctx context.Context, c Candidate, ic config.Instance
 		return plan, err
 	}
 
-	r.svc.Reload(service.Live{SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Reports: &reports, Classes: classLimits(ic)})
+	r.svc.Reload(service.Live{SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Reports: &reports, Classes: classLimits(ic), Overload: overload(ic, r.admission)})
 	r.active, r.cur = next, c.Gen
 
 	switch {
@@ -355,7 +357,7 @@ func startView(ic config.Instance, routes map[string]config.Route, profiles map[
 
 	return map[string]any{
 		"core.hostname": ic.Hostname, "core.runtime_directory": ic.RuntimeDirectory, "core.ipc": ic.IPC,
-		"dkim2": ic.DKIM2, "queue.store": ic.Store, "queue.retry": retry, "queue.concurrency": ic.Concurrency,
+		"dkim2": ic.DKIM2, "queue.store": ic.Store, "queue.reserve_bytes": ic.ReserveBytes, "queue.lease": ic.Lease, "queue.retry": retry, "queue.concurrency": ic.Concurrency,
 		"smtp.target_outage": ic.TargetOutage, "prometheus.textfile": ic.MetricsFile,
 		"smtpd.rate_limits_ref": selected, "postgresql.profiles": profiles[string(ic.Store.ProfileRef)],
 		"routing.routes (mx leases)": mx, "routing.routes (egress identities)": bindings,

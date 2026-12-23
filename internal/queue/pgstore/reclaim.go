@@ -11,9 +11,11 @@ import (
 )
 
 // reclaimBlocks bounds the blocks one reclaim transaction deletes, and so
-// its bytes (at most reclaimBlocks × blockSize) and its duration
-// (ARCHITECTURE "PostgreSQL completion": bounded, resumable batches).
-const reclaimBlocks = 16
+// its bytes and its duration (ARCHITECTURE "PostgreSQL completion": bounded,
+// resumable batches).
+func (s *Store) reclaimBlocks() int {
+	return int(max(s.cfg.Tuning.ReclaimBatchBytes/s.cfg.Tuning.ChunkBytes, 1))
+}
 
 // Deletion kinds: the blocks of released content count in bytes, those of
 // an aborted preparation in prepared_bytes.
@@ -44,7 +46,7 @@ func (s *Store) Reclaim(ctx context.Context) (bool, error) {
 	var more bool
 
 	err := s.inTx(ctx, "reclaim", func(tx pgx.Tx) error {
-		for budget := reclaimBlocks; budget > 0; {
+		for budget := s.reclaimBlocks(); budget > 0; {
 			var qid, kind string
 
 			err := tx.QueryRow(ctx, `SELECT qid, kind FROM sp_deletion WHERE namespace = $1 ORDER BY marked_at, qid LIMIT 1 FOR UPDATE`,
@@ -158,11 +160,11 @@ func (s *Store) purge(ctx context.Context, acc queue.AcceptanceID) error {
 				return err
 			}
 
-			n, _, err = s.deleteBlocks(ctx, tx, qid, kindPrepared, reclaimBlocks)
+			n, _, err = s.deleteBlocks(ctx, tx, qid, kindPrepared, s.reclaimBlocks())
 
 			return err
 		})
-		if err != nil || n < reclaimBlocks {
+		if err != nil || n < s.reclaimBlocks() {
 			return err
 		}
 	}

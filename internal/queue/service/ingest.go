@@ -50,13 +50,16 @@ func (s *Service) ingest(c *ipc.Conn, m ipc.Message, b *batch) error {
 			err error
 		)
 
-		if acc := queue.AcceptanceID(req.Acceptance); req.Report {
+		switch acc := queue.AcceptanceID(req.Acceptance); {
+		case req.Report:
 			qid, err = s.cfg.Store.PrepareReport(ctx, acc, req.Deadline)
-		} else {
+		case Admission(s.admission.Load()) == AdmissionRefused:
+			err = queue.ErrFull
+		default:
 			qid, err = s.cfg.Store.PrepareAs(ctx, acc, queue.QueueID(req.QueueID), req.Deadline)
 		}
 
-		return s.reply(c, queuewire.OpPrepared, queuewire.Prepared{QueueID: string(qid)}, err)
+		return s.reply(c, queuewire.OpPrepared, queuewire.Prepared{QueueID: string(qid), Throttle: s.throttle()}, err)
 	case queuewire.OpContent:
 		return s.content(c, m)
 	case queuewire.OpPublish:

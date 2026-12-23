@@ -193,7 +193,7 @@ func Run(ctx context.Context, o Options) error {
 
 	svc := service.New(service.Config{
 		Reports: reports,
-		Advice:  lua, Classes: classLimits(ic),
+		Advice:  lua, Classes: classLimits(ic), Overload: overload(ic, tel.onAdmission), ReclaimEvery: ic.Store.ReclaimInterval.Std(),
 		OnPublish: tel.onPublish, OnReplay: tel.onReplay, OnReport: tel.onReport, OnCopyFailure: tel.copyFailed, OneDomain: mx, SignSubmitted: ic.DKIM2.Enabled && ic.DKIM2.Sign, SignNullSender: ic.DKIM2.NullSenderAccounts, ForwardReturn: forwardReturn(ic.DKIM2), AliasReturn: ic.AliasForwardReturn, ForwardBatch: forwardBatch(ic.DKIM2), FinalRoutes: finalRoutes(o.Routes), SRSModes: srsModes(o.Routes), SRSMarkers: srsMarkers(o.Routes), OneRecipient: perRecipient(o.Routes), RecipientCaps: recipientCaps(o.Routes), Bindings: bindings, OnBindingWait: tel.onBindingWait,
 		OnHookData: func(qid string, err error) { o.Log.Warn("hook data not kept", "queue_id", qid, "error", err) },
 		Store:      st, Retry: policy, SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Instance: o.Instance, Generation: o.Generation, Drain: ShutdownBudget,
@@ -240,6 +240,7 @@ func Run(ctx context.Context, o Options) error {
 
 	if o.Reload != nil {
 		r := newReloader(o, svc, *reports)
+		r.admission = tel.onAdmission
 		r.activated, r.generation, r.lua = func() { active.Add(1) }, active.Load, lua
 		control = configControl{r: r, stop: ctx}
 
@@ -270,6 +271,26 @@ func Run(ctx context.Context, o Options) error {
 	return nil
 }
 
+// tuning are the store's own settings (M15.1).
+func tuning(ic config.Instance) queue.Tuning {
+	s := ic.Store
+
+	return queue.Tuning{
+		ChunkBytes: s.ChunkBytes, ReclaimBatchBytes: s.ReclaimBatchBytes, MaxStagedBytes: s.MaxStagedBytes, ReserveBytes: ic.ReserveBytes,
+		OrphanGrace: s.OrphanGrace.Std(), LeaseDuration: ic.Lease.Duration.Std(), LeaseMax: ic.Lease.MaxDuration.Std(),
+	}
+}
+
+// overload are the thresholds of the instance's store.
+func overload(ic config.Instance, changed func(service.Admission, int64)) service.Overload {
+	o := ic.Overload
+
+	return service.Overload{
+		Throttle: o.ThrottlePercent, Refuse: o.RefusePercent, Release: o.ReleasePercent, Delay: o.Delay.Std(),
+		MaxMessages: ic.Store.MaxMessages, MaxBytes: ic.Store.MaxBytes, OnChange: changed,
+	}
+}
+
 func holdLimits(ic config.Instance) queue.HoldLimits {
 	return queue.HoldLimits{MaxMessages: ic.Hold.MaxMessages, MaxBytes: ic.Hold.MaxBytes}
 }
@@ -290,7 +311,7 @@ func openStore(ctx context.Context, o Options, policy queue.RetryPolicy, copyEnd
 
 	switch sc.Type {
 	case "file":
-		st, err := filestore.Open(filestore.Config{Dir: sc.Directory, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Hold: holdLimits(o.Config), Quotas: quotas(o), CopyEnded: copyEnded})
+		st, err := filestore.Open(filestore.Config{Dir: sc.Directory, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Tuning: tuning(o.Config), Hold: holdLimits(o.Config), Quotas: quotas(o), CopyEnded: copyEnded})
 		if err != nil {
 			return nil, err
 		}
@@ -309,7 +330,7 @@ func openStore(ctx context.Context, o Options, policy queue.RetryPolicy, copyEnd
 
 		return pgstore.Open(ctx, pgstore.Config{
 			Conn: conn, Namespace: sc.Namespace,
-			Clock: clock.System{}, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Hold: holdLimits(o.Config), Quotas: quotas(o),
+			Clock: clock.System{}, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Tuning: tuning(o.Config), Hold: holdLimits(o.Config), Quotas: quotas(o),
 			CopyEnded: copyEnded,
 		})
 	default:

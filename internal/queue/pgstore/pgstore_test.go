@@ -93,7 +93,7 @@ func open(t *testing.T, cfg Config) *Store {
 func TestContract(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, env storetest.Env) func() (queue.Store, error) {
 		cfg := baseConfig(t)
-		cfg.Clock, cfg.Retry, cfg.Rand, cfg.MaxMessages, cfg.MaxBytes, cfg.Hold, cfg.Quotas = env.Clock, env.Retry, env.Rand, env.MaxMessages, env.MaxBytes, env.Hold, env.Quotas
+		cfg.Clock, cfg.Retry, cfg.Rand, cfg.MaxMessages, cfg.MaxBytes, cfg.Hold, cfg.Quotas, cfg.Tuning = env.Clock, env.Retry, env.Rand, env.MaxMessages, env.MaxBytes, env.Hold, env.Quotas, env.Tuning
 		cfg.CopyEnded = env.CopyEnded
 
 		return func() (queue.Store, error) { return Open(context.Background(), cfg) }

@@ -1247,18 +1247,26 @@ core.instances:
       queue.namespace: ingress-prod
       queue.chunk_bytes: 1048576
       # Generated reports and alerts may exceed max_bytes and max_messages by a twentieth.
-      queue.max_bytes: 107374182400  # draft
-      queue.reclaim_batch_bytes: 16777216  # draft
-      queue.reclaim_interval: "30s"  # draft
-      queue.orphan_grace: "1h"  # draft
-      queue.max_messages: 100000  # draft
-      queue.max_staged_bytes: 10737418240  # draft
+      queue.max_bytes: 107374182400
+      # M15.1: only for PostgreSQL. Released content is deleted at this interval, one transaction per batch.
+      queue.reclaim_batch_bytes: 16777216
+      queue.reclaim_interval: "30s"
+      queue.orphan_grace: "1h"
+      queue.max_messages: 100000
+      # M15.1: content of messages that are not published yet, a part of max_bytes; 0 sets no bound of its own.
+      queue.max_staged_bytes: 10737418240
     queue.handoff_timeout: "10s"
-    queue.reserve_bytes: 2147483648  # draft
-    queue.lease:  # draft
+    queue.lease:
       queue.duration: "60s"
       queue.renew_interval: "20s"
       queue.max_duration: "30m"
+    # M15.1: in percent of the fuller of max_bytes and max_messages. Above throttle_percent new transactions wait
+    # throttle_delay at MAIL, above refuse_percent they get 452 4.3.1; both end below release_percent. 0 switches a step off.
+    queue.overload:
+      queue.throttle_percent: 80
+      queue.refuse_percent: 95
+      queue.release_percent: 70
+      queue.throttle_delay: "1s"
     queue.retry:
       queue.initial_interval: "5m"
       queue.max_interval: "4h"
@@ -1823,18 +1831,21 @@ core.instances:
     queue.store:
       queue.type: file
       queue.directory: "/var/spool/switchpost/submission/queue"
-      queue.max_bytes: 107374182400  # draft
-      queue.reclaim_batch_bytes: 16777216  # draft
-      queue.reclaim_interval: "30s"  # draft
-      queue.orphan_grace: "1h"  # draft
-      queue.max_messages: 100000  # draft
-      queue.max_staged_bytes: 10737418240  # draft
+      queue.max_bytes: 107374182400
+      queue.orphan_grace: "1h"
+      queue.max_messages: 100000
+      queue.max_staged_bytes: 10737418240
     queue.handoff_timeout: "10s"
-    queue.reserve_bytes: 2147483648  # draft
-    queue.lease:  # draft
+    queue.reserve_bytes: 2147483648
+    queue.lease:
       queue.duration: "60s"
       queue.renew_interval: "20s"
       queue.max_duration: "30m"
+    queue.overload:
+      queue.throttle_percent: 80
+      queue.refuse_percent: 95
+      queue.release_percent: 70
+      queue.throttle_delay: "1s"
     queue.retry:
       queue.initial_interval: "5m"
       queue.max_interval: "4h"
@@ -2079,18 +2090,21 @@ core.instances:
     queue.store:
       queue.type: file
       queue.directory: "/var/spool/switchpost/gateway/queue"
-      queue.max_bytes: 107374182400  # draft
-      queue.reclaim_batch_bytes: 16777216  # draft
-      queue.reclaim_interval: "30s"  # draft
-      queue.orphan_grace: "1h"  # draft
-      queue.max_messages: 100000  # draft
-      queue.max_staged_bytes: 10737418240  # draft
+      queue.max_bytes: 107374182400
+      queue.orphan_grace: "1h"
+      queue.max_messages: 100000
+      queue.max_staged_bytes: 10737418240
     queue.handoff_timeout: "10s"
-    queue.reserve_bytes: 2147483648  # draft
-    queue.lease:  # draft
+    queue.reserve_bytes: 2147483648
+    queue.lease:
       queue.duration: "60s"
       queue.renew_interval: "20s"
       queue.max_duration: "30m"
+    queue.overload:
+      queue.throttle_percent: 80
+      queue.refuse_percent: 95
+      queue.release_percent: 70
+      queue.throttle_delay: "1s"
 
     # Explicit exception for this instance only. Other queues inherit the full mail lifetime for their own DSNs.
     queue.retry:
@@ -2367,20 +2381,24 @@ core.instances:
       queue.profile_ref: mail-primary
       queue.namespace: egress-prod
       queue.chunk_bytes: 1048576
-      queue.max_bytes: 107374182400  # draft
-      queue.reclaim_batch_bytes: 16777216  # draft
-      queue.reclaim_interval: "30s"  # draft
-      queue.orphan_grace: "1h"  # draft
-      queue.max_messages: 100000  # draft
-      queue.max_staged_bytes: 10737418240  # draft
+      queue.max_bytes: 107374182400
+      queue.reclaim_batch_bytes: 16777216
+      queue.reclaim_interval: "30s"
+      queue.orphan_grace: "1h"
+      queue.max_messages: 100000
+      queue.max_staged_bytes: 10737418240
     queue.handoff_timeout: "10s"
-    queue.reserve_bytes: 2147483648  # draft
 
     # Renew within a fixed upper bound. Tokens fence stale workers. Reconcile uncertain transfers.
-    queue.lease:  # draft
+    queue.lease:
       queue.duration: "60s"
       queue.renew_interval: "20s"
       queue.max_duration: "30m"
+    queue.overload:
+      queue.throttle_percent: 80
+      queue.refuse_percent: 95
+      queue.release_percent: 70
+      queue.throttle_delay: "1s"
 
     # No queue.dsn_max_age here. A new DSN gets the full 120h at its own commit. Hold pauses both clocks.
     queue.retry:

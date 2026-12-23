@@ -195,6 +195,8 @@ type TLS struct {
 // Ready answers Begin: content may follow.
 type Ready struct {
 	QueueID string `json:"queue_id"`
+	// Throttle is the queue's queuewire.Prepared.Throttle.
+	Throttle time.Duration `json:"throttle,omitempty"`
 }
 
 // End closes the content as receive read it: the octets after DATA with

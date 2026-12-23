@@ -1,9 +1,7 @@
 package cleanup
 
 import (
-	"math"
-	"syscall"
-
+	"github.com/croessner/switchpost/internal/diskfree"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 )
 
@@ -18,7 +16,7 @@ func (s *Service) spaceCheck() string {
 
 	free := s.cfg.FreeBytes
 	if free == nil {
-		free = statfsFree
+		free = diskfree.Bytes
 	}
 
 	n, err := free(s.cfg.StagingDir)
@@ -31,26 +29,4 @@ func (s *Service) spaceCheck() string {
 	default:
 		return ""
 	}
-}
-
-// statfsFree is the space an unprivileged writer may still use.
-func statfsFree(dir string) (int64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0, err
-	}
-
-	free := st.Bavail * blockSize(st.Bsize)
-
-	return int64(min(free, math.MaxInt64)), nil
-}
-
-// blockSize takes the block size as Linux (signed, 32 bits on 386 and
-// ARM) and Darwin (unsigned) declare it.
-func blockSize[T int64 | int32 | uint32](v T) uint64 {
-	if v <= 0 {
-		return 0
-	}
-
-	return uint64(v)
 }

@@ -599,8 +599,7 @@ const (
 	MaxSlotsPerMessage  = 4
 )
 
-// Lease constants until queue.lease is implemented (configuration
-// reference draft values).
+// The defaults of queue.lease and of the stores' own settings (Tuning).
 const (
 	LeaseDuration   = 60 * time.Second
 	LeaseRenewal    = 20 * time.Second

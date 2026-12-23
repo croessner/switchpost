@@ -106,6 +106,9 @@ type Prepare struct {
 // Prepared answers Prepare.
 type Prepared struct {
 	QueueID string `json:"queue_id"`
+	// Throttle is how long receive makes the next transactions wait, 0 while
+	// the queue has room (M15.1). An older receiver refuses it.
+	Throttle time.Duration `json:"throttle,omitempty"`
 }
 
 // Content starts the content of a prepared acceptance.

@@ -103,7 +103,7 @@ var thirdParty = map[string][]string{
 
 // testOnly lists module packages that exist for tests; no role program may
 // import them.
-var testOnly = []string{"internal/queue/storetest", "internal/testpki", "internal/nauthilus/nauthilustest", "internal/lookup/lookuptest"}
+var testOnly = []string{"internal/queue/storetest", "internal/testpki", "internal/nauthilus/nauthilustest", "internal/lookup/lookuptest", "internal/hooks/hookstest"}
 
 // allowed maps each role program to the additional module packages it may
 // import (prefixes, relative to the module). Roles absent from the
@@ -111,8 +111,8 @@ var testOnly = []string{"internal/queue/storetest", "internal/testpki", "interna
 var allowed = map[string][]string{
 	"receive": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/mailobj", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
 	// A Lua host resolves the scripts' map lookups (internal/lookup).
-	"cleanup": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
-	"queue":   {"internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
+	"cleanup": {"internal/diskfree", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
+	"queue":   {"internal/diskfree", "internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
 	"deliver": {"internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/mailobj", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
 	"lua":     {"internal/luaapi", "internal/luavm"},
 	"tlsrpt":  {"internal/pgpool", "internal/dkimsign", "internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnssec", "internal/dnsprofile"},

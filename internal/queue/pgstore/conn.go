@@ -42,6 +42,8 @@ type Config struct {
 	// hold content.
 	MaxMessages int64
 	MaxBytes    int64
+	// Tuning are the settings of queue.store and queue.lease (M15.1).
+	Tuning queue.Tuning
 	// PingInterval checks the lock connection and the server's durability
 	// settings; zero means one second.
 	PingInterval time.Duration
@@ -130,6 +132,8 @@ func poolConfig(cfg Config) (*pgxpool.Config, error) {
 // Open connects, checks the server's durability settings, takes the
 // namespace and migrates the schema.
 func Open(ctx context.Context, cfg Config) (*Store, error) {
+	cfg.Tuning = cfg.Tuning.WithDefaults()
+
 	if cfg.Rand == nil {
 		cfg.Rand = queue.DefaultRand
 	}

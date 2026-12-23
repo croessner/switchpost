@@ -789,3 +789,42 @@ func TestLegacyReportObligation(t *testing.T) {
 		t.Fatalf("after recovery: %+v released %v", j.Rcpts, j.ContentReleased)
 	}
 }
+
+// TestReservedSpace (M15.1): below queue.reserve_bytes nothing new is prepared,
+// reports excepted; space that cannot be read counts as none.
+func TestReservedSpace(t *testing.T) {
+	free, ferr := int64(100), error(nil)
+
+	s, err := Open(Config{Dir: t.TempDir(), Retry: policy, Tuning: queue.Tuning{ReserveBytes: 100}, FreeBytes: func(string) (int64, error) { return free, ferr }})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = s.Close() }()
+
+	prepare := func() error {
+		_, err := s.Prepare(queue.NewAcceptanceID(), time.Now().Add(time.Hour))
+
+		return err
+	}
+
+	if err := prepare(); err != nil {
+		t.Errorf("enough space: %v", err)
+	}
+
+	free = 99
+
+	if err := prepare(); !errors.Is(err, queue.ErrFull) {
+		t.Errorf("short of space: %v", err)
+	}
+
+	if _, err := s.PrepareReport(queue.NewAcceptanceID(), time.Now().Add(time.Hour)); err != nil {
+		t.Errorf("a report: %v", err)
+	}
+
+	free, ferr = 1000, errors.New("no statfs")
+
+	if err := prepare(); !errors.Is(err, queue.ErrFull) {
+		t.Errorf("unreadable: %v", err)
+	}
+}

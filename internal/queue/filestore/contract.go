@@ -165,3 +165,5 @@ func (c contract) Inventory(_ context.Context, now time.Time) (queue.Inventory, 
 }
 
 func (c contract) Close() error { return c.s.Close() }
+
+func (c contract) Occupancy(context.Context) (queue.Occupancy, error) { return c.s.Occupancy() }

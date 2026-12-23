@@ -132,6 +132,8 @@ type Store interface {
 	// none). A job stays until its mark is gone (M2.5).
 	Reclaim(ctx context.Context) (bool, error)
 	Deletion(ctx context.Context) (int64, time.Time, error)
+	// Occupancy is what counts against the capacity limits now (M15.1).
+	Occupancy(ctx context.Context) (Occupancy, error)
 	// Inventory counts the open work as of now for the queue gauges
 	// (M4.5 WP-4c).
 	Inventory(ctx context.Context, now time.Time) (Inventory, error)

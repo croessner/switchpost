@@ -32,6 +32,7 @@ import (
 	"github.com/croessner/switchpost/internal/failpoint"
 
 	"github.com/croessner/switchpost/internal/clock"
+	"github.com/croessner/switchpost/internal/diskfree"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
@@ -44,6 +45,10 @@ type Config struct {
 	// MaxMessages and MaxBytes bound the jobs whose content is held.
 	MaxMessages int64
 	MaxBytes    int64
+	// Tuning are the limits and terms of queue.store and queue.lease (M15.1);
+	// FreeBytes reads the free space of Dir, nil the file system.
+	Tuning    queue.Tuning
+	FreeBytes func(dir string) (int64, error)
 	// Rand is the jitter source; nil means queue.DefaultRand.
 	Rand func() float64
 	// Sync makes a file durable; nil means (*os.File).Sync. Tests inject
@@ -124,6 +129,12 @@ func (s *Store) partPath(qid string) string    { return s.contentPath(qid) + ".p
 func Open(cfg Config) (*Store, error) {
 	if cfg.Clock == nil {
 		cfg.Clock = clock.System{}
+	}
+
+	cfg.Tuning = cfg.Tuning.WithDefaults()
+
+	if cfg.FreeBytes == nil {
+		cfg.FreeBytes = diskfree.Bytes
 	}
 
 	if cfg.Rand == nil {
@@ -313,6 +324,10 @@ func (s *Store) prepare(acc queue.AcceptanceID, qid string, deadline time.Time, 
 		return "", queue.ErrFull
 	}
 
+	if !report && s.short() {
+		return "", queue.ErrFull
+	}
+
 	if qid == "" {
 		qid = string(queue.NewAcceptanceID())
 	}
@@ -327,6 +342,30 @@ func (s *Store) prepare(acc queue.AcceptanceID, qid string, deadline time.Time, 
 	}
 
 	return queue.QueueID(qid), nil
+}
+
+// short reports less free space than the store keeps for its own work; space it
+// cannot read counts as short.
+func (s *Store) short() bool {
+	if s.cfg.Tuning.ReserveBytes <= 0 {
+		return false
+	}
+
+	free, err := s.cfg.FreeBytes(s.cfg.Dir)
+
+	return err != nil || free < s.cfg.Tuning.ReserveBytes
+}
+
+// Occupancy is queue.Store's.
+func (s *Store) Occupancy() (queue.Occupancy, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.failed {
+		return queue.Occupancy{}, queue.ErrFailed
+	}
+
+	return queue.Occupancy{Messages: s.live(), Bytes: s.st.Bytes + s.reserved, Staged: s.reserved}, nil
 }
 
 // headroom is the report headroom beyond limit for a report, else zero.
@@ -510,6 +549,12 @@ func (rw reserveWriter) Write(b []byte) (int, error) {
 	}
 
 	if limit := s.cfg.MaxBytes; limit > 0 && s.st.Bytes+s.reserved+int64(len(b)) > limit+headroom(rw.p.report, limit) {
+		s.mu.Unlock()
+
+		return 0, queue.ErrFull
+	}
+
+	if limit := s.cfg.Tuning.MaxStagedBytes; limit > 0 && s.reserved+int64(len(b)) > limit+headroom(rw.p.report, limit) {
 		s.mu.Unlock()
 
 		return 0, queue.ErrFull
@@ -896,7 +941,7 @@ func (s *Store) Sweep() error {
 			continue
 		}
 
-		if !now.After(a.Deadline.Add(queue.OrphanGrace)) {
+		if !now.After(a.Deadline.Add(s.cfg.Tuning.OrphanGrace)) {
 			continue
 		}
 

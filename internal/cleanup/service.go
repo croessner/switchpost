@@ -483,7 +483,7 @@ func (m *msg) run(ctx context.Context) error {
 
 	m.qid = p.QueueID
 
-	if err := reply(m.c, cleanupwire.OpReady, cleanupwire.Ready{QueueID: m.qid}); err != nil {
+	if err := reply(m.c, cleanupwire.OpReady, cleanupwire.Ready{QueueID: m.qid, Throttle: p.Throttle}); err != nil {
 		return m.abandon(ctx, err)
 	}
 

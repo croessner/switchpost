@@ -58,10 +58,6 @@ func TestStagingMinFree(t *testing.T) {
 			t.Errorf("%s: code %q", tc.name, code)
 		}
 	}
-
-	if n, err := statfsFree(dir); err != nil || n <= 0 {
-		t.Errorf("statfs: %d %v", n, err)
-	}
 }
 
 // TestPrependFields: receive's PREPEND fields land below the Received

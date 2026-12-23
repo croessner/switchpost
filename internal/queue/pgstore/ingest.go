@@ -16,8 +16,6 @@ import (
 )
 
 const (
-	// blockSize is one content row (M2.1: a constant).
-	blockSize = 1 << 20
 	// groupBlocks bounds the blocks one transaction writes or reads.
 	groupBlocks = 2
 	// maxPrepare bounds a prepared acceptance's deadline, as in the file
@@ -288,7 +286,7 @@ func (s *Store) writeBlocks(ctx context.Context, acc queue.AcceptanceID, w *writ
 	var n int64
 
 	for seq := 0; ; seq += groupBlocks {
-		group, err := readGroup(io.TeeReader(r, h))
+		group, err := readGroup(io.TeeReader(r, h), s.cfg.Tuning.ChunkBytes)
 		if err != nil {
 			return 0, "", err
 		}
@@ -322,11 +320,11 @@ func (s *Store) writeBlocks(ctx context.Context, acc queue.AcceptanceID, w *writ
 }
 
 // readGroup reads up to groupBlocks blocks; fewer at the end of the stream.
-func readGroup(r io.Reader) ([][]byte, error) {
+func readGroup(r io.Reader, chunk int64) ([][]byte, error) {
 	var group [][]byte
 
 	for range groupBlocks {
-		b := make([]byte, blockSize)
+		b := make([]byte, chunk)
 
 		n, err := io.ReadFull(r, b)
 		if n > 0 {
@@ -388,10 +386,14 @@ func (s *Store) insertGroup(ctx context.Context, tx pgx.Tx, acc queue.Acceptance
 		size += int64(len(b))
 	}
 
-	var used int64
+	var used, staged int64
 	if err := tx.QueryRow(ctx, `UPDATE sp_counter SET prepared_bytes = prepared_bytes + $2 WHERE namespace = $1
-		RETURNING bytes + prepared_bytes`, s.cfg.Namespace, size).Scan(&used); err != nil {
+		RETURNING bytes + prepared_bytes, prepared_bytes`, s.cfg.Namespace, size).Scan(&used, &staged); err != nil {
 		return err
+	}
+
+	if limit := s.cfg.Tuning.MaxStagedBytes; limit > 0 && staged > limit+headroom(report, limit) {
+		return queue.ErrFull
 	}
 
 	if limit := s.cfg.MaxBytes; limit > 0 && used > limit+headroom(report, limit) {
@@ -411,6 +413,18 @@ func (s *Store) insertGroup(ctx context.Context, tx pgx.Tx, acc queue.Acceptance
 	}
 
 	return nil
+}
+
+// Occupancy is queue.Store's, from the counters; content of an aborted preparation
+// counts until it is deleted.
+func (s *Store) Occupancy(ctx context.Context) (queue.Occupancy, error) {
+	var u queue.Occupancy
+
+	err := s.inTx(ctx, "usage", func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT messages, bytes + prepared_bytes, prepared_bytes FROM sp_counter WHERE namespace = $1", s.cfg.Namespace).Scan(&u.Messages, &u.Bytes, &u.Staged)
+	})
+
+	return u, err
 }
 
 func (s *Store) qidOf(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID) (string, error) {
@@ -973,7 +987,7 @@ func (s *Store) Sweep(ctx context.Context) (bool, error) {
 					AND NOT EXISTS (SELECT 1 FROM sp_job j
 					WHERE j.namespace = a.namespace AND j.qid = a.qid AND (NOT j.content_released OR EXISTS (SELECT 1 FROM sp_recipient r
 						WHERE r.namespace = j.namespace AND r.qid = j.qid AND (r.state NOT IN ('delivered', 'relayed', 'failed') OR r.report_pending OR r.expand_pending))))))
-			ORDER BY a.deadline, a.acc LIMIT $4`, s.cfg.Namespace, micro(now), micro(now.Add(-queue.OrphanGrace)), batch, busy)
+			ORDER BY a.deadline, a.acc LIMIT $4`, s.cfg.Namespace, micro(now), micro(now.Add(-s.cfg.Tuning.OrphanGrace)), batch, busy)
 		if err != nil {
 			return err
 		}
@@ -1015,7 +1029,7 @@ func (s *Store) sweepOne(ctx context.Context, acc queue.AcceptanceID, now time.T
 			return err
 		}
 
-		forget := fromMicro(deadline).Add(queue.OrphanGrace).Before(now)
+		forget := fromMicro(deadline).Add(s.cfg.Tuning.OrphanGrace).Before(now)
 
 		switch {
 		case a.state == string(queue.ClarifyPrepared) && fromMicro(deadline).Before(now):

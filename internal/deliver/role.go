@@ -468,7 +468,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Timeouts: ic.SMTPTimeouts, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, Senders: plan.senders, SelectionMaps: plan.maps, LimitMaps: plan.limits, PolicyMaps: plan.policies, TLSProfiles: plan.profiles, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
+		LocalName: local, Timeouts: ic.SMTPTimeouts, RenewInterval: ic.Lease.RenewInterval.Std(), Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, Senders: plan.senders, SelectionMaps: plan.maps, LimitMaps: plan.limits, PolicyMaps: plan.policies, TLSProfiles: plan.profiles, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},

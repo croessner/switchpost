@@ -678,10 +678,15 @@ type Instance struct {
 	BeforeQueueDefault string        `cfg:"cleanup.before_queue_default,enum=permit|reject|defer,default=permit,reload=next_transaction,view=cleanup"`
 	BeforeQueueRules   []CleanupRule `cfg:"cleanup.before_queue_rules,max=256,reload=next_transaction,view=cleanup"`
 
-	Store          QueueStore  `cfg:"queue.store,required,reload=restart,view=queue"`
-	HandoffTimeout Duration    `cfg:"queue.handoff_timeout,min=1s,max=10m,default=10s,reload=next_transaction,view=receive|cleanup|queue"`
-	Retry          Retry       `cfg:"queue.retry,reload=next_attempt,view=queue"`
-	Concurrency    Concurrency `cfg:"queue.concurrency,reload=next_attempt,view=queue"`
+	Store QueueStore `cfg:"queue.store,required,reload=restart,view=queue"`
+	// ReserveBytes is the free space the file store's file system keeps for its
+	// journal and reports; below it new messages wait outside (M15.1).
+	ReserveBytes   int64         `cfg:"queue.reserve_bytes,min=0,max=1125899906842624,reload=restart,view=queue"`
+	Lease          LeaseTerms    `cfg:"queue.lease,reload=restart,view=queue|deliver"`
+	Overload       QueueOverload `cfg:"queue.overload,reload=next_transaction,view=queue"`
+	HandoffTimeout Duration      `cfg:"queue.handoff_timeout,min=1s,max=10m,default=10s,reload=next_transaction,view=receive|cleanup|queue"`
+	Retry          Retry         `cfg:"queue.retry,reload=next_attempt,view=queue"`
+	Concurrency    Concurrency   `cfg:"queue.concurrency,reload=next_attempt,view=queue"`
 	// Hold bounds and watches what is held (M13.1); HoldNotifyByMail sends
 	// the postmaster a digest beside the log and the gauges.
 	Hold             HoldArea `cfg:"queue.hold,reload=restart,view=queue"`
@@ -1331,8 +1336,38 @@ type QueueStore struct {
 	// its logical queue.
 	ProfileRef  Ref    `cfg:"queue.profile_ref,ref=postgresql.profiles,reload=restart"`
 	Namespace   string `cfg:"queue.namespace,maxlen=63,reload=restart"`
-	MaxBytes    int64  `cfg:"queue.max_bytes,draft,min=1048576,max=1125899906842624,default=107374182400,reload=next_transaction"`
-	MaxMessages int64  `cfg:"queue.max_messages,draft,min=1,max=100000000,default=100000,reload=next_transaction"`
+	MaxBytes    int64  `cfg:"queue.max_bytes,min=1048576,max=1125899906842624,default=107374182400,reload=restart"`
+	MaxMessages int64  `cfg:"queue.max_messages,min=1,max=100000000,default=100000,reload=restart"`
+	// MaxStagedBytes bounds the content of messages that are not published
+	// yet, a part of MaxBytes; 0 sets no bound of its own (M15.1).
+	MaxStagedBytes int64 `cfg:"queue.max_staged_bytes,min=0,max=1125899906842624,default=10737418240,reload=restart"`
+	// OrphanGrace is how long the record of an acceptance outlives its
+	// deadline, so that a late question about it still gets its answer.
+	OrphanGrace Duration `cfg:"queue.orphan_grace,min=1m,max=168h,default=1h,reload=restart"`
+	// ChunkBytes is one row of content in PostgreSQL, ReclaimBatchBytes what
+	// one deleting transaction covers and ReclaimInterval how often released
+	// content is deleted; the file store has none of them.
+	ChunkBytes        int64    `cfg:"queue.chunk_bytes,min=65536,max=4194304,reload=restart"`
+	ReclaimBatchBytes int64    `cfg:"queue.reclaim_batch_bytes,min=65536,max=1073741824,reload=restart"`
+	ReclaimInterval   Duration `cfg:"queue.reclaim_interval,min=1s,max=1h,reload=restart"`
+}
+
+// LeaseTerms are how long deliver holds recipients (M15.1): Duration from each
+// renewal, MaxDuration in all.
+type LeaseTerms struct {
+	Duration      Duration `cfg:"queue.duration,min=15s,max=10m,default=60s,reload=restart"`
+	RenewInterval Duration `cfg:"queue.renew_interval,min=5s,max=5m,default=20s,reload=restart"`
+	MaxDuration   Duration `cfg:"queue.max_duration,min=2m,max=6h,default=30m,reload=restart"`
+}
+
+// QueueOverload throttles and refuses new messages by the occupancy of the
+// store's limits (M15.1); 0 switches a step off.
+type QueueOverload struct {
+	ThrottlePercent int64 `cfg:"queue.throttle_percent,min=0,max=100,default=80,reload=next_transaction"`
+	RefusePercent   int64 `cfg:"queue.refuse_percent,min=0,max=100,default=95,reload=next_transaction"`
+	// ReleasePercent ends either step, once the occupancy is below it.
+	ReleasePercent int64    `cfg:"queue.release_percent,min=1,max=100,default=70,reload=next_transaction"`
+	Delay          Duration `cfg:"queue.throttle_delay,min=10ms,max=1m,default=1s,reload=next_transaction"`
 }
 
 // Retry controls delivery retry timing.

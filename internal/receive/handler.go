@@ -104,6 +104,8 @@ type Policy struct {
 type session struct {
 	// tel records the session's metrics; nil records nothing.
 	tel *Telemetry
+	// load is the queue's word on its room, shared by the process.
+	load *queueLoad
 	// dataStart is when the handler received message data, zero once
 	// its final reply was recorded; dataBytes is its size.
 	dataStart time.Time
@@ -397,7 +399,11 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 		return s.finish(phaseMail, replyLoginRequired)
 	}
 
-	rp := s.identify(ctx)
+	rp := s.load.admit(ctx, time.Now())
+	if rp.Code == 0 {
+		rp = s.identify(ctx)
+	}
+
 	if rp.Code == 0 {
 		rp = s.grant.mail(from, time.Now())
 	}
@@ -946,9 +952,19 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 	case cleanupwire.OpReady:
 		s.ready = true
 
+		var r cleanupwire.Ready
+		if ipc.DecodeBody(m, &r) == nil {
+			s.load.ready(r.Throttle, time.Now())
+		}
+
 		return smtp.Reply{}
 	case cleanupwire.OpError:
-		return refusal(m)
+		rp := refusal(m)
+		if rp.Code == replyStorageFull.Code && rp.Enhanced == replyStorageFull.Enhanced {
+			s.load.refused(time.Now())
+		}
+
+		return rp
 	default:
 		return s.lost()
 	}

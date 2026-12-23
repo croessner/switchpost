@@ -59,6 +59,7 @@ type telemetry struct {
 	// holdBytes and holdMessages are the limits of the hold area (M13.1).
 	holdBytes, holdMessages *metrics.Gauge
 	capMessages             *metrics.Gauge
+	admission               *metrics.Gauge
 	now                     func() time.Time
 	// unread is set while the backlog cannot be read: one warning at
 	// the first failure, one note at recovery.
@@ -102,6 +103,7 @@ func newTelemetry(log *slog.Logger, reg *metrics.Registry) *telemetry {
 		heldOldest:   reg.Gauge("switchpost_queue_hold_oldest_seconds", "How long the oldest held recipient has been held."),
 		capBytes:     reg.Gauge("switchpost_queue_capacity_bytes", "Configured queue.max_bytes, for capacity alerts."),
 		capMessages:  reg.Gauge("switchpost_queue_capacity_messages", "Configured queue.max_messages, for capacity alerts."),
+		admission:    reg.Gauge("switchpost_queue_admission_state", "What new messages meet: 0 open, 1 throttled, 2 refused (queue.overload)."),
 		holdBytes:    reg.Gauge("switchpost_queue_hold_capacity_bytes", "Configured queue.hold queue.max_bytes, 0 without a limit."),
 		holdMessages: reg.Gauge("switchpost_queue_hold_capacity_messages", "Configured queue.hold queue.max_messages, 0 without a limit."),
 		now:          time.Now,
@@ -346,6 +348,18 @@ func (t *telemetry) write(path string) {
 func (t *telemetry) onPause(route string, until time.Time) {
 	t.pauses.Inc(route)
 	t.log.Warn("endpoint paused", "route", route, "next_attempt", until.UTC().Format(time.RFC3339))
+}
+
+func (t *telemetry) onAdmission(state service.Admission, percent int64) {
+	t.admission.Set(float64(state))
+
+	if state == service.AdmissionOpen {
+		t.log.Info("queue takes new messages again", "occupancy_percent", percent)
+
+		return
+	}
+
+	t.log.Warn("queue near its limits", "admission", state.String(), "occupancy_percent", percent)
 }
 
 func (t *telemetry) onBindingWait(qid, route, bound, current string) {

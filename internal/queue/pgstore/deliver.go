@@ -249,10 +249,10 @@ func (s *Store) Lease(ctx context.Context, c queue.Candidate) (queue.Lease, erro
 			return err
 		}
 
-		fixedEnd := minTime(now.Add(queue.LeaseMaxAttempt), expires)
+		fixedEnd := minTime(now.Add(s.cfg.Tuning.LeaseMax), expires)
 		l = queue.Lease{
 			QID: string(c.QID), Token: s.id(), Attempt: attempt,
-			Deadline: minTime(now.Add(queue.LeaseDuration), fixedEnd), FixedEnd: fixedEnd, Rcpts: slices.Clone(c.Rcpts),
+			Deadline: minTime(now.Add(s.cfg.Tuning.LeaseDuration), fixedEnd), FixedEnd: fixedEnd, Rcpts: slices.Clone(c.Rcpts),
 		}
 
 		if _, err := tx.Exec(ctx, `INSERT INTO sp_lease (namespace, token, qid, attempt, deadline, fixed_end, retry) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
@@ -392,7 +392,7 @@ func (s *Store) Renew(ctx context.Context, token queue.Token) (time.Time, error)
 			return err
 		}
 
-		d = minTime(now.Add(queue.LeaseDuration), l.fixedAt)
+		d = minTime(now.Add(s.cfg.Tuning.LeaseDuration), l.fixedAt)
 		_, err = tx.Exec(ctx, "UPDATE sp_lease SET deadline = $3 WHERE namespace = $1 AND token = $2", s.cfg.Namespace, string(token), micro(d))
 
 		return err

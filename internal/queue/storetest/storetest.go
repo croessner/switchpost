@@ -40,6 +40,8 @@ type Env struct {
 	Quotas []queue.QuotaProfile
 	// Hold bounds the messages held at acceptance (M13.1).
 	Hold queue.HoldLimits
+	// Tuning are the store's own settings (M15.1).
+	Tuning queue.Tuning
 	// CopyEnded receives the automatic copies Expire ends; the suite
 	// sets it, and the backend passes it to the store.
 	CopyEnded func(queue.EndedCopy)
@@ -75,6 +77,7 @@ func Run(t *testing.T, b Backend) {
 		{"publish keeps the account", testPublishAccount, Env{}},
 		{"a chosen queue ID", testPrepareAs, Env{}},
 		{"what hooks keep with a message", testHookData, Env{}},
+		{"occupancy, staged limit and lease terms", testTuning, Env{MaxBytes: 1000, Tuning: queue.Tuning{MaxStagedBytes: 100, OrphanGrace: 2 * time.Minute, LeaseDuration: 30 * time.Second, LeaseMax: time.Minute}}},
 		{"route properties bind with the route", testRouteOverride, Env{}},
 		{"a removed recipient has a final state", testRemovedRecipient, Env{}},
 		{"a hold at acceptance", testAcceptHold, Env{Hold: queue.HoldLimits{MaxMessages: 2, MaxBytes: 1000}}},

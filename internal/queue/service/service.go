@@ -149,6 +149,10 @@ type Config struct {
 	// Classes bound the parallel deliveries per delivery class
 	// (queue.classes).
 	Classes map[string]int
+	// Overload throttles and refuses new messages by occupancy, ReclaimEvery
+	// spaces the deletion of released content; zero does it every tick (M15.1).
+	Overload     Overload
+	ReclaimEvery time.Duration
 	// Reports enables the generated failure reports; nil leaves the
 	// obligations pending (M3.5 WP-2).
 	Reports *Reports
@@ -200,6 +204,8 @@ type Service struct {
 	recentMu   sync.Mutex
 	recent     recentFailures
 	bindWarned map[string]bool
+	// admission is the Admission state (M15.1).
+	admission atomic.Int32
 	// cur holds the values a reload may change (M4.5 WP-1).
 	cur atomic.Pointer[Live]
 }
@@ -212,6 +218,7 @@ type Live struct {
 	DSNMaxAge  time.Duration
 	Reports    *Reports
 	Classes    map[string]int
+	Overload   Overload
 }
 
 // Reload replaces the live values (M4.5 WP-1); the caller has checked
@@ -225,7 +232,7 @@ func (s *Service) live() *Live {
 		return l
 	}
 
-	return &Live{SoftBounce: s.cfg.SoftBounce, DSNMaxAge: s.cfg.DSNMaxAge, Reports: s.cfg.Reports, Classes: s.cfg.Classes}
+	return &Live{SoftBounce: s.cfg.SoftBounce, DSNMaxAge: s.cfg.DSNMaxAge, Reports: s.cfg.Reports, Classes: s.cfg.Classes, Overload: s.cfg.Overload}
 }
 
 // reports is the current report settings, or nil.
@@ -279,7 +286,7 @@ func New(cfg Config) *Service {
 		s.nextStart[route] = cfg.Clock.Now().Add(d)
 	}
 
-	s.Reload(Live{SoftBounce: cfg.SoftBounce, DSNMaxAge: cfg.DSNMaxAge, Reports: cfg.Reports, Classes: cfg.Classes})
+	s.Reload(Live{SoftBounce: cfg.SoftBounce, DSNMaxAge: cfg.DSNMaxAge, Reports: cfg.Reports, Classes: cfg.Classes, Overload: cfg.Overload})
 
 	return s
 }
@@ -465,6 +472,10 @@ func (s *Service) serve(ctx context.Context, c *ipc.Conn, role string, h handler
 
 // maintain expires leases and sweeps acceptances.
 func (s *Service) maintain(ctx context.Context) {
+	var reclaimed time.Time
+
+	s.watchLoad()
+
 	for {
 		t := s.cfg.Clock.NewTimer(s.cfg.Tick)
 
@@ -478,8 +489,15 @@ func (s *Service) maintain(ctx context.Context) {
 
 		s.maintainStep(s.cfg.Store.Expire)
 		s.escalateCopies()
-		s.reclaim()
+
+		if now := s.cfg.Clock.Now(); now.Sub(reclaimed) >= s.cfg.ReclaimEvery {
+			s.reclaim()
+
+			reclaimed = now
+		}
+
 		s.maintainStep(s.cfg.Store.Sweep)
+		s.watchLoad()
 	}
 }
 

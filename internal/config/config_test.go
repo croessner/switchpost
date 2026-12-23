@@ -3423,3 +3423,42 @@ func TestDirectRouteGrants(t *testing.T) {
 func hasDiagBelow(d Diagnostics, code Code, path string) bool {
 	return slices.ContainsFunc(d, func(x Diagnostic) bool { return x.Code == code && strings.HasPrefix(x.Path.String(), path) })
 }
+
+// TestQueueLoadSettings (M15.1): the thresholds and lease terms have to make
+// sense together, and a store refuses the settings of the other.
+func TestQueueLoadSettings(t *testing.T) {
+	in := "core.instances/mx.Kunde.example/"
+	fx := submissionConfig(t, t.TempDir())
+
+	g, diags := compileString(fx)
+	if g == nil || diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	c := g.model.Instances["mx.Kunde.example"]
+	if c.Overload != (QueueOverload{80, 95, 70, Duration(time.Second)}) || c.Lease != (LeaseTerms{Duration(time.Minute), Duration(20 * time.Second), Duration(30 * time.Minute)}) {
+		t.Errorf("defaults %+v %+v", c.Overload, c.Lease)
+	}
+
+	for text, want := range map[string]string{
+		"queue.overload: {queue.throttle_percent: 0, queue.refuse_percent: 80}": "",
+		"queue.overload: {queue.throttle_percent: 0, queue.refuse_percent: 0}":  "",
+		"queue.reserve_bytes: 1048576":                                          "",
+		"queue.lease: {queue.duration: 5m, queue.renew_interval: 1m}":           "",
+		"queue.overload: {queue.throttle_percent: 95}":                          "queue.overload/queue.throttle_percent",
+		"queue.overload: {queue.release_percent: 80}":                           "queue.overload/queue.release_percent",
+		"queue.lease: {queue.renew_interval: 21s}":                              "queue.lease/queue.renew_interval",
+		"queue.lease: {queue.duration: 5m, queue.max_duration: 4m}":             "queue.lease/queue.duration",
+		"smtp.timeouts: {smtp.attempt: 30m}":                                    "smtp.timeouts/smtp.attempt",
+	} {
+		_, d := compileString(strings.Replace(fx, "    smtpd.inbound_domains:\n", "    "+text+"\n    smtpd.inbound_domains:\n", 1))
+		if want == "" && d.HasErrors() || want != "" && !hasDiag(d, CodeConflict, in+want) {
+			t.Errorf("%s: %v", text, d)
+		}
+	}
+
+	_, d := compileString(strings.Replace(fx, "      queue.type: file\n", "      queue.type: file\n      queue.chunk_bytes: 65536\n", 1))
+	if !hasDiag(d, CodeConflict, in+"queue.store/queue.chunk_bytes") {
+		t.Errorf("a chunk size for the file store: %v", d)
+	}
+}

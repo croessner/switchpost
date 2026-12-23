@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -344,10 +345,10 @@ func (a *run) withHooks(ctx context.Context) []queuewire.Result {
 	return a.bind(a.hookResults(results))
 }
 
-// renew extends the lease every renewInterval; a failed renewal cancels
+// renew extends the lease every queue.renew_interval; a failed renewal cancels
 // the attempt, which then stops before the terminator.
 func (a *run) renew(ctx context.Context, cancel context.CancelFunc) {
-	t := time.NewTicker(renewInterval)
+	t := time.NewTicker(cmp.Or(a.s.cfg.RenewInterval, renewDefault))
 	defer t.Stop()
 
 	for {
