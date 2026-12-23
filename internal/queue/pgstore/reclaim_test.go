@@ -512,10 +512,6 @@ func TestChunkBytes(t *testing.T) {
 	cfg.Tuning = queue.Tuning{ChunkBytes: 1 << 16, ReclaimBatchBytes: 1 << 17}
 	s := open(t, cfg)
 
-	if n := s.reclaimBlocks(); n != 2 {
-		t.Errorf("%d blocks a batch", n)
-	}
-
 	body := bytes.Repeat([]byte("0123456789abcdef"), 3<<12)
 	acc := queue.NewAcceptanceID()
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -335,6 +336,10 @@ func validateStore(in Instance, ip Path, c *Config, dirs map[string]Path, fail f
 	case "postgresql":
 		if in.Store.Directory != "" {
 			fail(CodeConflict, sp.Child("queue.directory"), "no directory with queue.type postgresql")
+		}
+
+		if s := in.Store; s.ReclaimBatchBytes > 0 && s.ReclaimBatchBytes < cmp.Or(s.ChunkBytes, 1<<20) {
+			fail(CodeConflict, sp.Child("queue.reclaim_batch_bytes"), "at least queue.chunk_bytes")
 		}
 
 		if in.ReserveBytes != 0 {

@@ -34,6 +34,15 @@ func TestOverloadStates(t *testing.T) {
 		}
 	}
 
+	// Switched off by a reload, a step ends at once.
+	if now := (Overload{Throttle: 80, Release: 70}).next(AdmissionRefused, 75); now != AdmissionThrottled {
+		t.Errorf("refusing after refuse_percent went: %v", now)
+	}
+
+	if now := (Overload{Refuse: 95, Release: 70}).next(AdmissionThrottled, 85); now != AdmissionOpen {
+		t.Errorf("throttling after throttle_percent went: %v", now)
+	}
+
 	limits := Overload{MaxMessages: 10, MaxBytes: 1000}
 	if p := limits.percent(queue.Occupancy{Messages: 5, Bytes: 990}); p != 99 {
 		t.Errorf("the fuller limit: %d", p)

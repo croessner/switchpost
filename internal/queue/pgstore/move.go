@@ -1,6 +1,7 @@
 package pgstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,42 +18,42 @@ import (
 // inService refuses a namespace that is part of a move to everyone but the move.
 func (s *Store) inService(ctx context.Context, tx pgx.Tx) error {
 	phase, err := s.phase(ctx, tx)
-	if err == nil && phase != "" && !s.cfg.moving {
-		return fmt.Errorf("%w: namespace %q is %s", queue.ErrMoved, s.cfg.Namespace, phase)
+	if err == nil && phase.Phase != "" && !s.cfg.moving {
+		return fmt.Errorf("%w: namespace %q is %s", queue.ErrMoved, s.cfg.Namespace, phase.Phase)
 	}
 
 	return err
 }
 
-func (s *Store) phase(ctx context.Context, tx pgx.Tx) (string, error) {
+func (s *Store) phase(ctx context.Context, tx pgx.Tx) (queue.MovePhase, error) {
 	var phase string
 
 	err := tx.QueryRow(ctx, "SELECT phase FROM sp_owner WHERE namespace = $1", s.cfg.Namespace).Scan(&phase)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return queue.MovePhase{}, nil
 	}
 
-	return phase, err
+	return queue.ParseMovePhase(phase), err
 }
 
-func (s *Store) setPhase(ctx context.Context, phase string) error {
+func (s *Store) setPhase(ctx context.Context, phase queue.MovePhase) error {
 	return s.inTx(ctx, "phase", func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "UPDATE sp_owner SET phase = $2 WHERE namespace = $1", s.cfg.Namespace, phase)
+		_, err := tx.Exec(ctx, "UPDATE sp_owner SET phase = $2 WHERE namespace = $1", s.cfg.Namespace, phase.String())
 
 		return err
 	})
 }
 
 // Phase is the move phase of cfg's namespace.
-func Phase(ctx context.Context, cfg Config) (string, error) {
+func Phase(ctx context.Context, cfg Config) (queue.MovePhase, error) {
+	var phase queue.MovePhase
+
 	s, err := openMoving(ctx, cfg)
 	if err != nil {
-		return "", err
+		return phase, err
 	}
 
 	defer func() { _ = s.Close() }()
-
-	var phase string
 
 	err = s.inTx(ctx, "phase", func(tx pgx.Tx) error {
 		phase, err = s.phase(ctx, tx)
@@ -83,11 +84,13 @@ var namespaceTables = []string{
 
 // Target opens an empty namespace to be filled. What an unfinished move or one
 // that led away from here left is removed; a queue in use never is.
-func Target(ctx context.Context, cfg Config) (queue.MoveTarget, error) {
+func Target(ctx context.Context, cfg Config, from, discard string) (queue.MoveTarget, error) {
 	s, err := openMoving(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
+
+	var refused error
 
 	err = s.inTx(ctx, "empty", func(tx pgx.Tx) error {
 		phase, err := s.phase(ctx, tx)
@@ -95,13 +98,19 @@ func Target(ctx context.Context, cfg Config) (queue.MoveTarget, error) {
 			return err
 		}
 
-		if phase == "" {
+		if refused = phase.Fillable(from, discard); refused != nil {
+			return queue.ErrConflict
+		}
+
+		if phase.Phase == "" {
 			var used bool
 			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM sp_job WHERE namespace = $1) OR EXISTS (SELECT 1 FROM sp_acceptance WHERE namespace = $1)", s.cfg.Namespace).Scan(&used); err != nil {
 				return err
 			}
 
 			if used {
+				refused = errors.New("it holds a queue already")
+
 				return queue.ErrConflict
 			}
 		}
@@ -117,11 +126,7 @@ func Target(ctx context.Context, cfg Config) (queue.MoveTarget, error) {
 	if err != nil {
 		_ = s.Close()
 
-		if errors.Is(err, queue.ErrConflict) {
-			return nil, fmt.Errorf("namespace %q holds a queue already", cfg.Namespace)
-		}
-
-		return nil, err
+		return nil, cmp.Or(refused, err)
 	}
 
 	return s, nil
@@ -153,11 +158,13 @@ func Activate(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	return errors.Join(s.setPhase(ctx, ""), s.Close())
+	return errors.Join(s.setPhase(ctx, queue.MovePhase{}), s.Close())
 }
 
 // Retire is queue.Movable's.
-func (s *Store) Retire(ctx context.Context) error { return s.setPhase(ctx, queue.PhaseMoved) }
+func (s *Store) Retire(ctx context.Context, id string) error {
+	return s.setPhase(ctx, queue.MovePhase{Phase: queue.PhaseMoved, ID: id})
+}
 
 // MovedJobs is queue.Movable's.
 func (s *Store) MovedJobs(ctx context.Context, after queue.QueueID, limit int) ([]queue.MovedJob, error) {
@@ -333,7 +340,7 @@ func (s *Store) takeBlocks(ctx context.Context, qid string, content io.Reader) e
 }
 
 // Complete is queue.MoveTarget's.
-func (s *Store) Complete(ctx context.Context, l queue.Ledger) error {
+func (s *Store) Complete(ctx context.Context, l queue.Ledger, done queue.MovePhase) error {
 	return s.inTx(ctx, "complete", func(tx pgx.Tx) error {
 		ns := s.cfg.Namespace
 
@@ -368,7 +375,7 @@ func (s *Store) Complete(ctx context.Context, l queue.Ledger) error {
 			return err
 		}
 
-		_, err := tx.Exec(ctx, "UPDATE sp_owner SET phase = $2 WHERE namespace = $1", ns, queue.PhaseComplete)
+		_, err := tx.Exec(ctx, "UPDATE sp_owner SET phase = $2 WHERE namespace = $1", ns, done.String())
 
 		return err
 	})

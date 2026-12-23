@@ -35,7 +35,7 @@ func fromMicro(v int64) time.Time { return time.UnixMicro(v).UTC() }
 
 // clamp bounds a caller's deadline to [now, now+maxPrepare].
 func (s *Store) clamp(d time.Time) time.Time {
-	now := s.now()
+	now, d := s.now(), s.shared(d)
 
 	switch {
 	case d.Before(now):
@@ -48,6 +48,7 @@ func (s *Store) clamp(d time.Time) time.Time {
 }
 
 type acceptance struct {
+	writer     string
 	qid, state string
 	len        *int64
 	sum, env   *string
@@ -60,8 +61,8 @@ func (s *Store) acceptanceFor(ctx context.Context, tx pgx.Tx, acc queue.Acceptan
 
 	var qid *string
 
-	err := tx.QueryRow(ctx, `SELECT qid, state, len, sum, env_sum, report FROM sp_acceptance
-		WHERE namespace = $1 AND acc = $2 FOR UPDATE`, s.cfg.Namespace, string(acc)).Scan(&qid, &a.state, &a.len, &a.sum, &a.env, &a.report)
+	err := tx.QueryRow(ctx, `SELECT qid, state, len, sum, env_sum, report, writer FROM sp_acceptance
+		WHERE namespace = $1 AND acc = $2 FOR UPDATE`, s.cfg.Namespace, string(acc)).Scan(&qid, &a.state, &a.len, &a.sum, &a.env, &a.report, &a.writer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, errNoRow
 	}
@@ -192,8 +193,14 @@ func (s *Store) WriteContent(ctx context.Context, acc queue.AcceptanceID, r io.R
 		// Nothing publishable stays behind; a failed cleanup leaves blocks
 		// that the next write, Abort or Sweep removes.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.Conn.StatementTimeout)
-		if s.inTx(cctx, "drop content", func(tx pgx.Tx) error { return s.clearSeal(cctx, tx, acc) }) == nil {
-			_ = s.purge(cctx, acc)
+		if s.inTx(cctx, "drop content", func(tx pgx.Tx) error {
+			if err := s.prepared(cctx, tx, acc, w); err != nil {
+				return err // the blocks are another writer's, or nobody's
+			}
+
+			return s.clearSeal(cctx, tx, acc)
+		}) == nil {
+			_ = s.purge(cctx, acc, w.id)
 		}
 
 		cancel()
@@ -241,7 +248,7 @@ func (s *Store) startWrite(ctx context.Context, acc queue.AcceptanceID) (*write,
 		return nil, nil, queue.ErrConflict
 	}
 
-	w := &write{}
+	w := &write{id: s.id()}
 	s.writing[string(acc)] = w
 
 	return w, nil, nil
@@ -270,12 +277,18 @@ func (s *Store) writeBlocks(ctx context.Context, acc queue.AcceptanceID, w *writ
 			return err
 		}
 
+		if _, err := tx.Exec(ctx, "UPDATE sp_acceptance SET writer = $3 WHERE namespace = $1 AND acc = $2", s.cfg.Namespace, string(acc), w.id); err != nil {
+			return err
+		}
+
 		return s.clearSeal(ctx, tx, acc)
 	}); err != nil {
 		return 0, "", err
 	}
 
-	if err := s.purge(ctx, acc); err != nil {
+	w.begun = true
+
+	if err := s.purge(ctx, acc, w.id); err != nil {
 		return 0, "", err
 	}
 
@@ -367,6 +380,10 @@ func (s *Store) preparedReport(ctx context.Context, tx pgx.Tx, acc queue.Accepta
 
 	if w.dropped {
 		return false, queue.ErrAborted
+	}
+
+	if w.begun && a.writer != w.id {
+		return false, queue.ErrConflict // another manager writes it anew
 	}
 
 	return a.report, nil

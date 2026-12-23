@@ -67,8 +67,10 @@ type Config struct {
 	// it is called after Expire released the store's lock.
 	CopyEnded func(queue.EndedCopy)
 
-	// moving: opened by a move, fill: as its target (move.go).
-	moving, fill bool
+	// moving: opened by a move; fill: as its target, unless it says why not
+	// (move.go).
+	moving bool
+	fill   func(queue.MovePhase) error
 }
 
 // Store is a FileQueueStore. Its methods are safe for concurrent use; state

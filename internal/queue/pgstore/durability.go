@@ -149,7 +149,7 @@ func (s *Store) history(ctx context.Context, tx pgx.Tx) error {
 
 // acceptOps are the transactions of mail on its way in. They never hold the
 // connections that leases, renewals and results need (M15.3).
-var acceptOps = []string{"prepare", "write content", "purge content", "publish"}
+var acceptOps = []string{"prepare", "write content", "purge content", "drop content", "publish", "abort", "clarify"}
 
 // acceptingSlots are the connections of a pool of size that accepting mail may
 // take; one is always left on either side.

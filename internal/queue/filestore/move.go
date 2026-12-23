@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/croessner/switchpost/internal/queue"
 )
@@ -20,17 +19,17 @@ import (
 const phaseFile = "phase"
 
 // Phase is the move phase of the store in dir.
-func Phase(dir string) (string, error) {
+func Phase(dir string) (queue.MovePhase, error) {
 	b, err := os.ReadFile(filepath.Join(dir, phaseFile)) //nolint:gosec // the operator's directory
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+		return queue.MovePhase{}, nil
 	}
 
-	return strings.TrimSpace(string(b)), err
+	return queue.ParseMovePhase(string(b)), err
 }
 
-func (s *Store) setPhase(phase string) error {
-	if phase == "" {
+func (s *Store) setPhase(p queue.MovePhase) error {
+	if p.Phase == "" {
 		if err := os.Remove(filepath.Join(s.cfg.Dir, phaseFile)); err != nil {
 			return err
 		}
@@ -38,7 +37,7 @@ func (s *Store) setPhase(phase string) error {
 		return syncDir(s.cfg.Dir, s.cfg.Sync)
 	}
 
-	return writeFileSynced(filepath.Join(s.cfg.Dir, phaseFile), []byte(phase+"\n"), s.cfg.Sync)
+	return writeFileSynced(filepath.Join(s.cfg.Dir, phaseFile), []byte(p.String()+"\n"), s.cfg.Sync)
 }
 
 type target struct{ contract }
@@ -55,8 +54,9 @@ func Source(cfg Config) (queue.Movable, error) {
 
 // Target opens an empty store to be filled. What an unfinished move or one that
 // led away from here left is removed; a queue in use never is.
-func Target(cfg Config) (queue.MoveTarget, error) {
-	cfg.moving, cfg.fill = true, true
+func Target(cfg Config, from, discard string) (queue.MoveTarget, error) {
+	cfg.moving = true
+	cfg.fill = func(p queue.MovePhase) error { return p.Fillable(from, discard) }
 
 	s, err := Open(cfg)
 	if err != nil {
@@ -70,7 +70,7 @@ func Target(cfg Config) (queue.MoveTarget, error) {
 	}
 
 	// The phase comes first: from here on the directory is worthless.
-	if err := s.setPhase(queue.PhaseImporting); err != nil {
+	if err := s.setPhase(queue.MovePhase{Phase: queue.PhaseImporting}); err != nil {
 		_ = s.Close()
 
 		return nil, err
@@ -104,10 +104,12 @@ func Activate(cfg Config) error {
 		return err
 	}
 
-	return errors.Join(s.setPhase(""), s.Close())
+	return errors.Join(s.setPhase(queue.MovePhase{}), s.Close())
 }
 
-func (t target) Retire(context.Context) error { return t.s.setPhase(queue.PhaseMoved) }
+func (t target) Retire(_ context.Context, id string) error {
+	return t.s.setPhase(queue.MovePhase{Phase: queue.PhaseMoved, ID: id})
+}
 
 func (t target) MovedContent(_ context.Context, qid queue.QueueID) (io.ReadCloser, error) {
 	return os.Open(t.s.contentPath(string(qid)))
@@ -217,7 +219,7 @@ func (s *Store) takeContent(j queue.Job, content io.Reader) error {
 	return err
 }
 
-func (t target) Complete(_ context.Context, l queue.Ledger) error {
+func (t target) Complete(_ context.Context, l queue.Ledger, done queue.MovePhase) error {
 	s := t.s
 	s.st.Cursor, s.st.Attempt, s.st.Copies = l.Cursor, l.Attempt, slices.Clone(l.Copies)
 
@@ -250,7 +252,7 @@ func (t target) Complete(_ context.Context, l queue.Ledger) error {
 		return err
 	}
 
-	return s.setPhase(queue.PhaseComplete)
+	return s.setPhase(done)
 }
 
 // moved refuses a store that is part of a move to everyone but the move, and
@@ -259,12 +261,16 @@ func (s *Store) moved() error {
 	phase, err := Phase(s.cfg.Dir)
 
 	switch {
-	case err != nil || phase == "":
+	case err != nil || phase.Phase == "":
 		return err
-	case s.cfg.fill:
+	case s.cfg.fill != nil:
+		if err := s.cfg.fill(phase); err != nil {
+			return err
+		}
+
 		return s.clear()
 	case !s.cfg.moving:
-		return fmt.Errorf("%w: %s is %s", queue.ErrMoved, s.cfg.Dir, phase)
+		return fmt.Errorf("%w: %s is %s", queue.ErrMoved, s.cfg.Dir, phase.Phase)
 	}
 
 	return nil

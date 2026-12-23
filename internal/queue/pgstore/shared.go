@@ -3,6 +3,7 @@ package pgstore
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,43 +34,80 @@ func (s *Store) share(ctx context.Context) error {
 		return fmt.Errorf("%w: namespace lock: %s", queue.ErrUnavailable, sqlState(err))
 	}
 
-	if _, err := s.lock.Exec(ctx, "SELECT pg_advisory_unlock($1, hashtext($2))", lockClass, s.cfg.Namespace); err != nil {
+	// Serving from here on: the others may join.
+	if _, err := s.lock.Exec(ctx, "SELECT pg_advisory_lock_shared($1, hashtext($2)), pg_advisory_unlock($3, hashtext($2))", servingClass, s.cfg.Namespace, lockClass); err != nil {
 		return fmt.Errorf("%w: namespace lock: %s", queue.ErrUnavailable, sqlState(err))
 	}
 
 	return s.syncClock(ctx)
 }
 
-// join enters a namespace that others own, once they share it.
-func (s *Store) join(ctx context.Context) error {
+// join enters a namespace that other managers serve and reports whether it did.
+// The shared lock alone says nothing about them: whoever held the namespace may
+// just have left, a move for example. Where nobody serves it, this process takes
+// it as its only owner instead, with every check that goes with that.
+func (s *Store) join(ctx context.Context) (bool, error) {
 	for end := time.Now().Add(joinWait); ; {
-		var got bool
-		if err := s.lock.QueryRow(ctx, "SELECT pg_try_advisory_lock_shared($1, hashtext($2))", lockClass, s.cfg.Namespace).Scan(&got); err != nil {
-			return fmt.Errorf("%w: namespace lock: %s", queue.ErrUnavailable, sqlState(err))
+		var alone, shared, served bool
+
+		err := s.lock.QueryRow(ctx, "SELECT pg_try_advisory_lock($1, hashtext($2))", lockClass, s.cfg.Namespace).Scan(&alone)
+		if err == nil && alone {
+			return false, nil
 		}
 
-		if got {
-			break
+		if err == nil {
+			err = s.lock.QueryRow(ctx, "SELECT pg_try_advisory_lock_shared($1, hashtext($2))", lockClass, s.cfg.Namespace).Scan(&shared)
 		}
 
-		if time.Now().After(end) {
-			return fmt.Errorf("%w: namespace %q", queue.ErrLocked, s.cfg.Namespace)
+		if err == nil && shared {
+			err = s.lock.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND mode = 'ShareLock' AND objsubid = 2
+				AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+				AND classid::bigint = $1::bigint AND objid::bigint = (hashtext($2)::bigint & 4294967295))`, servingClass, s.cfg.Namespace).Scan(&served)
 		}
 
+		switch {
+		case err != nil:
+			return false, fmt.Errorf("%w: namespace lock: %s", queue.ErrUnavailable, sqlState(err))
+		case served:
+			return true, s.enter(ctx)
+		case time.Now().After(end):
+			return false, fmt.Errorf("%w: namespace %q", queue.ErrLocked, s.cfg.Namespace)
+		case shared:
+			if _, err := s.lock.Exec(ctx, "SELECT pg_advisory_unlock_shared($1, hashtext($2))", lockClass, s.cfg.Namespace); err != nil {
+				return false, fmt.Errorf("%w: namespace lock: %s", queue.ErrUnavailable, sqlState(err))
+			}
+		}
+
+		// Two that wait for each other must not ask in step.
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(200 * time.Millisecond):
+			return false, ctx.Err()
+		case <-time.After(100*time.Millisecond + rand.N(200*time.Millisecond)): //nolint:gosec // G404: jitter, no secret
 		}
 	}
+}
 
-	var version int64
-	if err := s.lock.QueryRow(ctx, "SELECT o.epoch, (SELECT max(version) FROM sp_schema) FROM sp_owner o WHERE o.namespace = $1", s.cfg.Namespace).Scan(&s.epoch, &version); err != nil {
+// enter takes part beside a serving manager, whose founder made every check of
+// the namespace while it was its only owner.
+func (s *Store) enter(ctx context.Context) error {
+	var (
+		version int64
+		phase   string
+	)
+
+	if err := s.lock.QueryRow(ctx, "SELECT o.epoch, o.phase, (SELECT max(version) FROM sp_schema) FROM sp_owner o WHERE o.namespace = $1", s.cfg.Namespace).Scan(&s.epoch, &phase, &version); err != nil {
 		return fmt.Errorf("%w: join: %s", queue.ErrUnavailable, sqlState(err))
 	}
 
-	if version != schemaVersion {
+	switch {
+	case version != schemaVersion:
 		return fmt.Errorf("%w: the managers of namespace %q use schema version %d, this binary %d: stop them all for an upgrade", queue.ErrFailed, s.cfg.Namespace, version, schemaVersion)
+	case phase != "":
+		return fmt.Errorf("%w: namespace %q is %s", queue.ErrMoved, s.cfg.Namespace, phase)
+	}
+
+	if _, err := s.lock.Exec(ctx, "SELECT pg_advisory_lock_shared($1, hashtext($2))", servingClass, s.cfg.Namespace); err != nil {
+		return fmt.Errorf("%w: namespace lock: %s", queue.ErrUnavailable, sqlState(err))
 	}
 
 	return s.syncClock(ctx)
@@ -100,6 +138,9 @@ func (s *Store) now() time.Time {
 	return s.cfg.Clock.Now().Add(time.Duration(s.offset.Load())).Truncate(time.Microsecond)
 }
 
+// shared is a time of this host's clock in the namespace's time.
+func (s *Store) shared(t time.Time) time.Time { return t.Add(time.Duration(s.offset.Load())) }
+
 // local is a time of the namespace on this host's clock, for a worker here.
 func (s *Store) local(t time.Time) time.Time { return t.Add(-time.Duration(s.offset.Load())) }
 
@@ -115,7 +156,8 @@ func (s *Store) Lead(ctx context.Context, ttl time.Duration) (bool, error) {
 	err := s.inTx(ctx, "lead", func(tx pgx.Tx) error {
 		now := s.now()
 
-		tag, err := tx.Exec(ctx, "UPDATE sp_owner SET leader = $2, leader_until = $3 WHERE namespace = $1 AND (leader = $2 OR leader_until <= $4)",
+		tag, err := tx.Exec(ctx, `INSERT INTO sp_leader (namespace, leader, until) VALUES ($1, $2, $3)
+			ON CONFLICT (namespace) DO UPDATE SET leader = $2, until = $3 WHERE sp_leader.leader = $2 OR sp_leader.until <= $4`,
 			s.cfg.Namespace, s.me, micro(now.Add(ttl)), micro(now))
 		led = tag.RowsAffected() > 0
 

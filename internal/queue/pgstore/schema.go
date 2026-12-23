@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 46
+const schemaVersion = 47
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -346,10 +346,14 @@ var schema = []string{
 	`ALTER TABLE sp_recipient ADD COLUMN IF NOT EXISTS override text NOT NULL DEFAULT ''`,
 
 	// Version 44 (M15.2): several managers of one namespace: whether its
-	// owners share it, which one does the upkeep until when, and when a route
-	// may lease again.
-	`ALTER TABLE sp_owner ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false,
-		ADD COLUMN IF NOT EXISTS leader text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS leader_until bigint NOT NULL DEFAULT 0`,
+	// owners share it, which one does the upkeep until when (a row of its own,
+	// since every transaction holds the owner's), and when a route may lease
+	// again.
+	`ALTER TABLE sp_owner ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false`,
+	`CREATE TABLE IF NOT EXISTS sp_leader (
+		namespace text PRIMARY KEY,
+		leader text NOT NULL,
+		until bigint NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS sp_pace (
 		namespace text NOT NULL,
 		route text NOT NULL,
@@ -363,6 +367,10 @@ var schema = []string{
 	// Version 46 (M15.5): the move phase of a namespace (queue.PhaseMoved and the
 	// others); empty for one in service.
 	`ALTER TABLE sp_owner ADD COLUMN IF NOT EXISTS phase text NOT NULL DEFAULT ''`,
+
+	// Version 47 (M15.2): which write of an acceptance's content its blocks
+	// belong to, so that two managers never mix theirs.
+	`ALTER TABLE sp_acceptance ADD COLUMN IF NOT EXISTS writer text NOT NULL DEFAULT ''`,
 }
 
 // migrate creates or checks the schema under the migration lock.

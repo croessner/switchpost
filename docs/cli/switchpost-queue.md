@@ -609,6 +609,7 @@ Flags:
 
 | Flag | Meaning |
 |---|---|
+| `--discard string` | ID of an earlier move that was given up, whose complete copy in the target may be removed |
 | `--from-config string` | configuration whose store holds the queue |
 | `--instance string` | instance name, the same in both; needed with several instances |
 | `--to-config string` | configuration whose store takes it |

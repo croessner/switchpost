@@ -27,7 +27,7 @@ type Tuning struct {
 // WithDefaults fills in what is not set.
 func (t Tuning) WithDefaults() Tuning {
 	t.ChunkBytes = cmp.Or(t.ChunkBytes, 1<<20)
-	t.ReclaimBatchBytes = max(cmp.Or(t.ReclaimBatchBytes, 16<<20), t.ChunkBytes)
+	t.ReclaimBatchBytes = cmp.Or(t.ReclaimBatchBytes, max(16<<20, t.ChunkBytes))
 	t.OrphanGrace = cmp.Or(t.OrphanGrace, OrphanGrace)
 	t.LeaseDuration = cmp.Or(t.LeaseDuration, LeaseDuration)
 	t.LeaseMax = cmp.Or(t.LeaseMax, LeaseMaxAttempt)

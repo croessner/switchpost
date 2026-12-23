@@ -20,18 +20,29 @@ func (s *Service) lead() bool {
 	ctx, cancel := s.decide()
 	defer cancel()
 
+	asked := time.Now()
+
 	led, err := s.cfg.Store.Lead(ctx, leadFor)
 	if err != nil {
 		s.failed(err)
 	}
 
-	s.leading.Store(led && err == nil)
+	if !led || err != nil {
+		s.leading.Store(0)
 
-	return s.leading.Load()
+		return false
+	}
+
+	s.leading.Store(asked.Add(leadFor).UnixNano())
+
+	return true
 }
 
-// Leading reports whether this manager does the queue's upkeep.
-func (s *Service) Leading() bool { return s.leading.Load() }
+// Leading reports whether this manager does the queue's upkeep now. The time it
+// was given counts from before it asked, so another one never leads as well.
+func (s *Service) Leading() bool {
+	return !s.cfg.Shared || time.Now().UnixNano() < s.leading.Load()
+}
 
 // grants are the leases a manager gave out, by their attempt number.
 type grants struct {

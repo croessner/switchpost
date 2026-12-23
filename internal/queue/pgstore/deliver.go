@@ -803,7 +803,7 @@ func (s *Store) Events(ctx context.Context, qid queue.QueueID, from, count int) 
 func (s *Store) applyExtras(ctx context.Context, tx pgx.Tx, qid string, res queue.Result, u queue.RecipientInfo) error {
 	if !res.DelayAt.IsZero() && u.State == queue.StateDeferred {
 		if _, err := tx.Exec(ctx, "UPDATE sp_recipient SET delay_at = $4 WHERE namespace = $1 AND qid = $2 AND r = $3 AND NOT delay_done",
-			s.cfg.Namespace, qid, res.Recipient, micro(res.DelayAt)); err != nil {
+			s.cfg.Namespace, qid, res.Recipient, micro(s.shared(res.DelayAt))); err != nil {
 			return err
 		}
 	}
@@ -910,7 +910,7 @@ func (s *Store) deferred(j jobRow, rs recipientState, res queue.Result, u *queue
 
 	if !res.NotBefore.IsZero() && u.State == queue.StateDeferred {
 		// At least the initial interval.
-		nb := res.NotBefore
+		nb := s.shared(res.NotBefore)
 		if floor := now.Add(s.cfg.Retry.InitialInterval); nb.Before(floor) {
 			nb = floor
 		}
@@ -1770,7 +1770,7 @@ func (s *Store) MarkDelayed(ctx context.Context, acceptedBefore, now time.Time, 
 				ORDER BY x.qid, x.r LIMIT $3)
 				AND r.state NOT IN ('delivered', 'relayed', 'failed')
 				AND NOT r.delay_done AND (r.delay_at IS NULL OR r.delay_at <= $4)`,
-			s.cfg.Namespace, micro(acceptedBefore), limit, micro(now))
+			s.cfg.Namespace, micro(s.shared(acceptedBefore)), limit, micro(s.shared(now)))
 		if err != nil {
 			return err
 		}

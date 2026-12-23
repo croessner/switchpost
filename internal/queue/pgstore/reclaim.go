@@ -10,12 +10,11 @@ import (
 	"github.com/croessner/switchpost/internal/queue"
 )
 
-// reclaimBlocks bounds the blocks one reclaim transaction deletes, and so
-// its bytes and its duration (ARCHITECTURE "PostgreSQL completion": bounded,
-// resumable batches).
-func (s *Store) reclaimBlocks() int {
-	return int(max(s.cfg.Tuning.ReclaimBatchBytes/s.cfg.Tuning.ChunkBytes, 1))
-}
+// maxReclaimBlocks bounds the blocks one reclaim transaction deletes beside its
+// bytes, queue.reclaim_batch_bytes (ARCHITECTURE "PostgreSQL completion": bounded,
+// resumable batches). Blocks keep the size they were written with, whatever the
+// settings say now.
+const maxReclaimBlocks = 1024
 
 // Deletion kinds: the blocks of released content count in bytes, those of
 // an aborted preparation in prepared_bytes.
@@ -37,8 +36,8 @@ func (s *Store) mark(ctx context.Context, tx pgx.Tx, qid, kind string) error {
 	return err
 }
 
-// Reclaim deletes one bounded batch of marked blocks, at most
-// reclaimBlocks across as many marks as they cover, oldest mark first,
+// Reclaim deletes one bounded batch of marked blocks, about
+// queue.reclaim_batch_bytes across as many marks as they cover, oldest mark first,
 // and reports whether more remain. The batch, the counters and the
 // pending bytes change in one transaction, so a crash or a lost commit
 // reply leaves them exact; a mark goes with its last block.
@@ -46,7 +45,7 @@ func (s *Store) Reclaim(ctx context.Context) (bool, error) {
 	var more bool
 
 	err := s.inTx(ctx, "reclaim", func(tx pgx.Tx) error {
-		for budget := s.reclaimBlocks(); budget > 0; {
+		for budget := s.cfg.Tuning.ReclaimBatchBytes; budget > 0; {
 			var qid, kind string
 
 			err := tx.QueryRow(ctx, `SELECT qid, kind FROM sp_deletion WHERE namespace = $1 ORDER BY marked_at, qid LIMIT 1 FOR UPDATE`,
@@ -66,7 +65,7 @@ func (s *Store) Reclaim(ctx context.Context) (bool, error) {
 				return err
 			}
 
-			budget -= max(n, 1) // a mark without blocks still costs a step
+			budget -= max(n, s.cfg.Tuning.ReclaimBatchBytes/16) // many small messages are a batch too
 			more = left
 		}
 
@@ -84,10 +83,11 @@ func (s *Store) Reclaim(ctx context.Context) (bool, error) {
 	return more, err
 }
 
-// reclaimOne deletes up to limit of qid's blocks and settles its mark:
-// the pending bytes shrink, or the mark goes with the last block.
-func (s *Store) reclaimOne(ctx context.Context, tx pgx.Tx, qid, kind string, limit int) (int, bool, error) {
-	n, freed, err := s.deleteBlocks(ctx, tx, qid, kind, limit)
+// reclaimOne deletes about limit bytes of qid's blocks and settles its mark:
+// the pending bytes shrink, or the mark goes with the last block. It returns the
+// bytes deleted.
+func (s *Store) reclaimOne(ctx context.Context, tx pgx.Tx, qid, kind string, limit int64) (int64, bool, error) {
+	_, freed, err := s.deleteBlocks(ctx, tx, qid, kind, limit)
 	if err != nil {
 		return 0, false, err
 	}
@@ -103,7 +103,7 @@ func (s *Store) reclaimOne(ctx context.Context, tx pgx.Tx, qid, kind string, lim
 		_, err = tx.Exec(ctx, "DELETE FROM sp_deletion WHERE namespace = $1 AND qid = $2", s.cfg.Namespace, qid)
 	}
 
-	return n, left, err
+	return freed, left, err
 }
 
 func (s *Store) anyDeletion(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -114,18 +114,20 @@ func (s *Store) anyDeletion(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return any, err
 }
 
-// deleteBlocks deletes up to limit of qid's blocks in sequence
-// order and subtracts exactly the bytes deleted from the kind's counter.
-func (s *Store) deleteBlocks(ctx context.Context, tx pgx.Tx, qid, kind string, limit int) (int, int64, error) {
+// deleteBlocks deletes qid's blocks in sequence order until limit bytes are
+// reached, at least one, and subtracts exactly the bytes deleted from the kind's
+// counter.
+func (s *Store) deleteBlocks(ctx context.Context, tx pgx.Tx, qid, kind string, limit int64) (int, int64, error) {
 	var (
 		n     int
 		freed int64
 	)
 
 	if err := tx.QueryRow(ctx, `WITH d AS (DELETE FROM sp_block WHERE namespace = $1 AND qid = $2 AND seq IN (
-				SELECT seq FROM sp_block WHERE namespace = $1 AND qid = $2 ORDER BY seq LIMIT $3)
+				SELECT seq FROM (SELECT seq, sum(len) OVER (ORDER BY seq) - len AS before
+					FROM (SELECT seq, len FROM sp_block WHERE namespace = $1 AND qid = $2 ORDER BY seq LIMIT $4) f) b WHERE before < $3)
 			RETURNING len)
-		SELECT count(*), coalesce(sum(len), 0) FROM d`, s.cfg.Namespace, qid, limit).Scan(&n, &freed); err != nil {
+		SELECT count(*), coalesce(sum(len), 0) FROM d`, s.cfg.Namespace, qid, limit, maxReclaimBlocks).Scan(&n, &freed); err != nil {
 		return 0, 0, err
 	}
 
@@ -142,16 +144,16 @@ func (s *Store) deleteBlocks(ctx context.Context, tx pgx.Tx, qid, kind string, l
 // purge deletes a prepared acceptance's blocks in bounded transactions,
 // for a write that starts over on the same acceptance (its queue ID stays,
 // so the blocks cannot be marked for later). Each batch checks that the
-// acceptance is still prepared.
-func (s *Store) purge(ctx context.Context, acc queue.AcceptanceID) error {
+// acceptance is still prepared and writer's.
+func (s *Store) purge(ctx context.Context, acc queue.AcceptanceID, writer string) error {
 	for {
 		var n int
 
 		err := s.inTx(ctx, "purge content", func(tx pgx.Tx) error {
 			var qid string
 
-			err := tx.QueryRow(ctx, "SELECT qid FROM sp_acceptance WHERE namespace = $1 AND acc = $2 AND state = 'prepared' FOR UPDATE",
-				s.cfg.Namespace, string(acc)).Scan(&qid)
+			err := tx.QueryRow(ctx, "SELECT qid FROM sp_acceptance WHERE namespace = $1 AND acc = $2 AND state = 'prepared' AND writer = $3 FOR UPDATE",
+				s.cfg.Namespace, string(acc), writer).Scan(&qid)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil // released or aborted: nothing of ours to purge
 			}
@@ -160,11 +162,11 @@ func (s *Store) purge(ctx context.Context, acc queue.AcceptanceID) error {
 				return err
 			}
 
-			n, _, err = s.deleteBlocks(ctx, tx, qid, kindPrepared, s.reclaimBlocks())
+			n, _, err = s.deleteBlocks(ctx, tx, qid, kindPrepared, s.cfg.Tuning.ReclaimBatchBytes)
 
 			return err
 		})
-		if err != nil || n < s.reclaimBlocks() {
+		if err != nil || n == 0 {
 			return err
 		}
 	}

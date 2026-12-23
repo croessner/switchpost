@@ -19,9 +19,9 @@ import (
 // side is one end of a move.
 type side struct {
 	name     string
-	phase    func(context.Context) (string, error)
+	phase    func(context.Context) (queue.MovePhase, error)
 	source   func(context.Context) (queue.Movable, error)
-	target   func(context.Context) (queue.MoveTarget, error)
+	target   func(ctx context.Context, from, discard string) (queue.MoveTarget, error)
 	activate func(context.Context) error
 }
 
@@ -33,10 +33,12 @@ func moveSide(o Options) (side, error) {
 		cfg := filestore.Config{Dir: sc.Directory, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Tuning: tuning(o.Config), Quotas: quotas(o)}
 
 		return side{
-			name:     sc.Directory,
-			phase:    func(context.Context) (string, error) { return filestore.Phase(cfg.Dir) },
-			source:   func(context.Context) (queue.Movable, error) { return filestore.Source(cfg) },
-			target:   func(context.Context) (queue.MoveTarget, error) { return filestore.Target(cfg) },
+			name:   sc.Directory,
+			phase:  func(context.Context) (queue.MovePhase, error) { return filestore.Phase(cfg.Dir) },
+			source: func(context.Context) (queue.Movable, error) { return filestore.Source(cfg) },
+			target: func(_ context.Context, from, discard string) (queue.MoveTarget, error) {
+				return filestore.Target(cfg, from, discard)
+			},
 			activate: func(context.Context) error { return filestore.Activate(cfg) },
 		}, nil
 	}
@@ -47,10 +49,12 @@ func moveSide(o Options) (side, error) {
 	}
 
 	return side{
-		name:     "namespace " + sc.Namespace + " at " + cfg.Conn.Endpoint(),
-		phase:    func(ctx context.Context) (string, error) { return pgstore.Phase(ctx, cfg) },
-		source:   func(ctx context.Context) (queue.Movable, error) { return pgstore.Source(ctx, cfg) },
-		target:   func(ctx context.Context) (queue.MoveTarget, error) { return pgstore.Target(ctx, cfg) },
+		name:   "namespace " + sc.Namespace + " in " + cfg.Conn.Database + " at " + cfg.Conn.Endpoint(),
+		phase:  func(ctx context.Context) (queue.MovePhase, error) { return pgstore.Phase(ctx, cfg) },
+		source: func(ctx context.Context) (queue.Movable, error) { return pgstore.Source(ctx, cfg) },
+		target: func(ctx context.Context, from, discard string) (queue.MoveTarget, error) {
+			return pgstore.Target(ctx, cfg, from, discard)
+		},
 		activate: func(ctx context.Context) error { return pgstore.Activate(ctx, cfg) },
 	}, nil
 }
@@ -68,8 +72,9 @@ func sameStore(a, b Options) bool {
 
 // MoveStore moves the queue from the store of one configuration to that of another
 // and accounts for it on out. Run again after an interruption, it starts over or,
-// once the source was closed, only opens the target.
-func MoveStore(ctx context.Context, from, to Options, out io.Writer) error {
+// once the source was closed, only opens the target. discard names a move that was
+// given up, whose complete copy in the target may go.
+func MoveStore(ctx context.Context, from, to Options, discard string, out io.Writer) error {
 	if sameStore(from, to) {
 		return errors.New("both configurations name the same queue store")
 	}
@@ -89,13 +94,13 @@ func MoveStore(ctx context.Context, from, to Options, out io.Writer) error {
 		return err
 	}
 
-	if left == queue.PhaseMoved {
+	if left.Phase == queue.PhaseMoved {
 		arrived, err := dst.phase(ctx)
 		if err != nil {
 			return err
 		}
 
-		if arrived != queue.PhaseComplete {
+		if arrived.Phase != queue.PhaseComplete || arrived.ID != left.ID {
 			return fmt.Errorf("the queue of %s was moved away already", src.name)
 		}
 
@@ -104,7 +109,7 @@ func MoveStore(ctx context.Context, from, to Options, out io.Writer) error {
 		return dst.activate(ctx)
 	}
 
-	if err := moveJobs(ctx, src, dst, out); err != nil {
+	if err := moveJobs(ctx, src, dst, discard, out); err != nil {
 		return err
 	}
 
@@ -118,7 +123,7 @@ func MoveStore(ctx context.Context, from, to Options, out io.Writer) error {
 }
 
 // moveJobs fills the target and closes the source.
-func moveJobs(ctx context.Context, src, dst side, out io.Writer) (err error) {
+func moveJobs(ctx context.Context, src, dst side, discard string, out io.Writer) (err error) {
 	s, err := src.source(ctx)
 	if err != nil {
 		return fmt.Errorf("source %s: %w", src.name, err)
@@ -126,14 +131,16 @@ func moveJobs(ctx context.Context, src, dst side, out io.Writer) (err error) {
 
 	defer func() { err = errors.Join(err, s.Close()) }()
 
-	d, err := dst.target(ctx)
+	d, err := dst.target(ctx, src.name, discard)
 	if err != nil {
 		return fmt.Errorf("target %s: %w", dst.name, err)
 	}
 
 	defer func() { err = errors.Join(err, d.Close()) }()
 
-	n, err := queue.Move(ctx, s, d)
+	id := string(queue.NewAcceptanceID())
+
+	n, err := queue.Move(ctx, s, d, id, src.name)
 	if err != nil {
 		return fmt.Errorf("nothing was moved, %s still holds the queue: %w", src.name, err)
 	}
@@ -141,7 +148,7 @@ func moveJobs(ctx context.Context, src, dst side, out io.Writer) (err error) {
 	_, _ = fmt.Fprintf(out, "jobs: %d (%d finished), recipients: %d (%d open, %d held), content: %d bytes, damaged before: %d; every job and its content compared\n",
 		n.Jobs, n.Finished, n.Recipients, n.Open, n.Held, n.Bytes, n.Damaged)
 
-	return s.Retire(ctx)
+	return s.Retire(ctx, id)
 }
 
 // pgConfig is the PostgreSQL store that o configures.

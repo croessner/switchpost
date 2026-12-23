@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,37 @@ const (
 	PhaseComplete  = "complete"  // a target that holds everything, not yet open
 	PhaseMoved     = "moved"     // a source whose queue lives elsewhere now
 )
+
+// MovePhase is a store's part in a move. ID names the move at both ends, so that a
+// target left complete by one that was given up is never taken for the end of
+// another; From names a complete target's source.
+type MovePhase struct{ Phase, ID, From string }
+
+// String is the form a store keeps.
+func (p MovePhase) String() string { return strings.TrimSpace(p.Phase + " " + p.ID + " " + p.From) }
+
+// ParseMovePhase reads what String wrote.
+func ParseMovePhase(s string) MovePhase {
+	var p MovePhase
+
+	p.Phase, s, _ = strings.Cut(strings.TrimSpace(s), " ")
+	p.ID, p.From, _ = strings.Cut(s, " ")
+
+	return p
+}
+
+// Fillable is why a target in phase p must not be emptied for a move from from.
+// An unfinished import is worthless, and a queue that moved away is not here. A
+// complete copy may be the only one left: it is given up only for a new attempt
+// from the source it came from, which then still holds the queue, or when the
+// operator names it in discard.
+func (p MovePhase) Fillable(from, discard string) error {
+	if p.Phase != PhaseComplete || p.From == from || p.ID == discard {
+		return nil
+	}
+
+	return fmt.Errorf("it holds the queue of %s, complete from move %s: finish that move, or discard it by its ID if it was given up", p.From, p.ID)
+}
 
 // ErrMoved says that the store is part of a move and serves nothing.
 var ErrMoved = fmt.Errorf("%w: the store is part of a move", ErrFailed)
@@ -69,8 +101,8 @@ type Movable interface {
 	// MovedContent opens a job's content.
 	MovedContent(ctx context.Context, qid QueueID) (io.ReadCloser, error)
 	Ledger(ctx context.Context) (Ledger, error)
-	// Retire closes the store for good, naming where its queue went.
-	Retire(ctx context.Context) error
+	// Retire closes the store for good after move id.
+	Retire(ctx context.Context, id string) error
 }
 
 // MoveTarget is a store being filled.
@@ -78,8 +110,8 @@ type MoveTarget interface {
 	Movable
 	// TakeJob stores a job; content is nil when it was released.
 	TakeJob(ctx context.Context, j MovedJob, content io.Reader) error
-	// Complete stores the ledger and marks the target complete.
-	Complete(ctx context.Context, l Ledger) error
+	// Complete stores the ledger and marks the target complete by done.
+	Complete(ctx context.Context, l Ledger, done MovePhase) error
 }
 
 // MoveCount accounts for a move.
@@ -117,8 +149,9 @@ func (c *MoveCount) add(j Job) {
 const movePage = 100
 
 // Move copies every job of src to dst and checks each one there, its content
-// included. It returns what it moved; src is unchanged, and dst complete.
-func Move(ctx context.Context, src Movable, dst MoveTarget) (MoveCount, error) {
+// included. It returns what it moved; src is unchanged, and dst complete by move
+// id from from.
+func Move(ctx context.Context, src Movable, dst MoveTarget, id, from string) (MoveCount, error) {
 	var (
 		count MoveCount
 		sums  = map[string]string{}
@@ -155,7 +188,7 @@ func Move(ctx context.Context, src Movable, dst MoveTarget) (MoveCount, error) {
 		return count, err
 	}
 
-	return count, dst.Complete(ctx, l)
+	return count, dst.Complete(ctx, l, MovePhase{Phase: PhaseComplete, ID: id, From: from})
 }
 
 // settleForMove ends what only a running store could: leases of workers that are

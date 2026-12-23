@@ -211,7 +211,7 @@ type Service struct {
 	admission atomic.Int32
 	// leading: this manager does the queue's upkeep; granted are the leases it
 	// gave, until they are gone (M15.2, upkeep.go).
-	leading atomic.Bool
+	leading atomic.Int64
 	granted grants
 	// cur holds the values a reload may change (M4.5 WP-1).
 	cur atomic.Pointer[Live]
@@ -293,7 +293,6 @@ func New(cfg Config) *Service {
 		s.nextStart[route] = cfg.Clock.Now().Add(d)
 	}
 
-	s.leading.Store(!cfg.Shared)
 	s.Reload(Live{SoftBounce: cfg.SoftBounce, DSNMaxAge: cfg.DSNMaxAge, Reports: cfg.Reports, Classes: cfg.Classes, Overload: cfg.Overload})
 
 	return s
@@ -505,6 +504,11 @@ func (s *Service) maintain(ctx context.Context) {
 		s.maintainStep(s.cfg.Store.Expire)
 		s.escalateCopies()
 
+		// Each step may take its time: the lead is asked for anew.
+		if !s.lead() {
+			continue
+		}
+
 		if now := s.cfg.Clock.Now(); now.Sub(reclaimed) >= s.cfg.ReclaimEvery {
 			s.reclaim()
 
@@ -575,6 +579,10 @@ func (s *Service) escalateBatch() bool {
 	}
 
 	seqs := make([]int64, len(pending))
+
+	if !s.Leading() {
+		return false // another manager tells the operator
+	}
 
 	for i, c := range pending {
 		s.cfg.OnCopyFailure(c)

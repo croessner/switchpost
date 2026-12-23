@@ -16,7 +16,7 @@ import (
 // those functions touches the pool or starts a transaction at all.
 func TestTransactionsOnlyInInTx(t *testing.T) {
 	allowed := map[string]map[string]bool{
-		"inTx":   {"pool.Begin": true},
+		"inTx":   {"pool.Acquire": true, "Begin": true},
 		"Open":   {},
 		"Close":  {"pool.Close": true},
 		"repair": {"BeginFunc": true},

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,15 +136,7 @@ func TestMoveBothWays(t *testing.T) {
 	pc := baseConfig(t)
 	pc.Clock, pc.Quotas = clk, quotas
 
-	// A move cut short leaves a target nobody serves; the next one starts over.
-	broken, err := Target(ctx, pc)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	fill(t, broken, clk)
-	closeStore(t, broken)
-	refused(t, "an unfinished target", openPG(ctx, pc))
+	cutShort(t, pc, clk)
 
 	f, err := filestore.Open(fc)
 	if err != nil {
@@ -161,7 +154,7 @@ func TestMoveBothWays(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dst, err := Target(ctx, pc)
+	dst, err := Target(ctx, pc, "files", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,11 +165,13 @@ func TestMoveBothWays(t *testing.T) {
 	refused(t, "the source after the move", err)
 	refused(t, "the target before it is activated", openPG(ctx, pc))
 
+	keepsOnlyCopy(t, pc)
+
 	if err := Activate(ctx, pc); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := Target(ctx, pc); err == nil {
+	if _, err := Target(ctx, pc, "files", ""); err == nil {
 		t.Error("a queue in service was taken as a target")
 	}
 
@@ -185,7 +180,7 @@ func TestMoveBothWays(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if dst, err = filestore.Target(fc); err != nil {
+	if dst, err = filestore.Target(fc, "pg", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -200,6 +195,30 @@ func TestMoveBothWays(t *testing.T) {
 
 	goesOn(t, fc, clk)
 	refused(t, "PostgreSQL after the move back", openPG(ctx, pc))
+}
+
+// keepsOnlyCopy: a complete copy is not given up for a move from elsewhere.
+func keepsOnlyCopy(t *testing.T, pc Config) {
+	t.Helper()
+
+	if _, err := Target(context.Background(), pc, "another store", ""); err == nil || !strings.Contains(err.Error(), "m1") {
+		t.Errorf("a complete copy was taken as a target: %v", err)
+	}
+}
+
+// cutShort leaves what an interrupted move does: a target nobody serves, which the
+// next one starts over.
+func cutShort(t *testing.T, pc Config, clk *clock.Manual) {
+	t.Helper()
+
+	broken, err := Target(context.Background(), pc, "files", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fill(t, broken, clk)
+	closeStore(t, broken)
+	refused(t, "an unfinished target", openPG(context.Background(), pc))
 }
 
 // goesOn: the queue serves where it was; the uncertain and deferred fall due.
@@ -252,7 +271,7 @@ func moveAll(t *testing.T, src queue.Movable, dst queue.MoveTarget) queue.MoveCo
 
 	ctx := context.Background()
 
-	n, err := queue.Move(ctx, src, dst)
+	n, err := queue.Move(ctx, src, dst, "m1", "files")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +290,7 @@ func moveAll(t *testing.T, src queue.Movable, dst queue.MoveTarget) queue.MoveCo
 		t.Errorf("beside the jobs:\n%+v\n%+v", a, b)
 	}
 
-	if err := src.Retire(ctx); err != nil {
+	if err := src.Retire(ctx, "m1"); err != nil {
 		t.Fatal(err)
 	}
 

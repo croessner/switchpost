@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -76,6 +77,7 @@ type Config struct {
 // other users of the database's advisory locks.
 const (
 	lockClass      int32 = 0x53505131 // "SPQ1": one owner per namespace
+	servingClass   int32 = 0x53505133 // "SPQ3": managers that share one and serve it
 	migrationClass int32 = 0x53505132 // "SPQ2": one migration at a time
 )
 
@@ -135,7 +137,12 @@ func (s *Store) id() string {
 	return string(queue.NewAcceptanceID())
 }
 
-type write struct{ dropped bool }
+// write is one stream of content on its way in; id marks its blocks' acceptance.
+type write struct {
+	id      string
+	begun   bool // the acceptance carries id
+	dropped bool
+}
 
 var _ queue.Store = (*Store)(nil)
 
@@ -230,7 +237,11 @@ func (s *Store) claim(ctx context.Context) error {
 	}
 
 	if !got && s.cfg.Shared {
-		return s.join(ctx)
+		if joined, err := s.join(ctx); joined || err != nil {
+			return err
+		}
+
+		got = true // the others are gone: this one founds the namespace anew
 	}
 
 	if !got {
@@ -292,7 +303,7 @@ func (s *Store) repair(ctx context.Context) error {
 		}
 
 		if err := tx.QueryRow(ctx, `INSERT INTO sp_owner (namespace, epoch, shared, timeline) VALUES ($1, 1, $2, $3)
-			ON CONFLICT (namespace) DO UPDATE SET epoch = sp_owner.epoch + 1, shared = $2, timeline = $3, leader = '', leader_until = 0 RETURNING epoch`, s.cfg.Namespace, s.cfg.Shared, s.timeline).Scan(&s.epoch); err != nil {
+			ON CONFLICT (namespace) DO UPDATE SET epoch = sp_owner.epoch + 1, shared = $2, timeline = $3 RETURNING epoch`, s.cfg.Namespace, s.cfg.Shared, s.timeline).Scan(&s.epoch); err != nil {
 			return err
 		}
 
@@ -404,7 +415,15 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(pgx.Tx) error) erro
 	}
 	defer done()
 
-	tx, err := s.pool.Begin(ctx)
+	// The connection is this transaction's until its commit is judged: a warning
+	// that no standby has it belongs to this one alone.
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %s: connection: %s", queue.ErrUnavailable, op, sqlState(err))
+	}
+	defer conn.Release()
+
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %s: begin: %s", queue.ErrUnavailable, op, sqlState(err))
 	}
@@ -434,13 +453,24 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(pgx.Tx) error) erro
 	return s.end(ctx, op, tx)
 }
 
+// ownerOps write the owner's row.
+var ownerOps = []string{"join", "phase", "empty", "complete"}
+
 // fence checks in tx that this owner still is one and sets the commit level.
 func (s *Store) fence(ctx context.Context, op string, tx pgx.Tx) error {
 	// The fence also stops this process once a newer binary has moved the
 	// schema on.
 	var epoch, version int64
-	if err := tx.QueryRow(ctx, `SELECT o.epoch, (SELECT max(version) FROM sp_schema) FROM sp_owner o WHERE o.namespace = $1 FOR SHARE OF o`,
-		s.cfg.Namespace).Scan(&epoch, &version); err != nil {
+	// One that writes the owner's row takes it at once: two that share it first
+	// would wait for each other.
+	mode := "SHARE"
+	if slices.Contains(ownerOps, op) {
+		mode = "UPDATE"
+	}
+
+	var names string
+	if err := tx.QueryRow(ctx, `SELECT o.epoch, (SELECT max(version) FROM sp_schema), current_setting('synchronous_standby_names') FROM sp_owner o WHERE o.namespace = $1 FOR `+mode+` OF o`,
+		s.cfg.Namespace).Scan(&epoch, &version, &names); err != nil {
 		return fmt.Errorf("%w: %s: fence: %s", queue.ErrUnavailable, op, sqlState(err))
 	}
 
@@ -454,6 +484,13 @@ func (s *Store) fence(ctx context.Context, op string, tx pgx.Tx) error {
 		s.fail(errSchemaMoved)
 
 		return errSchemaMoved
+	}
+
+	// Without standbys a remote level would confirm what the primary alone has.
+	if s.remote() && names == "" {
+		s.fail(errNotReplicated)
+
+		return errNotReplicated
 	}
 
 	if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit = "+s.level()); err != nil {

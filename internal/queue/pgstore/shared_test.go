@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"testing"
 	"time"
@@ -355,4 +356,135 @@ func raceTurn(t *testing.T, s *Store, limit int, seen func(int)) (queue.Lease, b
 	}
 
 	return l, err == nil
+}
+
+// TestSharedJoin (M15.2): a manager that waits behind a move does not take over
+// what it left; one that finds nobody serving founds the namespace itself.
+func TestSharedJoin(t *testing.T) {
+	cfg := baseConfig(t)
+	cfg.Shared, cfg.Clock = true, clock.System{}
+
+	src, err := Source(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	joined := make(chan error, 1)
+
+	go func() {
+		s, err := Open(context.Background(), cfg)
+		if err == nil {
+			_ = s.Close()
+		}
+
+		joined <- err
+	}()
+
+	time.Sleep(500 * time.Millisecond)
+
+	if err := errors.Join(src.Retire(t.Context(), "m1"), src.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-joined; !errors.Is(err, queue.ErrMoved) {
+		t.Errorf("joined a queue that moved away: %v", err)
+	}
+
+	if err := Activate(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Several start at once with nobody there: one founds, the others join.
+	var (
+		wg     sync.WaitGroup
+		stores [4]*Store
+	)
+
+	for i := range stores {
+		wg.Go(func() {
+			var err error
+			if stores[i], err = Open(context.Background(), cfg); err != nil {
+				t.Errorf("start %d: %v", i, err)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	for _, s := range stores {
+		if s != nil {
+			if s.epoch != stores[0].epoch {
+				t.Errorf("epochs %d and %d", s.epoch, stores[0].epoch)
+			}
+
+			defer func() { _ = s.Close() }()
+		}
+	}
+
+	// They ask for the lead at once, again and again, and none fails.
+	for _, s := range stores {
+		wg.Go(func() {
+			for range 50 {
+				if _, err := s.Lead(context.Background(), time.Second); err != nil {
+					t.Errorf("lead: %v", err)
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+}
+
+// TestSharedWriters (M15.2): of two managers that write the same acceptance's
+// content the later one has it; the earlier one never seals the other's bytes.
+func TestSharedWriters(t *testing.T) {
+	s := managers(t, 2, func(c *Config) { c.Clock = clock.System{} })
+	ctx, acc := context.Background(), queue.NewAcceptanceID()
+
+	if _, err := s[0].Prepare(ctx, acc, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	r, w := io.Pipe()
+	first := make(chan error, 1)
+
+	go func() {
+		_, _, err := s[0].WriteContent(ctx, acc, r)
+		first <- err
+	}()
+
+	block := bytes.Repeat([]byte("a"), 3<<20)
+	if _, err := w.Write(block); err != nil {
+		t.Fatal(err)
+	}
+
+	n, sum, err := s[1].WriteContent(ctx, acc, bytes.NewReader(bytes.Repeat([]byte("b"), 3<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = w.Close()
+
+	if err := <-first; !errors.Is(err, queue.ErrConflict) {
+		t.Errorf("the overtaken writer: %v", err)
+	}
+
+	env := queue.Envelope{From: "a@example.org", Recipients: []queue.Recipient{{Original: "b@example.test", Effective: "b@example.test", Route: "r"}}}
+
+	qid, err := s[1].Publish(ctx, acc, env, n, sum, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rc, err := s[0].MovedContent(ctx, qid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = rc.Close() }()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, rc); err != nil || hex.EncodeToString(h.Sum(nil)) != sum {
+		t.Errorf("the content is not what its checksum says: %v", err)
+	}
 }

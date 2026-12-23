@@ -48,6 +48,15 @@ func (o Overload) percent(u queue.Occupancy) int64 {
 
 // next is the state that follows now at an occupancy.
 func (o Overload) next(now Admission, percent int64) Admission {
+	// A reload may have switched off the step it is in.
+	if now == AdmissionRefused && o.Refuse <= 0 {
+		now = AdmissionThrottled
+	}
+
+	if now == AdmissionThrottled && o.Throttle <= 0 {
+		now = AdmissionOpen
+	}
+
 	switch {
 	case o.Refuse > 0 && percent >= o.Refuse:
 		return AdmissionRefused

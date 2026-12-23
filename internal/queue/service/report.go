@@ -203,7 +203,7 @@ func (s *Service) reportRound(ctx context.Context, rp *reporter) {
 	}
 
 	for _, qid := range qids {
-		if ctx.Err() != nil || tried == reportBatch {
+		if ctx.Err() != nil || tried == reportBatch || !s.Leading() {
 			return
 		}
 

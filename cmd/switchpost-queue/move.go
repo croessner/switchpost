@@ -16,7 +16,7 @@ import (
 
 // moveCommand moves an instance's queue to another store (M15.5).
 func moveCommand() *cobra.Command {
-	var from, to, instance string
+	var from, to, instance, discard string
 
 	cmd := &cobra.Command{
 		Use:   "move-store",
@@ -50,12 +50,13 @@ queue has left refuses to start. It can take the queue back by a move the other 
 				return err
 			}
 
-			return role.MoveStore(ctx, src, dst, cmd.OutOrStdout())
+			return role.MoveStore(ctx, src, dst, discard, cmd.OutOrStdout())
 		},
 	}
 
 	cmd.Flags().StringVar(&from, "from-config", "", "configuration whose store holds the queue")
 	cmd.Flags().StringVar(&to, "to-config", "", "configuration whose store takes it")
+	cmd.Flags().StringVar(&discard, "discard", "", "ID of an earlier move that was given up, whose complete copy in the target may be removed")
 	cmd.Flags().StringVar(&instance, "instance", "", "instance name, the same in both; needed with several instances")
 
 	for _, f := range []string{"from-config", "to-config"} {
