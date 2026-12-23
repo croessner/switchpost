@@ -35,13 +35,13 @@ import (
 // custody follows the received rt= (draft -11 §§10, 11; dkim2d
 // "Complete fanout revision"). Bounces from later hops come back to that
 // address, never to the originator.
-func (s *Service) revision(j queue.Job, c *queue.Candidate) *queuewire.Revision {
+func (s *Service) revision(live *Live, j queue.Job, c *queue.Candidate) *queuewire.Revision {
 	// A prepared copy leaves as srsmail prepared it (M6.1).
-	if s.cfg.ForwardReturn == "" || j.Env.Account != "" || j.Env.Report != nil || j.Env.From == "" || j.Env.Prepared || c.Hidden || s.routes().FinalRoutes[c.Route] {
+	if s.cfg.ForwardReturn == "" || j.Env.Account != "" || j.Env.Report != nil || j.Env.From == "" || j.Env.Prepared || c.Hidden || live.Routes.FinalRoutes[c.Route] {
 		return nil
 	}
 
-	ones, onward := s.forwards(j.Env)
+	ones, onward := s.forwards(live, j.Env)
 
 	for k, i := range c.Rcpts {
 		if !slices.Contains(onward, i) {
@@ -54,7 +54,7 @@ func (s *Service) revision(j queue.Job, c *queue.Candidate) *queuewire.Revision 
 		case len(onward) == 1 && len(ones) == 1:
 			rev = s.single(j.Env, i)
 		case s.cfg.ForwardBatch:
-			rev = s.batch(j.Env, i)
+			rev = s.batch(live, j.Env, i)
 		}
 
 		if rev == nil {
@@ -78,8 +78,8 @@ const nullReturn = "<>"
 // to that copy; "" keeps the envelope as received. Only an alias hides
 // something: a canonical rewrite or the postmaster's does not forward, and a
 // recipient the originator also addressed directly is known.
-func (s *Service) aliasReturn(j queue.Job, c *queue.Candidate) string {
-	if s.cfg.AliasReturn == "" || j.Env.Report != nil || j.Env.Prepared || c.Hidden || s.routes().FinalRoutes[c.Route] || s.routes().SRSModes[c.Route] != "" {
+func (s *Service) aliasReturn(live *Live, j queue.Job, c *queue.Candidate) string {
+	if s.cfg.AliasReturn == "" || j.Env.Report != nil || j.Env.Prepared || c.Hidden || live.Routes.FinalRoutes[c.Route] || live.Routes.SRSModes[c.Route] != "" {
 		return ""
 	}
 
@@ -109,7 +109,7 @@ func (s *Service) aliasReturn(j queue.Job, c *queue.Candidate) string {
 
 // forwards lists the onward forwards: one-to-one, and all. One pass
 // counts the recipients each received RCPT leads to.
-func (s *Service) forwards(env queue.Envelope) (ones, onward []int) {
+func (s *Service) forwards(live *Live, env queue.Envelope) (ones, onward []int) {
 	leads := map[int]int{}
 
 	for _, r := range env.Recipients {
@@ -124,7 +124,7 @@ func (s *Service) forwards(env queue.Envelope) (ones, onward []int) {
 	}
 
 	for i, r := range env.Recipients {
-		if s.routes().FinalRoutes[r.Route] {
+		if live.Routes.FinalRoutes[r.Route] {
 			continue
 		}
 
@@ -158,7 +158,7 @@ func (s *Service) single(env queue.Envelope, i int) *queuewire.Revision {
 
 // batch is the revision of forward self in the message's complete copy
 // set, or nil when the batch route cannot take the set.
-func (s *Service) batch(env queue.Envelope, self int) *queuewire.Revision {
+func (s *Service) batch(live *Live, env queue.Envelope, self int) *queuewire.Revision {
 	if len(env.Recipients) > dkim2.MaxBatchCopies || !pathOK(env.From) {
 		return nil
 	}
@@ -177,7 +177,7 @@ func (s *Service) batch(env queue.Envelope, self int) *queuewire.Revision {
 		// plan does not repeat it.
 		p := queuewire.PlanCopy{ID: planID(i), Local: true, Rcpt: r.Effective}
 
-		if !s.routes().FinalRoutes[r.Route] {
+		if !live.Routes.FinalRoutes[r.Route] {
 			// An onward copy that is no forward has no signing context.
 			via, ok := replaced(r)
 			if !ok {

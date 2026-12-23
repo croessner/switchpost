@@ -33,7 +33,7 @@ func TestRevision(t *testing.T) {
 
 	c := cand()
 
-	r := svc.revision(job(nil), &c)
+	r := svc.revision(svc.live(), job(nil), &c)
 	if r == nil || r.MailFrom != "fwd@forwarder.test" || r.Domain != "forwarder.test" || r.InFrom != "a@origin.test" ||
 		!slices.Equal(r.InRcpts, []string{"Team@Forwarder.TEST"}) {
 		t.Fatalf("revision %+v", r)
@@ -83,7 +83,7 @@ func TestRevision(t *testing.T) {
 		}
 
 		n := len(c.Rcpts)
-		if r := tc.svc.revision(tc.job, &c); r != nil || len(c.Rcpts) != n {
+		if r := tc.svc.revision(svc.live(), tc.job, &c); r != nil || len(c.Rcpts) != n {
 			t.Errorf("%s: %+v, %+v", name, r, c)
 		}
 	}
@@ -100,7 +100,7 @@ func TestRevisionHiddenTwin(t *testing.T) {
 	}}}
 	c := queue.Candidate{Route: "relay", Rcpts: []int{0}, Addrs: []string{"bob@far.test"}}
 
-	if r := svc.revision(j, &c); r == nil || r.Plan != nil {
+	if r := svc.revision(svc.live(), j, &c); r == nil || r.Plan != nil {
 		t.Fatalf("revision %+v", r)
 	}
 }
@@ -112,7 +112,7 @@ func TestRevisionCase(t *testing.T) {
 	}}}
 	c := queue.Candidate{Route: "relay", Rcpts: []int{0}, Addrs: []string{"team@forwarder.test"}}
 
-	if r := svc.revision(j, &c); r == nil {
+	if r := svc.revision(svc.live(), j, &c); r == nil {
 		t.Fatal("local-part rewrite not revised")
 	}
 }
@@ -127,7 +127,7 @@ func TestRevisionFinalSibling(t *testing.T) {
 	}}}
 	c := queue.Candidate{Route: "relay", Rcpts: []int{1}, Addrs: []string{"bob@far.test"}}
 
-	if r := svc.revision(j, &c); r == nil || r.Domain != "forwarder.test" {
+	if r := svc.revision(svc.live(), j, &c); r == nil || r.Domain != "forwarder.test" {
 		t.Fatalf("revision %+v", r)
 	}
 }
@@ -181,7 +181,7 @@ func TestRevisionBatch(t *testing.T) {
 
 	c := cand()
 
-	r := svc.revision(queue.Job{Env: env()}, &c)
+	r := svc.revision(svc.live(), queue.Job{Env: env()}, &c)
 	if r == nil || r.Self != "r1" || r.MailFrom != "fwd@forwarder.test" || r.Domain != "forwarder.test" || r.InFrom != "a@origin.test" ||
 		!slices.Equal(r.InRcpts, []string{"team@forwarder.test", "Pat@Other.TEST"}) || !slices.Equal(c.Rcpts, []int{1}) {
 		t.Fatalf("revision %+v, candidate %+v", r, c)
@@ -216,7 +216,7 @@ func TestRevisionBatch(t *testing.T) {
 		edit(&e)
 
 		c := cand()
-		if r := svc.revision(queue.Job{Env: e}, &c); r != nil || len(c.Rcpts) != 2 {
+		if r := svc.revision(svc.live(), queue.Job{Env: e}, &c); r != nil || len(c.Rcpts) != 2 {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}
@@ -231,7 +231,9 @@ func checkBatchLimits(t *testing.T, svc *Service, env func() queue.Envelope, can
 
 	// Without the batch route a fan-out leaves unrevised.
 	c := cand()
-	if r := (&Service{cfg: Config{ForwardReturn: "fwd", FinalRoutes: map[string]bool{"local": true}}}).revision(queue.Job{Env: env()}, &c); r != nil {
+
+	plain := &Service{cfg: Config{ForwardReturn: "fwd", FinalRoutes: map[string]bool{"local": true}}}
+	if r := plain.revision(plain.live(), queue.Job{Env: env()}, &c); r != nil {
 		t.Fatalf("no batch route: %+v", r)
 	}
 
@@ -241,7 +243,7 @@ func checkBatchLimits(t *testing.T, svc *Service, env func() queue.Envelope, can
 		e.Recipients = append(e.Recipients, e.Recipients[0])
 	}
 
-	if c := cand(); svc.revision(queue.Job{Env: e}, &c) == nil {
+	if c := cand(); svc.revision(svc.live(), queue.Job{Env: e}, &c) == nil {
 		t.Fatal("32 copies refused")
 	}
 }
@@ -256,7 +258,7 @@ func TestRevisionBatchMerged(t *testing.T) {
 	}}}
 	c := queue.Candidate{Route: "relay", Rcpts: []int{1}, Addrs: []string{"bob@far.test"}}
 
-	if r := svc.revision(j, &c); r == nil || len(r.Plan) != 2 || !slices.Equal(r.InRcpts, []string{"team@forwarder.test", "box@forwarder.test"}) {
+	if r := svc.revision(svc.live(), j, &c); r == nil || len(r.Plan) != 2 || !slices.Equal(r.InRcpts, []string{"team@forwarder.test", "box@forwarder.test"}) {
 		t.Fatalf("revision %+v", r)
 	}
 }
@@ -335,12 +337,12 @@ func TestAliasReturn(t *testing.T) {
 			rcpts = []int{1}
 		}
 
-		if got := svc.aliasReturn(queue.Job{Env: e}, &c); got != tc.want || !slices.Equal(c.Rcpts, rcpts) {
+		if got := svc.aliasReturn(svc.live(), queue.Job{Env: e}, &c); got != tc.want || !slices.Equal(c.Rcpts, rcpts) {
 			t.Errorf("%s: %q for %v", name, got, c.Rcpts)
 		}
 	}
 
-	if got := (&Service{}).aliasReturn(queue.Job{Env: queue.Envelope{From: "a@b.test"}}, &queue.Candidate{}); got != "" {
+	if got := (&Service{}).aliasReturn(&Live{}, queue.Job{Env: queue.Envelope{From: "a@b.test"}}, &queue.Candidate{}); got != "" {
 		t.Errorf("switched off: %q", got)
 	}
 }

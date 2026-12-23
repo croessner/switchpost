@@ -274,6 +274,9 @@ func prepare(o RoleOptions) (map[string]*listenerTLS, *authService, error) {
 type role struct {
 	handshakes *gate // smtpd.max_tls_handshakes
 	open       sockets
+	limits     map[string]*gate // smtpd.max_connections by listener
+	// change is held while the generation and its listeners are replaced.
+	change sync.RWMutex
 	// started runs the accept loop of a new socket.
 	started  func(*socket)
 	tel      *Telemetry
@@ -359,8 +362,10 @@ func (r *role) build(ctx context.Context, c Candidate, id uint64) (*manage.Ready
 	}
 
 	return &manage.Ready{Drop: drop, Publish: func() {
+		r.change.Lock()
 		r.gens.swap(g)
 		r.use(bound, c.Config)
+		r.change.Unlock()
 
 		for _, s := range bound.fresh {
 			r.started(s)
@@ -479,7 +484,41 @@ func (s *session) configure(g *generation, name string, lc config.Listener, log 
 	s.maxMessage, s.maxRecipients = g.cfg.Limits.MaxMessageBytes, int(g.cfg.Limits.MaxAcceptedRecipients)
 }
 
-func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
+// serverConfig is what the SMTP layer of the session holds the client to.
+func (s *session) serverConfig(ic config.Instance, lc config.Listener) smtp.ServerConfig {
+	cfg := smtp.ServerConfig{
+		Hostname: ic.Hostname, LMTP: s.lmtp, EightBitMIME: offers(ic, "8BITMIME"), SMTPUTF8: offers(ic, "SMTPUTF8"), RequireTLS: lc.OfferRequireTLS && offers(ic, "REQUIRETLS"), DSN: offers(ic, "DSN"),
+		NoPipelining: !offers(ic, "PIPELINING"), Chunking: slices.Contains(ic.Extensions, "CHUNKING"), NoLimits: !offers(ic, "LIMITS"), HandshakeTimeout: ic.Timeouts.Handshake.Std(),
+		MaxMessageBytes: ic.Limits.MaxMessageBytes, MaxRecipients: int(ic.Limits.MaxAcceptedRecipients),
+		MaxMessages: int(ic.Limits.MaxSessionMessages), MaxDataLine: int(ic.Limits.MaxDataLineBytes),
+		MaxPipelined: int(ic.Limits.MaxPipelinedCommands), CommandDiscard: int(ic.Limits.MaxCommandBufferBytes),
+		MaxErrors: int(ic.Admission.MaxSessionErrors), MaxNonProgress: int(ic.Admission.MaxNonprogressCommands),
+		ErrorDelay: ic.Admission.ErrorDelay.Std(), ErrorDelayAfter: int(ic.Admission.ErrorDelayAfter),
+		MinDataRate: ic.Admission.MinDataBytesPerSecond, ProgressGrace: ic.Admission.ProgressGrace.Std(),
+		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
+		OnReply: s.replied, OnHandshake: s.handshakeDone,
+		GreetingDelay: lc.GreetingDelay.Std(), ForbidUnauthPipelining: lc.RejectUnauthPipelining,
+		PrivateMailParam: s.grant.keyword(),
+		// A submission listener accepts no transaction without a login (RFC
+		// 6409 §4.3).
+		AuthRequired: lc.Protocol == "submission",
+	}
+
+	// RCPTMAX names the DKIM2 verification ceiling when it applies
+	// (rcptGate).
+	cfg.RcptLimit = func() int {
+		if s.verifies() {
+			return dkim2.MaxRecipients
+		}
+
+		return 0
+	}
+
+	return cfg
+}
+
+// serve runs a connection to listener l of generation g, which the caller holds.
+func (r *role) serve(ctx context.Context, g *generation, l *listener, c net.Conn) {
 	opened := time.Now()
 
 	c, peer, ok := r.unwrap(ctx, l, c)
@@ -488,12 +527,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	}
 
 	client := remoteIP(c)
-
-	g := r.gens.acquire()
-	defer r.gens.release(g)
-
-	ic := g.cfg
-	lc := ic.Listeners[l.name]
+	ic, lc := g.cfg, l.cfg
 
 	if refusePrepared(c, lc, client, ic.Hostname, g.tls[l.name] != nil && g.tls[l.name].implicit) {
 		return
@@ -530,31 +564,8 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.handshakes = r.handshakes
 	defer sess.freeHandshake()
 
-	cfg := smtp.ServerConfig{
-		Hostname: ic.Hostname, LMTP: lmtp, EightBitMIME: offers(ic, "8BITMIME"), SMTPUTF8: offers(ic, "SMTPUTF8"), RequireTLS: lc.OfferRequireTLS && offers(ic, "REQUIRETLS"), DSN: offers(ic, "DSN"),
-		NoPipelining: !offers(ic, "PIPELINING"), Chunking: slices.Contains(ic.Extensions, "CHUNKING"), NoLimits: !offers(ic, "LIMITS"), HandshakeTimeout: ic.Timeouts.Handshake.Std(),
-		MaxMessageBytes: ic.Limits.MaxMessageBytes, MaxRecipients: int(ic.Limits.MaxAcceptedRecipients),
-		MaxMessages: int(ic.Limits.MaxSessionMessages), MaxDataLine: int(ic.Limits.MaxDataLineBytes),
-		MaxPipelined: int(ic.Limits.MaxPipelinedCommands), CommandDiscard: int(ic.Limits.MaxCommandBufferBytes),
-		MaxErrors: int(ic.Admission.MaxSessionErrors), MaxNonProgress: int(ic.Admission.MaxNonprogressCommands),
-		ErrorDelay: ic.Admission.ErrorDelay.Std(), ErrorDelayAfter: int(ic.Admission.ErrorDelayAfter),
-		MinDataRate: ic.Admission.MinDataBytesPerSecond, ProgressGrace: ic.Admission.ProgressGrace.Std(),
-		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
-		OnPanic: func(v any) { r.o.Log.Error("session handler panic", "listener", l.name, "type", fmt.Sprintf("%T", v)) },
-		OnReply: sess.replied, OnHandshake: sess.handshakeDone,
-		GreetingDelay: lc.GreetingDelay.Std(), ForbidUnauthPipelining: lc.RejectUnauthPipelining,
-		PrivateMailParam: sess.grant.keyword(),
-	}
-
-	// RCPTMAX names the DKIM2 verification ceiling when it applies
-	// (rcptGate).
-	cfg.RcptLimit = func() int {
-		if sess.verifies() {
-			return dkim2.MaxRecipients
-		}
-
-		return 0
-	}
+	cfg := sess.serverConfig(ic, lc)
+	cfg.OnPanic = func(v any) { r.o.Log.Error("session handler panic", "listener", l.name, "type", fmt.Sprintf("%T", v)) }
 
 	if lt != nil {
 		cfg.TLS, cfg.ImplicitTLS, cfg.TLSRequired = r.currentTLS(sess, l.name), lt.implicit, lt.required
@@ -584,10 +595,6 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	if g.p.Rules != nil && cfg.Refuse.Code == 0 {
 		cfg.Refuse = sess.connected(ctx)
 	}
-
-	// A submission listener accepts no transaction without a login (RFC
-	// 6409 §4.3).
-	cfg.AuthRequired = l.cfg.Protocol == "submission"
 
 	if g.auth != nil && len(lc.AuthMechanisms) > 0 {
 		cfg.MaxAuthAttempts = g.auth.attempts

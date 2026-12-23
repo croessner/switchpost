@@ -252,7 +252,9 @@ type session struct {
 	began     time.Time
 	stored    int
 	message   clock
-	finalLine func(code int)
+	finalLine func(rp smtp.Reply)
+	// noted: the command under way has its line in the log.
+	noted bool
 	// journal notes what the session decides (M16.1); nil notes nothing.
 	journal *journal
 }
@@ -1095,9 +1097,26 @@ func (s *session) Data(ctx context.Context, body io.Reader) smtp.DataResult {
 	return res
 }
 
+// ownRefusal notes a refusal the SMTP layer decided itself: it reached no handler.
+func (s *session) ownRefusal(a smtp.Answered) {
+	content := !s.dataStart.IsZero() && (a.Verb == "DATA" || a.Verb == "BDAT")
+
+	if a.Reply.Code >= 400 && !s.noted && !s.receiving && !content {
+		command := strings.ToLower(a.Verb)
+		s.refused(command, a.Reply, newClock(nil), "argument", a.Arg)
+		s.journal.reply(command, a.Arg, a.Reply)
+	}
+
+	s.noted = false
+}
+
 // replied sees every reply written to the client: the first final reply
 // to message data records the submission metrics.
-func (s *session) replied(verb string, code int, took time.Duration) {
+func (s *session) replied(a smtp.Answered) {
+	verb, code, took := a.Verb, a.Reply.Code, a.Took
+
+	s.ownRefusal(a)
+
 	s.tel.reply(timing.With(context.Background(), s.trace), s.listener, verb, code, took)
 
 	// The reply to a chunk before the last one comes while Data still runs.
@@ -1118,7 +1137,7 @@ func (s *session) replied(verb string, code int, took time.Duration) {
 
 	if final {
 		if s.finalLine != nil {
-			s.finalLine(code)
+			s.finalLine(a.Reply)
 			s.finalLine = nil
 		}
 
@@ -1438,7 +1457,6 @@ func (s *session) result(rp smtp.Reply) smtp.DataResult {
 
 	rp = s.finish(phaseMessage, rp)
 	s.refusedID = ""
-	s.journal.reply("end_of_message", s.qid, rp)
 
 	out := make([]smtp.Reply, n)
 	for i := range out {

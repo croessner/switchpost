@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/manage"
 )
@@ -44,8 +43,6 @@ func (r *reloader) control() *manage.Control[Candidate] {
 			if err != nil {
 				return manage.ConfigPlan{}, err
 			}
-
-			bound = append(bound, longerWindows(c.Active().Config.Routes, n.Config.Routes)...)
 
 			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "deliver", r.o.Instance, bound, manage.RenewsTLS(r.o.Gen, r.fixedTLS()...)), nil
 		},
@@ -137,20 +134,6 @@ func (r *reloader) build(ctx context.Context, c Candidate, id uint64) (*manage.R
 			}
 		},
 	}, nil
-}
-
-// longerWindows are the gRPC routes whose grpc.window grows: the calls before the
-// window so far are forgotten, so the longer one would let too many through.
-func longerWindows(old, next map[string]config.Route) []string {
-	var out []string
-
-	for name, n := range next {
-		if o, ok := old[name]; ok && o.Transport == "grpc" && n.Transport == "grpc" && n.GRPCWindow > o.GRPCWindow {
-			out = append(out, "routing.routes/"+name+"/grpc.window (longer than the calls remembered)")
-		}
-	}
-
-	return out
 }
 
 // horizon is the longest window the open egress budgets keep.

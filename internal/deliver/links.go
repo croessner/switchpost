@@ -87,6 +87,31 @@ func newLinks(n int) *links {
 	return &links{max: max(n, 1), ends: make(chan struct{}, max(n, 1))}
 }
 
+// resize changes how many connections may wait (M16.3); the longest waiting ones
+// beyond that end. How many end at a time stays as it was at the start.
+func (p *links) resize(n int) {
+	if n <= 0 {
+		return
+	}
+
+	p.mu.Lock()
+
+	p.max = n
+	old := slices.Clone(p.free[:max(len(p.free)-n, 0)])
+	p.free = slices.Clone(p.free[len(old):])
+
+	for _, l := range old {
+		l.idle.Stop()
+	}
+
+	p.mu.Unlock()
+
+	for _, l := range old {
+		p.quit(l)
+		p.wg.Done()
+	}
+}
+
 // put lets l wait up to idle for a delivery with its key.
 func (p *links) put(l *link, idle time.Duration) {
 	p.mu.Lock()

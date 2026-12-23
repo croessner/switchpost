@@ -8,6 +8,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/nauthilus"
+	"github.com/croessner/switchpost/smtp"
 )
 
 // TestReceiveTelemetry (M4.5 WP-4b): connections count and the active
@@ -79,13 +80,13 @@ func TestReceiveTelemetry(t *testing.T) {
 // content checks; a DATA refused before 354 records none.
 func TestReplied(t *testing.T) {
 	reg := metrics.New(0)
-	s := &session{tel: NewTelemetry(reg), listener: "in"}
+	s := &session{tel: NewTelemetry(reg), listener: "in", p: &Policy{}}
 
-	s.replied("DATA", 503, time.Millisecond)
+	s.replied(smtp.Answered{Verb: "DATA", Reply: smtp.Reply{Code: 503}, Took: time.Millisecond})
 	s.dataStart, s.dataBytes = time.Now(), 70000
-	s.replied("DATA", 354, time.Millisecond)
-	s.replied("DATA", 552, time.Millisecond) // the SMTP layer's size refusal
-	s.replied("DATA", 250, time.Millisecond) // a second LMTP reply records nothing more
+	s.replied(smtp.Answered{Verb: "DATA", Reply: smtp.Reply{Code: 354}, Took: time.Millisecond})
+	s.replied(smtp.Answered{Verb: "DATA", Reply: smtp.Reply{Code: 552}, Took: time.Millisecond}) // the SMTP layer's size refusal
+	s.replied(smtp.Answered{Verb: "DATA", Reply: smtp.Reply{Code: 250}, Took: time.Millisecond}) // a second LMTP reply records nothing more
 
 	var b bytes.Buffer
 	if err := reg.WriteText(&b); err != nil {

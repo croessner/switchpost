@@ -96,6 +96,19 @@ const (
 	refusedCommands = 3
 )
 
+// Answered is a reply as it is written, after the session's own checks.
+type Answered struct {
+	// Verb is the command it answers: CONNECT for the greeting and a refusal in
+	// its place, UNKNOWN for a line that is no command.
+	Verb string
+	// Arg is the command's argument as the client sent it, empty for AUTH.
+	Arg   string
+	Reply Reply
+	// Took is the time since the command was read, the session began or, for a
+	// further reply, the previous one was written.
+	Took time.Duration
+}
+
 // ServerConfig configures server sessions. Zero values select the
 // documented defaults; Hostname and MaxMessageBytes are required.
 type ServerConfig struct {
@@ -123,12 +136,9 @@ type ServerConfig struct {
 	// applies to the session at EHLO time, so LIMITS RCPTMAX advertises
 	// the effective bound (RFC 9422 §4.2).
 	RcptLimit func() int
-	// OnReply, when set, sees the code of every reply written to the
-	// client and the command it answers ("CONNECT" for the greeting and
-	// a refusal before it, the verb otherwise), for telemetry, with the
-	// time since the command was read, the session began or, for a further
-	// reply, the previous one was written. It must not block.
-	OnReply func(verb string, code int, took time.Duration)
+	// OnReply, when set, sees every reply written to the client, for telemetry
+	// and logs. It must not block.
+	OnReply func(Answered)
 	// OnHandshake, when set, sees every TLS handshake.
 	OnHandshake func(took time.Duration, err error)
 
@@ -163,6 +173,10 @@ type ServerConfig struct {
 	// before the greeting (RFC 8314 §3.3). The connection must then be a
 	// net.Conn. LMTP never offers TLS.
 	TLS *tls.Config
+	// Secured is the state of a connection that is encrypted already, by
+	// something else than this session: it behaves as after a handshake. The
+	// handler is not told.
+	Secured *tls.ConnectionState
 	// ImplicitTLS runs the handshake before the greeting, within the
 	// greeting delay or the command timeout.
 	ImplicitTLS bool
@@ -338,6 +352,8 @@ type session struct {
 	paceEnd       time.Time         // when the content's rate allowance ends; zero without one
 	authenticated bool
 	authAttempts  int // verifier calls; survive RSET and a new hello
+	// arg is the argument of the command being answered, for OnReply.
+	arg string
 	// closing answers the next command with 421: a budget ran out while
 	// replies that had to be sent completely were pending.
 	closing bool
@@ -372,6 +388,7 @@ func (c ServerConfig) Serve(ctx context.Context, conn Conn, h Handler) error {
 		ctx:  ctx,
 		conn: conn,
 		h:    h,
+		tls:  cfg.Secured,
 
 		since: time.Now(),
 		end:   cfg.Now().Add(cfg.SessionTimeout),
@@ -606,7 +623,7 @@ func (s *session) command() (cmd Command, ok bool, err error) {
 
 	// A reply before a command parses (timeouts, a line too long, an
 	// unparseable line) answers no known command.
-	s.verb = "UNKNOWN"
+	s.verb, s.arg = "UNKNOWN", ""
 
 	line, err := s.r.ReadLine(limit, s.cfg.CommandDiscard)
 	s.since = time.Now()
@@ -629,6 +646,9 @@ func (s *session) command() (cmd Command, ok bool, err error) {
 	}
 
 	s.verb = cmd.Verb
+	if cmd.Verb != "AUTH" {
+		s.arg = cmd.Arg
+	}
 
 	if err := CheckCommandLength(cmd.Verb, len(line)+2, s.ext); err != nil {
 		return cmd, false, s.refuse(replyTooLong, false)
@@ -1892,6 +1912,6 @@ func (s *session) observe(rp Reply) {
 	}
 
 	now := time.Now()
-	s.cfg.OnReply(verb, rp.Code, now.Sub(s.since))
+	s.cfg.OnReply(Answered{Verb: verb, Arg: s.arg, Reply: rp, Took: now.Sub(s.since)})
 	s.since = now
 }

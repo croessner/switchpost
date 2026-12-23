@@ -18,13 +18,17 @@ type fake struct {
 	disk, serves, was, ready string
 	gen                      int
 	fail                     map[string]error // by step
-	// lose applies a publication and loses its answer.
-	lose bool
+	// lose applies a publication and loses its answer; dead answers nothing after.
+	lose, dead bool
 }
 
 func (f *fake) number() string { return fmt.Sprint(f.gen) }
 
 func (f *fake) Status(context.Context) (manage.Status, error) {
+	if f.dead {
+		return manage.Status{}, errors.New("no answer")
+	}
+
 	return manage.Status{Generation: f.number(), Revision: f.serves}, f.fail["status"]
 }
 
@@ -51,13 +55,19 @@ func (f *fake) Publish(_ context.Context, _, expected, revision string) (manage.
 	f.gen++
 
 	if f.lose {
+		f.dead = f.dead || f.fail["after"] != nil
+
 		return manage.ConfigPlan{}, errors.New("connection lost")
 	}
 
 	return manage.ConfigPlan{Generation: f.number(), Revision: f.serves, Activated: true}, nil
 }
 
-func (f *fake) Rollback(_ context.Context, _, expected string) (manage.ConfigPlan, error) {
+func (f *fake) Rollback(_ context.Context, reason, expected string) (manage.ConfigPlan, error) {
+	if n := len([]rune(reason)); n > maxReason {
+		return manage.ConfigPlan{}, fmt.Errorf("a reason of %d characters", n)
+	}
+
 	if err := f.fail["rollback"]; err != nil {
 		return manage.ConfigPlan{}, err
 	}
@@ -118,6 +128,10 @@ func TestApply(t *testing.T) {
 		"answer lost":      {func(m map[string]*fake) { m["n2/queue"].lose = true }, Options{}, "connection lost", false, "old"},
 		"node dies": {func(m map[string]*fake) { m["n2/deliver"].fail["status"] = boom }, Options{Settle: time.Second}, "verify at deliver of n2: boom",
 			false, "old"},
+		"long reason": {func(m map[string]*fake) { m["n2/receive"].fail["publish"] = boom }, Options{Reason: strings.Repeat("ü", maxReason)}, "publish at receive of n2: boom", false, "old"},
+		"nobody knows": {func(m map[string]*fake) {
+			m["n2/queue"].lose, m["n2/queue"].fail["after"] = true, boom
+		}, Options{}, "nobody knows whether", true, ""},
 		"rollback fails": {func(m map[string]*fake) {
 			m["n2/receive"].fail["publish"], m["n1/queue"].fail["rollback"] = boom, boom
 		}, Options{}, "rollback at queue of n1: boom", true, ""},
@@ -125,7 +139,15 @@ func TestApply(t *testing.T) {
 		nodes, all := cluster(3)
 		tc.edit(all)
 
-		tc.o.Sleep = func(context.Context, time.Duration) error { return nil }
+		// Waiting for an answer that never comes ends with the time for it.
+		turns := 0
+		tc.o.Sleep = func(context.Context, time.Duration) error {
+			if turns++; turns > 20 {
+				return errors.New("time is up")
+			}
+
+			return nil
+		}
 
 		err := Apply(t.Context(), nodes, tc.o)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrIncomplete) != tc.incomplete {

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/croessner/switchpost/internal/manifest"
@@ -111,12 +113,17 @@ func openManifest(file string, keys []ed25519.PublicKey) (*signed, error) {
 	return &signed{raw: raw, m: m}, err
 }
 
-// Digest is the SHA-256 over the settings that Revision abbreviates.
+// Digest is the SHA-256 over the settings and scripts that Revision abbreviates.
 func (g *Generation) Digest() string {
 	h := sha256.New()
 
 	for _, l := range g.leaves {
 		_, _ = fmt.Fprintf(h, "%s=%s\n", l.Path, l.Value)
+	}
+
+	scripts := g.Scripts()
+	for _, p := range slices.Sorted(maps.Keys(scripts)) {
+		_, _ = fmt.Fprintf(h, "%s sha256=%s\n", p, scripts[p])
 	}
 
 	return hex.EncodeToString(h.Sum(nil))
@@ -128,22 +135,45 @@ func (g *Generation) Scripts() map[string]string {
 	out := map[string]string{}
 
 	for _, ic := range g.model.Instances {
-		for _, b := range ic.LuaBindings {
-			p := filepath.Join(ic.LuaRoot, b.File)
-			if _, ok := out[p]; ok {
-				continue
-			}
-
-			out[p] = ""
-
-			if text, err := os.ReadFile(p); err == nil { //nolint:gosec // the configuration names the file
-				sum := sha256.Sum256(text)
-				out[p] = hex.EncodeToString(sum[:])
-			}
+		for file, d := range ic.LuaDigests {
+			out[filepath.Join(ic.LuaRoot, file)] = d
 		}
 	}
 
 	return out
+}
+
+// readScripts notes what the bound sources are now.
+func readScripts(c *Config) {
+	for name, ic := range c.Instances {
+		if len(ic.LuaBindings) == 0 {
+			continue
+		}
+
+		ic.LuaDigests = map[string]string{}
+
+		for _, b := range ic.LuaBindings {
+			ic.LuaDigests[b.File] = digestOf(filepath.Join(ic.LuaRoot, b.File))
+		}
+
+		c.Instances[name] = ic
+	}
+}
+
+func digestOf(path string) string {
+	f, err := os.Open(path) //nolint:gosec // the configuration names the file
+	if err != nil {
+		return ""
+	}
+
+	defer func() { _ = f.Close() }()
+
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(f, MaxSecretFileBytes+1)); err != nil || n > MaxSecretFileBytes {
+		return ""
+	}
+
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // AllowsNext refuses a candidate that the active generation g does not trust: where

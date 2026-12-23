@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/netip"
@@ -73,18 +74,24 @@ func TestSimulate(t *testing.T) {
 		want string
 		code int
 	}{
-		"accepted":           {func(s *Scenario) { s.Answers = []Answer{user, grey("continue")} }, "accepted: connect=accepted helo=accepted mail_from=accepted rcpt=accepted", 0},
+		"accepted":           {func(s *Scenario) { s.Answers = []Answer{user, grey("continue")} }, "accepted: connect=accepted helo=accepted mail_from=accepted rcpt=accepted", 250},
 		"refused by service": {func(s *Scenario) { s.Answers = []Answer{user, grey("reject")} }, "refused: connect=accepted helo=accepted mail_from=accepted rcpt=replied", 550},
-		"service failed":     {func(s *Scenario) { s.Answers = []Answer{user, grey("failed")} }, "accepted: connect=accepted helo=accepted mail_from=accepted rcpt=accepted", 0},
-		"no answer":          {func(s *Scenario) { s.Answers = []Answer{user} }, "undefined: connect=accepted helo=accepted mail_from=accepted rcpt=undefined", 0},
+		"service failed":     {func(s *Scenario) { s.Answers = []Answer{user, grey("failed")} }, "accepted: connect=accepted helo=accepted mail_from=accepted rcpt=accepted", 250},
+		"no answer":          {func(s *Scenario) { s.Answers = []Answer{user} }, "undefined: connect=accepted helo=accepted mail_from=accepted rcpt=undefined", 250},
 		"no map answer":      {func(s *Scenario) { s.Answers = []Answer{grey("continue")} }, "undefined: connect=accepted helo=accepted mail_from=accepted rcpt=undefined", 451},
 		"unknown":            {func(s *Scenario) { s.Answers = []Answer{nobody} }, "refused: connect=accepted helo=accepted mail_from=accepted rcpt=replied", 550},
 		"local map":          {func(s *Scenario) { s.From = "<a@bad.example>" }, "refused: connect=accepted helo=accepted mail_from=replied", 553},
 		"syntax":             {func(s *Scenario) { s.From = "a@bad.example" }, "refused: connect=accepted helo=accepted mail_from=replied", 501},
 		"no login":           {func(s *Scenario) { s.Listener = "sub" }, "refused: connect=accepted helo=accepted mail_from=replied", 530},
+		"no hello":           {func(s *Scenario) { s.Hello = "" }, "refused: connect=accepted mail_from=replied", 503},
+		"too large":          {func(s *Scenario) { s.From = "<a@good.example> SIZE=2000000" }, "refused: connect=accepted helo=accepted mail_from=replied", 552},
+		"parameter":          {func(s *Scenario) { s.To = []string{"<user@example.test> NOSUCH=1"} }, "refused: connect=accepted helo=accepted mail_from=accepted rcpt=replied", 555},
+		"long content": {func(s *Scenario) {
+			s.Answers, s.Message = []Answer{user, grey("continue")}, bytes.Repeat([]byte("0123456789\r\n"), 100000)
+		}, "refused: connect=accepted helo=accepted mail_from=accepted rcpt=accepted data=accepted end_of_message=replied", 552},
 		"exact key wins": {func(s *Scenario) {
 			s.Answers = []Answer{user, grey("reject"), {Source: "policy", Name: "grey", Key: "rcpt user@example.test", Result: "continue"}}
-		}, "accepted: connect=accepted helo=accepted mail_from=accepted rcpt=accepted", 0},
+		}, "accepted: connect=accepted helo=accepted mail_from=accepted rcpt=accepted", 250},
 		"content": {func(s *Scenario) {
 			s.Answers, s.Message = []Answer{user, grey("continue")}, []byte("Subject: x\r\n\r\ntext\r\n")
 		}, "accepted: connect=accepted helo=accepted mail_from=accepted rcpt=accepted data=accepted end_of_message=accepted", 250},
@@ -107,7 +114,7 @@ func TestSimulate(t *testing.T) {
 // and DATA never follows one.
 func TestSimulateOpen(t *testing.T) {
 	got := simulate(t, simConfig(), Scenario{
-		Listener: "mx", From: "<>", To: []string{"<user@example.test>", "<b@example.test>"}, Message: []byte("\r\n"),
+		Listener: "mx", Hello: "h.example", From: "<>", To: []string{"<user@example.test>", "<b@example.test>"}, Message: []byte("\r\n"),
 		Answers: []Answer{{Source: "map", Name: "users", Key: "user@example.test", Result: "hit", Values: []string{"1"}}, {Source: "policy", Name: "grey", Result: "permit"}},
 	})
 
@@ -120,7 +127,7 @@ func TestSimulateOpen(t *testing.T) {
 	ic := simConfig()
 	ic.RcptRules = ic.RcptRules[:1]
 
-	if got := simulate(t, ic, Scenario{Listener: "mx", From: "<>", To: []string{"<user@example.test>"}, Answers: []Answer{{Source: "map", Name: "users", Result: "hit", Values: []string{"1"}}}}); got.Result != simAccepted {
+	if got := simulate(t, ic, Scenario{Listener: "mx", Hello: "h.example", From: "<>", To: []string{"<user@example.test>"}, Answers: []Answer{{Source: "map", Name: "users", Result: "hit", Values: []string{"1"}}}}); got.Result != simAccepted {
 		t.Errorf("observed entry without an answer: %s", results(got))
 	}
 
@@ -128,7 +135,7 @@ func TestSimulateOpen(t *testing.T) {
 	ic.EndOfMessageRules = []config.StageRule{{ID: "scan", Mode: "enforce", MilterRef: "scan", OnError: "defer"}}
 	ic.MilterFilters = map[string]config.MilterFilter{"scan": {Endpoint: "unix:/nonexistent.sock"}}
 	sc := Scenario{
-		Listener: "mx", From: "<>", To: []string{"<user@example.test>"}, Message: []byte("Subject: x\r\n\r\nx\r\n"),
+		Listener: "mx", Hello: "h.example", From: "<>", To: []string{"<user@example.test>"}, Message: []byte("Subject: x\r\n\r\nx\r\n"),
 		Answers: []Answer{{Source: "map", Name: "users", Result: "hit", Values: []string{"1"}}, {Source: "policy", Name: "grey", Result: "continue"}},
 	}
 
@@ -229,11 +236,14 @@ func TestJournalSession(t *testing.T) {
 	k := &journals{max: 1}
 	s.journal = k.start(manage.SessionRecord{Session: s.sid})
 	r := &simRun{m: &simulation{}, s: s}
-	r.transaction(t.Context(), ic, Scenario{Hello: "h.example", From: "<a@good.example>", To: []string{"<user@example.test>", "<no@example.test>"}})
 
-	rec, ok := k.find("", s.qid)
+	if err := r.converse(t.Context(), ic, ic.Listeners["mx"], Scenario{Hello: "h.example", From: "<a@good.example>", To: []string{"<user@example.test>", "<no@example.test>"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec, ok := k.find(s.sid, "")
 	if !ok {
-		t.Fatal("no record by queue ID")
+		t.Fatal("no record")
 	}
 
 	var all strings.Builder

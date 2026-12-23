@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -177,12 +178,12 @@ func checkChanges(t *testing.T, c *Control[string]) {
 		ops = append(ops, h.Operation+":"+h.Outcome+":"+h.Generation)
 	}
 
-	want := "prepare:ready:7 discard:dropped:7 prepare:ready:7 rollback:activated:7 rollback:activated:6 rollback:activated:5 SIGHUP:activated:4 prepare:refused:3 activate:refused:3 activate:activated:3 publish:activated:2 prepare:ready:1 start:activated:1"
+	want := "prepare:ready:7 discard:dropped:7 prepare:ready:7 rollback:refused:7 rollback:activated:7 rollback:activated:6 rollback:activated:5 rollback:refused:4 SIGHUP:activated:4 prepare:refused:3 activate:refused:3 activate:activated:3 activate:refused:2 publish:refused:2 publish:activated:2 publish:refused:1 publish:refused:1 prepare:ready:1 start:activated:1"
 	if got := strings.Join(ops, " "); got != want {
 		t.Errorf("history\n%s\nwant\n%s", got, want)
 	}
 
-	if h := c.Changes()[len(ops)-3]; h.By != "uid 7" || h.Reason != "because" || h.Revision != "rev-two" || h.At.IsZero() {
+	if h := c.Changes()[len(ops)-5]; h.By != "uid 7" || h.Reason != "because" || h.Revision != "rev-two" || h.At.IsZero() {
 		t.Errorf("entry %+v", h)
 	}
 }
@@ -278,4 +279,37 @@ func TestControlTrust(t *testing.T) {
 
 	_, err = c.Rollback(ctx, "2")
 	d.expect(t, c, "rollback", "one", 3, err, "")
+}
+
+// TestControlExpired (M16.3): what was trusted when it was prepared is not published
+// once it no longer is, and stays refused.
+func TestControlExpired(t *testing.T) {
+	d, c := newDesk()
+
+	var expired atomic.Bool
+
+	c.o.Trusts = func(string, string) error {
+		if expired.Load() {
+			return errors.New("the manifest expired")
+		}
+
+		return nil
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	go c.Run(ctx, nil)
+
+	d.disk = "two"
+	_, err := c.Prepare(ctx)
+	d.expect(t, c, "prepare", "one", 1, err, "")
+	expired.Store(true)
+
+	_, err = c.Publish(ctx, "1", "rev-two")
+	d.expect(t, c, "publish", "one", 1, err, "expired")
+
+	if id, rev := c.Serving(); id != 1 || rev != "rev-one" {
+		t.Errorf("serving %d %s", id, rev)
+	}
 }

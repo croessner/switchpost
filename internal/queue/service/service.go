@@ -194,12 +194,14 @@ type Service struct {
 	cfg  Config
 	out  *outages
 	pick sync.Mutex // serializes reservations so limits hold
-	// nextStart is when a route with a start interval may lease again;
-	// guarded by pick.
-	nextStart map[string]time.Time
-	failOnce  sync.Once
-	draining  atomic.Bool
-	closing   atomic.Bool // connections are being cut at the end of the drain
+	// started is when each route leased last, passed until when another
+	// manager's turn is let go by, both guarded by pick; born is the start of
+	// the service.
+	started, passed map[string]time.Time
+	born            time.Time
+	failOnce        sync.Once
+	draining        atomic.Bool
+	closing         atomic.Bool // connections are being cut at the end of the drain
 	// bindWarned holds "qid/route" keys already reported to
 	// OnBindingWait; it is cleared when it reaches maxBindWarned, so a
 	// long wait may be reported again.
@@ -304,12 +306,7 @@ func New(cfg Config) *Service {
 		cfg.OnReport = func(Reported) {}
 	}
 
-	s := &Service{cfg: cfg, out: newOutages(cfg.Outage), nextStart: map[string]time.Time{}}
-	for route, d := range cfg.Limits.Interval {
-		// The last start before a restart is not known.
-		s.nextStart[route] = cfg.Clock.Now().Add(d)
-	}
-
+	s := &Service{cfg: cfg, out: newOutages(cfg.Outage), started: map[string]time.Time{}, passed: map[string]time.Time{}, born: cfg.Clock.Now()}
 	s.Reload(*s.live())
 
 	return s

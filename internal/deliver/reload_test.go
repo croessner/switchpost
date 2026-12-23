@@ -247,20 +247,6 @@ func TestPeerLimitsNoProgress(t *testing.T) {
 	}
 }
 
-// TestLongerWindows (M16.3): only a gRPC route that stays one and widens its window
-// needs a restart.
-func TestLongerWindows(t *testing.T) {
-	r := func(transport string, w time.Duration) config.Route {
-		return config.Route{Transport: transport, GRPCWindow: config.Duration(w)}
-	}
-	old := map[string]config.Route{"a": r("grpc", time.Minute), "b": r("grpc", time.Minute), "c": r("smtp", time.Minute)}
-	next := map[string]config.Route{"a": r("grpc", time.Hour), "b": r("grpc", time.Second), "c": r("smtp", time.Hour), "d": r("grpc", time.Hour)}
-
-	if got := longerWindows(old, next); len(got) != 1 || !strings.Contains(got[0], "routes/a/") {
-		t.Errorf("%v", got)
-	}
-}
-
 // reload activates the candidate as SIGHUP does.
 func (r *reloader) reload(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)

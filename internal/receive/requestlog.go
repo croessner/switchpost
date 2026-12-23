@@ -12,7 +12,7 @@ import (
 
 // The lines of the operational log about requests (ARCHITECTURE "Operational logging
 // and identities"): "recipient" for every RCPT, "message" for every message, "request
-// refused" for any other refusal, and "session ended". They hold the metadata as it
+// refused" for any other refusal, those of the SMTP layer included, and "session ended". They hold the metadata as it
 // was sent, and no secret, header field or content.
 
 // clock measures one command, or one message from its MAIL on.
@@ -99,12 +99,16 @@ func (s *session) line(msg string, c clock, more ...any) {
 // refused notes a refusal of a command other than RCPT.
 func (s *session) refused(command string, rp smtp.Reply, c clock, more ...any) {
 	if rp.Code >= 400 {
+		s.noted = true
+
 		s.line("request refused", c, append(append([]any{"command", command}, more...), replyAttrs(rp)...)...)
 	}
 }
 
 // rcptLine notes an RCPT with the addresses and routes it leads to.
 func (s *session) rcptLine(to smtp.RcptTo, rp smtp.Reply, before int, c clock) {
+	s.noted = true
+
 	attrs := []any{"queue_id", s.qid, "from", s.from, "to", to.Path.String()}
 
 	if rp.Code/100 <= 2 && s.origins > before {
@@ -148,7 +152,7 @@ func (s *session) messageAttrs() []any {
 // contentDone keeps the line about a message until its final reply is written, which
 // the SMTP layer may have replaced: the transaction may be reset by then.
 func (s *session) contentDone(res smtp.DataResult) {
-	who, attrs, c := s.who(), s.messageAttrs(), s.message
+	who, attrs, c, qid := s.who(), s.messageAttrs(), s.message, s.qid
 	log := func(more ...any) {
 		s.logger().Info("message", append(append(append(who, attrs...), more...), c.attrs()...)...)
 	}
@@ -160,22 +164,17 @@ func (s *session) contentDone(res smtp.DataResult) {
 		return
 	}
 
-	rp := res.Replies[0]
-
-	done := func(code int) {
-		if code != rp.Code {
-			rp = smtp.Reply{Code: code}
-		}
-
-		if code/100 == 2 {
+	done := func(rp smtp.Reply) {
+		if rp.Code/100 == 2 {
 			s.stored++
 		}
 
+		s.journal.reply("end_of_message", qid, rp)
 		log(replyAttrs(rp)...)
 	}
 
 	if s.fixed != nil {
-		done(rp.Code) // a handoff has no SMTP layer
+		done(res.Replies[0]) // a handoff has no SMTP layer
 
 		return
 	}

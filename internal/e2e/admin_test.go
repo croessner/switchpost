@@ -216,12 +216,11 @@ func TestAdminActivate(t *testing.T) {
 	e.adminOK(`"activated": true`, "activate", "--reason", "e2e soft bounce", "--generation", "1")
 	e.adminOK(`"generation": "2"`, "status")
 
-	// The retry policy is built at start: planned as a restart, refused.
-	retry := strings.Replace(soft, "    queue.retry:\n", "    queue.retry:\n      queue.max_attempts: 7\n", 1)
-	e.writeConfig(t, retry)
-	e.adminOK(`"queue.retry"`, "config-check")
+	// Outage control is built at start: planned as a restart, refused.
+	e.writeConfig(t, mustReplace(soft, "      smtp.pause: \"15s\"\n", "      smtp.pause: \"16s\"\n"))
+	e.adminOK(`"smtp.target_outage"`, "config-check")
 
-	if _, errOut, err := e.admin("activate", "--reason", "e2e retry", "--generation", "2"); err == nil || !strings.Contains(errOut, "reload_refused") {
+	if _, errOut, err := e.admin("activate", "--reason", "e2e outage", "--generation", "2"); err == nil || !strings.Contains(errOut, "reload_refused") {
 		t.Fatalf("activation of a restart change: %v %s", err, errOut)
 	}
 

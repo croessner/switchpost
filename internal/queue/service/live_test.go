@@ -94,3 +94,36 @@ func TestRoutesReload(t *testing.T) {
 		t.Errorf("a lease of %d recipients, want one by the new shape", n)
 	}
 }
+
+// TestIntervalReload (M16.3): a changed start interval counts from the route's last
+// start, whether it was longer, shorter or none before.
+func TestIntervalReload(t *testing.T) {
+	f := newFixture(t, Limits{Interval: map[string]time.Duration{"mailbox": time.Hour}})
+	now := f.clk.Now()
+
+	set := func(d time.Duration) {
+		live := *f.svc.live()
+		live.Limits.Interval = map[string]time.Duration{"mailbox": d}
+		f.svc.Reload(live)
+	}
+
+	after := func() time.Duration {
+		return f.svc.startAfter("mailbox", f.svc.live().Limits.Interval["mailbox"]).Sub(now)
+	}
+
+	if d := after(); d != time.Hour {
+		t.Errorf("before the first start: %v", d)
+	}
+
+	f.svc.started["mailbox"] = now
+
+	for _, d := range []time.Duration{time.Hour, time.Second, time.Minute} {
+		if set(d); after() != d {
+			t.Errorf("interval %v: next start after %v", d, after())
+		}
+	}
+
+	if set(0); !f.svc.startAfter("mailbox", 0).IsZero() {
+		t.Error("no interval still waits")
+	}
+}

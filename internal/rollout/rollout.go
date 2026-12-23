@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -73,6 +74,7 @@ type target struct {
 	api        Role
 	plan       manage.ConfigPlan // of its preparation
 	generation string            // that it serves after its change
+	unknown    bool              // whether it changed could not be found out
 }
 
 type run struct {
@@ -187,8 +189,7 @@ func (r *run) node(ctx context.Context, roles []*target) error {
 		if err == nil {
 			t.generation = p.Generation
 		} else {
-			// The answer may be what got lost.
-			t.generation = r.changed(ctx, t)
+			r.reconcile(ctx, t, err)
 		}
 
 		if err := r.note(t, "publish", p.Generation, t.plan.Revision, err); err != nil {
@@ -216,16 +217,45 @@ func (r *run) node(ctx context.Context, roles []*target) error {
 	return nil
 }
 
-// changed is the generation a role serves if it is another one than before.
-func (r *run) changed(ctx context.Context, t *target) string {
+// reconcile finds out what a publication without an answer did. A role does one step
+// at a time, so once it has answered a discard, the publication is over: either it
+// served the new configuration, or nothing is left to serve.
+func (r *run) reconcile(ctx context.Context, t *target, cause error) {
+	var refused *manage.APIError
+	if errors.As(cause, &refused) && refused.Status < http.StatusInternalServerError {
+		return // it said no
+	}
+
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.o.Cleanup)
 	defer cancel()
 
-	if s, err := t.api.Status(ctx); err == nil && s.Generation != t.plan.Generation && s.Revision == t.plan.Revision {
-		return s.Generation
-	}
+	t.unknown = true
 
-	return ""
+	for ctx.Err() == nil {
+		if _, err := t.api.Discard(ctx); err == nil {
+			if s, err := t.api.Status(ctx); err == nil {
+				if t.unknown = false; s.Generation != t.plan.Generation && s.Revision == t.plan.Revision {
+					t.generation = s.Generation
+				}
+
+				return
+			}
+		}
+
+		if r.o.Sleep(ctx, time.Second) != nil {
+			return
+		}
+	}
+}
+
+// maxReason is the longest reason the management API takes, in characters.
+const maxReason = 200
+
+// takenBack is the reason of a rollback.
+func takenBack(reason string) string {
+	out := []rune("rollout failed: " + reason)
+
+	return string(out[:min(len(out), maxReason)])
 }
 
 // back returns every role that changed to its earlier configuration, the last one
@@ -237,11 +267,15 @@ func (r *run) back(ctx context.Context) error {
 	var failed error
 
 	for _, t := range slices.Backward(r.all) {
+		if t.unknown {
+			failed = errors.Join(failed, r.note(t, "rollback", "", "", errors.New("nobody knows whether it runs the new configuration")))
+		}
+
 		if t.generation == "" {
 			continue
 		}
 
-		p, err := t.api.Rollback(ctx, "rollout failed: "+r.o.Reason, t.generation)
+		p, err := t.api.Rollback(ctx, takenBack(r.o.Reason), t.generation)
 		if err := r.note(t, "rollback", p.Generation, p.Revision, err); err != nil {
 			failed = errors.Join(failed, err)
 		}
@@ -250,7 +284,7 @@ func (r *run) back(ctx context.Context) error {
 	var rest []*target
 
 	for _, t := range r.all {
-		if t.generation == "" {
+		if t.generation == "" && !t.unknown {
 			rest = append(rest, t)
 		}
 	}

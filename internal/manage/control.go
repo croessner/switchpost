@@ -141,6 +141,14 @@ func (c *Control[C]) Revision() string {
 	return c.revision
 }
 
+// Serving is both at one moment.
+func (c *Control[C]) Serving() (generation uint64, revision string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.id, c.revision
+}
+
 // Active is the candidate the active generation was built from.
 func (c *Control[C]) Active() C {
 	c.mu.Lock()
@@ -226,7 +234,14 @@ func (c *Control[C]) Publish(ctx context.Context, expected, revision string) (Co
 	return c.call(ctx, true, func(ctx context.Context) (ConfigPlan, error) {
 		p := c.ready
 		if p == nil || p.revision != revision || p.base != c.id || expected != c.number() {
-			return ConfigPlan{Generation: c.number(), Changed: []string{}, Restart: []string{}}, ErrStaleGeneration
+			return c.stale(ctx, "publish", revision)
+		}
+
+		// What was trusted when it was prepared may have expired since.
+		if err := c.trusts(p.c); err != nil {
+			c.outcome(c.change(ctx, "publish", p.plan, err), err)
+
+			return p.plan, err
 		}
 
 		c.ready = nil
@@ -255,11 +270,14 @@ func (c *Control[C]) Rollback(ctx context.Context, expected string) (ConfigPlan,
 		plan := ConfigPlan{Generation: c.number(), Changed: []string{}, Restart: []string{}}
 
 		if expected != plan.Generation {
-			return plan, ErrStaleGeneration
+			return c.stale(ctx, "rollback", "")
 		}
 
 		if len(c.past) == 0 {
-			return plan, errors.New("no earlier configuration since the start")
+			err := errors.New("no earlier configuration since the start")
+			c.record(c.change(ctx, "rollback", plan, err))
+
+			return plan, err
 		}
 
 		n := len(c.past) - 1
@@ -295,7 +313,7 @@ func (c *Control[C]) number() string { return strconv.FormatUint(c.id, 10) }
 // activate loads, judges, builds and publishes in one step.
 func (c *Control[C]) activate(ctx context.Context, op, expected string) (ConfigPlan, error) {
 	if expected != "" && expected != c.number() {
-		return ConfigPlan{Generation: c.number(), Changed: []string{}, Restart: []string{}}, ErrStaleGeneration
+		return c.stale(ctx, op, "")
 	}
 
 	p, err := c.prepare(ctx)
@@ -308,6 +326,14 @@ func (c *Control[C]) activate(ctx context.Context, op, expected string) (ConfigP
 	c.drop()
 
 	return c.publish(ctx, op, p, c.left()), nil
+}
+
+// stale refuses a request made against another state and records it.
+func (c *Control[C]) stale(ctx context.Context, op, revision string) (ConfigPlan, error) {
+	plan := ConfigPlan{Generation: c.number(), Revision: revision, Changed: []string{}, Restart: []string{}}
+	c.record(c.change(ctx, op, plan, ErrStaleGeneration))
+
+	return plan, ErrStaleGeneration
 }
 
 func (c *Control[C]) judged(ctx context.Context) (C, ConfigPlan, error) {

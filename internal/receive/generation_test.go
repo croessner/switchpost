@@ -481,3 +481,41 @@ func TestSessionMoved(t *testing.T) {
 		t.Error("a listener that is gone")
 	}
 }
+
+// TestListenerLimit (M16.3): a listener's limit counts over all its addresses and
+// keeps its count when it moves; another listener has its own.
+func TestListenerLimit(t *testing.T) {
+	mx := config.Listener{Addresses: []string{"192.0.2.1", "192.0.2.2"}, Port: 25, MaxConnections: 2}
+	ic := config.Instance{MaxConnections: 9, MaxHandshakes: 1, Listeners: map[string]config.Listener{"mx": mx, "sub": {Addresses: []string{"192.0.2.1"}, Port: 587}}}
+	r := &role{instance: newGate(1), handshakes: newGate(1)}
+
+	sock := func(p plan, host string, port int64) *listener {
+		return p.all[address{host: host, port: port}].cur.Load()
+	}
+	empty := func(at ...address) plan {
+		p := plan{all: sockets{}}
+		for _, a := range at {
+			p.all[a] = &socket{}
+		}
+
+		return p
+	}
+
+	one := empty(address{host: "192.0.2.1", port: 25}, address{host: "192.0.2.2", port: 25}, address{host: "192.0.2.1", port: 587})
+	r.use(one, ic)
+
+	a, b, sub := sock(one, "192.0.2.1", 25), sock(one, "192.0.2.2", 25), sock(one, "192.0.2.1", 587)
+	if !a.slots.enter() || !b.slots.enter() || a.slots.enter() || !sub.slots.enter() {
+		t.Error("the addresses of a listener count apart, or two listeners together")
+	}
+
+	mx.Addresses, mx.Port = []string{"192.0.2.3"}, 26
+	ic.Listeners = map[string]config.Listener{"mx": mx}
+	two := empty(address{host: "192.0.2.3", port: 26})
+	r.open = nil // nothing real to close
+	r.use(two, ic)
+
+	if sock(two, "192.0.2.3", 26).slots.enter() {
+		t.Error("the count of open sessions is lost with the address")
+	}
+}

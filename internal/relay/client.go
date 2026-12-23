@@ -63,7 +63,10 @@ type Client struct {
 	api  relayv1.RelayServiceClient
 }
 
-// Calls are the RPCs started to one relay host in the last window.
+// MaxWindow is the longest ClientConfig.Window.
+const MaxWindow = time.Hour
+
+// Calls are the RPCs started to one relay host in the last MaxWindow, in order.
 type Calls struct {
 	mu sync.Mutex
 	at []time.Time
@@ -136,11 +139,20 @@ func (c *Client) start() error {
 	defer l.mu.Unlock()
 
 	now := c.cfg.Now()
-	l.at = slices.DeleteFunc(l.at, func(t time.Time) bool { return !t.After(now.Add(-c.cfg.Window)) })
+	// Kept for the longest window there is: a reload may widen this one.
+	l.at = slices.DeleteFunc(l.at, func(t time.Time) bool { return !t.After(now.Add(-MaxWindow)) })
 
-	if n := len(l.at); n >= c.cfg.MaxCalls {
+	first, _ := slices.BinarySearchFunc(l.at, now.Add(-c.cfg.Window), func(t, start time.Time) int {
+		if t.After(start) {
+			return 1
+		}
+
+		return -1
+	})
+
+	if within := l.at[first:]; len(within) >= c.cfg.MaxCalls {
 		// Room comes when all but MaxCalls-1 of them have left the window.
-		return &ErrCallLimit{Next: l.at[n-c.cfg.MaxCalls].Add(c.cfg.Window)}
+		return &ErrCallLimit{Next: within[len(within)-c.cfg.MaxCalls].Add(c.cfg.Window)}
 	}
 
 	l.at = append(l.at, now)

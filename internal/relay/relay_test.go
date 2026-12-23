@@ -573,6 +573,20 @@ func TestLimits(t *testing.T) {
 	if !errors.As(res.Err, &full) || !full.Next.Equal(f.clock().Add(time.Minute)) || !res.Recipients[0].Local {
 		t.Fatalf("call window: %v", res.Err)
 	}
+
+	// A reload may widen the window: the calls before the old one still count.
+	f.mu.Lock()
+	f.now = f.now.Add(2 * time.Minute)
+	f.mu.Unlock()
+
+	hour := func(c *ClientConfig) { limit(c); c.Window = time.Hour }
+	if res, _ := f.client(hour).Handoff(t.Context(), begin("one@dest.test"), strings.NewReader(mail), risked); !errors.As(res.Err, &full) {
+		t.Errorf("wider window: %v", res.Err)
+	}
+
+	if res, _ := f.client(limit).Handoff(t.Context(), begin("one@dest.test"), strings.NewReader(mail), risked); res.Err != nil {
+		t.Errorf("the short window again: %v", res.Err)
+	}
 }
 
 func eventually(t *testing.T, ok func() bool) {

@@ -446,3 +446,38 @@ func (c *slowClose) Close() error {
 
 	return nil
 }
+
+// TestLinksResize (M16.3): fewer allowed connections end the longest waiting ones,
+// more leave room for others.
+func TestLinksResize(t *testing.T) {
+	p := newLinks(3)
+
+	var open atomic.Int32
+
+	put := func(from, to uint64) {
+		for i := from; i < to; i++ {
+			open.Add(1)
+			p.put(&link{conn: &slowClose{open: &open}, key: linkKey{gen: i}}, time.Minute)
+		}
+	}
+
+	put(0, 3)
+	p.resize(1)
+
+	if len(p.free) != 1 || p.free[0].key.gen != 2 {
+		t.Errorf("%d wait after fewer were allowed", len(p.free))
+	}
+
+	p.resize(4)
+	put(10, 15)
+
+	if len(p.free) != 4 {
+		t.Errorf("%d wait after more were allowed", len(p.free))
+	}
+
+	p.shut()
+
+	if n := open.Load(); n != 0 {
+		t.Errorf("%d connections left", n)
+	}
+}

@@ -131,6 +131,8 @@ func compileFrom(path string, data []byte, opts Options) (*Generation, Diagnosti
 		refs[p] = sha256.Sum256([]byte(ref))
 	}
 
+	readScripts(&model)
+
 	g := &Generation{model: model, leaves: leaves, files: l.files, refs: refs}
 
 	if g.checkManifest(path, d, opts.Offline); len(d.diags) > len(diags) {
@@ -229,8 +231,8 @@ func (g Generation) LogValue() slog.Value { return slog.StringValue(g.String()) 
 
 // Revision names the settings of the generation, the same on every node and in
 // every role that compiled the same ones, defaults included: twelve hexadecimal
-// digits over each path and value (M16.1). A protected value counts by its
-// reference, never by its content, and a script or map by its path.
+// digits over each path and value and the Lua sources (M16.1). A protected value
+// counts by its reference, never by its content, and a map file by its path.
 func (g *Generation) Revision() string { return g.Digest()[:12] }
 
 // ScrapeProfiles returns the TLS profile the scrape listeners serve, if
@@ -290,6 +292,12 @@ func (g *Generation) View(role string) Config {
 	var out Config
 
 	copyView(sp, reflect.ValueOf(g.model), reflect.ValueOf(&out).Elem(), role)
+
+	for name, in := range out.Instances {
+		in.LuaDigests = g.model.Instances[name].LuaDigests
+		out.Instances[name] = in
+	}
+
 	pruneHooks(&out, role)
 	pruneProfiles(sp, &out)
 

@@ -81,7 +81,7 @@ func simulateCommand() *cobra.Command {
 	f.StringVar(&client, "client", "", "client address, after a PROXY header or XCLIENT")
 	f.StringVar(&peer, "peer", "", "connecting address of a proxy (default: the client)")
 	f.StringVar(&sc.ClientName, "client-name", "", "client host name an XCLIENT peer reports")
-	f.StringVar(&sc.Hello, "helo", "", "hello name (default: no hello)")
+	f.StringVar(&sc.Hello, "helo", "", "hello name (without one the client sends no hello, which MAIL refuses)")
 	f.BoolVar(&sc.TLS, "tls", false, "the connection is encrypted")
 	f.StringVar(&sc.Certificate, "certificate", "", "SHA-256 fingerprint of the client's certificate, as smtpd.tls_client_fingerprint_in has it")
 	f.StringVar(&sc.PublicKey, "public-key", "", "SHA-256 fingerprint of its public key, as smtpd.identity_map_ref has it")
@@ -163,7 +163,7 @@ func writeSimulation(w io.Writer, s receive.Simulation) {
 	for _, st := range s.Steps {
 		_, _ = fmt.Fprintf(w, "%s %s: %s", st.Command, st.About, st.Result)
 
-		if st.Code != 0 {
+		if st.Code >= 400 {
 			_, _ = fmt.Fprintf(w, " %d %s %q", st.Code, st.Enhanced, st.Text)
 		}
 

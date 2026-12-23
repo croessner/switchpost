@@ -467,14 +467,21 @@ func (s *Server) guard(perm string, h func(http.ResponseWriter, *http.Request, P
 }
 
 func (s *Server) status(w http.ResponseWriter, _ *http.Request, p Peer) {
-	var gen string
-	if s.Generation != nil {
-		gen = strconv.FormatUint(s.Generation(), 10)
-	}
+	st := Status{Instance: s.Instance, Role: s.Role, Principal: p.Principal, Permissions: p.Perms}
 
-	st := Status{Instance: s.Instance, Role: s.Role, Generation: gen, Principal: p.Principal, Permissions: p.Perms}
-	if s.Revision != nil {
-		st.Revision = s.Revision()
+	if c, ok := s.Config.(interface{ Serving() (uint64, string) }); ok {
+		var id uint64
+
+		id, st.Revision = c.Serving()
+		st.Generation = strconv.FormatUint(id, 10)
+	} else {
+		if s.Generation != nil {
+			st.Generation = strconv.FormatUint(s.Generation(), 10)
+		}
+
+		if s.Revision != nil {
+			st.Revision = s.Revision()
+		}
 	}
 
 	if !p.Remote {

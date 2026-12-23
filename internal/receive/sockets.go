@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -53,37 +54,15 @@ func (g *gate) resize(n int64) {
 type listener struct {
 	name string
 	cfg  config.Listener
+	// slots count the connections of all its addresses.
+	slots *gate
 }
 
 // socket is one bound address. A reload may give it to another listener, so one
 // that is only renamed keeps its port open.
 type socket struct {
-	l     net.Listener
-	slots *gate
-
-	mu  sync.Mutex
-	cur listener
-}
-
-func (s *socket) assign(name string, lc config.Listener, limit int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if lc.MaxConnections > 0 {
-		limit = lc.MaxConnections
-	}
-
-	s.slots.resize(limit)
-	s.cur = listener{name: name, cfg: lc}
-}
-
-func (s *socket) listener() *listener {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	l := s.cur
-
-	return &l
+	l   net.Listener
+	cur atomic.Pointer[listener]
 }
 
 // address is where a listener is bound. The port 0 of a test stands for another
@@ -148,7 +127,7 @@ func (open sockets) bind(o RoleOptions, ic config.Instance) (plan, error) {
 				o.Bound(name, l.Addr())
 			}
 
-			s := &socket{l: l, slots: newGate(1)}
+			s := &socket{l: l}
 			p.all[at] = s
 			p.fresh = append(p.fresh, s)
 		}
@@ -160,8 +139,22 @@ func (open sockets) bind(o RoleOptions, ic config.Instance) (plan, error) {
 // use gives each socket its listener of ic and closes the ones no listener has any
 // more. Their sessions go on.
 func (r *role) use(p plan, ic config.Instance) {
+	limits := map[string]*gate{}
+
 	for _, name := range sortedNames(ic.Listeners) {
 		lc := ic.Listeners[name]
+
+		limit := ic.MaxConnections
+		if lc.MaxConnections > 0 {
+			limit = lc.MaxConnections
+		}
+
+		// A listener keeps its count when it moves to another address.
+		if limits[name] = r.limits[name]; limits[name] == nil {
+			limits[name] = newGate(limit)
+		}
+
+		limits[name].resize(limit)
 
 		for _, a := range lc.Addresses {
 			at := address{host: a, port: lc.Port}
@@ -169,7 +162,7 @@ func (r *role) use(p plan, ic config.Instance) {
 				at.test = name
 			}
 
-			p.all[at].assign(name, lc, ic.MaxConnections)
+			p.all[at].cur.Store(&listener{name: name, cfg: lc, slots: limits[name]})
 		}
 	}
 
@@ -181,7 +174,7 @@ func (r *role) use(p plan, ic config.Instance) {
 
 	r.instance.resize(ic.MaxConnections)
 	r.handshakes.resize(ic.MaxHandshakes)
-	r.open = p.all
+	r.open, r.limits = p.all, limits
 }
 
 // accept admits connections within the listener and instance limits; one over a
@@ -194,22 +187,27 @@ func (r *role) accept(ctx context.Context, s *socket, wg *sync.WaitGroup) {
 				return
 			}
 
-			r.o.Log.Warn("accept failed", "listener", s.listener().name, "error", err)
+			r.o.Log.Warn("accept failed", "listener", s.cur.Load().name, "error", err)
 			time.Sleep(100 * time.Millisecond)
 
 			continue
 		}
 
-		l := s.listener()
+		// The listener and the generation of a connection belong together.
+		r.change.RLock()
+		l, g := s.cur.Load(), r.gens.acquire()
+		r.change.RUnlock()
 
-		if !s.slots.enter() {
+		if !l.slots.enter() {
+			r.gens.release(g)
 			r.refuse(l, c)
 
 			continue
 		}
 
 		if !r.instance.enter() {
-			s.slots.leave()
+			l.slots.leave()
+			r.gens.release(g)
 
 			r.refuse(l, c)
 
@@ -217,10 +215,11 @@ func (r *role) accept(ctx context.Context, s *socket, wg *sync.WaitGroup) {
 		}
 
 		wg.Go(func() {
-			defer func() { r.instance.leave(); s.slots.leave() }()
+			defer func() { r.instance.leave(); l.slots.leave() }()
+			defer r.gens.release(g)
 			defer c.Close()
 
-			r.serve(ctx, l, c)
+			r.serve(ctx, g, l, c)
 		})
 	}
 }

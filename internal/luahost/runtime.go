@@ -362,7 +362,7 @@ func loadSources(ic config.Instance, bindings map[string]config.LuaBinding) (map
 	for name, b := range bindings {
 		s, ok := out[b.File]
 		if !ok {
-			text, err := readFile(root, b.File, ic.LuaWorker.MaxSourceBytes)
+			text, err := texts.read(root, b.File, ic.LuaWorker.MaxSourceBytes, ic.LuaDigests[b.File])
 			if err != nil {
 				return nil, fmt.Errorf("lua binding %s: %w", name, err)
 			}

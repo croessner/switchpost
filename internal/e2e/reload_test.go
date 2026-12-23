@@ -141,11 +141,12 @@ func TestDeliverReload(t *testing.T) {
 		t.Fatalf("moved route delivered %+v", d)
 	}
 
-	// final delivery is shared with the queue: refused, the moved hop stays.
-	e.writeConfig(t, strings.Replace(moved, "  relay:\n    routing.transport: smtp\n", "  relay:\n    routing.transport: smtp\n    smtp.final_delivery: true\n", 1))
+	// Outage control lasts as long as the role: refused, the moved hop stays.
+	refused := mustReplace(moved, "      smtp.pause: \"15s\"\n", "      smtp.pause: \"16s\"\n")
+	e.writeConfig(t, refused)
 	e.hup(t, "deliver", "reload refused, keeping the active generation", 1)
 
-	if r := e.logLines("deliver", "reload refused, keeping the active generation"); !strings.Contains(r[0]["error"].(string), "routing.routes.relay") {
+	if r := e.logLines("deliver", "reload refused, keeping the active generation"); !strings.Contains(r[0]["error"].(string), "smtp.target_outage") {
 		t.Fatalf("refusal: %v", r[0])
 	}
 
@@ -156,13 +157,11 @@ func TestDeliverReload(t *testing.T) {
 		t.Fatalf("old hop received %d", n)
 	}
 
-	// The queue reloads too (M4.5 WP-1). It refuses the final delivery
-	// change, which shapes its leases, and accepts the moved next hop,
-	// which it does not hold, so a reload sent to every role keeps it
-	// serving.
+	// The queue refuses the same change and accepts the moved next hop, so a
+	// reload sent to every role keeps it serving.
 	e.hup(t, "queue", "reload refused, keeping the active generation", 1)
 
-	if r := e.logLines("queue", "reload refused, keeping the active generation"); !strings.Contains(r[0]["error"].(string), "routing.routes (final delivery)") {
+	if r := e.logLines("queue", "reload refused, keeping the active generation"); !strings.Contains(r[0]["error"].(string), "smtp.target_outage") {
 		t.Fatalf("queue refusal: %v", r[0])
 	}
 
@@ -205,11 +204,11 @@ func TestQueueReload(t *testing.T) {
 	e.writeConfig(t, "core: [")
 	e.hup(t, "queue", "reload refused, keeping the active generation", 1)
 
-	// The retry policy is built at start: refused with its name.
-	e.writeConfig(t, strings.Replace(templated, "    queue.retry:\n", "    queue.retry:\n      queue.max_attempts: 7\n", 1))
+	// Outage control is built at start: refused with its name.
+	e.writeConfig(t, mustReplace(templated, "      smtp.pause: \"15s\"\n", "      smtp.pause: \"16s\"\n"))
 	e.hup(t, "queue", "reload refused, keeping the active generation", 2)
 
-	if r := e.logLines("queue", "reload refused, keeping the active generation"); !strings.Contains(r[1]["error"].(string), "queue.retry") {
+	if r := e.logLines("queue", "reload refused, keeping the active generation"); !strings.Contains(r[1]["error"].(string), "smtp.target_outage") {
 		t.Fatalf("refusal: %v", r[1])
 	}
 

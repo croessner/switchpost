@@ -245,6 +245,7 @@ type Update struct {
 // Activate makes u the generation of new attempts.
 func (s *Service) Activate(u Update) {
 	defer s.slots.resize(u.Parallel)
+	defer s.links.resize(u.Parallel)
 
 	inputs := ownEndpoints(u.Instance)
 	s.own.Store(&inputs)

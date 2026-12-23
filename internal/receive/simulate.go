@@ -1,14 +1,19 @@
 package receive
 
 import (
-	"bytes"
+	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/netip"
+	"net/textproto"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,7 +45,7 @@ type Scenario struct {
 	// one, empty for the same.
 	Client, Peer netip.Addr
 	ClientName   string
-	Hello        string // empty: no hello was sent
+	Hello        string // empty: the client sends none
 	// TLS: the connection is encrypted. Certificate and PublicKey are the
 	// SHA-256 fingerprints of a client certificate and its key, Verified says
 	// that it verified.
@@ -422,10 +427,15 @@ func Simulate(ctx context.Context, o RoleOptions, sc Scenario) (Simulation, erro
 		defer stop()
 	}
 
-	run.s = simSession(o, g, sc, lc)
-	defer run.s.closeCleanup()
+	if lc.TLSMode == "implicit" && !sc.TLS {
+		return Simulation{}, fmt.Errorf("listener %s takes only encrypted connections: say so in the scenario", sc.Listener)
+	}
 
-	run.transaction(ctx, o.Config, sc)
+	run.s = simSession(o, g, sc, lc)
+
+	if err := run.converse(ctx, o.Config, lc, sc); err != nil {
+		return Simulation{}, err
+	}
 
 	return run.finish(), nil
 }
@@ -469,11 +479,16 @@ type simRun struct {
 	s    *session
 	out  Simulation
 	seen int // decisions already given to a step
+	// accepted counts the recipients the server took.
+	accepted int
 }
 
-// step records a command's result and reports whether the simulation goes on.
+// step records a command's reply and reports whether the simulation goes on.
 func (r *simRun) step(command, about string, rp smtp.Reply) bool {
-	st := Step{Command: command, About: about, Result: simAccepted, Undefined: r.m.take()}
+	st := Step{Command: command, About: about, Result: simAccepted, Undefined: r.m.take(), Code: rp.Code, Text: strings.Join(rp.Lines, "\n")}
+	if rp.Enhanced != (smtp.EnhancedCode{}) {
+		st.Enhanced = rp.Enhanced.String()
+	}
 
 	all := r.s.journal.copy().Decisions
 	for _, d := range all[r.seen:] {
@@ -484,11 +499,8 @@ func (r *simRun) step(command, about string, rp smtp.Reply) bool {
 
 	r.seen = len(all)
 
-	if rp.Code != 0 {
-		st.Code, st.Enhanced, st.Text, st.Result = rp.Code, rp.Enhanced.String(), strings.Join(rp.Lines, "\n"), simReplied
-		if rp.Code/100 == 2 {
-			st.Result = simAccepted
-		}
+	if rp.Code >= 400 {
+		st.Result = simReplied
 	}
 
 	if len(st.Undefined) > 0 {
@@ -500,100 +512,213 @@ func (r *simRun) step(command, about string, rp smtp.Reply) bool {
 	return st.Result == simAccepted
 }
 
-// syntax is the step of a command the SMTP server refuses itself.
-func (r *simRun) syntax(command, about string, err error) {
-	r.step(command, about, smtp.Reply{Code: 501, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 5, Detail: 4}, Lines: []string{err.Error()}})
+// converse holds the scenario's dialogue with the SMTP server of the service, so that
+// its checks and its replies are part of the simulation.
+func (r *simRun) converse(ctx context.Context, ic config.Instance, lc config.Listener, sc Scenario) error {
+	s := r.s
+	cfg := s.serverConfig(ic, lc)
+	cfg.GreetingDelay, cfg.ErrorDelay, cfg.MinDataRate = 0, 0, 0
+	cfg.AuthRequired = cfg.AuthRequired && sc.Account == ""
+
+	switch {
+	case sc.TLS:
+		cfg.Secured = &tls.ConnectionState{Version: tls.VersionTLS13, HandshakeComplete: true}
+	case lc.TLSMode == "starttls_required":
+		cfg.TLS, cfg.TLSRequired = &tls.Config{MinVersion: tls.VersionTLS12}, true
+	}
+
+	if s.p.Rules != nil {
+		cfg.Refuse = s.connected(ctx)
+	}
+
+	if !cfgUsable(cfg) {
+		return errors.New("the instance has no message size limit")
+	}
+
+	near, far := net.Pipe()
+
+	served := make(chan struct{})
+
+	go func() {
+		defer close(served)
+
+		_ = cfg.Serve(ctx, far, s)
+		_ = far.Close()
+
+		s.releaseTransaction()
+		s.closeCleanup()
+	}()
+
+	c := &simClient{conn: near, r: bufio.NewReader(near)}
+	err := r.dialogue(c, sc)
+
+	_ = near.Close()
+
+	<-served
+
+	return err
 }
 
-func (r *simRun) transaction(ctx context.Context, ic config.Instance, sc Scenario) {
-	s := r.s
+// cfgUsable reports what smtp.ServerConfig requires.
+func cfgUsable(c smtp.ServerConfig) bool { return c.Hostname != "" && c.MaxMessageBytes > 0 }
 
-	if !r.step("connect", s.client, s.connected(ctx)) {
-		return
+func (r *simRun) dialogue(c *simClient, sc Scenario) error {
+	rp, err := c.reply()
+	if err != nil || !r.step("connect", r.s.client, rp) {
+		return err
 	}
 
 	if sc.Hello != "" {
-		verb := "EHLO"
-		if s.lmtp {
-			verb = "LHLO"
+		verb := "EHLO "
+		if r.s.lmtp {
+			verb = "LHLO "
 		}
 
-		if !r.step("helo", sc.Hello, s.Hello(ctx, smtp.Hello{Verb: verb, Name: sc.Hello})) {
-			return
+		if rp, err = c.command(verb + sc.Hello); err != nil || !r.step("helo", sc.Hello, rp) {
+			return err
 		}
 	}
 
-	if !r.mail(ctx, ic, sc) || !r.rcpts(ctx, sc) {
-		return
+	if rp, err = c.command("MAIL FROM:" + sc.From); err != nil {
+		return err
+	}
+
+	on := r.step("mail_from", sc.From, rp)
+
+	if r.out.Sender = r.s.from; r.s.sender != "" {
+		r.out.Sender = r.s.sender
+	}
+
+	if !on {
+		return nil
+	}
+
+	if on, err = r.rcpts(c, sc); err != nil || !on {
+		return err
 	}
 
 	if sc.Message == nil {
 		// What DATA would hand over is known up to the copies, which the
 		// list before DATA may still prevent.
-		r.recipients(s.rcpts)
+		r.recipients(r.s.rcpts)
 
-		return
+		return nil
 	}
 
-	if s.p.Rules != nil && s.account() == "" && !s.prepared && ic.DKIM2.Enabled && ic.DKIM2.Verify {
-		r.m.undefined("dkim2", "verification", "")
-	}
-
-	if !r.step("data", "", s.DataStart(ctx)) {
-		return
-	}
-
-	if res := s.Data(ctx, bytes.NewReader(sc.Message)); len(res.Replies) > 0 {
-		r.step("end_of_message", "", res.Replies[0])
-	} else {
-		r.step("end_of_message", "", replyUnavailable)
-	}
-}
-
-func (r *simRun) mail(ctx context.Context, ic config.Instance, sc Scenario) bool {
-	from, err := smtp.ParseMailFrom("FROM:"+sc.From, smtp.MailOptions{SMTPUTF8Offered: offers(ic, "SMTPUTF8")})
-	if err != nil {
-		r.syntax("mail_from", sc.From, err)
-
-		return false
-	}
-
-	var rp smtp.Reply
-	if r.s.ingress == "submission" && r.s.account() == "" && !r.s.LoginWaived(ctx) {
-		rp = replyLoginRequired
-	} else {
-		rp = r.s.Mail(ctx, from)
-	}
-
-	ok := r.step("mail_from", from.Path.String(), rp)
-
-	r.out.Sender = r.s.from
-	if r.s.sender != "" {
-		r.out.Sender = r.s.sender
-	}
-
-	return ok
+	return r.content(c, sc)
 }
 
 // rcpts reports whether DATA would follow: some recipient was accepted, and none
 // depends on an open question.
-func (r *simRun) rcpts(ctx context.Context, sc Scenario) bool {
-	accepted, open := false, false
+func (r *simRun) rcpts(c *simClient, sc Scenario) (bool, error) {
+	open := false
 
 	for _, a := range sc.To {
-		to, err := smtp.ParseRcptTo("TO:"+a, smtp.RcptOptions{SMTPUTF8: r.s.smtputf8})
+		rp, err := c.command("RCPT TO:" + a)
 		if err != nil {
-			r.syntax("rcpt", a, err)
-
-			continue
+			return false, err
 		}
 
-		ok := r.step("rcpt", to.Path.String(), r.s.Rcpt(ctx, to))
-		accepted = accepted || ok
+		if r.step("rcpt", a, rp) {
+			r.accepted++
+		}
+
 		open = open || r.out.Steps[len(r.out.Steps)-1].Result == simUndefined
 	}
 
-	return accepted && !open
+	return r.accepted > 0 && !open, nil
+}
+
+func (r *simRun) content(c *simClient, sc Scenario) error {
+	if ic := r.m.ic; r.s.account() == "" && !r.s.prepared && ic.DKIM2.Enabled && ic.DKIM2.Verify {
+		r.m.undefined("dkim2", "verification", "")
+	}
+
+	rp, err := c.command("DATA")
+	if err != nil || !r.step("data", "", rp) {
+		return err
+	}
+
+	if rp, err = c.message(sc.Message); err != nil {
+		return err
+	}
+
+	r.step("end_of_message", "", rp)
+
+	return nil
+}
+
+// simClient is the client's side of the dialogue.
+type simClient struct {
+	conn net.Conn
+	r    *bufio.Reader
+}
+
+func (c *simClient) command(line string) (smtp.Reply, error) {
+	if strings.ContainsAny(line, "\r\n") {
+		return smtp.Reply{}, errors.New("an address or name of the scenario has a line end")
+	}
+
+	if _, err := io.WriteString(c.conn, line+"\r\n"); err != nil {
+		return smtp.Reply{}, err
+	}
+
+	return c.reply()
+}
+
+// message sends content with dot transparency. The server may answer before it has
+// read all of it.
+func (c *simClient) message(content []byte) (smtp.Reply, error) {
+	sent := make(chan struct{})
+
+	go func() {
+		defer close(sent)
+
+		w := textproto.NewWriter(bufio.NewWriter(c.conn)).DotWriter()
+		_, _ = w.Write(content)
+		_ = w.Close()
+	}()
+
+	rp, err := c.reply()
+	if err != nil || rp.Code >= 400 {
+		_ = c.conn.Close() // nothing follows
+	}
+
+	<-sent
+
+	return rp, err
+}
+
+var enhanced = regexp.MustCompile(`^([245])\.(\d{1,3})\.(\d{1,3}) `)
+
+func (c *simClient) reply() (smtp.Reply, error) {
+	var rp smtp.Reply
+
+	for {
+		line, err := c.r.ReadString('\n')
+		if err != nil || len(line) < 5 {
+			// The server closed without a word: an outcome nobody may claim.
+			return replyUnavailable, nil //nolint:nilerr // the end of the session is its answer
+		}
+
+		text := strings.TrimRight(line[4:], "\r\n")
+
+		if m := enhanced.FindStringSubmatch(text); m != nil {
+			var n [3]int
+			for i := range n {
+				n[i], _ = strconv.Atoi(m[i+1])
+			}
+
+			rp.Enhanced, text = smtp.EnhancedCode{Class: n[0], Subject: n[1], Detail: n[2]}, text[len(m[0]):]
+		}
+
+		rp.Code, _ = strconv.Atoi(line[:3])
+		rp.Lines = append(rp.Lines, text)
+
+		if line[3] == ' ' {
+			return rp, nil
+		}
+	}
 }
 
 func (r *simRun) recipients(all []cleanupwire.Recipient) {
@@ -617,7 +742,7 @@ func (r *simRun) finish() Simulation {
 		}
 	}
 
-	if last := r.out.Steps[len(r.out.Steps)-1]; last.Result != simAccepted && last.Command != "rcpt" || len(r.out.Recipients) == 0 && r.s.origins == 0 {
+	if last := r.out.Steps[len(r.out.Steps)-1]; last.Result != simAccepted && last.Command != "rcpt" || r.accepted == 0 {
 		r.out.Result = simRefused
 	}
 

@@ -96,9 +96,12 @@ func (l *logFile) Write(p []byte) (int, error) {
 	}
 
 	if l.f != nil {
-		if _, werr := l.f.Write(p); werr == nil {
+		_, werr := l.f.Write(p)
+		if werr == nil {
 			return len(p), nil
 		}
+
+		err = werr
 	}
 
 	_, _ = fmt.Fprintf(l.lost, "log file not written: %v\n", err)

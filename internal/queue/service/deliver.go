@@ -306,7 +306,10 @@ func (s *Service) reserveOnce() (queuewire.Lease, bool, error) {
 	}
 
 	st := s.cfg.Store
-	lim := s.live().Limits
+
+	// One turn follows one configuration, whatever a reload does meanwhile.
+	live := s.live()
+	lim := live.Limits
 
 	ctx, cancel := s.decide()
 	defer cancel()
@@ -348,21 +351,21 @@ func (s *Service) reserveOnce() (queuewire.Lease, bool, error) {
 			// no attempt and no cursor step.
 			c.Judged, c.Spacing = cursor+1, lim.Interval[c.Route]
 
-			if c.Retry != retry || lim.full(c, perRoute, fullClass) || !s.out.allow(c.Route, now) || now.Before(s.nextStart[c.Route]) {
+			if c.Retry != retry || lim.full(c, perRoute, fullClass) || !s.out.allow(c.Route, now) || now.Before(s.startAfter(c.Route, lim.Interval[c.Route])) {
 				return false
 			}
 
-			s.sameBinding(c)
+			s.sameBinding(c, live.Routes.Bindings[c.Route])
 			withinDomains(c, perDomain, lim.PerDomain)
 
-			if s.routes().OneDomain[c.Route] {
+			if live.Routes.OneDomain[c.Route] {
 				firstDomain(c)
 			}
 
 			return true
 		}
 
-		if l, ok, err := s.leaseFirst(ctx, keep, now); ok || err != nil {
+		if l, ok, err := s.leaseFirst(ctx, live, keep, now); ok || err != nil {
 			return l, ok, err
 		}
 	}
@@ -370,8 +373,29 @@ func (s *Service) reserveOnce() (queuewire.Lease, bool, error) {
 	return queuewire.Lease{}, false, nil
 }
 
+// startAfter is when route may start again: interval after its last start, and not
+// while another manager has just taken its turn. Before the first lease the last start
+// is not known, so the process's counts as one.
+func (s *Service) startAfter(route string, interval time.Duration) time.Time {
+	next := s.passed[route]
+	if interval <= 0 {
+		return next
+	}
+
+	last, ok := s.started[route]
+	if !ok {
+		last = s.born
+	}
+
+	if t := last.Add(interval); t.After(next) {
+		return t
+	}
+
+	return next
+}
+
 // leaseFirst leases the first selected candidate that is still due.
-func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bool, now time.Time) (queuewire.Lease, bool, error) {
+func (s *Service) leaseFirst(ctx context.Context, live *Live, keep func(*queue.Candidate) bool, now time.Time) (queuewire.Lease, bool, error) {
 	st := s.cfg.Store
 
 	cands, err := st.Select(ctx, leaseTries, keep)
@@ -380,7 +404,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 	}
 
 	for _, c := range cands {
-		c.Binding = s.routes().Bindings[c.Route]
+		c.Binding = live.Routes.Bindings[c.Route]
 
 		// The lease must fit one control frame; recipients beyond the
 		// budget stay due for a later lease.
@@ -396,7 +420,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		// Deliver defers such a lease before any handoff, told so
 		// explicitly; binding the current identity would strand it once
 		// the setting returns.
-		unadmitted := !s.admitted(j.Env, c.Route)
+		unadmitted := !live.Routes.admitted(j.Env, c.Route)
 		if unadmitted {
 			c.Binding = ""
 		}
@@ -405,21 +429,21 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		fitFrame(j, &c)
 
 		sign := s.signed(j, c)
-		if sign || s.routes().OneRecipient[c.Route] {
+		if sign || live.Routes.OneRecipient[c.Route] {
 			capRecipients(&c, 1)
-		} else if n := s.routes().RecipientCaps[c.Route]; n > 0 {
+		} else if n := live.Routes.RecipientCaps[c.Route]; n > 0 {
 			capRecipients(&c, n)
 		}
 
-		rev := s.revision(j, &c)
-		back := s.aliasReturn(j, &c)
+		rev := s.revision(live, j, &c)
+		back := s.aliasReturn(live, j, &c)
 
 		l, err := st.Lease(ctx, c)
 
 		switch {
 		case errors.Is(err, queue.ErrPaced):
 			// Another manager took the route's turn: look past it for a while.
-			s.nextStart[c.Route] = now.Add(min(c.Spacing, time.Second))
+			s.passed[c.Route] = now.Add(min(c.Spacing, time.Second))
 
 			continue
 		case errors.Is(err, queue.ErrNotDue):
@@ -433,10 +457,9 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		s.granted.add(l.Attempt)
 		s.out.granted(c.Route, queue.Token(l.Token), now)
 
-		if d := s.live().Limits.Interval[c.Route]; d > 0 {
-			// From the grant on: selecting and leasing took time as well.
-			s.nextStart[c.Route] = s.cfg.Clock.Now().Add(d)
-		}
+		// From the grant on: selecting and leasing took time as well. Noted without
+		// an interval too, since a reload may set one.
+		s.started[c.Route] = s.cfg.Clock.Now()
 
 		// Read again: the lease changed attempts and bindings.
 		if j, _, err = st.Job(ctx, c.QID); err != nil {
@@ -609,8 +632,7 @@ func withinDomains(c *queue.Candidate, perDomain map[string]int, limit int) {
 // sameBinding drops the recipients bound to another egress identity
 // than their route has now: they wait without a lease, an attempt or a
 // cursor step (ARCHITECTURE "Required stable mapping"). Each such job is logged once per process.
-func (s *Service) sameBinding(c *queue.Candidate) {
-	want := s.routes().Bindings[c.Route]
+func (s *Service) sameBinding(c *queue.Candidate, want string) {
 	rcpts, addrs := c.Rcpts[:0:0], c.Addrs[:0:0]
 
 	for k, i := range c.Rcpts {
@@ -803,14 +825,14 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 // admitted reports a route that still matches what the job recorded at
 // admission: the relay host of a redirect input with its marker field,
 // and the srsmail mode of a recorded return or forward route (M6.1).
-func (s *Service) admitted(e queue.Envelope, route string) bool {
-	mode := s.routes().SRSModes[route]
-	if e.RedirectRoute == route && (mode != "redirect" || !strings.EqualFold(s.routes().SRSMarkers[route], e.RedirectMarker)) {
+func (r *Routes) admitted(e queue.Envelope, route string) bool {
+	mode := r.SRSModes[route]
+	if e.RedirectRoute == route && (mode != "redirect" || !strings.EqualFold(r.SRSMarkers[route], e.RedirectMarker)) {
 		return false
 	}
 
 	want := srsMode(e, route)
-	if want == "return" && !s.sameProvider(e, route) {
+	if want == "return" && !r.sameProvider(e, route) {
 		return false
 	}
 
@@ -820,10 +842,10 @@ func (s *Service) admitted(e queue.Envelope, route string) bool {
 // sameProvider reports a return route whose egress identity is the one
 // recorded at publication, or none was: a return address is valid only
 // at the provider that issued it.
-func (s *Service) sameProvider(e queue.Envelope, route string) bool {
+func (r *Routes) sameProvider(e queue.Envelope, route string) bool {
 	for _, b := range e.ReturnBindings {
 		if strings.HasPrefix(b, "route="+route+" ") {
-			return b == s.routes().Bindings[route]
+			return b == r.Bindings[route]
 		}
 	}
 

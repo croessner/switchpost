@@ -505,6 +505,11 @@ type RateWindow struct {
 
 // Instance owns its listeners, queue, namespace and policy context.
 type Instance struct {
+	// LuaDigests are the SHA-256 digests of the Lua sources as the compiler found
+	// them, by lua.file: what a generation is judged and signed with is what it
+	// runs, also when a rollback builds it again.
+	LuaDigests map[string]string `cfg:"-"`
+
 	Hostname   string `cfg:"core.hostname,required,format=hostname,reload=restart"`
 	Postmaster string `cfg:"core.postmaster,format=address,maxlen=320,reload=next_session,view=receive|queue"`
 

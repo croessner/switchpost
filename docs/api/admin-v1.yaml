@@ -801,11 +801,11 @@ components:
         activated: {type: boolean}
         changed:
           type: array
-          description: Paths of the queue view that differ from the active generation.
+          description: Paths of the answering role's view that differ from the active generation.
           items: {type: string}
         restart:
           type: array
-          description: Values that need a restart of the queue role; any refuses activation.
+          description: Values that need a restart of the answering role; any refuses activation.
           items: {type: string}
         findings:
           type: array
