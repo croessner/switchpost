@@ -91,10 +91,9 @@ A check prints `ok`, `FAIL` or `NOT APPLICABLE`. Not applicable means the input 
 | Workflow | Trigger | Content |
 |---|---|---|
 | Guardrails | pull requests and pushes to `main` | `make guardrails` and an unchanged checkout; keeps the e2e dialogues, restart ledger and role logs (`SWITCHPOST_E2E_EVIDENCE`) as the `e2e-evidence` artifact |
-| CodeQL | pull requests, pushes to `main` and tags, weekly | Go (`go build ./...` plus all roles) and workflow analysis. Code scanning is not enabled for the private repository, so results are not uploaded: the job fails on any result and keeps the SARIF files as the `codeql-<language>` artifact. Without code scanning there is no way to dismiss a false positive: one blocks CI until the code changes |
 | Govulncheck | pushes to `main`, tags, daily, manual | `make govulncheck` with the result kept as an artifact |
 | Release guardrails | tags and manual dispatch | `make release-guardrails` with candidate evidence as an artifact. No publication and no release credentials |
 
-All actions are pinned by commit SHA, resolved from the tagged releases with the GitHub API. Workflows run with read-only repository permissions; CodeQL alone may write security events. Pull request runs of guardrails cancel superseded runs; runs on `main` always complete.
+All actions are pinned by commit SHA, resolved from the tagged releases with the GitHub API. Workflows run with read-only repository permissions. Pull request runs of guardrails cancel superseded runs; runs on `main` always complete.
 
-**Release review.** Before publishing, a maintainer confirms that guardrails, govulncheck and CodeQL passed for the exact candidate commit and that the CodeQL alerts were reviewed. No workflow publishes anything.
+**Release review.** Before publishing, a maintainer confirms that guardrails and govulncheck passed for the exact candidate commit. No workflow publishes anything.

@@ -166,7 +166,7 @@ The [M1 toolchain](docs/developers/milestones.md#m1-local-mail-path) is mandator
 | `make release-guardrails` | Require guardrails, a successful vulnerability check and complete SBOMs for the candidate. Verify artifact versions and digests before publication. This check grants no deployment authority. |
 | `make install-hooks` | Offer opt-in local Git hooks for fast checks. Preserve existing hooks and report conflicts. CI always runs independently of hook installation. |
 
-GitHub Actions must run guardrails and CodeQL for Go on pull requests and pushes to the main branch. Run `govulncheck` on main, on a schedule and for each release candidate. Require successful checks and a reviewed CodeQL result for the candidate revision before release. Missing or failed scans block publication. Run untrusted changes without release credentials. Retain sanitized results tied to the revision.
+GitHub Actions must run guardrails on pull requests and pushes to the main branch. Run `govulncheck` on main, on a schedule and for each release candidate. Require successful checks for the candidate revision before release. Missing or failed scans block publication. Run untrusted changes without release credentials. Retain sanitized results tied to the revision.
 
 A check for a contract or artifact that does not exist yet must report its scope as inapplicable. Enable it with the first corresponding input in the same change. A missing baseline for an existing published contract, a missing expected artifact or an unavailable runner cannot count as success.
 
