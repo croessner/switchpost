@@ -3,11 +3,13 @@ package lookuphelper
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -118,7 +120,8 @@ func raw(t *testing.T, path, req string) string {
 
 	_ = c.SetDeadline(time.Now().Add(time.Second))
 
-	if _, err := io.WriteString(c, req); err != nil {
+	// A server that refuses the connection may close it before the request is out.
+	if _, err := io.WriteString(c, req); err != nil && !errors.Is(err, syscall.EPIPE) {
 		t.Fatal(err)
 	}
 
