@@ -691,6 +691,58 @@ func TestHookContent(t *testing.T) {
 	}
 }
 
+// TestHookCapabilities (M14.1, draft-03 §5.10): at ehlo a scanner sees the offer
+// and withholds extensions, which are then not served; it cannot add one.
+func TestHookCapabilities(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		patch string
+		shown map[string]any
+	)
+
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		shown, _ = body["capabilities"].(map[string]any)
+
+		return 200, patch
+	})
+
+	reg := hookRegistration(t, s, config.HookSub{Stages: []string{"ehlo"}, OnFailure: "tempfail", Properties: []string{"/capabilities"}, Grants: grants("/capabilities")})
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.HeloRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+	}, nil)
+
+	hello := func(p string) string {
+		t.Helper()
+
+		mu.Lock()
+		patch = p
+		mu.Unlock()
+
+		c := dial(t, addrs["mx"])
+		defer func() { _ = c.c.Close() }()
+
+		return c.ehlo() + "\n" + c.cmd("MAIL FROM:<a@example.org> SIZE=2000")
+	}
+
+	all := hello("[]")
+	if !strings.Contains(all, "PIPELINING") || !strings.Contains(all, "250 2.1.0") || shown["PIPELINING"] != nil || shown["SIZE"] == nil {
+		t.Errorf("offer %v:\n%s", shown, all)
+	}
+
+	if got := hello(`[{"op":"remove","path":"/capabilities/PIPELINING"},{"op":"replace","path":"/capabilities/SIZE","value":"1000"}]`); strings.Contains(got, "PIPELINING") || !strings.Contains(got, "SIZE 1000") || !strings.Contains(got, "552 ") {
+		t.Errorf("withheld:\n%s", got)
+	}
+
+	if got := hello(`[{"op":"add","path":"/capabilities/X-MORE","value":null}]`); !strings.HasPrefix(got, "421 ") {
+		t.Errorf("added:\n%s", got)
+	}
+}
+
 // queuedContent leases a queued message and reads it.
 func queuedContent(t *testing.T, st *filestore.Store, qid queue.QueueID) string {
 	t.Helper()

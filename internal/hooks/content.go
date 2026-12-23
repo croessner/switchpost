@@ -31,14 +31,23 @@ func (s *Subscription) wants(name string) bool {
 	})
 }
 
-func (s *Subscription) wantsRaw() bool {
-	return slices.ContainsFunc(s.paths(), func(p Pointer) bool { return len(p) > 0 && p[0] == "rawMessage" })
+// Reads reports a subscription that reads or changes a top-level member.
+func (s *Subscription) Reads(name string) bool {
+	return slices.ContainsFunc(s.paths(), func(p Pointer) bool { return len(p) > 0 && p[0] == name })
+}
+
+// Relaxes reports a grant that lets the scanner move a top-level member in the
+// permissive direction (§6.3).
+func (s *Subscription) Relaxes(name string) bool {
+	g := applying(s.Grants, Pointer{name})
+
+	return g != nil && g.Relax
 }
 
 // NeedsContent reports a subscription that reads, changes or is matched by more
 // of the message than its header fields and its size.
 func (s *Subscription) NeedsContent() bool {
-	return s.wantsRaw() || s.Filter.NeedsMessage() || slices.ContainsFunc(s.paths(), func(p Pointer) bool {
+	return s.Reads("rawMessage") || s.Filter.NeedsMessage() || slices.ContainsFunc(s.paths(), func(p Pointer) bool {
 		return len(p) > 0 && p[0] == "message" && (len(p) == 1 || p[1] != "headers" && p[1] != "size")
 	})
 }
@@ -47,7 +56,7 @@ func (s *Subscription) NeedsContent() bool {
 func (s *Subscription) PutMessage(state map[string]any, m *mailobj.Message) {
 	state["message"] = m.Object(func(name string) bool { return name == "headers" || name == "size" || s.wants(name) })
 
-	if s.wantsRaw() {
+	if s.Reads("rawMessage") {
 		state["rawMessage"] = m.Raw()
 	}
 }

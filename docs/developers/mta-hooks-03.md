@@ -23,7 +23,7 @@ Code: `internal/hooks` (state, CBOR, JSON Pointer and Patch, grants, validation,
 | §4.1.2 | Grant path covers its subtree; most specific path wins; literal segment before `*` | Done | `TestCheck` (`specific max`, `literal beats star`, `star applies`) |
 | §4.1.2 | `values` with `*` patterns, `max` as number or serialized size | Done | `TestCheck` |
 | §4.1.2 | A narrower grant also applies when a patch adds, removes or retypes its ancestor in one operation | Done | `TestCheck` (`parent bypasses values`, `parent bypasses max`, `appended address`) |
-| §4.1.2 | `relax` | Done in `internal/hooks`; Gap in configuration | `TestCheck` (`relax granted`); `hooks.relax: true` is refused at load, because a reached entry starts from accept (§6.3 below) |
+| §4.1.2 | `relax` | Done (M14.1) | On `/action` in a subscription for mail, rcpt or data, where a quarantine is what can be relaxed (`TestCheck`, `TestHookRelax`) |
 | §4.2 | 201 with Location of the same origin; other origins only when configured | Done | `TestClientConfirmation`; `hooks.origins` must be bare origins (`TestHookRegistrations`), and TLS verifies each request's own host |
 | §4.2 | No redirects | Done | `TestClientFailures` (`redirect`) |
 | §4.2 | A confirmation may only remove properties and grants, never a grant that restricts part of a kept one | Done | `TestClientConfirmation` (`grant widened`, `grant added`, `restriction dropped`, `stage removed`, `filter changed`) |
@@ -55,7 +55,7 @@ Code: `internal/hooks` (state, CBOR, JSON Pointer and Patch, grants, validation,
 | §5.5 | Changes of `bodyValues`, `bodyStructure` and `rawMessage` | Done at data (M14.2) | What a patch leaves alone keeps its octets, transfer encoding included; new texts are UTF-8 in 7bit or quoted-printable, new blobs base64; later entries, Milters included, see the result (`TestChangeText`, `TestChangeStructure`, `TestHookContent`) |
 | §5.6, §5.7 | senderAuth, queue | Gap | Refused as properties |
 | §5.8 | ext: namespaces written before MAIL are copied into each transaction | Done | `TestHookStages`, `TestHookScanner` |
-| §5.10 | capabilities at ehlo | Gap | Not sent; a grant on `/capabilities` is refused (validation of withholding exists in `internal/hooks`) |
+| §5.10 | capabilities at ehlo | Done (M14.1) | Sent with the offer the hello would get; what a scanner withholds is neither announced nor served until the next hello, and a lower SIZE holds for MAIL and the content (`TestWithhold`, `TestHookCapabilities`) |
 
 ## Responses and validation
 
@@ -68,7 +68,7 @@ Code: `internal/hooks` (state, CBOR, JSON Pointer and Patch, grants, validation,
 | §6.2 | stage, timestamp, timeoutMs, decidedBy unchangeable; traceId only while null | Done | `TestCheck` |
 | §6.2 | Types and protocol validity of the result | Done | `TestCheck` (response, headers, ext, recipients) |
 | §6.3 | Action ordering and relax | Done | `TestCheck` (`relax missing`, `relax granted`) |
-| §6.3 | Initial action that a scanner may relax | Deviation | A reached hook entry always starts from accept: an earlier terminal list result ends the list and is never handed to a hook; `hooks.relax` is therefore refused at load |
+| §6.3 | Initial action that a scanner may relax | Done for a quarantine (M14.1), Deviation for refusals | A scanner sees a quarantine set before it, by a rule or another scanner, with its label. With `relax` it may lift any; without, it may only move its own chain's to a discard, and an operator's hold stays. A refusal ends the list before the scanner is reached (ARCHITECTURE section 3), so there is none to relax (`TestHookRelax`) |
 | §6.4 | accept, reject and disconnect at connect, ehlo, rcpt and data | Done | `TestHookStages` |
 | §6.4 | reject at connect is permanent | Done | `hookAction` |
 | §6.4 | quarantine and discard | Done | `TestHookHold`, `TestHookRcptAction`: quarantine at mail, rcpt and data holds the message, discard at mail and data accepts and drops it and at rcpt ends the one recipient with 250 and without a report, where the grant names the action; an unconfined `/action` grant that receives them makes the patch invalid. Both count at rcpt only once the RCPT is accepted |

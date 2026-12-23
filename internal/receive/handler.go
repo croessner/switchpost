@@ -309,10 +309,14 @@ func (s *session) Hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 }
 
 func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
+	if s.hooks != nil {
+		s.hooks.caps = nil
+	}
+
 	// A refused hello leaves the session state unchanged (RFC 5321 §4.1.4): decide on the candidate name.
 	if s.p.Rules != nil {
 		f := s.stageFacts()
-		f.helo, f.heloVerb = cmp.Or(s.namedHelo, h.Name), strings.ToUpper(h.Verb)
+		f.helo, f.heloVerb, f.offers = cmp.Or(s.namedHelo, h.Name), strings.ToUpper(h.Verb), h.Offers
 
 		res := s.p.Rules.helo.decide(ctx, s.p.Rules, f, extRequest{})
 		s.noFooterFor(res)
@@ -336,6 +340,15 @@ func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
 	s.protocol = cmp.Or(s.namedProto, s.protocol)
 
 	return smtp.Reply{}
+}
+
+// Capabilities is what MTA hooks left of the offer (draft-03 §5.10).
+func (s *session) Capabilities() smtp.Capabilities {
+	if s.hooks == nil {
+		return nil
+	}
+
+	return s.hooks.caps
 }
 
 // LoginWaived lets a client whose certificate a relay permit names start

@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/hooks"
 	"github.com/croessner/switchpost/internal/mailobj"
+	"github.com/croessner/switchpost/smtp"
 )
 
 // hookReg is a compiled inbound registration of a generation.
@@ -31,13 +32,18 @@ type hookReg struct {
 // discards only where a grant names the action (M13.1): an /action grant
 // without values does not. Discarding at rcpt would drop one recipient's
 // reporting obligation.
-func hookLimits(sub hooks.Subscription) hooks.Limits {
+func hookLimits(sub hooks.Subscription, orig any) hooks.Limits {
 	l := hooks.Limits{Actions: map[string]bool{hooks.ActionAccept: true, hooks.ActionReject: true, hooks.ActionDisconnect: true}}
 
 	for _, a := range []string{hooks.ActionQuarantine, hooks.ActionDiscard} {
 		l.Actions[a] = slices.ContainsFunc(sub.Grants, func(g hooks.Grant) bool {
 			return len(g.Path) == 1 && g.Path[0] == "action" && slices.Contains(g.Values, a)
 		})
+	}
+
+	// An action that stands may stay.
+	if a, ok := hooks.Get2(orig, "action").(string); ok {
+		l.Actions[a] = true
 	}
 
 	return l
@@ -127,6 +133,7 @@ type hookSession struct {
 	rcpts      []any          // Recipient objects of the RCPT commands so far
 	decider    string         // label of a hook that decided the current RCPT
 	conn       hookConn
+	caps       smtp.Capabilities // what the scanners left of the hello's offer; nil all of it
 }
 
 // hookConn are the connection facts a Session object carries.
@@ -199,6 +206,35 @@ func (h *hookSession) recordRcpt(addr string, code int, dropped bool) {
 	h.rcpts = append(h.rcpts, map[string]any{"address": addr, "parameters": map[string]any{}, "status": status, "decidedBy": by, "response": nil})
 }
 
+// capabilities is the offer of the hello under way, as the scanners before left
+// it: keywords with their parameters or null (draft-03 §5.10).
+func (h *hookSession) capabilities(f stageFacts) map[string]any {
+	caps := h.caps
+	if caps == nil && f.offers != nil {
+		caps = f.offers()
+	}
+
+	out := map[string]any{}
+
+	for k, v := range caps {
+		if out[k] = v; v == "" {
+			out[k] = nil
+		}
+	}
+
+	return out
+}
+
+// withhold keeps what a valid result left; the server neither announces nor
+// serves the rest.
+func (h *hookSession) withhold(caps map[string]any) {
+	h.caps = smtp.Capabilities{}
+
+	for k, v := range caps {
+		h.caps[k], _ = v.(string)
+	}
+}
+
 // hookEntry is an smtpd.mta_hook_ref list entry. Extension data and
 // header changes are session state, so it runs inline even when
 // observed; an observed entry drops its changes.
@@ -263,7 +299,7 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 		return h.failed(idx, "", err)
 	}
 
-	res, err := sub.Check(stage, orig, patch, hookLimits(sub))
+	res, err := sub.Check(stage, orig, patch, hookLimits(sub, orig))
 	h.r.Client.Checked(err)
 
 	if err != nil {
@@ -281,7 +317,7 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 			return h.failed(idx, hooks.CauseInvalidPatch, err)
 		}
 
-		h.wholeMessage(stage, action, req.facts.prepend)
+		h.wholeMessage(&sub, stage, orig, action, req.facts.prepend)
 	}
 
 	return extResult{action: hookAction(stage, action, root["response"])}, nil
@@ -311,15 +347,24 @@ func (h *hookEntry) subscription(stage string, facts hooks.Facts, unread error) 
 }
 
 // wholeMessage records a quarantine or discard. At rcpt they wait for the
-// command: they count only once this RCPT is accepted.
-func (h *hookEntry) wholeMessage(stage, action string, p *prependSet) {
+// command: they count only once this RCPT is accepted. A scanner that moved the
+// action away from a quarantine ends the hold: a stricter action of its own
+// chain, or with relax a hold of anyone (§6.3). Without relax the operator's
+// own hold stays, and a message to be held and discarded is held.
+func (h *hookEntry) wholeMessage(sub *hooks.Subscription, stage string, orig any, action string, p *prependSet) {
 	source := "hook:" + h.r.Name
+
+	if was := hooks.Get2(orig, "action"); was == hooks.ActionQuarantine && action != hooks.ActionQuarantine && stage != hooks.StageRcpt {
+		if label, _ := p.holder(); label != "mta" || sub.Relaxes("action") {
+			p.lift()
+		}
+	}
 
 	switch {
 	case action == hooks.ActionQuarantine && stage == hooks.StageRcpt:
-		p.stage([]string{holdMark + source + "\x00"})
+		p.stage([]string{holdMark + source + "\x00" + labelMark + h.r.Label})
 	case action == hooks.ActionQuarantine:
-		p.hold(source, "")
+		p.holdFor(source, h.r.Label)
 	case action == hooks.ActionDiscard && stage == hooks.StageRcpt:
 		p.stage([]string{dropMark + source})
 	case action == hooks.ActionDiscard:
@@ -378,6 +423,10 @@ func (h *hookEntry) apply(ctx context.Context, sub hooks.Subscription, stage str
 
 	if ext, ok := root["ext"].(map[string]any); ok {
 		hs.setExt(stage, ext)
+	}
+
+	if caps, ok := root["capabilities"].(map[string]any); ok && !hooks.Equal(hooks.Get2(orig, "capabilities"), caps) {
+		hs.withhold(caps)
 	}
 
 	if stage == hooks.StageRcpt && hooks.Get2(orig, "decidedBy") != root["decidedBy"] {
@@ -510,33 +559,17 @@ func (h *hookEntry) state(stage string, req extRequest, hs *hookSession, sub *ho
 		"session": h.session(f, hs), "ext": hooks.Clone(hs.ext(stage)),
 	}
 
+	// A quarantine is kept for the later stages of the transaction (§6.4).
+	if label, held := f.prepend.holder(); held && f.inMail {
+		st["action"], st["decidedBy"] = hooks.ActionQuarantine, label
+	}
+
+	if stage == hooks.StageEHLO && sub.Reads("capabilities") {
+		st["capabilities"] = hs.capabilities(f)
+	}
+
 	if f.inMail && stage != hooks.StageConnect && stage != hooks.StageEHLO {
-		var from any
-		if f.sender != "" {
-			from = f.sender
-		}
-
-		to := hooks.Clone(hs.rcpts).([]any)
-		if to == nil {
-			to = []any{}
-		}
-
-		if stage == hooks.StageRcpt {
-			to = append(to, map[string]any{"address": req.rcpt, "parameters": map[string]any{}, "status": "pending", "decidedBy": "mta", "response": nil})
-		}
-
-		// At data the envelope shows the changes of earlier entries
-		// (M3.4 WP-9c): the outbound sender and the added recipients.
-		if stage == hooks.StageData {
-			v := envelopeView(f)
-			if v.senderChanged {
-				from = v.sender
-			}
-
-			to = hookRecipients(hs.rcpts, v)
-		}
-
-		st["envelope"] = map[string]any{"from": map[string]any{"address": from, "parameters": map[string]any{}}, "to": to}
+		st["envelope"] = hookEnvelopeOf(stage, req, hs)
 	}
 
 	if m != nil {
@@ -556,6 +589,38 @@ func (h *hookEntry) state(stage string, req extRequest, hs *hookSession, sub *ho
 	}
 
 	return st, hooks.Clone(st), nil
+}
+
+// hookEnvelopeOf is the envelope a stage from mail on shows (§5.4).
+func hookEnvelopeOf(stage string, req extRequest, hs *hookSession) map[string]any {
+	f := req.facts
+
+	var from any
+	if f.sender != "" {
+		from = f.sender
+	}
+
+	to := hooks.Clone(hs.rcpts).([]any)
+	if to == nil {
+		to = []any{}
+	}
+
+	if stage == hooks.StageRcpt {
+		to = append(to, map[string]any{"address": req.rcpt, "parameters": map[string]any{}, "status": "pending", "decidedBy": "mta", "response": nil})
+	}
+
+	// At data the envelope shows the changes of earlier entries
+	// (M3.4 WP-9c): the outbound sender and the added recipients.
+	if stage == hooks.StageData {
+		v := envelopeView(f)
+		if v.senderChanged {
+			from = v.sender
+		}
+
+		to = hookRecipients(hs.rcpts, v)
+	}
+
+	return map[string]any{"from": map[string]any{"address": from, "parameters": map[string]any{}}, "to": to}
 }
 
 func (h *hookEntry) session(f stageFacts, hs *hookSession) map[string]any {

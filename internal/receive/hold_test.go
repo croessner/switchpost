@@ -358,3 +358,72 @@ func TestHookRcptAction(t *testing.T) {
 		mu.Unlock()
 	}
 }
+
+// TestHookRelax (M14.1, draft-03 §6.3): a scanner sees a quarantine set before
+// it, by a rule or another scanner, with who set it. With relax it may lift
+// any; without, it may only move its own chain's to a discard.
+func TestHookRelax(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		answer string
+		shown  string
+	)
+
+	first := startHookScanner(t, func(map[string]any) (int, string) {
+		return 200, `[{"op":"replace","path":"/action","value":"quarantine"}]`
+	})
+	second := startHookScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		shown = body["action"].(string) + " by " + body["decidedBy"].(string)
+
+		return 200, `[{"op":"replace","path":"/action","value":"` + answer + `"}]`
+	})
+
+	for _, tc := range []struct {
+		rule, relax  bool
+		answer       string
+		reply, shown string
+		held         bool
+	}{
+		{true, true, "accept", "250 2.0.0 Queued", "quarantine by mta", false},
+		{true, false, "accept", "451 ", "quarantine by mta", false},
+		{true, false, "discard", "250 2.0.0 Queued", "quarantine by mta", true},
+		{true, true, "discard", "250 2.0.0 Message accepted", "quarantine by mta", false},
+		{false, true, "accept", "250 2.0.0 Queued", "quarantine by one", false},
+		{false, false, "discard", "250 2.0.0 Message accepted", "quarantine by one", false},
+		{false, false, "quarantine", "250 2.0.0 Queued", "quarantine by one", true},
+	} {
+		mu.Lock()
+		answer = tc.answer
+		mu.Unlock()
+
+		grant := config.HookGrant{Path: "/action", Values: []string{"accept", "quarantine", "discard"}, Max: -1, Relax: tc.relax}
+		one := hookRegistration(t, first, config.HookSub{Stages: []string{"data"}, OnFailure: "tempfail", Grants: []config.HookGrant{grant}})
+		one.Label = "one"
+		two := hookRegistration(t, second, config.HookSub{Stages: []string{"data"}, OnFailure: "tempfail", Grants: []config.HookGrant{grant}})
+
+		addrs, st := pipelineWith(t, func(ic *config.Instance) {
+			ic.HookRegistrations = map[string]config.HookRegistration{"one": one, "two": two}
+
+			before := config.StageRule{ID: "one", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "one"}
+			if tc.rule {
+				before.HookRef, before.Action = "", "hold"
+			}
+
+			ic.EndOfMessageRules = []config.StageRule{before, {ID: "two", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "two"}}
+		}, nil)
+
+		c := dial(t, addrs["mx"])
+		c.ehlo()
+
+		h, got := heldAs(t, c, st, "a@example.org", "user@example.test", holdContent)
+
+		mu.Lock()
+		if !strings.HasPrefix(got, tc.reply) || (h != nil) != tc.held || shown != tc.shown {
+			t.Errorf("%+v: %q, hold %+v, shown %q", tc, got, h, shown)
+		}
+		mu.Unlock()
+	}
+}

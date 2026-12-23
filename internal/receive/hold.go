@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,8 @@ const (
 	holdMark = "\x00hold\x00"
 	// dropMark marks the discard of the RCPT under way (M14).
 	dropMark = "\x00drop\x00"
+	// labelMark stands before the label of a scanner that holds.
+	labelMark = "\x00label\x00"
 )
 
 // isHold reports a HOLD result and its text.
@@ -50,6 +53,30 @@ func (p *prependSet) hold(source, reason string) {
 	}
 
 	p.held = &queuewire.Hold{Source: queuewire.HoldText(source), Reason: queuewire.HoldText(reason)}
+}
+
+// holdFor is hold for the scanner with a label.
+func (p *prependSet) holdFor(source, label string) {
+	if p != nil && p.held == nil {
+		p.hold(source, "")
+		p.heldLabel = label
+	}
+}
+
+// holder is the label of who holds the message: the scanner's, else "mta".
+func (p *prependSet) holder() (label string, held bool) {
+	if p == nil || p.held == nil {
+		return "", false
+	}
+
+	return cmp.Or(p.heldLabel, "mta"), true
+}
+
+// lift ends the message's hold.
+func (p *prependSet) lift() {
+	if p != nil {
+		p.held, p.heldLabel = nil, ""
+	}
 }
 
 // heldBy is the message's hold for cleanup; nil without one.
@@ -79,7 +106,11 @@ func (p *prependSet) keep(staged string) bool {
 	rest, ok := strings.CutPrefix(staged, holdMark)
 	if ok {
 		source, reason, _ := strings.Cut(rest, "\x00")
-		p.hold(source, reason)
+		if label, ok := strings.CutPrefix(reason, labelMark); ok {
+			p.holdFor(source, label)
+		} else {
+			p.hold(source, reason)
+		}
 	}
 
 	return ok

@@ -61,6 +61,9 @@ type Handler interface {
 type Hello struct {
 	Verb string
 	Name string
+	// Offers is what the session would announce if the hello is accepted, nil
+	// for HELO. Handlers that never look do not pay for it.
+	Offers func() Capabilities
 }
 
 // DataResult is a handler's answer to DATA.
@@ -311,6 +314,8 @@ var (
 
 type session struct {
 	cfg  ServerConfig
+	full ServerConfig // cfg without what the hello in effect withheld
+	caps Capabilities // what the handler left of the offer; nil all of it
 	ctx  context.Context
 	conn Conn
 	h    Handler
@@ -362,6 +367,7 @@ func (c ServerConfig) Serve(ctx context.Context, conn Conn, h Handler) error {
 	cfg := c.withDefaults()
 	s := &session{
 		cfg:  cfg,
+		full: cfg,
 		ctx:  ctx,
 		conn: conn,
 		h:    h,
@@ -797,7 +803,9 @@ func (s *session) cmdHello(cmd Command) error {
 		return s.closeWith(replyLimit, ErrSessionLimit)
 	}
 
-	rp, err := s.call(func() Reply { return s.h.Hello(s.ctx, Hello{Verb: cmd.Verb, Name: cmd.Arg}) })
+	rp, err := s.call(func() Reply {
+		return s.h.Hello(s.ctx, Hello{Verb: cmd.Verb, Name: cmd.Arg, Offers: func() Capabilities { return s.offers(cmd.Verb) }})
+	})
 	if err != nil {
 		return err
 	}
@@ -816,16 +824,23 @@ func (s *session) cmdHello(cmd Command) error {
 		s.resetFor(ResetHello)
 	}
 
+	s.restore()
 	s.hello, s.forward = cmd.Verb, nil
 	s.extended = extended
 	s.enhanced = extended
-	s.ext = Extensions{Size: extended, DSN: extended && s.cfg.DSN}
-	// MAIL may be 10 octets longer with SMTPUTF8 (RFC 6531 §3.2).
-	s.ext.SMTPUTF8 = s.offersSMTPUTF8()
 
 	s.mechs = nil
 	if extended {
 		s.mechs = s.authMechanisms()
+	}
+
+	s.withhold()
+
+	s.ext = Extensions{Size: extended, DSN: extended && s.cfg.DSN}
+	// MAIL may be 10 octets longer with SMTPUTF8 (RFC 6531 §3.2).
+	s.ext.SMTPUTF8 = s.offersSMTPUTF8()
+
+	if extended {
 		// AUTH= stays valid on MAIL after a login (RFC 4954 §5).
 		s.ext.Auth = len(s.mechs) > 0 || s.authenticated
 		s.ext.XClient, s.ext.XForward = s.offersXClient(), s.offersXForward()
@@ -842,56 +857,65 @@ func (s *session) cmdHello(cmd Command) error {
 func (s *session) helloReply(extended bool) Reply {
 	lines := []string{s.cfg.Hostname}
 	if extended {
-		if !s.cfg.NoPipelining {
-			lines = append(lines, "PIPELINING")
-		}
-
-		lines = append(lines, "SIZE "+strconv.FormatInt(s.cfg.MaxMessageBytes, 10))
-		if s.cfg.Chunking {
-			lines = append(lines, "CHUNKING")
-		}
-
-		if !s.cfg.NoLimits {
-			lines = append(lines, limitsLine(s.rcptMax(), s.cfg.MaxMessages))
-		}
-
-		if s.cfg.EightBitMIME {
-			lines = append(lines, "8BITMIME")
-		}
-
-		lines = append(lines, "ENHANCEDSTATUSCODES")
-		if s.offersSMTPUTF8() {
-			lines = append(lines, "SMTPUTF8")
-		}
-
-		if s.cfg.DSN {
-			lines = append(lines, "DSN")
-		}
-
-		if s.offerTLS() {
-			lines = append(lines, "STARTTLS")
-		}
-
-		if s.offersRequireTLS() {
-			lines = append(lines, "REQUIRETLS")
-		}
-
-		lines = append(lines, nonEmpty(s.cfg.PrivateMailParam)...)
-
-		if l := authLine(s.mechs); l != "" {
-			lines = append(lines, l)
-		}
-
-		if s.offersXClient() {
-			lines = append(lines, attrLine("XCLIENT", XClientAttributes, s.cfg.XClient))
-		}
-
-		if s.offersXForward() {
-			lines = append(lines, attrLine("XFORWARD", XForwardAttributes, s.cfg.XForward))
-		}
+		lines = append(lines, s.announced(s.unrestricted())...)
 	}
 
 	return Reply{Code: 250, Lines: lines}
+}
+
+// unrestricted are the lines of the extensions the session offers.
+func (s *session) unrestricted() []string {
+	var lines []string
+
+	if !s.cfg.NoPipelining {
+		lines = append(lines, "PIPELINING")
+	}
+
+	lines = append(lines, "SIZE "+strconv.FormatInt(s.cfg.MaxMessageBytes, 10))
+	if s.cfg.Chunking {
+		lines = append(lines, "CHUNKING")
+	}
+
+	if !s.cfg.NoLimits {
+		lines = append(lines, limitsLine(s.rcptMax(), s.cfg.MaxMessages))
+	}
+
+	if s.cfg.EightBitMIME {
+		lines = append(lines, "8BITMIME")
+	}
+
+	lines = append(lines, "ENHANCEDSTATUSCODES")
+	if s.offersSMTPUTF8() {
+		lines = append(lines, "SMTPUTF8")
+	}
+
+	if s.cfg.DSN {
+		lines = append(lines, "DSN")
+	}
+
+	if s.offerTLS() {
+		lines = append(lines, "STARTTLS")
+	}
+
+	if s.offersRequireTLS() {
+		lines = append(lines, "REQUIRETLS")
+	}
+
+	lines = append(lines, nonEmpty(s.cfg.PrivateMailParam)...)
+
+	if l := authLine(s.mechs); l != "" {
+		lines = append(lines, l)
+	}
+
+	if s.offersXClient() {
+		lines = append(lines, attrLine("XCLIENT", XClientAttributes, s.cfg.XClient))
+	}
+
+	if s.offersXForward() {
+		lines = append(lines, attrLine("XFORWARD", XForwardAttributes, s.cfg.XForward))
+	}
+
+	return lines
 }
 
 // nonEmpty is s alone, or nothing for "".

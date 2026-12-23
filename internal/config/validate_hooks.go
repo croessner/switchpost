@@ -51,7 +51,7 @@ func validateHookEntry(in Instance, ref, stage string, p Path, fail func(Code, P
 
 // hookProperties are the property paths SwitchPost fills at inbound
 // stages (draft-03 §5.2); a path below one of them is accepted.
-var hookProperties = []string{"/session", "/envelope", "/message", "/rawMessage", "/ext", "/traceId"}
+var hookProperties = []string{"/session", "/envelope", "/message", "/rawMessage", "/ext", "/traceId", "/capabilities"}
 
 // hookGrantable are the grant paths whose changes SwitchPost carries
 // out; changes elsewhere are refused at load rather than dropped.
@@ -441,8 +441,8 @@ func validateHookGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 		validateActionValues(s, g.Values, p.Child("hooks.values"), fail)
 	}
 
-	if g.Relax {
-		fail(CodeValueNotImplemented, p.Child("hooks.relax"), "false: a reached hook entry always starts from accept, so there is nothing to relax")
+	if g.Relax && (g.Path != "/action" || slices.ContainsFunc(s.Stages, func(st string) bool { return st != "mail" && st != "rcpt" && st != "data" })) {
+		fail(CodeConflict, p.Child("hooks.relax"), "on /action in a subscription for mail, rcpt or data only: a quarantine is all there is to relax, since a refusal ends the list before the scanner")
 	}
 
 	validateDelayGrant(s, g, p, fail)
@@ -468,11 +468,20 @@ func validateGrantPath(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 	case slices.ContainsFunc(s.Stages, outboundStage):
 		// validateOutboundSub checks outbound grants.
 	case (content || envelope) && (len(s.Stages) != 1 || s.Stages[0] != "data"):
-		fail(CodeConflict, p.Child("hooks.path"), "a message or envelope grant in a subscription for the data stage only")
+		only(s, "data", p, fail)
 	case g.Path == discardGrant && (len(g.Values) != 1 || g.Values[0] != "discarded"):
 		fail(CodeInvalidValue, p.Child("hooks.values"), "[discarded]: the only status change at data (draft-03 §6.5)")
+	case below(g.Path, []string{"/capabilities"}):
+		only(s, "ehlo", p, fail)
 	case !content && !envelope && !below(g.Path, hookGrantable):
-		fail(CodeValueNotImplemented, p.Child("hooks.path"), "/action, /response, /ext, "+strings.Join(contentGrants, ", ")+" or a path below one, /message, /envelope/from/address, /envelope/to/* or /envelope/to/*/status; other changes are not carried out yet")
+		fail(CodeValueNotImplemented, p.Child("hooks.path"), "/action, /response, /ext, "+strings.Join(contentGrants, ", ")+" or a path below one, /message, /capabilities, /envelope/from/address, /envelope/to/* or /envelope/to/*/status; other changes are not carried out yet")
+	}
+}
+
+// only: a grant for one stage stands in a subscription for it alone.
+func only(s HookSub, stage string, p Path, fail func(Code, Path, string, ...Source)) {
+	if len(s.Stages) != 1 || s.Stages[0] != stage {
+		fail(CodeConflict, p.Child("hooks.path"), "this grant in a subscription for the "+stage+" stage only")
 	}
 }
 

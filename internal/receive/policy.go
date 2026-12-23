@@ -169,6 +169,8 @@ type prependSet struct {
 	// discards it (M13.1).
 	held    *queuewire.Hold
 	dropped string
+	// heldLabel is the label of the MTA hook that holds it, empty for others.
+	heldLabel string
 	// dropRcpt is the scanner that discards the RCPT just accepted.
 	dropRcpt string
 }
