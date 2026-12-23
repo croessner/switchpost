@@ -89,7 +89,9 @@ func (c *Client) http() *http.Client {
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	var s Status
 
-	return s, c.Call(ctx, http.MethodGet, "/v1/status", nil, &s)
+	err := c.Call(ctx, http.MethodGet, "/v1/status", nil, &s)
+
+	return s, err
 }
 
 // Call sends one request and decodes the answer into out, or returns an APIError.
@@ -155,7 +157,9 @@ func (c *Client) Call(ctx context.Context, method, path string, body, out any) e
 func (c *Client) CheckConfig(ctx context.Context) (ConfigPlan, error) {
 	var p ConfigPlan
 
-	return p, c.Call(ctx, http.MethodPost, "/v1/config/check", struct{}{}, &p)
+	err := c.Call(ctx, http.MethodPost, "/v1/config/check", struct{}{}, &p)
+
+	return p, err
 }
 
 // Activate activates the configuration candidate on disk with an audited
@@ -163,14 +167,18 @@ func (c *Client) CheckConfig(ctx context.Context) (ConfigPlan, error) {
 func (c *Client) Activate(ctx context.Context, reason, expected string) (ConfigPlan, error) {
 	var p ConfigPlan
 
-	return p, c.Call(ctx, http.MethodPost, "/v1/config/activate", Activation{Reason: reason, ExpectedGeneration: expected}, &p)
+	err := c.Call(ctx, http.MethodPost, "/v1/config/activate", Activation{Reason: reason, ExpectedGeneration: expected}, &p)
+
+	return p, err
 }
 
 // Prepare builds the configuration candidate on disk without serving it.
 func (c *Client) Prepare(ctx context.Context) (ConfigPlan, error) {
 	var p ConfigPlan
 
-	return p, c.Call(ctx, http.MethodPost, "/v1/config/prepare", struct{}{}, &p)
+	err := c.Call(ctx, http.MethodPost, "/v1/config/prepare", struct{}{}, &p)
+
+	return p, err
 }
 
 // Publish serves the prepared candidate of revision, if expected is still the active
@@ -178,33 +186,62 @@ func (c *Client) Prepare(ctx context.Context) (ConfigPlan, error) {
 func (c *Client) Publish(ctx context.Context, reason, expected, revision string) (ConfigPlan, error) {
 	var p ConfigPlan
 
-	return p, c.Call(ctx, http.MethodPost, "/v1/config/activate", Activation{Reason: reason, ExpectedGeneration: expected, Revision: revision}, &p)
+	err := c.Call(ctx, http.MethodPost, "/v1/config/activate", Activation{Reason: reason, ExpectedGeneration: expected, Revision: revision}, &p)
+
+	return p, err
 }
 
 // Rollback returns to the configuration before the active one.
 func (c *Client) Rollback(ctx context.Context, reason, expected string) (ConfigPlan, error) {
 	var p ConfigPlan
 
-	return p, c.Call(ctx, http.MethodPost, "/v1/config/rollback", Activation{Reason: reason, ExpectedGeneration: expected}, &p)
+	err := c.Call(ctx, http.MethodPost, "/v1/config/rollback", Activation{Reason: reason, ExpectedGeneration: expected}, &p)
+
+	return p, err
 }
 
 // Discard drops a prepared candidate.
 func (c *Client) Discard(ctx context.Context) (ConfigHistory, error) {
 	var h ConfigHistory
 
-	return h, c.Call(ctx, http.MethodPost, "/v1/config/discard", struct{}{}, &h)
+	err := c.Call(ctx, http.MethodPost, "/v1/config/discard", struct{}{}, &h)
+
+	return h, err
 }
 
 // ConfigHistory lists what happened to the configuration since the start.
 func (c *Client) ConfigHistory(ctx context.Context) (ConfigHistory, error) {
 	var h ConfigHistory
 
-	return h, c.Call(ctx, http.MethodGet, "/v1/config/history", nil, &h)
+	err := c.Call(ctx, http.MethodGet, "/v1/config/history", nil, &h)
+
+	return h, err
 }
 
 // Map asks the active generation's map for one key.
 func (c *Client) Map(ctx context.Context, name, key string) (MapAnswer, error) {
 	var a MapAnswer
 
-	return a, c.Call(ctx, http.MethodGet, "/v1/maps/"+url.PathEscape(name)+"?"+url.Values{"key": {key}}.Encode(), nil, &a)
+	err := c.Call(ctx, http.MethodGet, "/v1/maps/"+url.PathEscape(name)+"?"+url.Values{"key": {key}}.Encode(), nil, &a)
+
+	return a, err
+}
+
+// Decisions reads the record of a session, named by its ID or by the queue ID of a
+// message it sent.
+func (c *Client) Decisions(ctx context.Context, session, queueID string) (SessionRecord, error) {
+	q := url.Values{}
+	if session != "" {
+		q.Set("session", session)
+	}
+
+	if queueID != "" {
+		q.Set("queue_id", queueID)
+	}
+
+	var r SessionRecord
+
+	err := c.Call(ctx, http.MethodGet, "/v1/decisions?"+q.Encode(), nil, &r)
+
+	return r, err
 }

@@ -90,6 +90,10 @@ func (e *luaEntry) inline() bool {
 // luaExt is the entry for smtpd.lua_ref, or nil. The binding's mode and
 // error policy decide, not the rule's.
 func luaExt(ref string, lk *lookups) (*extEntry, string) {
+	if ref != "" && lk.sim != nil {
+		return lk.sim.luaEntry(ref)
+	}
+
 	if ref == "" || lk.lua == nil {
 		return nil, ""
 	}

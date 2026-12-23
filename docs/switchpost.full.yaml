@@ -748,6 +748,7 @@ core.instances:
       smtpd.max_accepted_recipients: 100
       smtpd.max_data_line_bytes: 1000
       smtpd.max_session_messages: 50
+      smtpd.decision_history: 1000 # sessions kept in memory for admin decisions
       smtpd.max_recipients_per_domain: 100
       smtpd.max_command_buffer_bytes: 16384
       smtpd.max_pipelined_commands: 32

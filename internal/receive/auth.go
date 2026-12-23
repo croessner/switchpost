@@ -345,6 +345,7 @@ func (s *session) Authenticate(ctx context.Context, c smtp.Credentials) smtp.Aut
 	}
 
 	s.tel.authChecked(a.listener, c.Mechanism, v.Result)
+	s.journal.login(c.Mechanism, v)
 
 	switch v.Result {
 	case nauthilus.OK:

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -43,8 +44,8 @@ func Print(asJSON *bool) Write {
 }
 
 // Add adds the "admin" command of a role other than the queue manager, whose
-// program has commands of its own beside these.
-func Add(root *cobra.Command, role string, maps bool) {
+// program has commands of its own beside these; own adds operations only this role has.
+func Add(root *cobra.Command, role string, maps bool, own ...func(Dial, Write) *cobra.Command) {
 	var (
 		socket string
 		uid    int64
@@ -78,6 +79,11 @@ func Add(root *cobra.Command, role string, maps bool) {
 
 	adm.AddCommand(Commands(dial, Print(&asJSON), maps)...)
 	adm.AddCommand(status(dial, Print(&asJSON)))
+
+	for _, c := range own {
+		adm.AddCommand(c(dial, Print(&asJSON)))
+	}
+
 	root.AddCommand(adm)
 }
 
@@ -261,4 +267,86 @@ func mapCommand(dial Dial, write Write) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// Decisions is the command that reads a session's recorded decisions.
+func Decisions(dial Dial, write Write) *cobra.Command {
+	var session, queueID string
+
+	cmd := &cobra.Command{
+		Use: "decisions --session ID | --queue-id ID", Short: "Show what a session decided, as it was recorded then", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if (session == "") == (queueID == "") {
+				return cli.UsageError(errors.New("name --session or --queue-id"))
+			}
+
+			c, err := dial(cmd)
+			if err != nil {
+				return err
+			}
+
+			r, err := c.Decisions(cmd.Context(), session, queueID)
+			if err != nil {
+				return err
+			}
+
+			return write(cmd.OutOrStdout(), r, func(w io.Writer) { writeRecord(w, r) })
+		},
+	}
+
+	cmd.Flags().StringVar(&session, "session", "", "session ID, as the log and a reject footer name it")
+	cmd.Flags().StringVar(&queueID, "queue-id", "", "queue ID of a message the session sent")
+
+	return cmd
+}
+
+func writeRecord(w io.Writer, r manage.SessionRecord) {
+	ended := "still open"
+	if r.Ended != nil {
+		ended = "ended " + r.Ended.Format("2006-01-02T15:04:05Z")
+	}
+
+	_, _ = fmt.Fprintf(w, "session %s on listener %s from %s, started %s, %s\n", r.Session, r.Listener, r.Client, r.Started.Format("2006-01-02T15:04:05Z"), ended)
+
+	last := ""
+
+	for _, d := range r.Decisions {
+		if g := fmt.Sprintf("generation %d, revision %s", d.Generation, d.Revision); g != last {
+			_, _ = fmt.Fprintln(w, g)
+			last = g
+		}
+
+		WriteDecision(w, d)
+	}
+
+	if r.Truncated {
+		_, _ = fmt.Fprintln(w, "  the session decided more than its record holds")
+	}
+}
+
+// WriteDecision writes one decision as a line.
+func WriteDecision(w io.Writer, d manage.Decision) {
+	parts := []string{" "}
+
+	for _, p := range []string{d.Stage, d.Kind, d.Map, d.Rule, d.About} {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+
+	_, _ = fmt.Fprintf(w, "%s: %s", strings.Join(parts, " "), d.Result)
+
+	if d.Observed {
+		_, _ = fmt.Fprint(w, " (observed only)")
+	}
+
+	if d.Code != 0 {
+		_, _ = fmt.Fprintf(w, " %d %s", d.Code, d.Enhanced)
+	}
+
+	if d.Text != "" {
+		_, _ = fmt.Fprintf(w, " %q", d.Text)
+	}
+
+	_, _ = fmt.Fprintln(w)
 }

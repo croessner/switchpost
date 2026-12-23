@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -346,5 +347,84 @@ func (d *desk) entry(want string) {
 
 	if v := d.must("receive", "map", "users", "user@example.test"); fmt.Sprint(v["values"]) != "["+want+"]" || v["live"] != false {
 		d.t.Errorf("map: %v, want %s", v, want)
+	}
+}
+
+// TestDecisions (M16.1): the running receive role tells what the session of a message
+// decided, and a simulation of the same transaction decides the same.
+func TestDecisions(t *testing.T) {
+	const more = `    smtpd.rcpt_rules:
+      - smtpd.id: "nobody"
+        smtpd.when:
+          smtpd.recipient_domain_in: ["example.test"]
+          smtpd.sender_is_null: true
+        smtpd.action: reject
+`
+
+	e := startConfig(t, "1m", func(cfg, _ string) string {
+		return strings.Replace(cfg, `    core.hostname: "mx.example.test"`+"\n", `    core.hostname: "mx.example.test"`+"\n"+more, 1) +
+			fmt.Sprintf("admin.roles:\n  ops:\n    admin.permissions: [inspect]\n    admin.users: [\"%d\"]\n", os.Getuid())
+	})
+	e.dialWhenReady()
+
+	d := &desk{t: t, bin: build(t), config: e.config}
+
+	rp := e.sendTo(t, "user@example.test", "decided")
+	expect(t, rp, "250 ")
+
+	live := d.must("receive", "decisions", "--queue-id", strings.TrimSpace(rp[strings.LastIndexByte(strings.TrimSpace(rp), ' ')+1:]))
+
+	replies := func(steps []any, command string) (out []string) {
+		for _, x := range steps {
+			s, _ := x.(map[string]any)
+			if s["kind"] == nil || s["kind"] == "reply" {
+				out = append(out, fmt.Sprint(s[command], " ", s["result"]))
+			}
+		}
+
+		return slices.Compact(out) // the client says hello again inside TLS
+	}
+
+	steps, _ := live["decisions"].([]any)
+	got := replies(steps, "stage")
+
+	listener, client := fmt.Sprint(live["listener"]), fmt.Sprint(live["client"])
+
+	message := filepath.Join(t.TempDir(), "message")
+	if err := os.WriteFile(message, []byte("Subject: decided\n\ntext\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(from string) ([]string, error) {
+		cmd := exec.Command(filepath.Join(d.bin, "switchpost-receive"), "simulate", "--config", e.config, "--instance", "mx1", "--json",
+			"--listener", listener, "--client", client, "--helo", "client.example.test", "--from", from, "--to", "<user@example.test>", "--message", message)
+		out, err := cmd.Output()
+
+		var v map[string]any
+		if jerr := json.Unmarshal(out, &v); jerr != nil {
+			t.Fatalf("simulate: %v: %s", jerr, out)
+		}
+
+		s, _ := v["steps"].([]any)
+
+		return replies(s, "command"), err
+	}
+
+	sim, err := run("<sender@client.example.test>")
+	if err != nil || len(sim) != 6 || len(got) != 6 {
+		t.Fatalf("simulated %v (%v), decided %v", sim, err, got)
+	}
+
+	// The live session ends with its reply, the simulation with an accepted message.
+	if fmt.Sprint(sim[:5]) != fmt.Sprint(got[:5]) {
+		t.Errorf("simulated %v, decided %v", sim, got)
+	}
+
+	if sim, err := run("<>"); err == nil || sim[len(sim)-1] != "rcpt replied" {
+		t.Errorf("a refused recipient: %v (%v)", sim, err)
+	}
+
+	if _, err := d.ask("receive", "decisions", "--session", "0123456789abcdef"); err == nil || !strings.Contains(err.Error(), "keeps no record") {
+		t.Errorf("an unknown session: %v", err)
 	}
 }

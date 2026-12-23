@@ -590,6 +590,8 @@ func (r *rules) rcptList(ctx context.Context, f sessionFacts, rcpt, target strin
 		reached[i] = true
 
 		action := r.rcptAction(ctx, b, c, f, rcpt, target, final)
+		noteRule(ctx, "rcpt", c.id, kindOf(c.ext, c.use), rcpt, heard(c.ext, c.mode, action, action), c.mode == "observe")
+
 		if r.prepended(c.id, c.mode, action, added) || action == "continue" || cond.note(action) {
 			continue
 		}
@@ -607,8 +609,12 @@ func (r *rules) rcptList(ctx context.Context, f sessionFacts, rcpt, target strin
 	// a temporary answer keeps the role reachable.
 	switch {
 	case role, r.rcptOK:
+		noteRule(ctx, "rcpt", "", "default", rcpt, "permit", false)
+
 		return rcptReply(cond.final("permit"))
 	default:
+		noteRule(ctx, "rcpt", "", "default", rcpt, "reject", false)
+
 		return rcptReply(cond.final("reject"))
 	}
 }
@@ -627,6 +633,8 @@ func (r *rules) rcptStatic(ctx context.Context, f sessionFacts, rcpt, target str
 		}
 
 		action := r.rcptAction(ctx, b, c, f, rcpt, target, final)
+		noteRule(ctx, "rcpt", c.id, kindOf(c.ext, c.use), rcpt, heard(c.ext, c.mode, action, action), c.mode == "observe")
+
 		if goesOn(action) || action == "continue" || c.mode == "observe" {
 			continue
 		}

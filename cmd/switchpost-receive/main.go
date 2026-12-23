@@ -91,7 +91,8 @@ func main() {
 
 	sf = cli.AddServeFlags(root)
 	cli.AddConfigCommands(root, "receive")
-	managecli.Add(root, "receive", true)
+	managecli.Add(root, "receive", true, managecli.Decisions)
+	root.AddCommand(simulateCommand())
 
 	os.Exit(cli.Run(root, os.Args[1:], os.Stdout, os.Stderr))
 }

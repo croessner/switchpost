@@ -23,6 +23,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/relay"
 	"github.com/croessner/switchpost/internal/relay/relayv1"
@@ -323,6 +324,7 @@ func (r *role) openHandoff(ctx context.Context, g *generation, svc *relay.Servic
 	s.listener, s.ingress = config.GRPCListener, "relay"
 	s.srsModes, s.srsBindings = g.srsModes, g.srsBindings
 	s.protocol = cleanupwire.ProtocolHandoff
+	s.journal = r.journals.start(manage.SessionRecord{Session: s.sid, Listener: s.listener, Client: client})
 
 	if p, ok := peer.FromContext(ctx); ok {
 		if info, ok := p.AuthInfo.(credentials.TLSInfo); ok {
@@ -434,6 +436,7 @@ func (h *handoffSession) Content(ctx context.Context, body io.Reader) (smtp.Repl
 
 // Close ends the transaction.
 func (h *handoffSession) Close() {
+	h.s.journal.end()
 	h.s.endTrace()
 	h.s.milters.close()
 	h.s.closeCleanup()

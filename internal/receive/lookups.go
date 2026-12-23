@@ -21,12 +21,12 @@ type member func(config.LookupMap, lookup.Map) lookup.Map
 func (lk *lookups) build(ic config.Instance, name string, b member) lookup.Map {
 	m := ic.Maps[name]
 	if !m.List() {
-		return b(m, lk.maps[name])
+		return notedMap{name, b(m, lk.maps[name])}
 	}
 
 	out := make(lookup.First, 0, len(m.MapsRef))
 	for _, ref := range m.MapsRef {
-		out = append(out, b(ic.Maps[ref], lk.maps[ref]))
+		out = append(out, notedMap{ref, b(ic.Maps[ref], lk.maps[ref])})
 	}
 
 	return out
@@ -51,7 +51,9 @@ type lookups struct {
 	// dns answers the DNS checks; nil without smtpd.dns_profile_ref.
 	dns      dnsChecker
 	instance string
-	closers  []func()
+	// sim answers for everything outside the process; nil in service (M16.1).
+	sim     *simulation
+	closers []func()
 }
 
 func openLookups(instance string, ic config.Instance, tlsProfiles map[string]config.TLSProfile) (*lookups, error) {

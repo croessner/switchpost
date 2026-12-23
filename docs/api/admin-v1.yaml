@@ -397,6 +397,30 @@ paths:
         "400": {$ref: "#/components/responses/Invalid"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+  /v1/decisions:
+    get:
+      operationId: decisions
+      summary: What an SMTP session decided, as it was recorded then (M16.1).
+      description: |
+        The receive role keeps the last `smtpd.decision_history` sessions in memory, running
+        ones included: matching rules, questions to maps with their keys, and replies, each
+        with the configuration it was decided in. It holds no value of a map, no login secret
+        and no message content. Nothing is judged again. A session the process no longer or
+        never knew is `not_found`.
+      x-permission: inspect
+      x-roles: [receive]
+      parameters:
+        - {name: session, in: query, description: "The session ID; exactly one of the two parameters.", schema: {type: string, maxLength: 64}}
+        - {name: queue_id, in: query, description: "The queue ID of a message the session sent.", schema: {type: string, maxLength: 64}}
+      responses:
+        "200":
+          description: The record.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SessionRecord"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
 components:
   parameters:
     QueueID:
@@ -709,3 +733,38 @@ components:
           items: {type: string}
         live: {type: boolean}
         detail: {type: string}
+    SessionRecord:
+      type: object
+      additionalProperties: false
+      required: [session, listener, started, decisions]
+      properties:
+        session: {type: string}
+        listener: {type: string}
+        client: {type: string}
+        started: {type: string, format: date-time}
+        ended: {type: string, format: date-time, description: "Absent while the session runs."}
+        queue_ids:
+          type: array
+          items: {type: string}
+        truncated: {type: boolean, description: "The session decided more than its record holds."}
+        decisions:
+          type: array
+          items: {$ref: "#/components/schemas/Decision"}
+    Decision:
+      type: object
+      additionalProperties: false
+      required: [at, generation, kind, result]
+      properties:
+        at: {type: string, format: date-time}
+        generation: {type: integer}
+        revision: {type: string}
+        stage: {type: string, description: "The rule list or command."}
+        kind: {type: string, description: "reply, lookup, decision, default, static, a check of SwitchPost's own, or the adapter a rule asked."}
+        rule: {type: string}
+        map: {type: string}
+        about: {type: string, description: "The address, key or client the step is about."}
+        result: {type: string}
+        observed: {type: boolean, description: "The rule only watched; its result had no effect."}
+        code: {type: integer}
+        enhanced: {type: string}
+        text: {type: string}

@@ -244,6 +244,8 @@ type session struct {
 	redirectRoute string
 	hooks         *hookSession // the session's MTA hook state
 	lua           *luaUse      // Lua calls and time of the current message
+	// journal notes what the session decides (M16.1); nil notes nothing.
+	journal *journal
 }
 
 func newSession(p *Policy, client string, lmtp bool) *session {
@@ -312,7 +314,10 @@ func (s *session) account() string {
 
 // Hello decides a hello; soft bounce turns a refusal into 421.
 func (s *session) Hello(ctx context.Context, h smtp.Hello) smtp.Reply {
-	return s.finish(phaseHelo, s.hello(ctx, h))
+	rp := s.finish(phaseHelo, s.hello(s.journal.with(ctx), h))
+	s.journal.reply("helo", h.Name, rp)
+
+	return rp
 }
 
 func (s *session) hello(ctx context.Context, h smtp.Hello) smtp.Reply {
@@ -389,6 +394,13 @@ func (s *session) facts() sessionFacts {
 
 // Mail decides MAIL FROM under the instance's soft bounce.
 func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
+	rp := s.mailFrom(s.journal.with(ctx), from)
+	s.journal.reply("mail_from", from.Path.String(), rp)
+
+	return rp
+}
+
+func (s *session) mailFrom(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	s.endTrace()
 
 	ctx, s.trace = timing.Root(ctx, "submission", timing.Attr{Key: "switchpost.listener", Value: s.listener}, timing.Attr{Key: "switchpost.session_id", Value: s.sid})
@@ -426,6 +438,7 @@ func (s *session) begins(from smtp.MailFrom) {
 	// The message's queue ID from here on (ARCHITECTURE "Milter protocol 6
 	// and standard macros"); it confirms no acceptance (M13.2).
 	s.qid = queuewire.NewID()
+	s.journal.message(s.qid)
 	s.mailParams = from.Params
 
 	if s.milters != nil {
@@ -522,7 +535,7 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 // Rcpt decides an RCPT and records its outcome for MTA hooks (draft-03
 // §5.4: recipients appear with their status, rejected ones too).
 func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
-	ctx = timing.With(ctx, s.trace)
+	ctx = s.journal.with(timing.With(ctx, s.trace))
 
 	// The attempt was charged in Gate; an unauthenticated client's
 	// unknown and relay-denied recipients count towards the harvesting
@@ -552,6 +565,7 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	}
 
 	s.hooks.recordRcpt(to, sent, dropped, s.expansion(sent.Code))
+	s.journal.reply("rcpt", to.Path.String(), rp)
 
 	return rp
 }
@@ -865,8 +879,13 @@ func domainOf(addr string) string {
 // DataStart opens the message at cleanup before 354, so that a capacity
 // refusal is a 452 before any content.
 func (s *session) DataStart(ctx context.Context) smtp.Reply {
-	ctx = timing.With(ctx, s.trace)
+	rp := s.dataStarts(s.journal.with(timing.With(ctx, s.trace)))
+	s.journal.reply("data", "", rp)
 
+	return rp
+}
+
+func (s *session) dataStarts(ctx context.Context) smtp.Reply {
 	if rp := s.beforeData(ctx); rp.Code != 0 {
 		return s.finish(phaseData, rp)
 	}
@@ -1046,7 +1065,7 @@ func (s *session) Data(ctx context.Context, body io.Reader) smtp.DataResult {
 	s.dataStart, s.dataBytes, s.receiving = time.Now(), 0, true
 	defer func() { s.receiving = false }()
 
-	return s.data(timing.With(ctx, s.trace), body)
+	return s.data(s.journal.with(timing.With(ctx, s.trace)), body)
 }
 
 // replied sees every reply written to the client: the first final reply
@@ -1387,6 +1406,7 @@ func (s *session) result(rp smtp.Reply) smtp.DataResult {
 
 	rp = s.finish(phaseMessage, rp)
 	s.refusedID = ""
+	s.journal.reply("end_of_message", s.qid, rp)
 
 	out := make([]smtp.Reply, n)
 	for i := range out {
@@ -1477,6 +1497,7 @@ func (s *session) pinTransaction() {
 	}
 
 	s.p = g.p
+	s.journal.serve(g)
 	// The forwarding facts publication records come from the same
 	// generation as the routes RCPT uses (M6.1).
 	s.redirectMarker, s.redirectRoute, s.srsModes, s.srsBindings = g.redirectMarker, string(g.cfg.RoutingDefaults.RelayHost), g.srsModes, g.srsBindings

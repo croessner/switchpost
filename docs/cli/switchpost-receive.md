@@ -135,6 +135,31 @@ Inherited flags:
 | `--server-uid int64` | user ID the role runs as, which its socket must belong to (default: your own); default `-1` |
 | `--socket string` | management socket (default: admin-receive.sock in the instance's runtime directory) |
 
+## switchpost-receive admin decisions
+
+Show what a session decided, as it was recorded then.
+
+```text
+switchpost-receive admin decisions --session ID | --queue-id ID [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--queue-id string` | queue ID of a message the session sent |
+| `--session string` | session ID, as the log and a reject footer name it |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--server-uid int64` | user ID the role runs as, which its socket must belong to (default: your own); default `-1` |
+| `--socket string` | management socket (default: admin-receive.sock in the instance's runtime directory) |
+
 ## switchpost-receive admin map
 
 Ask a map of the active generation for one key, as it stands.
@@ -255,3 +280,33 @@ Inherited flags:
 | `--log-format string` | override logging.format (highest priority) |
 | `--log-level string` | override logging.level (highest priority) |
 | `--offline` | report unavailable protected files as not verified instead of failing (startup never does this) |
+
+## switchpost-receive simulate
+
+Decide a described transaction with the configuration on disk, without any service, queue or count.
+
+```text
+switchpost-receive simulate --listener NAME --client ADDRESS --from '<SENDER> [PARAMETERS]' --to '<RECIPIENT> [PARAMETERS]' [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--account string` | account of a login that succeeded |
+| `--answers string` | JSON file with a list of answers of the services outside, in the form the output names open questions |
+| `--certificate string` | SHA-256 fingerprint of the client's certificate, as smtpd.tls_client_fingerprint_in has it |
+| `--client string` | client address, after a PROXY header or XCLIENT |
+| `--client-name string` | client host name an XCLIENT peer reports |
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--from string` | argument of MAIL FROM, <> for the null reverse-path |
+| `--helo string` | hello name (default: no hello) |
+| `--instance string` | instance (required when the configuration has more than one) |
+| `--json` | write JSON |
+| `--listener string` | listener the client connects to |
+| `--message string` | message file, for the rules after DATA (default: end after RCPT) |
+| `--peer string` | connecting address of a proxy (default: the client) |
+| `--public-key string` | SHA-256 fingerprint of its public key, as smtpd.identity_map_ref has it |
+| `--tls` | the connection is encrypted |
+| `--to stringArray` | argument of RCPT TO (repeatable) |
+| `--verified` | the client's certificate verified |

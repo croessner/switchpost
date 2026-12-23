@@ -3,6 +3,7 @@ package receive
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"mime"
@@ -271,6 +272,7 @@ func (r *rules) headers(ctx context.Context, f sessionFacts, scan *headerScan) (
 		}
 
 		action := h.decide(ctx, rule)
+		noteRule(ctx, "end_of_headers", rule.check.id, kindOf(rule.ext, cmp.Or(rule.check.use, map[bool]string{true: "access_map"}[rule.access != nil])), "", heard(rule.ext, rule.check.mode, action, action), rule.check.mode == "observe")
 
 		if r.held(f, rule.check.id, rule.check.mode, action) {
 			continue

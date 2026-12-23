@@ -442,9 +442,13 @@ func (r *rules) relay(ctx context.Context, f sessionFacts, dest, rcpt string, st
 		action := c.action
 		if c.ext != nil {
 			req := extRequest{stage: "relay", rcpt: rcpt, destination: destinationOf(dest == destFinal)}
-			if action = r.entryAction(ctx, c.ext, c.mode, c.id, f, req); action == "continue" {
-				continue
-			}
+			action = r.entryAction(ctx, c.ext, c.mode, c.id, f, req)
+		}
+
+		noteRule(ctx, "relay", c.id, kindOf(c.ext, ""), rcpt, heard(c.ext, c.mode, action, action), c.mode == "observe")
+
+		if action == "continue" {
+			continue
 		}
 
 		switch action {
@@ -458,8 +462,12 @@ func (r *rules) relay(ctx context.Context, f sessionFacts, dest, rcpt string, st
 	}
 
 	if r.relayOpen {
+		noteRule(ctx, "relay", "", "default", rcpt, "permit", false)
+
 		return r.relayPermit(dest)
 	}
+
+	noteRule(ctx, "relay", "", "default", rcpt, "reject", false)
 
 	return "", replyRelayDenied, false
 }
@@ -547,6 +555,8 @@ func (r *rules) mailList(ctx context.Context, f sessionFacts, sender string, opt
 		}
 
 		action := r.mailAction(ctx, c, f, sender, options)
+		noteRule(ctx, "mail_from", c.id, kindOf(c.ext, c.use), sender, heard(c.ext, c.mode, action, action), c.mode == "observe")
+
 		if r.prepended(c.id, c.mode, action, added) || action == "continue" || cond.note(action) {
 			continue
 		}
@@ -568,8 +578,12 @@ func (r *rules) mailList(ctx context.Context, f sessionFacts, sender string, opt
 	}
 
 	if r.mailOK || luaPermitted {
+		noteRule(ctx, "mail_from", "", "default", sender, "permit", false)
+
 		return cond.reply(smtp.Reply{})
 	}
+
+	noteRule(ctx, "mail_from", "", "default", sender, "reject", false)
 
 	return mailReply(cond.final("reject"))
 }
@@ -586,6 +600,8 @@ func (r *rules) mailStatic(ctx context.Context, f sessionFacts, sender string) s
 		}
 
 		action := r.mailAction(ctx, c, f, sender, nil)
+		noteRule(ctx, "mail_from", c.id, kindOf(nil, c.use), sender, action, c.mode == "observe")
+
 		if goesOn(action) || action == "continue" || c.mode == "observe" {
 			continue
 		}
@@ -659,6 +675,8 @@ func (r *rules) requiredAfter(ctx context.Context, from int, f sessionFacts, sen
 		}
 
 		action := r.senderLogin(ctx, c, f, sender)
+		noteRule(ctx, "mail_from", c.id, c.use, sender, action, c.mode == "observe")
+
 		if c.mode == "observe" {
 			if action != "continue" {
 				r.log.Info("mail rule observed", "rule", c.id, "index", i, "listener", f.listener, "form", f.formName(), "intended", action)

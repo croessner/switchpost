@@ -112,7 +112,7 @@ func milterExt(ref, onError string, lk *lookups) *extEntry {
 		return nil
 	}
 
-	return &extEntry{ext: &milterEntry{f: lk.milters[ref]}, onError: onError}
+	return lk.sim.entry("milter", ref, true, &extEntry{ext: &milterEntry{f: lk.milters[ref]}, onError: onError})
 }
 
 // dialogues are the Milter dialogues of one session, one per filter and

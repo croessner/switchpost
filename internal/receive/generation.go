@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/manage"
 )
 
 // Candidate is a configuration offered for reload: the instance and the
@@ -33,12 +34,13 @@ type Candidate struct {
 type generation struct {
 	handoffAccess
 
-	id   uint64
-	cfg  config.Instance
-	p    *Policy
-	lk   *lookups
-	tls  map[string]*listenerTLS
-	auth *authService
+	id       uint64
+	revision string // of the settings (config.Generation.Revision)
+	cfg      config.Instance
+	p        *Policy
+	lk       *lookups
+	tls      map[string]*listenerTLS
+	auth     *authService
 	// redirectMarker is the marker field of the relay host's srsmail
 	// route (M6.1), empty without one.
 	redirectMarker string
@@ -169,7 +171,7 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 	// Load binds a redirect input to an srsmail relay host (M6.1).
 	marker := o.Routes[string(o.Config.RoutingDefaults.RelayHost)].SRSMail.MarkerField
 
-	g := &generation{handoffAccess: handoffs, id: id, cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), keepOrigin: passesOrigin(o.Routes), grantKeys: keys}
+	g := &generation{handoffAccess: handoffs, id: id, revision: manage.Revision(o.Gen), cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), keepOrigin: passesOrigin(o.Routes), grantKeys: keys}
 
 	if o.built != nil {
 		o.built(g)

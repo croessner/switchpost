@@ -37,35 +37,45 @@ func (c *Client) Activate(ctx context.Context, reason, expected string) (ConfigP
 func (c *Client) Job(ctx context.Context, qid string) (Job, error) {
 	var j Job
 
-	return j, c.call(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(qid), nil, &j)
+	err := c.call(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(qid), nil, &j)
+
+	return j, err
 }
 
 // Hold is POST /v1/jobs/{qid}/hold, Release its counterpart.
 func (c *Client) Hold(ctx context.Context, qid string, m Mutation) (Result, error) {
 	var r Result
 
-	return r, c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/hold", m, &r)
+	err := c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/hold", m, &r)
+
+	return r, err
 }
 
 // Release is POST /v1/jobs/{qid}/release.
 func (c *Client) Release(ctx context.Context, qid string, m Mutation) (Result, error) {
 	var r Result
 
-	return r, c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/release", m, &r)
+	err := c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/release", m, &r)
+
+	return r, err
 }
 
 // Retry is POST /v1/jobs/{qid}/retry, Cancel its /cancel (M16.2).
 func (c *Client) Retry(ctx context.Context, qid string, m Mutation) (Result, error) {
 	var r Result
 
-	return r, c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/retry", m, &r)
+	err := c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/retry", m, &r)
+
+	return r, err
 }
 
 // Cancel is POST /v1/jobs/{qid}/cancel.
 func (c *Client) Cancel(ctx context.Context, qid string, m Mutation) (Result, error) {
 	var r Result
 
-	return r, c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/cancel", m, &r)
+	err := c.call(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(qid)+"/cancel", m, &r)
+
+	return r, err
 }
 
 func span(d time.Duration) string {
@@ -112,7 +122,9 @@ func (c *Client) List(ctx context.Context, o ListOptions) (JobList, error) {
 
 	var l JobList
 
-	return l, c.call(ctx, http.MethodGet, path, nil, &l)
+	err := c.call(ctx, http.MethodGet, path, nil, &l)
+
+	return l, err
 }
 
 // CopyFailures reads one page of the failure records of automatic copies
@@ -140,7 +152,9 @@ func (c *Client) CopyFailures(ctx context.Context, after int64, limit int, pendi
 
 	var l CopyFailureList
 
-	return l, c.call(ctx, http.MethodGet, path, nil, &l)
+	err := c.call(ctx, http.MethodGet, path, nil, &l)
+
+	return l, err
 }
 
 // History reads one page of a job's attempt history: the events of up to
@@ -162,7 +176,9 @@ func (c *Client) History(ctx context.Context, qid string, from, limit int) (Hist
 		path += "?" + v.Encode()
 	}
 
-	return h, c.call(ctx, http.MethodGet, path, nil, &h)
+	err := c.call(ctx, http.MethodGet, path, nil, &h)
+
+	return h, err
 }
 
 // Explain asks the ops.explain bindings about one page of a job's
@@ -188,5 +204,7 @@ func (c *Client) Explain(ctx context.Context, qid, question string, from, limit 
 		path += "?" + v.Encode()
 	}
 
-	return e, c.call(ctx, http.MethodGet, path, nil, &e)
+	err := c.call(ctx, http.MethodGet, path, nil, &e)
+
+	return e, err
 }

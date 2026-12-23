@@ -110,10 +110,7 @@ func (s *session) XClient(ctx context.Context, x smtp.XClient) smtp.Reply {
 		return smtp.Reply{}
 	}
 
-	res := s.p.Rules.connect.decide(ctx, s.p.Rules, s.stageFacts(), extRequest{})
-	s.noFooterFor(res)
-
-	return s.finish(phaseConnect, res.replyFor(replyConnectDenied, replyConnectDefer))
+	return s.connected(ctx)
 }
 
 // xclientView is the client view after x: attributes not sent keep the
@@ -138,4 +135,15 @@ func (s *session) xclientView(x smtp.XClient) (netip.Addr, uint16, string) {
 	}
 
 	return addr, port, name
+}
+
+// connected runs the connect list over the client the session has now.
+func (s *session) connected(ctx context.Context) smtp.Reply {
+	res := s.p.Rules.connect.decide(s.journal.with(ctx), s.p.Rules, s.stageFacts(), extRequest{})
+	s.noFooterFor(res)
+
+	rp := s.finish(phaseConnect, res.replyFor(replyConnectDenied, replyConnectDefer))
+	s.journal.reply("connect", s.client, rp)
+
+	return rp
 }

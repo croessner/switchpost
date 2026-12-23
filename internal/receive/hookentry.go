@@ -317,7 +317,7 @@ func hookExt(ref string, lk *lookups) *extEntry {
 		return nil
 	}
 
-	return &extEntry{ext: &hookEntry{r: lk.hooks[ref]}}
+	return lk.sim.entry("hook", ref, true, &extEntry{ext: &hookEntry{r: lk.hooks[ref]}})
 }
 
 // errHookFailed is a scanner failure under onFailure tempfail; the entry

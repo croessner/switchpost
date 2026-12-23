@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
 	"slices"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -168,6 +170,8 @@ func (st *stage) decide(ctx context.Context, r *rules, f stageFacts, req extRequ
 			r.log.Info("stage "+by, "stage", st.name, "index", i, "listener", f.listener, "result", action)
 		}
 
+		journalOf(ctx).add(manage.Decision{Stage: st.name, Kind: "decision", Rule: strings.TrimPrefix(by, "rule "), Result: action})
+
 		return stageResult{action: action}
 	}
 
@@ -178,6 +182,8 @@ func (st *stage) decide(ctx context.Context, r *rules, f stageFacts, req extRequ
 		}
 
 		res := st.apply(ctx, b, r, i, req)
+		noteRule(ctx, st.name, c.id, kindOf(c.ext, ""), "", heard(c.ext, c.mode, cmp.Or(c.action, res.action), res.action), c.mode == "observe")
+
 		if r.held(f.sessionFacts, c.id, c.mode, res.action) {
 			continue
 		}

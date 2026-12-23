@@ -178,9 +178,9 @@ func ruleExt(e config.StageRule, ic config.Instance, lk *lookups) *extEntry {
 	case e.MilterRef != "":
 		x = milterExt(e.MilterRef, e.OnError, lk)
 	case e.NauthilusRef != "":
-		x = nauthilusExt(e.NauthilusRef, e.Overrides, lk.instance, ic, lk.nauthilus)
+		x = lk.sim.entry("nauthilus", e.NauthilusRef, false, nauthilusExt(e.NauthilusRef, e.Overrides, lk.instance, ic, lk.nauthilus))
 	default:
-		x = policyExt(e.PolicyServiceRef, e.Overrides, ic, lk.policies)
+		x = lk.sim.entry("policy", e.PolicyServiceRef, false, policyExt(e.PolicyServiceRef, e.Overrides, ic, lk.policies))
 	}
 
 	if x != nil {

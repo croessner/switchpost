@@ -1156,9 +1156,12 @@ type SessionLimits struct {
 	MaxAddressTokens int64 `cfg:"smtpd.max_address_tokens_per_header,min=10,max=1000000,default=10000,reload=next_transaction"`
 	// MaxPerDomain bounds the accepted recipients of one domain in a
 	// transaction; the next one is for a later transaction (452 4.5.3).
-	MaxPerDomain          int64 `cfg:"smtpd.max_recipients_per_domain,min=1,max=100000,default=100000,reload=next_transaction"`
-	MaxDataLineBytes      int64 `cfg:"smtpd.max_data_line_bytes,min=1000,max=65536,default=1000,reload=next_session"`
-	MaxSessionMessages    int64 `cfg:"smtpd.max_session_messages,min=1,max=10000,default=50,reload=next_session"`
+	MaxPerDomain       int64 `cfg:"smtpd.max_recipients_per_domain,min=1,max=100000,default=100000,reload=next_transaction"`
+	MaxDataLineBytes   int64 `cfg:"smtpd.max_data_line_bytes,min=1000,max=65536,default=1000,reload=next_session"`
+	MaxSessionMessages int64 `cfg:"smtpd.max_session_messages,min=1,max=10000,default=50,reload=next_session"`
+	// DecisionHistory is the number of sessions whose decisions the role
+	// keeps in memory for an operator's question (M16.1).
+	DecisionHistory       int64 `cfg:"smtpd.decision_history,min=0,max=100000,default=1000,reload=restart"`
 	MaxCommandBufferBytes int64 `cfg:"smtpd.max_command_buffer_bytes,min=512,max=1048576,default=16384,reload=next_session"`
 	MaxPipelinedCommands  int64 `cfg:"smtpd.max_pipelined_commands,min=1,max=1000,default=32,reload=next_session"`
 }

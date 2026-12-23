@@ -219,7 +219,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	r := &role{o: o, tel: NewTelemetry(o.Metrics), adm: newAdmission(), gens: &gens{cur: first}, instance: make(chan struct{}, ic.MaxConnections), handshakes: make(chan struct{}, max(ic.MaxHandshakes, 1))}
+	r := &role{o: o, tel: NewTelemetry(o.Metrics), journals: &journals{max: int(ic.Limits.DecisionHistory)}, adm: newAdmission(), gens: &gens{cur: first}, instance: make(chan struct{}, ic.MaxConnections), handshakes: make(chan struct{}, max(ic.MaxHandshakes, 1))}
 	defer r.gens.stop()
 
 	if r.review, err = luahost.NewReviewer(o.Instance, ic, o.Gen, o.Log); err != nil {
@@ -259,7 +259,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	}
 
 	manage.Watch(ctx, &wg, manage.RoleOptions{Role: "receive", Instance: o.Instance, Directory: ic.RuntimeDirectory, Roles: o.AdminRoles, Log: o.Log, Audit: o.Audit},
-		r.control(), o.Reload, func(s *manage.Server) { s.AddMaps(r.askMap) })
+		r.control(), o.Reload, func(s *manage.Server) { s.AddMaps(r.askMap); s.AddDecisions(r.journals.find) })
 
 	<-ctx.Done()
 
@@ -320,6 +320,8 @@ type role struct {
 	// review runs the active generation's config.check bindings over a
 	// candidate (M7.1).
 	review *luahost.Reviewer
+	// journals keeps what the last sessions decided (M16.1).
+	journals *journals
 }
 
 // control serves SIGHUP and the management API over the role (M16.3); a failed
@@ -350,7 +352,7 @@ func (r *role) control() *manage.Control[Candidate] {
 // is published.
 func (r *role) build(ctx context.Context, c Candidate, id uint64) (*manage.Ready, error) {
 	o := r.o
-	o.Config, o.TLS, o.Nauthilus, o.Routes, o.DNS = c.Config, c.TLS, c.Nauthilus, c.Routes, c.DNS
+	o.Config, o.TLS, o.Nauthilus, o.Routes, o.DNS, o.Gen = c.Config, c.TLS, c.Nauthilus, c.Routes, c.DNS, c.Gen
 
 	review, err := r.review.Next(ctx, c.Config, c.Gen, r.gens.current())
 	if err != nil {
@@ -521,6 +523,18 @@ func refusePrepared(c net.Conn, lc config.Listener, client, hostname string, imp
 	return true
 }
 
+// configure gives the session what its listener and generation say.
+func (s *session) configure(g *generation, name string, lc config.Listener, log *slog.Logger) {
+	s.listener, s.ingress = name, lc.Protocol
+
+	s.milterService, s.removeBcc, s.addMissingHeaders, s.prepared = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders, lc.Prepared
+	s.grant.key, s.grant.log = g.grantKeys[name], log.With("listener", name)
+	s.redirectAccounts, s.redirectMarker, s.redirectRoute = lc.RedirectAccounts, g.redirectMarker, string(g.cfg.RoutingDefaults.RelayHost)
+	s.srsModes, s.srsBindings, s.keepOrigin = g.srsModes, g.srsBindings, g.keepOrigin
+
+	s.maxMessage, s.maxRecipients = g.cfg.Limits.MaxMessageBytes, int(g.cfg.Limits.MaxAcceptedRecipients)
+}
+
 func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	opened := time.Now()
 
@@ -554,16 +568,14 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 
 	lt := g.tls[l.name]
 	sess.tlsInfo = lt
-	sess.listener, sess.ingress = l.name, l.cfg.Protocol
-
-	sess.milterService, sess.removeBcc, sess.addMissingHeaders, sess.prepared = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders, lc.Prepared
-	sess.grant.key, sess.grant.log = g.grantKeys[l.name], r.o.Log.With("listener", l.name)
-	sess.redirectAccounts, sess.redirectMarker, sess.redirectRoute = lc.RedirectAccounts, g.redirectMarker, string(ic.RoutingDefaults.RelayHost)
-	sess.srsModes, sess.srsBindings, sess.keepOrigin = g.srsModes, g.srsBindings, g.keepOrigin
-
-	sess.maxMessage, sess.maxRecipients = ic.Limits.MaxMessageBytes, int(ic.Limits.MaxAcceptedRecipients)
+	sess.configure(g, l.name, lc, r.o.Log)
 
 	sess.connAddrs(c, lc.ProxyProtocol.Version)
+
+	sess.journal = r.journals.start(manage.SessionRecord{Session: sess.sid, Listener: l.name, Client: client})
+	sess.journal.serve(g)
+
+	defer sess.journal.end()
 
 	defer sess.milters.close()
 
@@ -626,9 +638,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	// The connect list decides before the greeting (RFC 5321 §3.1),
 	// unless admission already refused the connection.
 	if g.p.Rules != nil && cfg.Refuse.Code == 0 {
-		res := g.p.Rules.connect.decide(ctx, g.p.Rules, sess.stageFacts(), extRequest{})
-		sess.noFooterFor(res)
-		cfg.Refuse = sess.finish(phaseConnect, res.replyFor(replyConnectDenied, replyConnectDefer))
+		cfg.Refuse = sess.connected(ctx)
 	}
 
 	// A submission listener accepts no transaction without a login (RFC
@@ -637,7 +647,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 
 	if g.auth != nil && len(lc.AuthMechanisms) > 0 {
 		cfg.MaxAuthAttempts = g.auth.attempts
-		sess.auth = &sessionAuth{svc: g.auth, listener: l.name, mechs: lc.AuthMechanisms, proxies: lc.AuthProxyAccounts, domains: lc.AuthProxyDomains, facts: connFacts(c)}
+		sess.auth = &sessionAuth{svc: g.auth, listener: l.name, mechs: lc.AuthMechanisms, proxies: lc.AuthProxyAccounts, domains: lc.AuthProxyDomains, facts: connFacts(c, sess.sid)}
 	}
 
 	err := worker.Protect("receive", "session", func() error { return cfg.Serve(ctx, c, sess) })
@@ -715,9 +725,10 @@ func (r *role) proxied(ctx context.Context, c net.Conn, peer netip.Addr, pp conf
 	return readProxy(ctx, c, pp.Version, pp.HeaderTimeout.Std())
 }
 
-// connFacts are the addresses Nauthilus receives with a password check.
-func connFacts(c net.Conn) nauthilus.Facts {
-	f := nauthilus.Facts{SessionID: newSessionID()}
+// connFacts are the session ID and the addresses Nauthilus receives with a password
+// check: one ID for the login, the log, the footer and the session's record.
+func connFacts(c net.Conn, session string) nauthilus.Facts {
+	f := nauthilus.Facts{SessionID: session}
 
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
 		f.ClientIP, f.ClientPort = ap.Addr().Unmap().String(), strconv.Itoa(int(ap.Port()))
