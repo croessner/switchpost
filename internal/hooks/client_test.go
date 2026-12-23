@@ -690,6 +690,9 @@ func TestClientHTTP3(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if strings.Join(s.proto, ",") != "HTTP/3.0" {
 		t.Errorf("protocols %v", s.proto)
 	}
