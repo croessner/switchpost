@@ -4,6 +4,7 @@ package admin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -878,7 +879,7 @@ func (s *Server) mutate(release bool) func(http.ResponseWriter, *http.Request, P
 
 		audit := func(m Mutation, outcome string, changed []int) {
 			s.audit().Info("admin audit", p.attr(), "operation", op, "qid", qid, "recipients", m.Recipients,
-				"reason", m.Reason, "expected_version", m.ExpectedVersion, "outcome", outcome, "changed", changed)
+				"lock", m.Lock, "reason", m.Reason, "expected_version", m.ExpectedVersion, "outcome", outcome, "changed", changed)
 		}
 
 		m, msg := decode(r)
@@ -894,12 +895,17 @@ func (s *Server) mutate(release bool) func(http.ResponseWriter, *http.Request, P
 			problem(w, http.StatusBadRequest, CodeInvalid, "malformed queue ID")
 
 			return
+		case !release && m.Lock != Lock:
+			audit(m, CodeInvalid, nil)
+			problem(w, http.StatusBadRequest, CodeInvalid, "a hold sets the operator lock")
+
+			return
 		}
 
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.timeout())
 		defer cancel()
 
-		changed, version, err := s.Store.HoldChecked(ctx, queue.QueueID(qid), m.Recipients, Lock, release, m.ExpectedVersion)
+		changed, version, err := s.Store.HoldChecked(ctx, queue.QueueID(qid), m.Recipients, m.Lock, release, m.ExpectedVersion)
 		if err != nil {
 			code, status := mutationError(err)
 			audit(m, code, nil)
@@ -965,6 +971,7 @@ func decode(r *http.Request) (Mutation, string) {
 		Reason          string          `json:"reason"`
 		ExpectedVersion string          `json:"expected_version"`
 		Recipients      json.RawMessage `json:"recipients"`
+		Lock            string          `json:"lock"`
 	}
 
 	if err := dec.Decode(&raw); err != nil || !ended(dec) {
@@ -980,13 +987,15 @@ func decode(r *http.Request) (Mutation, string) {
 		return m, "recipients must be an array of recipient indexes"
 	}
 
-	m = Mutation{Reason: raw.Reason, ExpectedVersion: raw.ExpectedVersion, Recipients: rcpts}
+	m = Mutation{Reason: raw.Reason, ExpectedVersion: raw.ExpectedVersion, Recipients: rcpts, Lock: cmp.Or(raw.Lock, Lock)}
 
 	switch {
 	case !validReason(m.Reason):
 		return m, "reason must be 1 to 200 printable characters"
 	case m.ExpectedVersion == "":
 		return m, "expected_version is required"
+	case m.Lock != Lock && m.Lock != queue.LockQuarantine:
+		return m, "lock must be operator or quarantine"
 	case len(m.Recipients) > 10000:
 		return m, "too many recipients"
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,9 +17,12 @@ import (
 
 // milterFilter is a compiled milter.filters entry of a generation.
 type milterFilter struct {
-	name   string
-	cfg    milter.Config
-	macros [milter.StageEOH + 1]map[string]config.MilterMacro // additions per macro stage, canonical names
+	name string
+	cfg  milter.Config
+	// discard lets the filter's DISCARD drop the message (M13.1); without it
+	// a DISCARD refuses.
+	discard bool
+	macros  [milter.StageEOH + 1]map[string]config.MilterMacro // additions per macro stage, canonical names
 }
 
 // compileMilters builds the filters of an instance; dialogues open per
@@ -57,7 +61,12 @@ func compileMilters(ic config.Instance) map[string]*milterFilter {
 			actions |= milter.ActAddRcpt | milter.ActDelRcpt
 		}
 
-		f := &milterFilter{name: name, cfg: milter.Config{
+		hold, discard := grantsMilter(ic.HoldSources, name), grantsMilter(ic.DiscardSources, name)
+		if hold {
+			actions |= milter.ActQuarantine
+		}
+
+		f := &milterFilter{name: name, discard: discard, cfg: milter.Config{
 			Network: network, Address: address, Actions: actions, Control: dialGuard(m.Network),
 			ConnectTimeout: time.Duration(m.Timeouts.Connect), CommandTimeout: time.Duration(m.Timeouts.Command),
 			EOMTimeout: time.Duration(m.Timeouts.EndOfMessage), MaxBody: ic.Limits.MaxMessageBytes,
@@ -146,7 +155,9 @@ type dialogue struct {
 	// sessionResult and messageResult keep a filter's ACCEPT ("accept"),
 	// REJECT or TEMPFAIL for the rest of the session or message.
 	sessionResult, messageResult string
-	failedTxn                    int // a failed dialogue stays failed in its transaction
+	// discard is the filter's milterFilter.discard.
+	discard   bool
+	failedTxn int // a failed dialogue stays failed in its transaction
 }
 
 func newDialogues(s *session) *dialogues {
@@ -160,7 +171,7 @@ func messageStage(stage string) bool { return stage != "connect" && stage != "he
 func (d *dialogues) decide(ctx context.Context, f *milterFilter, req extRequest) (extResult, error) {
 	dl := d.open[f]
 	if dl == nil {
-		dl = &dialogue{failedTxn: -1}
+		dl = &dialogue{failedTxn: -1, discard: f.discard}
 		d.open[f] = dl
 	}
 
@@ -180,16 +191,18 @@ func (d *dialogues) decide(ctx context.Context, f *milterFilter, req extRequest)
 			return extResult{}, err
 		}
 
-		*dl = dialogue{ms: ms, failedTxn: -1, offered: dl.offered}
+		*dl = dialogue{ms: ms, failedTxn: -1, offered: dl.offered, discard: f.discard}
 	}
 
 	action, mods, err := d.events(ctx, f, dl, req)
 	if err != nil {
 		dl.ms.Close()
-		*dl = dialogue{failedTxn: d.s.txn}
+		*dl = dialogue{failedTxn: d.s.txn, discard: f.discard}
 
 		return extResult{}, err
 	}
+
+	action, mods = wholeMessage(f, req, action, mods)
 
 	if req.stage == "end_of_message" && !req.observe && action == "continue" && len(mods) > 0 {
 		mods, envelope, err := milterEnvelope(mods)
@@ -207,6 +220,45 @@ func (d *dialogues) decide(ctx context.Context, f *milterFilter, req extRequest)
 	}
 
 	return extResult{action: action}, nil
+}
+
+// dropAction is a filter's DISCARD where the configuration allows it.
+const dropAction = "discard"
+
+// wholeMessage takes out what concerns the message as a whole, a DISCARD and
+// a quarantine, and records it unless the entry only observes (M13.1).
+func wholeMessage(f *milterFilter, req extRequest, action string, mods []milter.Modification) (string, []milter.Modification) {
+	source := "milter:" + f.name
+
+	if action == dropAction {
+		if !req.observe {
+			req.facts.prepend.discardMessage(source)
+		}
+
+		return "continue", nil
+	}
+
+	if !req.observe && action == "continue" {
+		mods = quarantined(mods, func(reason string) { req.facts.prepend.hold(source, reason) })
+	}
+
+	return action, mods
+}
+
+// quarantined takes the filter's quarantine out of its changes.
+func quarantined(mods []milter.Modification, hold func(reason string)) []milter.Modification {
+	return slices.DeleteFunc(mods, func(m milter.Modification) bool {
+		if m.Kind == milter.ModQuarantine {
+			hold(m.Value)
+		}
+
+		return m.Kind == milter.ModQuarantine
+	})
+}
+
+// grantsMilter reports a filter among the sources of an instance.
+func grantsMilter(sources []config.FilterSource, name string) bool {
+	return slices.ContainsFunc(sources, func(s config.FilterSource) bool { return s.MilterRef == name })
 }
 
 // kept is an answer that still holds for the stage: an ACCEPT ends the
@@ -247,7 +299,15 @@ func (dl *dialogue) answer(rp milter.Response, lv level) (string, bool) {
 		action = "accept"
 	case milter.RespTempfail:
 		action = "defer"
-	default: // REJECT, DISCARD (no discard without a local rule), a 5xx code
+	case milter.RespDiscard:
+		if dl.discard && lv != levelSession {
+			dl.messageResult = "accept" // the filter has decided the message
+
+			return dropAction, true
+		}
+
+		action = "reject" // no discard without a local rule
+	default: // REJECT, a 5xx code
 		action = "reject"
 	}
 
@@ -397,7 +457,7 @@ func (d *dialogues) contextSteps(f *milterFilter, dl *dialogue, req extRequest) 
 func (d *dialogues) skipRcpt(f *milterFilter, origin int) {
 	dl := d.open[f]
 	if dl == nil {
-		dl = &dialogue{failedTxn: -1}
+		dl = &dialogue{failedTxn: -1, discard: f.discard}
 		d.open[f] = dl
 	}
 

@@ -763,7 +763,10 @@ core.instances:
         smtpd.trust_individual_results: false
         smtpd.dmarc_quarantine: continue
         smtpd.arc_verify: false
-    smtpd.hold_sources: []  # draft
+    # M13.1: filters whose quarantine holds a message at its acceptance, and whose DISCARD drops it unseen. Without an
+    # entry a filter gets neither: a Milter DISCARD then refuses. Rules and access maps hold with "hold" and HOLD.
+    smtpd.hold_sources: []
+    smtpd.discard_sources: []
     # M3.5 WP-6c: generic (default) | reason | address.
     smtpd.unknown_recipient_reply: generic
 
@@ -1254,7 +1257,7 @@ core.instances:
       queue.max_per_recipient_domain: 10
       queue.max_per_next_hop: 25
     queue.hold_notify_by_mail_enabled: false
-    queue.hold:  # draft
+    queue.hold:
       queue.max_bytes: 10737418240
       queue.warning_percent: 80
       queue.critical_percent: 95
@@ -1830,7 +1833,7 @@ core.instances:
       queue.max_per_recipient_domain: 10
       queue.max_per_next_hop: 25
     queue.hold_notify_by_mail_enabled: false
-    queue.hold:  # draft
+    queue.hold:
       queue.max_bytes: 10737418240
       queue.warning_percent: 80
       queue.critical_percent: 95
@@ -2089,7 +2092,7 @@ core.instances:
       queue.max_per_recipient_domain: 10
       queue.max_per_next_hop: 25
     queue.hold_notify_by_mail_enabled: false
-    queue.hold:  # draft
+    queue.hold:
       queue.max_bytes: 10737418240
       queue.warning_percent: 80
       queue.critical_percent: 95
@@ -2382,7 +2385,7 @@ core.instances:
     queue.hold_notify_by_mail_enabled: false
 
     # Warnings never release or discard mail. Prometheus and Alertmanager work independently of email digests.
-    queue.hold:  # draft
+    queue.hold:
       queue.max_bytes: 10737418240
       queue.warning_percent: 80
       queue.critical_percent: 95
@@ -2748,7 +2751,8 @@ core.instances:
 
 # K. Optional local hold authorization on ingress, independent of DMARC and disabled in the active example.
 # Use only for an explicitly trusted filter. A hold never grants release rights.
-# smtpd.hold_sources:  # draft
+# Inspect with "switchpost-queue admin inspect", release with "release --lock quarantine" and a reason (M13.1).
+# smtpd.hold_sources:
 #   - smtpd.milter_ref: rspamd
 #     smtpd.stage: "inbound.end_of_message"
 # queue.hold_notify_by_mail_enabled: true

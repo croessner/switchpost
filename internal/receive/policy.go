@@ -165,6 +165,10 @@ type prependSet struct {
 	// them (smtpd.remove_bcc).
 	noBcc bool
 	log   *slog.Logger
+	// held is the message's hold at acceptance, dropped the source that
+	// discards it (M13.1).
+	held    *queuewire.Hold
+	dropped string
 }
 
 // list is the kept fields; nil without any.
@@ -197,6 +201,10 @@ func (p *prependSet) commit() {
 	}
 
 	for _, f := range p.pending {
+		if p.keep(f) {
+			continue
+		}
+
 		name, _, _ := strings.Cut(f, ":")
 		enc, _ := json.Marshal(f)
 
@@ -215,17 +223,23 @@ func (p *prependSet) commit() {
 	p.pending = nil
 }
 
-// prepended takes a PREPEND result of an enforced rule for the
+// prepended takes a PREPEND or HOLD result of an enforced rule for the
 // transaction and reports that the list goes on; an observed one is
 // only logged, without its field.
 func (r *rules) prepended(id, mode, action string, added *[]string) bool {
 	field, ok := strings.CutPrefix(action, prependAction)
+	intended := "prepend"
+
+	if text, hold := isHold(action); hold {
+		field, ok, intended = holdMark+"rule:"+id+"\x00"+text, true, "hold"
+	}
+
 	if !ok {
 		return false
 	}
 
 	if mode == "observe" {
-		r.log.Info("rule observed", "rule", id, "intended", "prepend")
+		r.log.Info("rule observed", "rule", id, "intended", intended)
 	} else {
 		*added = append(*added, field)
 	}
@@ -565,7 +579,7 @@ func (r *rules) mailStatic(ctx context.Context, f sessionFacts, sender string) s
 		}
 
 		action := r.mailAction(ctx, c, f, sender, nil)
-		if _, ok := strings.CutPrefix(action, prependAction); ok || action == "continue" || c.mode == "observe" {
+		if goesOn(action) || action == "continue" || c.mode == "observe" {
 			continue
 		}
 

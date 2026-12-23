@@ -161,6 +161,7 @@ func Run(ctx context.Context, o Options) error {
 
 	tel.deletion, tel.inventory = st.Deletion, st.Inventory
 	tel.capacity(o.Config.Store.MaxBytes, o.Config.Store.MaxMessages)
+	tel.holdCapacity(holdLimits(o.Config))
 	tel.prime(slices.Sorted(maps.Keys(o.Routes)))
 
 	mx, bindings := map[string]bool{}, map[string]string{}
@@ -244,6 +245,8 @@ func Run(ctx context.Context, o Options) error {
 		reloads.Go(func() { r.loop(ctx) })
 	}
 
+	reloads.Go(func() { newHoldWatch(o, st, svc).run(ctx) })
+
 	// The management socket serves beside the service; a failure to bind
 	// it is logged and mail keeps flowing.
 	reloads.Go(func() {
@@ -266,13 +269,27 @@ func Run(ctx context.Context, o Options) error {
 	return nil
 }
 
+func holdLimits(ic config.Instance) queue.HoldLimits {
+	return queue.HoldLimits{MaxMessages: ic.Hold.MaxMessages, MaxBytes: ic.Hold.MaxBytes}
+}
+
+// newHoldWatch watches the instance's hold area.
+func newHoldWatch(o Options, st queue.Store, svc *service.Service) *holdWatch {
+	h := &holdWatch{cfg: o.Config.Hold, instance: o.Instance, inventory: st.Inventory, log: o.Log, now: time.Now}
+	if o.Config.HoldNotifyByMail {
+		h.mail = svc.HoldDigest
+	}
+
+	return h
+}
+
 // openStore opens the instance's configured store.
 func openStore(ctx context.Context, o Options, policy queue.RetryPolicy, copyEnded func(queue.EndedCopy)) (queue.Store, error) {
 	sc := o.Config.Store
 
 	switch sc.Type {
 	case "file":
-		st, err := filestore.Open(filestore.Config{Dir: sc.Directory, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Quotas: quotas(o), CopyEnded: copyEnded})
+		st, err := filestore.Open(filestore.Config{Dir: sc.Directory, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Hold: holdLimits(o.Config), Quotas: quotas(o), CopyEnded: copyEnded})
 		if err != nil {
 			return nil, err
 		}
@@ -291,7 +308,7 @@ func openStore(ctx context.Context, o Options, policy queue.RetryPolicy, copyEnd
 
 		return pgstore.Open(ctx, pgstore.Config{
 			Conn: conn, Namespace: sc.Namespace,
-			Clock: clock.System{}, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Quotas: quotas(o),
+			Clock: clock.System{}, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Hold: holdLimits(o.Config), Quotas: quotas(o),
 			CopyEnded: copyEnded,
 		})
 	default:

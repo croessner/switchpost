@@ -28,8 +28,8 @@ const (
 // removed when the message ends either way (ARCHITECTURE "Pre-queue
 // cleanup").
 type staged struct {
-	// dkim2 is receive's report of DKIM2 fields as received (M6.1).
-	dkim2     bool
+	// frame is receive's end frame.
+	frame     cleanupwire.End
 	s         *Service
 	max       int64 // the message's generation's staging limit
 	f         *os.File
@@ -109,7 +109,7 @@ func (m *msg) runStaged(ctx context.Context) error {
 	f := m.facts(st)
 	m.kind = f.messageKind
 	// Taken before the before_queue rules, which may remove the fields.
-	m.dkim2 = st.dkim2 || dkim2In(f.headers)
+	m.dkim2, m.received, m.hold = st.frame.DKIM2 || dkim2In(f.headers), st.frame.Received, st.frame.Hold
 
 	// Receive waits queue.handoff_timeout plus the clarify window after
 	// its end frame. The list gets half the handoff timeout, the seal and
@@ -271,7 +271,7 @@ func (st *staged) read(cr *ipc.ContentReader, mime *mimeScanner, scan *headerSca
 
 	mime.finish()
 
-	if !endMatches(cr, st.n, raw, &st.dkim2) {
+	if !endMatches(cr, st.n, raw, &st.frame) {
 		return streamMismatch
 	}
 
@@ -294,19 +294,18 @@ func stagedResult(verdict streamResult, full, failed bool) streamResult {
 }
 
 // endMatches checks receive's end frame against the octets read and,
-// with dkim2, records whether the message carried DKIM2 fields as
-// received.
-func endMatches(cr *ipc.ContentReader, n int64, raw hash.Hash, dkim2 *bool) bool {
+// with into, keeps it.
+func endMatches(cr *ipc.ContentReader, n int64, raw hash.Hash, into *cleanupwire.End) bool {
 	last, _ := cr.Last()
 
 	var end cleanupwire.End
 
-	if ipc.DecodeBody(last, &end) != nil || end.Length != n || end.SHA256 != hex.EncodeToString(raw.Sum(nil)) {
+	if ipc.DecodeBody(last, &end) != nil || end.Length != n || end.SHA256 != hex.EncodeToString(raw.Sum(nil)) || !queuewire.ValidHold(end.Hold) {
 		return false
 	}
 
-	if dkim2 != nil {
-		*dkim2 = end.DKIM2
+	if into != nil {
+		*into = end
 	}
 
 	return true

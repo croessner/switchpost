@@ -345,7 +345,7 @@ func validateHookGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 	}
 
 	if g.Path == "/action" {
-		validateActionValues(g.Values, p.Child("hooks.values"), fail)
+		validateActionValues(s, g.Values, p.Child("hooks.values"), fail)
 	}
 
 	if g.Relax {
@@ -369,11 +369,27 @@ func validateDelayGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, st
 	}
 }
 
-// validateActionValues allows the actions SwitchPost carries out.
-func validateActionValues(values []string, p Path, fail func(Code, Path, string, ...Source)) {
+// validateActionValues allows the actions SwitchPost carries out: quarantine
+// where a message exists, and discard where it concerns the whole message
+// (M13.1).
+func validateActionValues(s HookSub, values []string, p Path, fail func(Code, Path, string, ...Source)) {
+	only := func(stages ...string) bool {
+		return !slices.ContainsFunc(s.Stages, func(st string) bool { return !slices.Contains(stages, st) })
+	}
+
 	for i, v := range values {
-		if !slices.Contains([]string{"accept", "reject", "disconnect"}, v) {
-			fail(CodeValueNotImplemented, p.Index(i), "accept, reject or disconnect; quarantine and discard are not carried out yet")
+		switch v {
+		case "accept", "reject", "disconnect":
+		case "quarantine":
+			if !only("mail", "rcpt", "data") {
+				fail(CodeConflict, p.Index(i), "a subscription for mail, rcpt or data only: elsewhere there is no message to hold")
+			}
+		case "discard":
+			if !only("mail", "data") {
+				fail(CodeConflict, p.Index(i), "a subscription for mail or data only: at rcpt a discard would drop one recipient's reporting obligation")
+			}
+		default:
+			fail(CodeInvalidValue, p.Index(i), "accept, quarantine, reject, discard or disconnect")
 		}
 	}
 }

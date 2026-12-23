@@ -36,6 +36,7 @@ import (
 var (
 	replyRelayDenied  = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Relaying denied"}}
 	replyLookup       = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 3, Detail: 0}, Lines: []string{"Recipient lookup unavailable"}}
+	replyDiscarded    = smtp.Reply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 2}, Lines: []string{"Message accepted"}}
 	replyStorageFull  = smtp.Reply{Code: 452, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 3, Detail: 1}, Lines: []string{"Insufficient system storage"}}
 	replyRateLimited  = smtp.Reply{Code: 451, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 0}, Lines: []string{"Rate limit exceeded, try again later"}}
 	replyOverLimit    = smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"Message exceeds the sender's rate limit"}}
@@ -1047,13 +1048,17 @@ func (s *session) data(ctx context.Context, body io.Reader) smtp.DataResult {
 		return s.result(rp)
 	}
 
+	if res, ok := s.discarded(); ok {
+		return res
+	}
+
 	if sp != nil {
 		if n, h, rp = s.handoffSpool(ctx, sp, r, n, h); rp.Code != 0 {
 			return s.result(rp)
 		}
 	}
 
-	end := cleanupwire.End{Length: n, SHA256: hex.EncodeToString(h.Sum(nil)), DKIM2: dkim2}
+	end := cleanupwire.End{Length: n, SHA256: hex.EncodeToString(h.Sum(nil)), DKIM2: dkim2, Hold: s.prepend.heldBy()}
 	if s.sourceService() != "" {
 		end.Received = s.dataBytes
 	}
@@ -1264,6 +1269,7 @@ var contentRefusals = map[string]smtp.Reply{
 	"cleanup.policy_denied":    replyMessageDenied,
 	"cleanup.policy_deferred":  replyDataDefer,
 	"cleanup.staging_full":     replyStorageFull,
+	"cleanup.hold_full":        replyStorageFull,
 	"cleanup.rate_limited":     replyRateLimited,
 	"cleanup.over_limit":       replyOverLimit,
 	"cleanup.copy_conflict":    replyCopyConflict,

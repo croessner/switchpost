@@ -148,7 +148,7 @@ func addAdminCommands(root *cobra.Command) {
 	history.Flags().IntVar(&hlimit, "limit", 0, "recipients per page (1 to 100, default 50)")
 	adm.AddCommand(listCommand(client, write), configCommand("check", client, write), configCommand("activate", client, write), history, explainCommand(client, write), copyFailuresCommand(client, write))
 	adm.AddCommand(status, inspect, mutateCommand("hold", "Hold recipients of a job (all when none is named)", client, write),
-		mutateCommand("release", "Release the operator hold of recipients of a job (all when none is named)", client, write))
+		mutateCommand("release", "Release a hold of recipients of a job (all when none is named)", client, write))
 	root.AddCommand(adm)
 }
 
@@ -188,11 +188,19 @@ func mutateCommand(name, short string, client func(*cobra.Command) (*admin.Clien
 	cmd.Flags().StringVar(&m.ExpectedVersion, "version", "", "the job version inspect showed; a changed job is refused")
 	cmd.Flags().IntSliceVar(&m.Recipients, "recipient", nil, "recipient index (repeatable; default every recipient)")
 
+	if name == "release" {
+		cmd.Flags().StringVar(&m.Lock, "lock", "", "the lock to release: operator (default) or quarantine, the hold of the acceptance")
+	}
+
 	return cmd
 }
 
 func writeJob(w io.Writer, j admin.Job) {
 	_, _ = fmt.Fprintf(w, "queue ID %s version %s accepted %s size %d held %t\nfrom <%s>\n", j.QueueID, j.Version, j.AcceptedAt.Format("2006-01-02T15:04:05Z"), j.Size, j.Held, j.From)
+
+	if j.Hold != nil {
+		_, _ = fmt.Fprintf(w, "held at acceptance by %s: %q\n", j.Hold.Source, j.Hold.Reason)
+	}
 
 	for _, r := range j.Recipients {
 		_, _ = fmt.Fprintf(w, "%3d <%s> route %s state %s attempts %d", r.Index, r.Address, r.Route, r.State, r.Attempts)

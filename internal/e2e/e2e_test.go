@@ -2034,6 +2034,63 @@ func TestConfidentialForward(t *testing.T) {
 	}
 }
 
+// TestAcceptanceHold (M13.1): a message an access map holds is accepted and
+// not delivered, also after every role was killed and started again. With the
+// hold area full the next one is refused temporarily, while other mail goes
+// on. The release by name delivers it.
+func TestAcceptanceHold(t *testing.T) {
+	e := startConfig(t, "1m", func(cfg, _ string) string {
+		return strings.Replace(cfg, `    core.hostname: "mx.example.test"`+"\n", `    core.hostname: "mx.example.test"`+`
+    queue.hold:
+      queue.max_messages: 1
+    lookup.maps:
+      suspicious:
+        lookup.type: static
+        lookup.entries:
+          "bad@example.org": ["HOLD known sender"]
+    smtpd.mail_from_rules:
+      - smtpd.id: suspicious
+        smtpd.use: access_map
+        smtpd.map_ref: suspicious
+    smtpd.mail_from_default: permit
+`, 1) + fmt.Sprintf("admin.roles:\n  ops:\n    admin.permissions: [inspect, queue_mutate]\n    admin.users: [\"%d\"]\n", os.Getuid())
+	})
+
+	reply := send(t, e.dial(), "bad@example.org", []string{"user@example.test"}, message)
+	expect(t, reply, "250 2.0.0 Queued as ")
+	qid := strings.TrimPrefix(reply, "250 2.0.0 Queued as ")
+
+	expect(t, send(t, e.dial(), "bad@example.org", []string{"user@example.test"}, message), "452 4.3.1")
+	expect(t, send(t, e.dial(), "good@example.org", []string{"user@example.test"}, message), "250 ")
+
+	e.lmtp.wait(t, 1)
+
+	for _, r := range roles {
+		e.kill(r)
+	}
+
+	for _, r := range roles {
+		e.restart(r)
+	}
+
+	expect(t, send(t, e.dialWhenReady(), "good@example.org", []string{"user@example.test"}, message), "250 ")
+
+	if got := e.lmtp.wait(t, 2); got[0].from == "bad@example.org" || got[1].from == "bad@example.org" {
+		t.Fatal("a held message was delivered")
+	}
+
+	j := e.inspect(qid)
+	if !j.Held || !slices.Equal(j.Recipients[0].Locks, []string{"quarantine"}) || j.Hold.Source != "rule:suspicious" || j.Hold.Reason != "known sender" {
+		t.Fatalf("inspect: %+v", j)
+	}
+
+	e.adminOK(`"changed": [`, "release", qid, "--reason", "checked", "--version", j.Version, "--lock", "quarantine")
+
+	if got := e.lmtp.wait(t, 3); got[2].from != "bad@example.org" {
+		t.Errorf("after the release: %+v", got[2].from)
+	}
+}
+
 // TestSoftBounce (M3.5 WP-6b): with core.soft_bounce, a relay refusal at
 // RCPT is 450 4.7.1, and a permanent refusal by the next hop is retried
 // instead of bounced: the second attempt delivers and the sender gets no

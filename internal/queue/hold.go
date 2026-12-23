@@ -5,10 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 // Hold locks (ARCHITECTURE §5 "Confirmed hold rule"). A recipient is held
@@ -31,22 +28,6 @@ type AcceptHold struct {
 	Source string `json:"source"`
 	// Reason is the filter's or operator's text, for people only.
 	Reason string `json:"reason,omitempty"`
-}
-
-// MaxHoldText bounds each text of an AcceptHold.
-const MaxHoldText = 256
-
-// Valid reports printable texts within the bounds and a named source.
-func (h *AcceptHold) Valid() bool {
-	if h == nil {
-		return true
-	}
-
-	bad := func(s string) bool {
-		return len(s) > MaxHoldText || !utf8.ValidString(s) || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
-	}
-
-	return h.Source != "" && !bad(h.Source) && !bad(h.Reason)
 }
 
 // HoldLimits bound what is held at acceptance; zero values bound nothing. A

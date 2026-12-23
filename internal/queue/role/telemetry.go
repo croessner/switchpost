@@ -56,8 +56,10 @@ type telemetry struct {
 	heldBytes         *metrics.Gauge
 	heldOldest        *metrics.Gauge
 	capBytes          *metrics.Gauge
-	capMessages       *metrics.Gauge
-	now               func() time.Time
+	// holdBytes and holdMessages are the limits of the hold area (M13.1).
+	holdBytes, holdMessages *metrics.Gauge
+	capMessages             *metrics.Gauge
+	now                     func() time.Time
 	// unread is set while the backlog cannot be read: one warning at
 	// the first failure, one note at recovery.
 	unread bool
@@ -100,6 +102,8 @@ func newTelemetry(log *slog.Logger, reg *metrics.Registry) *telemetry {
 		heldOldest:   reg.Gauge("switchpost_queue_hold_oldest_seconds", "How long the oldest held recipient has been held."),
 		capBytes:     reg.Gauge("switchpost_queue_capacity_bytes", "Configured queue.max_bytes, for capacity alerts."),
 		capMessages:  reg.Gauge("switchpost_queue_capacity_messages", "Configured queue.max_messages, for capacity alerts."),
+		holdBytes:    reg.Gauge("switchpost_queue_hold_capacity_bytes", "Configured queue.hold queue.max_bytes, 0 without a limit."),
+		holdMessages: reg.Gauge("switchpost_queue_hold_capacity_messages", "Configured queue.hold queue.max_messages, 0 without a limit."),
 		now:          time.Now,
 	}
 }
@@ -351,6 +355,12 @@ func (t *telemetry) onBindingWait(qid, route, bound, current string) {
 func (t *telemetry) onProbe(route, result string) {
 	t.probes.Inc(route, result)
 	t.log.Info("endpoint probe", "route", route, "result", result)
+}
+
+// holdCapacity exports the limits of the hold area.
+func (t *telemetry) holdCapacity(l queue.HoldLimits) {
+	t.holdBytes.Set(float64(l.MaxBytes))
+	t.holdMessages.Set(float64(l.MaxMessages))
 }
 
 // capacity exports the configured queue limits.

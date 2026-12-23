@@ -207,14 +207,24 @@ type Status struct {
 // Job is GET /v1/jobs/{qid}: the job's envelope metadata and per-recipient
 // state, never its content.
 type Job struct {
-	QueueID     string      `json:"queue_id"`
-	Version     string      `json:"version"`
-	From        string      `json:"from"`
-	Size        int64       `json:"size"`
-	AcceptedAt  time.Time   `json:"accepted_at"`
-	MaxAttempts int64       `json:"max_attempts"`
-	Held        bool        `json:"held"`
-	Recipients  []Recipient `json:"recipients"`
+	QueueID     string    `json:"queue_id"`
+	Version     string    `json:"version"`
+	From        string    `json:"from"`
+	Size        int64     `json:"size"`
+	AcceptedAt  time.Time `json:"accepted_at"`
+	MaxAttempts int64     `json:"max_attempts"`
+	Held        bool      `json:"held"`
+	// Hold says who held the job at its acceptance and why, also after the
+	// release (M13.1).
+	Hold       *Hold       `json:"hold,omitempty"`
+	Recipients []Recipient `json:"recipients"`
+}
+
+// Hold is the rule or filter that held a job at its acceptance, with the
+// filter's text.
+type Hold struct {
+	Source string `json:"source"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // Recipient is one recipient of a Job.
@@ -244,6 +254,9 @@ type Mutation struct {
 	Reason          string `json:"reason"`
 	ExpectedVersion string `json:"expected_version"`
 	Recipients      []int  `json:"recipients,omitempty"`
+	// Lock is the lock to release: operator (the default) or quarantine, the
+	// hold of the acceptance. A hold sets the operator's only.
+	Lock string `json:"lock,omitempty"`
 }
 
 // Result answers a mutation: the recipients that changed and the job's
@@ -274,6 +287,10 @@ func view(j queue.Job) Job {
 	out := Job{
 		QueueID: j.QID, Version: Version(j), From: j.Env.From, Size: j.Len, AcceptedAt: j.AcceptedAt.UTC(),
 		MaxAttempts: j.MaxAttempts, Held: j.Held, Recipients: make([]Recipient, len(j.Rcpts)),
+	}
+
+	if h := j.Env.Hold; h != nil {
+		out.Hold = &Hold{Source: h.Source, Reason: h.Reason}
 	}
 
 	for i, r := range j.Rcpts {

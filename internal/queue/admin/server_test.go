@@ -459,6 +459,45 @@ func TestReleaseKeepsOtherLocks(t *testing.T) {
 	}
 }
 
+// TestReleaseQuarantine (M13.1): the hold of an acceptance is released only by
+// its name, with a reason in the audit, and stays in the job's view; a hold
+// never sets it.
+func TestReleaseQuarantine(t *testing.T) {
+	h := newHarness(t)
+
+	if _, err := h.store.HoldRecipients(context.Background(), "Q1", []int{0}, queue.LockQuarantine); err != nil {
+		t.Fatal(err)
+	}
+
+	j, _, _ := h.store.Job(context.Background(), "Q1")
+	v := Version(j)
+
+	r := h.mutated("/v1/jobs/Q1/release", Mutation{Reason: "r", ExpectedVersion: v}, []int{})
+	r = h.mutated("/v1/jobs/Q1/release", Mutation{Reason: "checked by hand", ExpectedVersion: r.Version, Lock: "quarantine"}, []int{0})
+
+	if j, _, _ := h.store.Job(context.Background(), "Q1"); len(j.Rcpts[0].Locks) != 0 {
+		t.Fatalf("locks: %v", j.Rcpts[0].Locks)
+	}
+
+	if !strings.Contains(h.logs.String(), `"lock":"quarantine","reason":"checked by hand"`) {
+		t.Errorf("audit: %s", h.logs.String())
+	}
+
+	for _, m := range []struct {
+		path string
+		lock string
+	}{{"hold", "quarantine"}, {"release", "integrity"}} {
+		if code, b := h.do(300, http.MethodPost, "/v1/jobs/Q1/"+m.path, Mutation{Reason: "r", ExpectedVersion: r.Version, Lock: m.lock}); code != http.StatusBadRequest {
+			t.Errorf("%s of %s: %d %s", m.path, m.lock, code, b)
+		}
+	}
+
+	j.Env.Hold = &queue.AcceptHold{Source: "milter:scan", Reason: "bad"}
+	if got := view(j).Hold; got == nil || *got != (Hold{Source: "milter:scan", Reason: "bad"}) {
+		t.Errorf("view %+v", got)
+	}
+}
+
 // TestLocksFull: a recipient at the lock limit refuses another hold.
 func TestLocksFull(t *testing.T) {
 	h := newHarness(t)

@@ -48,6 +48,8 @@ type Reports struct {
 	// core.postmaster); empty discards such a report with a log (M3.5
 	// WP-4).
 	DoubleBounce string
+	// Postmaster receives the digest of the hold area (M13.1).
+	Postmaster string
 	// MaxAge bounds how long an obligation that cannot be reported is
 	// kept past its job's lifetime: the effective DSN lifetime
 	// (queue.dsn_max_age, else queue.max_age). Zero keeps it (M3.5 WP-4).
@@ -798,6 +800,33 @@ func fieldLine(line []byte) bool {
 	return true
 }
 
+// HoldDigest sends the postmaster the digest of the hold area (M13.1) and
+// returns a fixed reason when it did not. The digest has the null reverse-path
+// and belongs to no job, so its own failure causes neither a report nor
+// another digest.
+func (s *Service) HoldDigest(ctx context.Context, n dsn.HoldNotice) string {
+	cfg := s.reportsOf(ctx)
+	if cfg == nil || cfg.Postmaster == "" {
+		return "digest.no_destination"
+	}
+
+	n.Hostname, n.To = cfg.Hostname, cfg.Postmaster
+
+	b, err := dsn.BuildHoldNotice(n)
+	if err != nil {
+		return "digest.invalid_destination"
+	}
+
+	route, ok := cfg.Route(cfg.Postmaster)
+	if !ok {
+		return "digest.no_route"
+	}
+
+	_, reason := s.submitReport(ctx, cfg.Postmaster, route, nil, b, false)
+
+	return reason
+}
+
 // submitReport hands the report to cleanup's system path and returns the
 // report's queue ID, or a fixed reason when it was not published.
 func (s *Service) submitReport(ctx context.Context, to, route string, link *queuewire.ReportOf, b dsn.Built, requireTLS bool) (string, string) {
@@ -829,7 +858,7 @@ func (s *Service) submitReport(ctx context.Context, to, route string, link *queu
 		Recipients: []cleanupwire.Recipient{{Original: to, Effective: to, Route: route}},
 		// A report to a UTF-8 sender is an SMTPUTF8 message (RFC 6533;
 		// M3.6 WP-3c).
-		EightBit: b.EightBit, SMTPUTF8: b.UTF8, RequireTLS: requireTLS, Report: link, Deadline: deadline,
+		EightBit: b.EightBit, SMTPUTF8: b.UTF8, RequireTLS: requireTLS, Report: link, Notice: link == nil, Deadline: deadline,
 	}
 
 	if err := writeFlush(c, cleanupwire.OpBegin, begin); err != nil {

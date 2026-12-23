@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -63,6 +64,7 @@ const (
 	CodeReleased  = "released"   // acceptance already released
 	CodeConflict  = "conflict"   // data differs from the stored data
 	CodeFull      = "full"       // queue capacity reached
+	CodeHoldFull  = "hold_full"  // no room for a message to be held; nothing changed
 	CodeRateLimit = "rate_limit" // an admission quota refused the publication; nothing changed
 	CodeOverLimit = "over_limit" // the message alone exceeds an admission limit; nothing changed
 	// CodeCopyConflict: the prepared copy's branch was accepted with other
@@ -365,8 +367,45 @@ func printable(v string, limit int, empty bool) bool {
 	return true
 }
 
+// Hold says who held a message at its acceptance and why (M13.1).
+type Hold struct {
+	Source string `json:"source"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// MaxHoldText bounds each text of a Hold.
+const MaxHoldText = 256
+
+// HoldText makes a source's or filter's text fit a Hold: valid, printable and
+// within the bound.
+func HoldText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			return '?'
+		}
+
+		return r
+	}, s)
+
+	for len(s) > MaxHoldText {
+		_, n := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-n]
+	}
+
+	return s
+}
+
+// ValidHold reports a hold whose source is named and whose texts are as
+// HoldText leaves them; none is valid.
+func ValidHold(h *Hold) bool {
+	return h == nil || h.Source != "" && HoldText(h.Source) == h.Source && HoldText(h.Reason) == h.Reason
+}
+
 // Envelope is a message's envelope.
 type Envelope struct {
+	// Hold publishes the message held; an older queue refuses it as an
+	// unknown field.
+	Hold       *Hold       `json:"hold,omitempty"`
 	From       string      `json:"from"`
 	Recipients []Recipient `json:"recipients"`
 	EightBit   bool        `json:"eight_bit,omitempty"`

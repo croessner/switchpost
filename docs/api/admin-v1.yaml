@@ -309,9 +309,18 @@ components:
         accepted_at: {type: string, format: date-time}
         max_attempts: {type: integer}
         held: {type: boolean}
+        hold: {$ref: "#/components/schemas/Hold"}
         recipients:
           type: array
           items: {$ref: "#/components/schemas/Recipient"}
+    Hold:
+      type: object
+      additionalProperties: false
+      description: "The rule or filter that held the job at its acceptance; it stays after the release."
+      required: [source]
+      properties:
+        source: {type: string}
+        reason: {type: string, description: "The filter's own text."}
     Recipient:
       type: object
       additionalProperties: false
@@ -370,6 +379,7 @@ components:
           type: array
           maxItems: 10000
           items: {type: integer, minimum: 0}
+        lock: {type: string, enum: [operator, quarantine], description: "The lock to release: the operator's (default) or the hold of the acceptance. A hold sets the operator's only."}
     Result:
       type: object
       additionalProperties: false

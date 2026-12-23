@@ -159,7 +159,7 @@ type headerAccess struct {
 // one refusal refuses, then one failure or deferral defers, and only
 // mailboxes that are all permitted permit. A message whose From cannot be
 // read is refused, or it would pass a list that names its author.
-func (a *headerAccess) decide(ctx context.Context, r *rules, f sessionFacts, id string, from, sender []string, parsed bool) string {
+func (a *headerAccess) decide(ctx context.Context, r *rules, f sessionFacts, id, mode string, from, sender []string, parsed bool) string {
 	if !parsed {
 		return "reject"
 	}
@@ -179,6 +179,10 @@ func (a *headerAccess) decide(ctx context.Context, r *rules, f sessionFacts, id 
 			permitted++
 		case "continue":
 		default:
+			if r.held(f, id, mode, act) {
+				continue
+			}
+
 			// PREPEND cannot act on a message whose header has ended.
 			result = "defer"
 		}

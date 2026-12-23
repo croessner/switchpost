@@ -272,6 +272,10 @@ func (r *rules) headers(ctx context.Context, f sessionFacts, scan *headerScan) (
 
 		action := h.decide(ctx, rule)
 
+		if r.held(f, rule.check.id, rule.check.mode, action) {
+			continue
+		}
+
 		attrs := []any{"rule", rule.check.id, "index", i, "listener", f.listener, "from_count", len(h.from), "sender_count", len(h.sender), "result", action}
 
 		switch {
@@ -329,7 +333,7 @@ func (h *headerRun) decide(ctx context.Context, rule *headerRule) string {
 	case rule.ext != nil:
 		return h.r.headerLuaAction(ctx, rule, h.f, h.scan)
 	case rule.access != nil:
-		return rule.access.decide(ctx, h.r, h.f, rule.check.id, h.from, h.sender, h.parsed)
+		return rule.access.decide(ctx, h.r, h.f, rule.check.id, rule.check.mode, h.from, h.sender, h.parsed)
 	case rule.action != "":
 		switch hit, ok := rule.cond.matches(h.f, h.fields); {
 		case !ok:

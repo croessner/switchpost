@@ -19,8 +19,12 @@ import (
 
 // adminJob is the part of the inspect answer the test reads.
 type adminJob struct {
-	Version    string `json:"version"`
-	Held       bool   `json:"held"`
+	Version string `json:"version"`
+	Held    bool   `json:"held"`
+	Hold    struct {
+		Source string `json:"source"`
+		Reason string `json:"reason"`
+	} `json:"hold"`
 	Recipients []struct {
 		State string   `json:"state"`
 		Locks []string `json:"locks"`

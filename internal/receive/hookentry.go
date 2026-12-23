@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,9 +25,22 @@ type hookReg struct {
 	data bool // a subscription for the data stage
 }
 
-// hookLimits are what SwitchPost carries out at inbound stages; other
-// actions make a patch invalid (configuration refuses their grants).
-var hookLimits = hooks.Limits{Actions: map[string]bool{hooks.ActionAccept: true, hooks.ActionReject: true, hooks.ActionDisconnect: true}}
+// hookLimits are what SwitchPost carries out for a subscription at an inbound
+// stage; other actions make a patch invalid. A scanner quarantines or
+// discards only where a grant names the action (M13.1): an /action grant
+// without values does not. Discarding at rcpt would drop one recipient's
+// reporting obligation.
+func hookLimits(sub hooks.Subscription, stage string) hooks.Limits {
+	l := hooks.Limits{Actions: map[string]bool{hooks.ActionAccept: true, hooks.ActionReject: true, hooks.ActionDisconnect: true}}
+
+	for _, a := range []string{hooks.ActionQuarantine, hooks.ActionDiscard} {
+		l.Actions[a] = (a == hooks.ActionQuarantine || stage != hooks.StageRcpt) && slices.ContainsFunc(sub.Grants, func(g hooks.Grant) bool {
+			return len(g.Path) == 1 && g.Path[0] == "action" && slices.Contains(g.Values, a)
+		})
+	}
+
+	return l
+}
 
 // openHooks builds the registrations of an instance.
 func openHooks(_ string, ic config.Instance, tlsProfiles map[string]config.TLSProfile) (map[string]*hookReg, []func(), error) {
@@ -246,7 +260,7 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 		return h.failed(idx, "", err)
 	}
 
-	res, err := sub.Check(stage, orig, patch, hookLimits)
+	res, err := sub.Check(stage, orig, patch, hookLimits(sub, stage))
 	if err != nil {
 		// §6.2: an invalid patch is logged with its request identifier.
 		return h.failed(idx, hooks.CauseInvalidPatch+" (request "+id+")", err)
@@ -260,6 +274,13 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 	if !req.observe {
 		if err := h.apply(ctx, stage, req, hs, orig, root); err != nil {
 			return h.failed(idx, hooks.CauseInvalidPatch, err)
+		}
+
+		switch source := "hook:" + h.r.Name; action {
+		case hooks.ActionQuarantine:
+			req.facts.prepend.hold(source, "")
+		case hooks.ActionDiscard:
+			req.facts.prepend.discardMessage(source)
 		}
 	}
 

@@ -256,7 +256,7 @@ Inherited flags:
 
 ## switchpost-queue admin release
 
-Release the operator hold of recipients of a job (all when none is named).
+Release a hold of recipients of a job (all when none is named).
 
 ```text
 switchpost-queue admin release QUEUE-ID --reason TEXT --version VERSION [flags]
@@ -266,6 +266,7 @@ Flags:
 
 | Flag | Meaning |
 |---|---|
+| `--lock string` | the lock to release: operator (default) or quarantine, the hold of the acceptance |
 | `--reason string` | audited reason (1 to 200 characters) |
 | `--recipient intSlice` | recipient index (repeatable; default every recipient) |
 

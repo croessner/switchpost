@@ -613,6 +613,10 @@ type Instance struct {
 	LuaBudget   LuaBudget             `cfg:"lua.budget,reload=next_transaction,view=receive|cleanup|queue|deliver"`
 	LuaBindings map[string]LuaBinding `cfg:"lua.bindings,max=256,reload=next_transaction,view=receive|cleanup|queue|deliver"`
 	LuaCalls    []LuaCall             `cfg:"lua.calls,max=256,reload=next_transaction,view=receive|cleanup|queue|deliver"`
+	// HoldSources and DiscardSources are the filters whose quarantine holds
+	// a message at its acceptance and whose DISCARD drops it (M13.1).
+	HoldSources    []FilterSource `cfg:"smtpd.hold_sources,max=64,reload=next_transaction,view=receive"`
+	DiscardSources []FilterSource `cfg:"smtpd.discard_sources,max=64,reload=next_transaction,view=receive"`
 	// LookupParallel bounds concurrent external lookups of the instance;
 	// LookupWaiting more wait at most LookupWait for a slot.
 	LookupParallel int64    `cfg:"lookup.max_parallel,min=1,max=10000,default=64,reload=next_transaction,view=receive|deliver"`
@@ -678,6 +682,10 @@ type Instance struct {
 	HandoffTimeout Duration    `cfg:"queue.handoff_timeout,min=1s,max=10m,default=10s,reload=next_transaction,view=receive|cleanup|queue"`
 	Retry          Retry       `cfg:"queue.retry,reload=next_attempt,view=queue"`
 	Concurrency    Concurrency `cfg:"queue.concurrency,reload=next_attempt,view=queue"`
+	// Hold bounds and watches what is held (M13.1); HoldNotifyByMail sends
+	// the postmaster a digest beside the log and the gauges.
+	Hold             HoldArea `cfg:"queue.hold,reload=restart,view=queue"`
+	HoldNotifyByMail bool     `cfg:"queue.hold_notify_by_mail_enabled,default=false,reload=restart,view=queue"`
 	// GRPCRelay is the instance's gRPC relay listener (M8.1). The limits
 	// beside it bound the handoffs of one process: MaxActive those under way,
 	// received in the receive role and sent in deliver; the others are the
@@ -1657,7 +1665,7 @@ type MailFromRule struct {
 	// Mode observe logs the intended result and continues.
 	Mode   string        `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
 	When   MailCondition `cfg:"smtpd.when,reload=next_transaction"`
-	Action string        `cfg:"smtpd.action,enum=permit|reject|defer,reload=next_transaction"`
+	Action string        `cfg:"smtpd.action,enum=permit|reject|defer|hold,reload=next_transaction"`
 	// Use sender_login requires a map entry for the envelope sender that
 	// lists the session's account.
 	// Use access_map looks up the sender address, then its domain.
@@ -1705,7 +1713,7 @@ type StageRule struct {
 	ID               string          `cfg:"smtpd.id,maxlen=64,reload=parent"`
 	Mode             string          `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=parent"`
 	When             StageCondition  `cfg:"smtpd.when,reload=parent"`
-	Action           string          `cfg:"smtpd.action,enum=permit|reject|defer,reload=parent"`
+	Action           string          `cfg:"smtpd.action,enum=permit|reject|defer|hold,reload=parent"`
 	PolicyServiceRef string          `cfg:"smtpd.policy_service_ref,maxlen=255,reload=parent"`
 	NauthilusRef     string          `cfg:"smtpd.nauthilus_ref,maxlen=255,reload=parent"`
 	MilterRef        string          `cfg:"smtpd.milter_ref,maxlen=255,reload=parent"`
@@ -1715,6 +1723,26 @@ type StageRule struct {
 	// entry whose failure the operator accepts.
 	OnError string `cfg:"smtpd.on_error,enum=defer|continue,reload=parent"`
 	LuaRef  string `cfg:"smtpd.lua_ref,maxlen=255,reload=parent"`
+}
+
+// HoldArea are the limits of messages held at acceptance and the thresholds
+// that warn of the area. Nothing in it releases or discards mail.
+type HoldArea struct {
+	MaxMessages     int64    `cfg:"queue.max_messages,min=0,max=1000000000,default=10000,reload=parent"`
+	MaxBytes        int64    `cfg:"queue.max_bytes,min=0,max=1125899906842624,default=10737418240,reload=parent"`
+	WarningPercent  int64    `cfg:"queue.warning_percent,min=1,max=100,default=80,reload=parent"`
+	CriticalPercent int64    `cfg:"queue.critical_percent,min=1,max=100,default=95,reload=parent"`
+	WarningAge      Duration `cfg:"queue.warning_age,min=1m,max=8760h,default=24h,reload=parent"`
+	RepeatInterval  Duration `cfg:"queue.repeat_interval,min=1m,max=168h,default=1h,reload=parent"`
+	NotifyInterval  Duration `cfg:"queue.notify_interval,min=10m,max=168h,default=1h,reload=parent"`
+}
+
+// FilterSource is a filter with a right over the whole message.
+type FilterSource struct {
+	MilterRef string `cfg:"smtpd.milter_ref,required,maxlen=255,reload=parent"`
+	// Stage is where the filter may use it; a Milter quarantines at the end
+	// of the message only.
+	Stage string `cfg:"smtpd.stage,enum=inbound.end_of_message,default=inbound.end_of_message,reload=parent"`
 }
 
 // MilterFilter is one milter.filters entry. The protocol does not
@@ -1936,7 +1964,7 @@ type HeaderRule struct {
 	ID     string          `cfg:"smtpd.id,maxlen=64,reload=next_transaction"`
 	Mode   string          `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
 	When   HeaderCondition `cfg:"smtpd.when,reload=next_transaction"`
-	Action string          `cfg:"smtpd.action,enum=permit|reject|defer,reload=next_transaction"`
+	Action string          `cfg:"smtpd.action,enum=permit|reject|defer|hold,reload=next_transaction"`
 	Use    string          `cfg:"smtpd.use,enum=header_sender_login|access_map,reload=next_transaction"`
 	MapRef string          `cfg:"smtpd.map_ref,maxlen=255,reload=next_transaction"`
 	// Key is what an access map is asked with.
@@ -1982,7 +2010,7 @@ type RcptRule struct {
 	ID     string        `cfg:"smtpd.id,maxlen=64,reload=next_transaction"`
 	Mode   string        `cfg:"smtpd.mode,enum=enforce|observe,default=enforce,reload=next_transaction"`
 	When   RcptCondition `cfg:"smtpd.when,reload=next_transaction"`
-	Action string        `cfg:"smtpd.action,enum=permit|reject|defer,reload=next_transaction"`
+	Action string        `cfg:"smtpd.action,enum=permit|reject|defer|hold,reload=next_transaction"`
 	// Use access_map looks up the recipient address, then its domain.
 	// The unknown_* uses (M5) check DNS: the recipient domain like
 	// unknown_sender_domain, the HELO name for an address or MX, the

@@ -79,6 +79,7 @@ Initial warning thresholds are 80% of configured hold capacity or 24 hours of co
 | `switchpost_queue_hold_messages` | Count each message with at least one held recipient once |
 | `switchpost_queue_hold_bytes` | Measure storage occupied by holds, counting shared content only once |
 | `switchpost_queue_hold_oldest_seconds` | Elapsed time since the earliest active hold began, zero if none are active |
+| `switchpost_queue_hold_capacity_messages`, `switchpost_queue_hold_capacity_bytes` | The limits of `queue.hold`, zero without one (M13.1) |
 
 Measure each shared queue’s inventory once. Across disjoint partitions sum counts and bytes and take the maximum duration. A missing measurement does not indicate an empty queue. Restarts must never shorten the reported hold duration.
 

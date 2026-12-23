@@ -298,6 +298,10 @@ func (r *rules) accessCheck(ctx context.Context, f sessionFacts, rule, mapName s
 			field, _ := config.AccessPrepend(v)
 
 			return prependAction + field
+		case action == holdAction:
+			_, text, _ := strings.Cut(v, " ")
+
+			return holdText + strings.TrimSpace(text)
 		}
 
 		return action
@@ -623,7 +627,7 @@ func (r *rules) rcptStatic(ctx context.Context, f sessionFacts, rcpt, target str
 		}
 
 		action := r.rcptAction(ctx, b, c, f, rcpt, target, final)
-		if _, ok := strings.CutPrefix(action, prependAction); ok || action == "continue" || c.mode == "observe" {
+		if goesOn(action) || action == "continue" || c.mode == "observe" {
 			continue
 		}
 

@@ -350,7 +350,7 @@ func (s *Service) message(ctx context.Context, c *ipc.Conn, m ipc.Message, batch
 	b.Recipients = append(batch, b.Recipients...)
 
 	// Only the queue manager's role carries a report link.
-	valid := func(b cleanupwire.Begin) bool { return b.Report == nil && validBegin(b) }
+	valid := func(b cleanupwire.Begin) bool { return b.Report == nil && !b.Notice && validBegin(b) }
 	if system {
 		valid = validSystemBegin
 	}
@@ -415,6 +415,8 @@ type msg struct {
 	dkim2 bool
 	// received is the size a service handed over (cleanupwire.End.Received).
 	received int64
+	// hold is receive's hold of the message (M13.1).
+	hold *queuewire.Hold
 	// scanDKIM2 marks DKIM2 fields the streaming scan read.
 	scanDKIM2 bool
 	// tlsOptional marks a stored message tagged "TLS-Required: No".
@@ -696,7 +698,7 @@ func (m *msg) closeStream(cr *ipc.ContentReader, err error, rawLen int64, raw, s
 		return 0, "", verdict
 	}
 
-	m.dkim2, m.received = end.DKIM2 || m.scanDKIM2, end.Received
+	m.dkim2, m.received, m.hold = end.DKIM2 || m.scanDKIM2, end.Received, end.Hold
 
 	if !queueOK {
 		return 0, "", streamQueueLost
@@ -721,7 +723,7 @@ func endFrame(cr *ipc.ContentReader, rawLen int64, raw hash.Hash) (cleanupwire.E
 	last, _ := cr.Last()
 
 	var end cleanupwire.End
-	if ipc.DecodeBody(last, &end) != nil || end.Length != rawLen || end.SHA256 != hex.EncodeToString(raw.Sum(nil)) {
+	if ipc.DecodeBody(last, &end) != nil || end.Length != rawLen || end.SHA256 != hex.EncodeToString(raw.Sum(nil)) || !queuewire.ValidHold(end.Hold) {
 		return end, false
 	}
 
@@ -761,7 +763,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 		err      = werr
 	)
 	if err == nil {
-		env := queuewire.Envelope{Trace: m.b.Trace, Provenance: m.b.Provenance, Service: m.b.Service, ServiceBytes: m.received, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
+		env := queuewire.Envelope{Hold: m.hold, Trace: m.b.Trace, Provenance: m.b.Provenance, Service: m.b.Service, ServiceBytes: m.received, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
 		op, code, err = call(m.q, queuewire.OpPublish, queuewire.Publish{Acceptance: m.acc, Envelope: env, RecipientCount: len(m.b.Recipients), Length: length, SHA256: sum}, &r)
 	}
 
@@ -787,6 +789,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 // quotaRefusal maps the queue's quota refusals to cleanup's reasons.
 var quotaRefusal = map[string]string{
 	queuewire.CodeRateLimit: "cleanup.rate_limited",
+	queuewire.CodeHoldFull:  "cleanup.hold_full",
 	queuewire.CodeOverLimit: "cleanup.over_limit",
 	// The branch was accepted with other bytes (M6.1).
 	queuewire.CodeCopyConflict: "cleanup.copy_conflict",
@@ -1041,7 +1044,7 @@ func validPrepared(b cleanupwire.Begin) bool {
 // own (RFC 3461 §6.1) and plain recipients. REQUIRETLS may be set: a
 // report on a REQUIRETLS message carries it (RFC 8689 §5, M3.5 WP-5a).
 func validSystemBegin(b cleanupwire.Begin) bool {
-	if !queuewire.ValidReportOf(b.Report) || !sessionless(b) {
+	if b.Notice == (b.Report != nil) || b.Report != nil && !queuewire.ValidReportOf(b.Report) || !sessionless(b) {
 		return false
 	}
 

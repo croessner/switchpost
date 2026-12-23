@@ -1909,3 +1909,31 @@ func TestWireLeaseReportKind(t *testing.T) {
 		}
 	}
 }
+
+// TestHoldDigest (M13.1): the digest goes through cleanup like a report, with
+// the null reverse-path and no hold, and its own failure owes nobody anything.
+func TestHoldDigest(t *testing.T) {
+	f, rl := reportFixtureWith(t, nil, func(r *Reports) { r.Postmaster = "ops@x.test" })
+	ctx := context.Background()
+
+	if reason := f.svc.HoldDigest(ctx, dsn.HoldNotice{Instance: "mx", Messages: 3, Now: time.Now()}); reason != "" {
+		t.Fatal(reason)
+	}
+
+	ids, err := f.store.Contract().Jobs(ctx, "", 10)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("jobs %v %v", ids, err)
+	}
+
+	j, _ := f.store.Job(ids[0])
+	if j.Env.From != "" || j.Env.Report != nil || j.Env.Hold != nil || len(j.Env.Recipients) != 1 || j.Env.Recipients[0].Effective != "ops@x.test" {
+		t.Fatalf("digest %+v", j.Env)
+	}
+
+	failOne(t, f, string(ids[0]))
+	f.svc.reportRound(ctx, &reporter{next: map[queue.QueueID]time.Time{}, wait: map[queue.QueueID]time.Duration{}})
+
+	if left, err := f.store.Contract().Jobs(ctx, "", 10); err != nil || len(left) > 1 || len(rl.reports()) != 0 {
+		t.Errorf("after its failure: jobs %v, reports %+v, %v", left, rl.reports(), err)
+	}
+}

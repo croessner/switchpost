@@ -159,6 +159,9 @@ type Begin struct {
 	// original job's recipients; such a message has origin system and no
 	// session facts (M3.5 WP-2).
 	Report *queuewire.ReportOf `json:"report_of,omitempty"`
+	// Notice marks a message of the queue manager about itself, the digest of
+	// the hold area (M13.1); it is no report.
+	Notice bool `json:"notice,omitempty"`
 	// MaxReceived is smtpd.max_received_headers: cleanup refuses content
 	// with more outer Received fields (RFC 5321 §6.3); 0 from an older
 	// receive takes 100.
@@ -197,6 +200,9 @@ type End struct {
 	// Received is the length before any change, for the quota of
 	// Begin.Service; absent without one.
 	Received int64 `json:"received,omitempty"`
+	// Hold holds the message at its acceptance (M13.1); an older cleanup
+	// refuses the field as unknown.
+	Hold *queuewire.Hold `json:"hold,omitempty"`
 }
 
 // Released answers End when the message is durably published.

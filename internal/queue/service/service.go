@@ -633,6 +633,7 @@ func code(err error) string {
 		{queue.ErrAborted, queuewire.CodeAborted},
 		{queue.ErrReleased, queuewire.CodeReleased},
 		{queue.ErrConflict, queuewire.CodeConflict},
+		{queue.ErrHoldFull, queuewire.CodeHoldFull}, // an ErrFull as well
 		{queue.ErrFull, queuewire.CodeFull},
 		{queue.ErrRateLimitExceeded, queuewire.CodeOverLimit},
 		{queue.ErrRateLimited, queuewire.CodeRateLimit},

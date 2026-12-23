@@ -172,7 +172,12 @@ func (st *stage) decide(ctx context.Context, r *rules, f stageFacts, req extRequ
 			continue
 		}
 
-		if res := st.apply(ctx, b, r, i, req); res.action != "continue" && !cond.note(res.action) {
+		res := st.apply(ctx, b, r, i, req)
+		if r.held(f.sessionFacts, c.id, c.mode, res.action) {
+			continue
+		}
+
+		if res.action != "continue" && !cond.note(res.action) {
 			return final(res.action, "rule "+c.id, i)
 		}
 	}

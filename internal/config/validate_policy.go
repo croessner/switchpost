@@ -986,6 +986,11 @@ func validateStage(in Instance, rules []StageRule, p Path, kind, hookStage, luaL
 
 		validateEntry(in, entryRefs{r.Action, r.PolicyServiceRef, r.NauthilusRef, r.MilterRef, r.HookRef, r.OnError, r.Overrides, r.LuaRef, r.Mode}, rp, "smtpd.action", fail)
 		validateHookEntry(in, r.HookRef, hookStage, rp, fail)
+
+		if r.Action == "hold" && (hookStage == "connect" || hookStage == "ehlo") {
+			fail(CodeConflict, rp.Child("smtpd.action"), "permit, reject or defer: there is no message to hold yet")
+		}
+
 		validateLuaEntry(in, r.LuaRef, luaList, rp, fail)
 
 		wp := rp.Child("smtpd.when")
@@ -1540,6 +1545,8 @@ func AccessAction(v string) (string, bool) {
 		return "reject", true
 	case "DEFER":
 		return "defer", true
+	case "HOLD":
+		return "hold", true
 	default:
 		return "", false
 	}
@@ -1741,6 +1748,9 @@ func validateRcptRules(in Instance, ip Path, fail func(Code, Path, string, ...So
 	for name, m := range in.MilterFilters {
 		validateMilter(m, ip.Child("milter.filters").Child(name), fail)
 	}
+
+	validateFilterSources(in, ip, fail)
+	validateHoldArea(in, ip, fail)
 }
 
 // validateRcptRule checks one RCPT rule: a block list check with its
@@ -2122,5 +2132,38 @@ func validateRedirectRelayHost(in Instance, ip Path, c *Config, name string, fai
 	// A return-mode relay host is refused for every instance above.
 	if r, ok := c.Routes[string(rh)]; !ok || r.Transport != "srsmail" {
 		fail(CodeConflict, p, "an srsmail route in forwarding.mode: redirect: smtpd.listeners/"+name+" is a redirect input")
+	}
+}
+
+// validateFilterSources checks the filters that may hold or discard a
+// message (M13.1): each is one of the instance, once.
+func validateFilterSources(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	for key, list := range map[string][]FilterSource{"smtpd.hold_sources": in.HoldSources, "smtpd.discard_sources": in.DiscardSources} {
+		seen := map[string]bool{}
+
+		for i, s := range list {
+			p := ip.Child(key).Index(i).Child("smtpd.milter_ref")
+
+			if _, ok := in.MilterFilters[s.MilterRef]; !ok {
+				fail(CodeUnknownReference, p, "the name of a milter.filters entry of this instance")
+			}
+
+			if seen[s.MilterRef] {
+				fail(CodeConflict, p, "each filter once")
+			}
+
+			seen[s.MilterRef] = true
+		}
+	}
+}
+
+// validateHoldArea checks the thresholds of the hold area (M13.1).
+func validateHoldArea(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	if in.Hold.CriticalPercent < in.Hold.WarningPercent {
+		fail(CodeConflict, ip.Child("queue.hold").Child("queue.critical_percent"), "at least queue.warning_percent")
+	}
+
+	if in.HoldNotifyByMail && in.Postmaster == "" {
+		fail(CodeRequired, ip.Child("core.postmaster"), "an address, here or globally, for queue.hold_notify_by_mail_enabled")
 	}
 }

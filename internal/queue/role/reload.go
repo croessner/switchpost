@@ -372,5 +372,6 @@ func liveReports(r *service.Reports, ic config.Instance, templates map[string]co
 	r.ReturnFull = ic.FailureReport.DefaultReturn == "full"
 	r.MaxFull = maxFull(ic.FailureReport, ic.Store)
 	r.DoubleBounce = cmp.Or(ic.DoubleBounceRecipient, ic.Postmaster)
+	r.Postmaster = ic.Postmaster
 	r.MaxAge = dsnMaxAge(ic.Retry)
 }
