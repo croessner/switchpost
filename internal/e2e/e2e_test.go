@@ -15,12 +15,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,20 +89,23 @@ func freePort(t *testing.T) int {
 	handedOut.Lock()
 	defer handedOut.Unlock()
 
+	// Below the range the kernel takes for port 0 and for outgoing connections, one
+	// of which could else hold the port when the role binds it.
 	for range 100 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+		port := 15000 + rand.IntN(17000)
+		if handedOut.ports[port] {
+			continue
+		}
+
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 		if err != nil {
-			t.Fatal(err)
+			continue
 		}
 
-		port := l.Addr().(*net.TCPAddr).Port
 		_ = l.Close()
+		handedOut.ports[port] = true
 
-		if !handedOut.ports[port] {
-			handedOut.ports[port] = true
-
-			return port
-		}
+		return port
 	}
 
 	t.Fatal("no fresh port")
