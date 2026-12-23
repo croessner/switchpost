@@ -1,6 +1,8 @@
 package receive
 
 import (
+	"context"
+
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/lookupconn"
@@ -36,6 +38,8 @@ type lookups struct {
 	set     *lookupconn.Set                 // every open map, for an operator's question
 	maps    map[string]lookup.Map           // maps with a connection
 	senders map[string]lookup.SenderChecker // maps with lookup.service: sender
+	// recipients are the maps with lookup.service: recipient (M17.2).
+	recipients map[string]lookup.RecipientResolver
 	// policies are the policy.services clients; they share the
 	// generation's lifetime but not the lookup limiter.
 	policies map[string]*policysvc.Client
@@ -56,6 +60,22 @@ type lookups struct {
 	closers []func()
 }
 
+// recipient is the named recipient service; one that is not there fails every
+// question.
+func (lk *lookups) recipient(name string) lookup.RecipientResolver {
+	if r := lk.recipients[name]; r != nil {
+		return r
+	}
+
+	return noService{}
+}
+
+type noService struct{}
+
+func (noService) ResolveRecipient(context.Context, string) (lookup.Recipient, lookup.Result) {
+	return lookup.Recipient{}, lookup.Result{Kind: lookup.Config, Detail: "no such recipient service"}
+}
+
 func openLookups(instance string, ic config.Instance, tlsProfiles map[string]config.TLSProfile) (*lookups, error) {
 	l := &lookups{milters: compileMilters(ic)}
 
@@ -66,7 +86,7 @@ func openLookups(instance string, ic config.Instance, tlsProfiles map[string]con
 		return nil, err
 	}
 
-	l.set, l.maps, l.senders = set, set.Maps, set.Senders
+	l.set, l.maps, l.senders, l.recipients = set, set.Maps, set.Senders, set.Recipients
 	l.closers = append(l.closers, set.Close)
 
 	var closers []func()

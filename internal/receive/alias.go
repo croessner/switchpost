@@ -55,12 +55,19 @@ type expansion struct {
 var errReturnSender = errors.New("receive: return address for a non-null sender")
 
 func compileAliases(r *rules, ic config.Instance, lk *lookups) {
-	if ic.AliasMap == "" {
+	// A recipient service may answer with an alias as well (M17.2).
+	services := slices.ContainsFunc(ic.InboundDomains, func(d config.InboundDomain) bool { return d.RecipientService != "" })
+	if ic.AliasMap == "" && !services {
 		return
 	}
 
+	var m lookup.Map
+	if ic.AliasMap != "" {
+		m = lk.build(ic, ic.AliasMap, directoryMap)
+	}
+
 	r.aliases = &aliases{
-		name: ic.AliasMap, m: lk.build(ic, ic.AliasMap, directoryMap), limits: ic.AliasLimits, forward: lower(ic.AliasForwardDomains), forwardAny: ic.AliasForwardAny,
+		name: ic.AliasMap, m: m, limits: ic.AliasLimits, forward: lower(ic.AliasForwardDomains), forwardAny: ic.AliasForwardAny,
 		self: ic.AliasSelfTarget == "mailbox",
 	}
 }
@@ -68,6 +75,17 @@ func compileAliases(r *rules, ic config.Instance, lk *lookups) {
 // lookupAlias asks the alias map for an address: its targets, nil for a
 // genuine miss, or errAlias.
 func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, error) {
+	sd, failed := x.r.resolve(ctx, x.f, addr)
+
+	switch {
+	case failed:
+		return nil, errAlias
+	case sd.rcpt != nil:
+		return x.serviceTargets(sd.rcpt, addr)
+	case x.a.m == nil:
+		return nil, nil
+	}
+
 	res, err := x.query(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -118,6 +136,25 @@ func (x *expansion) lookupAlias(ctx context.Context, addr string) ([]string, err
 	}
 
 	return targets, nil
+}
+
+// serviceTargets are the targets a recipient service gave with its answer. The alias map
+// is not asked about its addresses: they come from one state of the data.
+func (x *expansion) serviceTargets(rcpt *lookup.Recipient, addr string) ([]string, error) {
+	x.calls++
+
+	switch {
+	case x.calls > x.a.limits.MaxCalls || !time.Now().Before(x.deadline):
+		x.r.aliasAlarm("limit of map calls or time", addr)
+
+		return nil, errAlias
+	case int64(len(rcpt.Targets)) > x.a.limits.MaxDirectTargets:
+		x.r.aliasAlarm("limit of direct targets", addr)
+
+		return nil, errAlias
+	}
+
+	return rcpt.Targets, nil
 }
 
 // aliasItems returns an alias hit's targets. A dynamic value lists them
@@ -218,7 +255,7 @@ func (x *expansion) walk(ctx context.Context, addr string, path []string) error 
 
 	domain := domainOf(addr)
 
-	route, served, err := x.domainRoute(ctx, domain)
+	route, served, err := x.domainRoute(ctx, addr)
 	if err != nil {
 		return err
 	}
@@ -279,18 +316,18 @@ func (x *expansion) forwardLeaf(addr, domain string, path []string) error {
 
 // domainRoute is the route of a served domain, static or resolved by a
 // domain map; a failed domain map defers the expansion.
-func (x *expansion) domainRoute(ctx context.Context, domain string) (string, bool, error) {
+func (x *expansion) domainRoute(ctx context.Context, addr string) (string, bool, error) {
 	if x.domains == nil {
 		return "", false, nil
 	}
 
 	if !x.r.hasDomainMaps() {
-		route, served := x.domains[domain]
+		route, served := x.domains[domainOf(addr)]
 
 		return route, served, nil
 	}
 
-	sd, failed := x.r.resolveDomain(ctx, x.f, domain)
+	sd, failed := x.r.resolve(ctx, x.f, addr)
 	if failed {
 		return "", false, errAlias
 	}
@@ -303,7 +340,7 @@ func (x *expansion) domainRoute(ctx context.Context, domain string) (string, boo
 // lookup.alias_self_target: mailbox, every other target is walked.
 func (x *expansion) target(ctx context.Context, t, addr string, path []string) error {
 	if x.a.self && recipientKey(t) == recipientKey(addr) {
-		route, _ := x.r.knownRoute(x.f, x.domains, domainOf(addr))
+		route, _ := x.r.knownRoute(x.f, x.domains, addr)
 
 		return x.selfTarget(ctx, t, route, path)
 	}
@@ -342,7 +379,7 @@ func (x *expansion) selfTarget(ctx context.Context, addr, route string, path []s
 // variants of one mailbox are one leaf with the first spelling; external targets compare exactly.
 func (x *expansion) add(l leaf) {
 	key := func(a string) string {
-		if _, served := x.r.knownRoute(x.f, x.domains, domainOf(a)); served {
+		if _, served := x.r.knownRoute(x.f, x.domains, a); served {
 			return x.r.directoryKey(a)
 		}
 

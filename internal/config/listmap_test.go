@@ -221,6 +221,47 @@ func TestDomainMapConfig(t *testing.T) {
 	}
 }
 
+// TestRecipientServiceConfig (M17.2): an inbound domain entry may name a recipient
+// service, alone, with a route and the routes the service may choose; no other use
+// takes one.
+func TestRecipientServiceConfig(t *testing.T) {
+	const (
+		anchor = "      - smtpd.domain: \"relay.example.test\"\n        smtpd.route_ref: \"relay.example.test\"\n"
+		entry  = "      - smtpd.recipient_service_ref: people\n        smtpd.route_ref: mailbox\n        smtpd.route_allowlist_ref: [relay.example.test]\n"
+		maps   = "    lookup.connections:\n      dir: {lookup.type: grpc, lookup.endpoint: \"unix:/run/lookup.sock\"}\n" +
+			"    lookup.maps:\n      people: {lookup.connection_ref: dir, lookup.name: people, lookup.service: recipient}\n      plain: {lookup.type: static, lookup.entries: {\"a@dyn.example\": [OK]}}\n"
+		in = "core.instances/mx.Kunde.example/smtpd.inbound_domains/2/"
+	)
+
+	ok := strings.Replace(validWith(t, anchor, anchor+entry), "    cleanup.staging:", maps+"    cleanup.staging:", 1)
+
+	if _, diags := compileString(ok); slices.ContainsFunc(diags, func(d Diagnostic) bool { return strings.HasPrefix(d.Path.String(), in) }) {
+		t.Fatalf("%v", diags)
+	}
+
+	service := "smtpd.recipient_service_ref: people\n"
+
+	for name, c := range map[string]struct{ old, new, path string }{
+		"with a domain":      {service, service + "        smtpd.domain: x.example\n", in + "smtpd.domain"},
+		"unknown":            {service, "smtpd.recipient_service_ref: nobody\n", in + "smtpd.recipient_service_ref"},
+		"a map":              {service, "smtpd.recipient_service_ref: plain\n", "core.instances/mx.Kunde.example/lookup.maps/plain/lookup.service"},
+		"recipients map":     {service, service + "        smtpd.recipients_map_ref: plain\n", in + "smtpd.recipients_map_ref"},
+		"aliases only":       {service, service + "        smtpd.recipient_class: virtual_alias\n", in + "smtpd.recipient_class"},
+		"unknown route":      {"[relay.example.test]", "[relay.example.test, nowhere]", in + "smtpd.route_allowlist_ref/1"},
+		"routes of a domain": {service, "smtpd.domain: x.example\n", in + "smtpd.route_allowlist_ref"},
+		"as recipients map":  {anchor, anchor + "        smtpd.recipients_map_ref: people\n", "core.instances/mx.Kunde.example/lookup.maps/people/lookup.service"},
+		"static after it":    {anchor + entry, entry + anchor, in + "smtpd.domain"},
+	} {
+		if !strings.Contains(ok, c.old) {
+			t.Fatalf("%s: fixture lacks %q", name, c.old)
+		}
+
+		if _, diags := compileString(strings.Replace(ok, c.old, c.new, 1)); !slices.ContainsFunc(diags, func(d Diagnostic) bool { return d.Path.String() == c.path && d.Level == LevelError }) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
+
 // TestMapKinds (M10.5): sender logins, copies, account access, partner
 // identities, destination limits and Lua take list and, where a key is no
 // hash, regexp maps, each member checked for its use; static keys may be

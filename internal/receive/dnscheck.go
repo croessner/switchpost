@@ -191,7 +191,7 @@ func (r *rules) dnsDomainKey(ctx context.Context, f sessionFacts, addr string) (
 		return "", "continue"
 	}
 
-	switch served, failed := r.isServed(ctx, f, d); {
+	switch served, failed := r.isServed(ctx, f, addr); {
 	case failed:
 		return "", "error"
 	case served:

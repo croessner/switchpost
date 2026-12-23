@@ -2707,6 +2707,11 @@ core.instances:
 #   lookup.type: lmdb
 #   lookup.path: "/var/lib/switchpost/maps/access.lmdb"  # built with switchpost-map, taken at each reload
 
+# Or one gRPC service that answers for whole addresses, in smtpd.inbound_domains after every static domain:
+#   - smtpd.recipient_service_ref: people  # lookup.maps: {lookup.connection_ref: directory, lookup.name: people, lookup.service: recipient}
+#     smtpd.route_ref: mailbox
+#     smtpd.route_allowlist_ref: [mailbox, archive]
+
 # G. Replace a route policy_map_ref with an inline pin set, never combine policies.
 # smtp.tls_policy: fingerprint
 # smtp.spki_sha256: [bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc]

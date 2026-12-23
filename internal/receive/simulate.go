@@ -62,7 +62,7 @@ type Scenario struct {
 
 // Answer is what a service outside the process says of a question.
 type Answer struct {
-	// Source is map, sender, policy, nauthilus, milter, hook, lua or dns.
+	// Source is map, sender, recipient, policy, nauthilus, milter, hook, lua or dns.
 	Source string `json:"source"`
 	// Name is the entry of the configuration, for dns mx, addr, a or ptr.
 	Name string `json:"name"`
@@ -71,8 +71,8 @@ type Answer struct {
 	// stands for every question to Name.
 	Key string `json:"key,omitempty"`
 	// Result is hit, miss or failed of a map and of dns (also null and implicit
-	// for mx), allowed, denied or unlisted of a sender map, or the action of a
-	// rule's entry.
+	// for mx), allowed, denied or unlisted of a sender map, valid, unknown,
+	// not_served or alias of a recipient service, or the action of a rule's entry.
 	Result string   `json:"result,omitempty"`
 	Values []string `json:"values,omitempty"`
 }
@@ -177,13 +177,15 @@ func (m *simulation) lookups(instance string) (*lookups, error) {
 		return nil, err
 	}
 
-	l := &lookups{instance: instance, set: set, maps: set.Maps, senders: set.Senders, sim: m, dns: simDNS{m}, closers: []func(){set.Close}}
+	l := &lookups{instance: instance, set: set, maps: set.Maps, senders: set.Senders, recipients: set.Recipients, sim: m, dns: simDNS{m}, closers: []func(){set.Close}}
 
 	for name, c := range m.ic.Maps {
 		switch {
 		case c.ConnectionRef == "":
 		case c.Service == "sender":
 			l.senders[name] = simSender{m, name}
+		case c.Service == "recipient":
+			l.recipients[name] = simRecipient{m, name}
 		default:
 			l.maps[name] = simMap{m, name}
 		}
@@ -228,6 +230,29 @@ func (s simSender) CheckSender(_ context.Context, account, sender string) (looku
 	}
 
 	return v, lookup.Result{Kind: lookup.Hit}
+}
+
+type simRecipient struct {
+	m    *simulation
+	name string
+}
+
+// ResolveRecipient takes valid (with a route as its value), unknown, not_served or
+// alias (with the targets as values).
+func (s simRecipient) ResolveRecipient(_ context.Context, address string) (lookup.Recipient, lookup.Result) {
+	a, ok := s.m.ask("recipient", s.name, address)
+	r := lookup.Recipient{Status: map[string]lookup.RecipientStatus{"valid": lookup.ValidRecipient, "unknown": lookup.UnknownRecipient, "not_served": lookup.NotServed, "alias": lookup.AliasRecipient}[a.Result]}
+
+	switch {
+	case !ok || r.Status == 0:
+		return lookup.Recipient{}, lookup.Result{Kind: lookup.Unavailable, Detail: errUndefined.Error()}
+	case r.Status == lookup.AliasRecipient:
+		r.Targets = a.Values
+	case r.Status == lookup.ValidRecipient && len(a.Values) > 0:
+		r.Route = a.Values[0]
+	}
+
+	return r, lookup.Result{Kind: lookup.Hit}
 }
 
 // simEntry stands for an external entry of a rule list. It runs on the session, so

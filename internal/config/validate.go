@@ -531,8 +531,11 @@ func validateDomains(in Instance, ip Path, c *Config, fail func(Code, Path, stri
 		key, field := strings.ToLower(dom.Domain), "smtpd.domain"
 
 		switch {
-		case (dom.Domain == "") == (dom.DomainMap == ""):
-			fail(CodeConflict, dp.Child("smtpd.domain"), "either smtpd.domain or smtpd.domain_map_ref")
+		case oneSource(dom) != 1:
+			fail(CodeConflict, dp.Child("smtpd.domain"), "one of smtpd.domain, smtpd.domain_map_ref and smtpd.recipient_service_ref")
+		case dom.RecipientService != "":
+			key, field = "service "+dom.RecipientService, "smtpd.recipient_service_ref"
+			validateRecipientService(in, dom, dp, ip, c, fail)
 		case dom.DomainMap != "":
 			key, field = "map "+dom.DomainMap, "smtpd.domain_map_ref"
 			validateDomainMap(in, dom, dp, ip, c, fail)
@@ -544,14 +547,66 @@ func validateDomains(in Instance, ip Path, c *Config, fail func(Code, Path, stri
 
 		seen[key] = dp.Child(field)
 
-		if dom.Domain != "" && slices.ContainsFunc(in.InboundDomains[:i], func(d InboundDomain) bool { return d.DomainMap != "" }) {
-			fail(CodeConflict, dp.Child("smtpd.domain"), "static domains come before every smtpd.domain_map_ref, so reports and route previews, which know static domains only, agree with receive")
+		if dom.Domain != "" && slices.ContainsFunc(in.InboundDomains[:i], func(d InboundDomain) bool { return d.Domain == "" }) {
+			fail(CodeConflict, dp.Child("smtpd.domain"), "static domains come before every smtpd.domain_map_ref and smtpd.recipient_service_ref, so reports and route previews, which know static domains only, agree with receive")
+		}
+
+		if dom.RecipientService == "" && len(dom.Routes) > 0 {
+			fail(CodeConflict, dp.Child("smtpd.route_allowlist_ref"), "smtpd.route_allowlist_ref only with smtpd.recipient_service_ref")
 		}
 
 		if dom.Route == "" {
 			fail(CodeRequired, dp.Child("smtpd.route_ref"), "a route, here or for the domain's class in routing.defaults: routing.relay_transport_ref for relay, else routing.mailbox_transport_ref")
 		} else if _, ok := c.Routes[string(dom.Route)]; !ok {
 			fail(CodeUnknownReference, dp.Child("smtpd.route_ref"), "the name of a routing.routes entry")
+		}
+	}
+}
+
+// oneSource counts what says which domains an entry serves.
+func oneSource(d InboundDomain) int {
+	n := 0
+
+	for _, s := range []string{d.Domain, d.DomainMap, d.RecipientService} {
+		if s != "" {
+			n++
+		}
+	}
+
+	return n
+}
+
+// validateRecipientService checks an entry whose service answers for whole addresses
+// (M17.2): it replaces the domain, the recipients map and the alias map there.
+func validateRecipientService(in Instance, dom InboundDomain, dp, ip Path, c *Config, fail func(Code, Path, string, ...Source)) {
+	p := dp.Child("smtpd.recipient_service_ref")
+
+	switch m, ok := in.Maps[dom.RecipientService]; {
+	case !ok:
+		fail(CodeUnknownReference, p, "the name of a lookup.maps entry of this instance")
+	case m.Service != "recipient":
+		fail(CodeConflict, ip.Child("lookup.maps").Child(dom.RecipientService).Child("lookup.service"), "recipient for a recipient service")
+	}
+
+	if dom.RecipientsMap != "" {
+		fail(CodeConflict, dp.Child("smtpd.recipients_map_ref"), "no recipients map: the service knows the recipients")
+	}
+
+	if dom.Class == "virtual_alias" {
+		fail(CodeConflict, dp.Child("smtpd.recipient_class"), "a class with mailboxes: the service says which address is an alias")
+	}
+
+	for i, name := range append([]string{string(dom.Route)}, dom.Routes...) {
+		at := dp.Child("smtpd.route_ref")
+		if i > 0 {
+			at = dp.Child("smtpd.route_allowlist_ref").Index(i - 1)
+		}
+
+		switch r, ok := c.Routes[name]; {
+		case !ok && i > 0:
+			fail(CodeUnknownReference, at, "the name of a routing.routes entry")
+		case r.Transport == "srsmail":
+			fail(CodeConflict, at, "a route that delivers locally, not an srsmail route")
 		}
 	}
 }

@@ -300,7 +300,7 @@ Flags:
 | `--client-name string` | client host name an XCLIENT peer reports |
 | `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
 | `--from string` | argument of MAIL FROM, <> for the null reverse-path |
-| `--helo string` | hello name (default: no hello) |
+| `--helo string` | hello name (without one the client sends no hello, which MAIL refuses) |
 | `--instance string` | instance (required when the configuration has more than one) |
 | `--json` | write JSON |
 | `--listener string` | listener the client connects to |

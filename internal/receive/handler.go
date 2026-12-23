@@ -456,6 +456,7 @@ func (s *session) mailFrom(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 // begins starts a transaction's own state; a refused MAIL opens none, and what it
 // left ends here.
 func (s *session) begins(from smtp.MailFrom) {
+	s.domainMemo.transaction()
 	s.txn++
 	// The message's queue ID from here on (ARCHITECTURE "Milter protocol 6
 	// and standard macros"); it confirms no acceptance (M13.2).
@@ -727,7 +728,7 @@ func (s *session) routeBy(ctx context.Context, addr string, static bool) (string
 
 	if s.p.Rules.hasDomainMaps() {
 		// The entries in their order, static and mapped alike.
-		sd, failed := s.p.Rules.resolveDomain(ctx, s.facts(), domainOf(addr))
+		sd, failed := s.p.Rules.resolve(ctx, s.facts(), addr)
 		if failed {
 			return "", false, replyLookup
 		}

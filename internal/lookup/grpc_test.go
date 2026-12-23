@@ -3,6 +3,7 @@ package lookup
 import (
 	"context"
 	"crypto/tls"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -276,5 +277,59 @@ func TestGRPCProviderRestart(t *testing.T) {
 		}
 
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// TestGRPCRecipient (M17.2): the parts of an answer have to agree; one that says two
+// things is an error, never an unknown recipient.
+func TestGRPCRecipient(t *testing.T) {
+	type response = lookupv1.ResolveRecipientResponse
+
+	alias := func(targets ...string) *lookupv1.AliasExpansion { return &lookupv1.AliasExpansion{Targets: targets} }
+	route, none := "west", ""
+
+	answers := map[string]*response{
+		"valid": {Status: lookupv1.ResolveRecipientResponse_VALID}, "routed": {Status: lookupv1.ResolveRecipientResponse_VALID, RouteId: &route},
+		"unknown": {Status: lookupv1.ResolveRecipientResponse_UNKNOWN_RECIPIENT}, "elsewhere": {Status: lookupv1.ResolveRecipientResponse_DOMAIN_NOT_SERVED},
+		"alias": {Status: lookupv1.ResolveRecipientResponse_ALIAS, Alias: alias("a@x.test", "b@x.test")},
+
+		"unspecified": {}, "future": {Status: 99}, "empty route": {Status: lookupv1.ResolveRecipientResponse_VALID, RouteId: &none},
+		"route of an unknown": {Status: lookupv1.ResolveRecipientResponse_UNKNOWN_RECIPIENT, RouteId: &route}, "valid alias": {Status: lookupv1.ResolveRecipientResponse_VALID, Alias: alias("a@x.test")},
+		"no targets": {Status: lookupv1.ResolveRecipientResponse_ALIAS, Alias: alias()}, "no alias": {Status: lookupv1.ResolveRecipientResponse_ALIAS},
+		"empty target": {Status: lookupv1.ResolveRecipientResponse_ALIAS, Alias: alias("a@x.test", "")}, "routed alias": {Status: lookupv1.ResolveRecipientResponse_ALIAS, RouteId: &route, Alias: alias("a@x.test")},
+	}
+
+	srv := lookuptest.Start(t, 1<<20)
+	srv.Recipient = func(r *lookupv1.ResolveRecipientRequest) (*response, error) {
+		if r.GetContext().GetMapName() != "people" || r.GetInstance() == "" {
+			return nil, status.Error(codes.PermissionDenied, "context")
+		}
+
+		return answers[r.GetRecipient()], nil
+	}
+
+	c := grpcClient(t, srv, srv.CA, srv.Client.Cert).Recipient("people")
+
+	for addr, want := range map[string]Recipient{
+		"valid": {Status: ValidRecipient}, "routed": {Status: ValidRecipient, Route: "west"}, "unknown": {Status: UnknownRecipient}, "elsewhere": {Status: NotServed},
+		"alias": {Status: AliasRecipient, Targets: []string{"a@x.test", "b@x.test"}},
+	} {
+		if got, res := c.ResolveRecipient(t.Context(), addr); res.Kind != Hit || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v %+v", addr, got, res)
+		}
+
+		delete(answers, addr)
+	}
+
+	for addr := range answers {
+		if got, res := c.ResolveRecipient(t.Context(), addr); res.Kind != Contract || got.Status != 0 {
+			t.Errorf("%s: %+v %+v", addr, got, res)
+		}
+	}
+
+	srv.Stop()
+
+	if _, res := NewLimiter(1, 1, time.Second).LimitRecipient(c, time.Second).ResolveRecipient(t.Context(), "valid"); !res.Failed() {
+		t.Errorf("a stopped service: %+v", res)
 	}
 }

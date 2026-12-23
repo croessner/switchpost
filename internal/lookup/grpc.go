@@ -41,6 +41,7 @@ type GRPC struct {
 	maps lookupv1.MapServiceClient
 	acc  lookupv1.AccessServiceClient
 	snd  lookupv1.SenderServiceClient
+	rcp  lookupv1.RecipientServiceClient
 }
 
 // NewGRPC returns a client; it connects on the first lookup.
@@ -67,7 +68,7 @@ func NewGRPC(cfg GRPCConfig) (*GRPC, error) {
 
 	return &GRPC{
 		cfg: cfg, conn: conn, maps: lookupv1.NewMapServiceClient(conn),
-		acc: lookupv1.NewAccessServiceClient(conn), snd: lookupv1.NewSenderServiceClient(conn),
+		acc: lookupv1.NewAccessServiceClient(conn), snd: lookupv1.NewSenderServiceClient(conn), rcp: lookupv1.NewRecipientServiceClient(conn),
 	}, nil
 }
 

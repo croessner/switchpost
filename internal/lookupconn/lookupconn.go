@@ -26,7 +26,9 @@ import (
 type Set struct {
 	Maps    map[string]lookup.Map           // maps with a connection or a file
 	Senders map[string]lookup.SenderChecker // maps with lookup.service: sender
-	closers []func()
+	// Recipients are the maps with lookup.service: recipient (M17.2).
+	Recipients map[string]lookup.RecipientResolver
+	closers    []func()
 }
 
 // Close closes every connection of the set; a nil set has none.
@@ -44,7 +46,7 @@ func (s *Set) Close() {
 // use, with the instance's shared lookup limiter. Without want it opens
 // every connection and every map behind one.
 func Open(instance string, ic config.Instance, files *lookup.Files, want func(name string) bool) (*Set, error) {
-	s := &Set{Maps: map[string]lookup.Map{}, Senders: map[string]lookup.SenderChecker{}}
+	s := &Set{Maps: map[string]lookup.Map{}, Senders: map[string]lookup.SenderChecker{}, Recipients: map[string]lookup.RecipientResolver{}}
 
 	// Without want every connection opens, also one no map uses yet.
 	all := want == nil
@@ -121,6 +123,8 @@ func (s *Set) bind(ic config.Instance, want func(string) bool, sockets map[strin
 			s.Maps[name] = lookup.WithTimeout(lim.Wrap(srs[m.ConnectionRef].Map(m.Name)), budget)
 		case grpcs[m.ConnectionRef] != nil && m.Service == "sender":
 			s.Senders[name] = lim.LimitSender(grpcs[m.ConnectionRef].Sender(m.Name), budget)
+		case grpcs[m.ConnectionRef] != nil && m.Service == "recipient":
+			s.Recipients[name] = lim.LimitRecipient(grpcs[m.ConnectionRef].Recipient(m.Name), budget)
 		case grpcs[m.ConnectionRef] != nil && m.Service == "access":
 			s.Maps[name] = lookup.WithTimeout(lim.Wrap(grpcs[m.ConnectionRef].Access(m.Name)), budget)
 		case grpcs[m.ConnectionRef] != nil:

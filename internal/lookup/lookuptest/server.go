@@ -37,15 +37,17 @@ type Server struct {
 	requests []proto.Message
 	clients  []string
 
-	// Map, Access and Sender answer the three services. A nil function
+	// Map, Access, Sender and Recipient answer the services. A nil function
 	// answers Unimplemented.
-	Map    func(*lookupv1.LookupRequest) (*lookupv1.LookupResponse, error)
-	Access func(*lookupv1.AccessRequest) (*lookupv1.AccessResponse, error)
-	Sender func(*lookupv1.CheckSenderRequest) (*lookupv1.CheckSenderResponse, error)
+	Map       func(*lookupv1.LookupRequest) (*lookupv1.LookupResponse, error)
+	Access    func(*lookupv1.AccessRequest) (*lookupv1.AccessResponse, error)
+	Sender    func(*lookupv1.CheckSenderRequest) (*lookupv1.CheckSenderResponse, error)
+	Recipient func(*lookupv1.ResolveRecipientRequest) (*lookupv1.ResolveRecipientResponse, error)
 
 	lookupv1.UnimplementedMapServiceServer
 	lookupv1.UnimplementedAccessServiceServer
 	lookupv1.UnimplementedSenderServiceServer
+	lookupv1.UnimplementedRecipientServiceServer
 }
 
 // Start runs a provider on a loopback port whose certificate names
@@ -79,6 +81,7 @@ func (s *Server) serve(ln net.Listener) {
 	lookupv1.RegisterMapServiceServer(g, s)
 	lookupv1.RegisterAccessServiceServer(g, s)
 	lookupv1.RegisterSenderServiceServer(g, s)
+	lookupv1.RegisterRecipientServiceServer(g, s)
 
 	s.mu.Lock()
 	s.g = g
@@ -161,6 +164,17 @@ func (s *Server) CheckSender(ctx context.Context, r *lookupv1.CheckSenderRequest
 	}
 
 	return s.Sender(r)
+}
+
+// ResolveRecipient implements SenderService.
+func (s *Server) ResolveRecipient(ctx context.Context, r *lookupv1.ResolveRecipientRequest) (*lookupv1.ResolveRecipientResponse, error) {
+	s.record(ctx, r)
+
+	if s.Recipient == nil {
+		return nil, status.Error(codes.Unimplemented, "no sender service")
+	}
+
+	return s.Recipient(r)
 }
 
 // Unavailable is the provider's answer for an outage.

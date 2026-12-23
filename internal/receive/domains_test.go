@@ -3,10 +3,12 @@ package receive
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/smtp"
 )
 
 // countingMap answers every key with its result and counts the lookups.
@@ -53,21 +55,21 @@ func TestDomainOrder(t *testing.T) {
 	ctx := context.Background()
 
 	r, m := domainRules(t, hit)
-	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "example.test"); failed || sd.route != "mailbox" || m.n != 0 {
+	if sd, failed := r.resolve(ctx, sessionFacts{}, "x@example.test"); failed || sd.route != "mailbox" || m.n != 0 {
 		t.Fatalf("static: %+v failed=%v lookups=%d", sd, failed, m.n)
 	}
 
-	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "dyn.test"); failed || sd.route != "lmtp-b" || m.n != 1 {
+	if sd, failed := r.resolve(ctx, sessionFacts{}, "x@dyn.test"); failed || sd.route != "lmtp-b" || m.n != 1 {
 		t.Fatalf("map: %+v failed=%v lookups=%d", sd, failed, m.n)
 	}
 
 	r, _ = domainRules(t, lookup.Result{Kind: lookup.Miss})
-	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "dyn.test"); failed || sd.served {
+	if sd, failed := r.resolve(ctx, sessionFacts{}, "x@dyn.test"); failed || sd.served {
 		t.Fatalf("miss: %+v failed=%v", sd, failed)
 	}
 
 	r, _ = domainRules(t, lookup.Result{Kind: lookup.Unavailable})
-	if _, failed := r.resolveDomain(ctx, sessionFacts{}, "dyn.test"); !failed {
+	if _, failed := r.resolve(ctx, sessionFacts{}, "x@dyn.test"); !failed {
 		t.Fatal("a failed map did not defer")
 	}
 
@@ -78,7 +80,7 @@ func TestDomainOrder(t *testing.T) {
 
 	// An empty hit grants nothing.
 	r, _ = domainRules(t, lookup.Result{Kind: lookup.Hit})
-	if sd, failed := r.resolveDomain(ctx, sessionFacts{}, "dyn.test"); !failed || sd.served {
+	if sd, failed := r.resolve(ctx, sessionFacts{}, "x@dyn.test"); !failed || sd.served {
 		t.Fatalf("empty hit: %+v failed=%v", sd, failed)
 	}
 }
@@ -117,10 +119,143 @@ func TestDomainMemo(t *testing.T) {
 	}
 
 	for i := range maxSessionDomains {
-		r.resolveDomain(ctx, f, "d"+strconv.Itoa(i)+".test")
+		r.resolve(ctx, f, "x@"+"d"+strconv.Itoa(i)+".test")
 	}
 
-	if _, failed := r.resolveDomain(ctx, f, "one-more.test"); !failed {
+	if _, failed := r.resolve(ctx, f, "x@one-more.test"); !failed {
 		t.Fatal("the session limit did not defer")
+	}
+}
+
+// peopleService answers for addresses and notes what it was asked.
+type peopleService struct {
+	asked   []string
+	answers map[string]lookup.Recipient
+	down    bool
+}
+
+func (s *peopleService) ResolveRecipient(_ context.Context, addr string) (lookup.Recipient, lookup.Result) {
+	s.asked = append(s.asked, addr)
+
+	if s.down {
+		return lookup.Recipient{}, lookup.Result{Kind: lookup.Timeout}
+	}
+
+	if r, ok := s.answers[addr]; ok {
+		return r, lookup.Result{Kind: lookup.Hit}
+	}
+
+	if domainOf(addr) == "dyn.test" {
+		return lookup.Recipient{Status: lookup.UnknownRecipient}, lookup.Result{Kind: lookup.Hit}
+	}
+
+	return lookup.Recipient{Status: lookup.NotServed}, lookup.Result{Kind: lookup.Hit}
+}
+
+func serviceSession(t *testing.T, edit func(*config.Instance)) (*session, *peopleService) {
+	t.Helper()
+
+	svc := &peopleService{answers: map[string]lookup.Recipient{
+		"anna@dyn.test": {Status: lookup.ValidRecipient}, "far@dyn.test": {Status: lookup.ValidRecipient, Route: "lmtp-b"}, "bad@dyn.test": {Status: lookup.ValidRecipient, Route: "relay"},
+		"team@dyn.test": {Status: lookup.AliasRecipient, Targets: []string{"anna@dyn.test", "all@dyn.test"}}, "all@dyn.test": {Status: lookup.AliasRecipient, Targets: []string{"far@dyn.test", "anna@dyn.test"}},
+		"loop@dyn.test": {Status: lookup.AliasRecipient, Targets: []string{"loop@dyn.test"}}, "dead@dyn.test": {Status: lookup.AliasRecipient, Targets: []string{"nobody@dyn.test"}},
+		"out@dyn.test": {Status: lookup.AliasRecipient, Targets: []string{"x@elsewhere.example"}}, "junk@dyn.test": {Status: lookup.AliasRecipient, Targets: []string{"no address"}},
+	}}
+
+	ic := config.Instance{
+		Postmaster: "u@example.test", RcptDefault: "permit", RecipientDelimiter: "+",
+		InboundDomains: []config.InboundDomain{{Domain: "example.test", Route: "mailbox"}, {RecipientService: "people", Route: "mailbox", Routes: []string{"lmtp-b"}}},
+		AliasLimits:    config.AliasLimits{MaxDepth: 10, MaxReferences: 100, MaxCalls: 100, MaxDirectTargets: 10, Timeout: config.Duration(5e9)},
+	}
+	if edit != nil {
+		edit(&ic)
+	}
+
+	p := policy("mx1", ic)
+	p.Rules = compileRules(ic, &lookups{recipients: map[string]lookup.RecipientResolver{"people": svc}}, quiet)
+
+	return newSession(p, "192.0.2.7", false), svc
+}
+
+// TestRecipientService (M17.2): one answer decides whether a domain is served, whether
+// a recipient exists, its route and its alias targets. What contradicts the
+// configuration or fails defers, and nothing here opens relaying.
+func TestRecipientService(t *testing.T) {
+	for addr, want := range map[string]struct {
+		code   int
+		routes string
+	}{
+		"anna@dyn.test": {0, "anna@dyn.test:mailbox"}, "Anna@DYN.test": {0, "Anna@DYN.test:mailbox"}, "anna+tag@dyn.test": {0, "anna+tag@dyn.test:mailbox"},
+		"far@dyn.test": {0, "far@dyn.test:lmtp-b"}, "bad@dyn.test": {451, ""}, "nobody@dyn.test": {550, ""},
+		"team@dyn.test": {0, "anna@dyn.test:mailbox far@dyn.test:lmtp-b"}, "team+x@dyn.test": {0, "anna+x@dyn.test:mailbox far+x@dyn.test:lmtp-b"},
+		"loop@dyn.test": {451, ""}, "dead@dyn.test": {451, ""}, "out@dyn.test": {451, ""}, "junk@dyn.test": {451, ""},
+		"x@elsewhere.example": {550, ""}, "u@example.test": {0, "u@example.test:mailbox"}, "postmaster@dyn.test": {0, "u@example.test:mailbox"},
+	} {
+		s, svc := serviceSession(t, nil)
+
+		if rp := s.Mail(t.Context(), smtp.MailFrom{Path: smtp.Path{Local: "s", Domain: "client.example"}}); rp.Code != 0 {
+			t.Fatal(rp)
+		}
+
+		path, err := smtp.ParseMailbox(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rp := s.Rcpt(t.Context(), smtp.RcptTo{Path: path})
+
+		var got []string
+		for _, r := range s.rcpts {
+			got = append(got, r.Effective+":"+r.Route)
+		}
+
+		if rp.Code != want.code || strings.Join(got, " ") != want.routes {
+			t.Errorf("%s: %v %v, want %d %s; asked %v", addr, rp, got, want.code, want.routes, svc.asked)
+		}
+	}
+}
+
+// TestRecipientServiceView (M17.2): a transaction asks once about an address and the
+// next one asks again; static domains never ask; a service that fails defers, and an
+// alias that names itself is its own mailbox where the instance allows it.
+func TestRecipientServiceView(t *testing.T) {
+	s, svc := serviceSession(t, func(ic *config.Instance) { ic.AliasSelfTarget = "mailbox" })
+	path := func(local, domain string) smtp.Path { return smtp.Path{Local: local, Domain: domain} }
+	from := smtp.MailFrom{Path: path("s", "client.example")}
+
+	for range 2 {
+		s.Mail(t.Context(), from)
+
+		if rp := s.Rcpt(t.Context(), smtp.RcptTo{Path: path("anna", "dyn.test")}); rp.Code != 0 {
+			t.Fatal(rp)
+		}
+
+		s.Rcpt(t.Context(), smtp.RcptTo{Path: path("u", "example.test")})
+		s.Reset(t.Context())
+	}
+
+	if got := strings.Join(svc.asked, " "); got != "anna@dyn.test anna@dyn.test" {
+		t.Errorf("asked %s", got)
+	}
+
+	s.Mail(t.Context(), from)
+
+	if rp := s.Rcpt(t.Context(), smtp.RcptTo{Path: path("loop", "dyn.test")}); rp.Code != 0 || len(s.rcpts) != 1 {
+		t.Errorf("an alias with its own mailbox: %+v %v", rp, s.rcpts)
+	}
+
+	svc.down = true
+
+	if rp := s.Rcpt(t.Context(), smtp.RcptTo{Path: path("far", "dyn.test")}); rp.Code != 451 {
+		t.Errorf("a service that fails: %+v", rp)
+	}
+
+	f := s.facts()
+	svc.down = false
+
+	for sender, want := range map[string]string{"anna@dyn.test": "continue", "team@dyn.test": "continue", "nobody@dyn.test": "reject", "x@elsewhere.example": "continue"} {
+		if got := s.p.Rules.unlistedSender(t.Context(), f, sender); got != want {
+			t.Errorf("unlisted_sender %s: %s", sender, got)
+		}
 	}
 }

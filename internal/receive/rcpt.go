@@ -3,6 +3,7 @@ package receive
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -314,11 +315,17 @@ func (r *rules) accessCheck(ctx context.Context, f sessionFacts, rule, mapName s
 // map: a hit accepts, a genuine miss is rcpt.unknown, an error or an
 // empty value rcpt.lookup_unavailable. No rule can skip it.
 func (r *rules) directory(ctx context.Context, f sessionFacts, rcpt string) (smtp.Reply, bool) {
-	d, ok, failed := r.dirOf(ctx, f, domainOf(rcpt))
+	sd, failed := r.resolve(ctx, f, rcpt)
+	d, ok := sd.dir, sd.served && sd.hasDir
 
 	switch {
 	case failed:
 		return replyLookup, false
+	case sd.rcpt != nil && (sd.rcpt.Status == lookup.ValidRecipient || r.listsItself(rcpt, sd.rcpt.Targets)):
+		return smtp.Reply{}, true
+	case sd.rcpt != nil:
+		// An alias is no mailbox where nothing expands it.
+		return unknownReplies[d.class], false
 	case d.class == "virtual_alias":
 		// No alias led away from here, and the domain has no mailboxes.
 		return replyUnknownAlias, false
@@ -347,6 +354,12 @@ func (r *rules) directory(ctx context.Context, f sessionFacts, rcpt string) (smt
 	return smtp.Reply{}, true
 }
 
+// listsItself reports an alias whose targets name its own mailbox
+// (lookup.alias_self_target: mailbox): the service knows the mailbox then.
+func (r *rules) listsItself(addr string, targets []string) bool {
+	return r.aliases != nil && r.aliases.self && slices.ContainsFunc(targets, func(t string) bool { return recipientKey(t) == recipientKey(addr) })
+}
+
 // senderDirectory answers unlisted_sender before any lookup of sender:
 // "continue" for the null sender and one at a domain without a
 // directory here, "defer" when a domain map failed, "" to look it up.
@@ -355,10 +368,14 @@ func (r *rules) senderDirectory(ctx context.Context, f sessionFacts, sender stri
 		return "continue"
 	}
 
-	switch _, dir, failed := r.dirOf(ctx, f, domainOf(sender)); {
+	switch sd, failed := r.resolve(ctx, f, sender); {
 	case failed:
 		return "defer"
-	case !dir:
+	case sd.rcpt != nil && sd.rcpt.Status == lookup.UnknownRecipient:
+		return "reject"
+	case sd.rcpt != nil:
+		return "continue"
+	case !sd.served || !sd.hasDir:
 		// Another domain, or a served one without a directory.
 		return "continue"
 	}
@@ -379,7 +396,7 @@ func (r *rules) unlistedSender(ctx context.Context, f sessionFacts, sender strin
 		return early
 	}
 
-	if r.aliases != nil {
+	if r.aliases != nil && r.aliases.m != nil {
 		res := r.aliases.m.Lookup(ctx, recipientKey(sender))
 		if base, _, ok := r.extension(sender); ok && res.Kind == lookup.Miss {
 			res = r.aliases.m.Lookup(ctx, recipientKey(base))
@@ -434,7 +451,7 @@ func (r *rules) recipientLeaves(ctx context.Context, f sessionFacts, rcpt, targe
 	effective := target
 	// The role needs a received postmaster at a served domain; a relayed postmaster mapped into a served domain is an
 	// ordinary recipient.
-	_, receivedServed := r.knownRoute(f, domains, domainOf(rcpt))
+	_, receivedServed := r.knownRoute(f, domains, rcpt)
 	role := final && (receivedServed || rcpt == target) && strings.EqualFold(rcpt[:strings.LastIndexByte(rcpt, '@')], "postmaster")
 
 	// An address at srsmail's return domain is never an alias: only the

@@ -1260,6 +1260,12 @@ type InboundDomain struct {
 	// error defers. Entries with smtpd.domain win; the postmaster
 	// address, reports and previews know static domains only.
 	DomainMap string `cfg:"smtpd.domain_map_ref,maxlen=255,reload=next_transaction"`
+	// RecipientService (M17.2) names a lookup.maps entry with lookup.service
+	// recipient instead of one Domain: it answers for each address whether the
+	// domain is served, whether the recipient exists, its route and its alias
+	// targets from one state of its data. Routes are the routes it may choose.
+	RecipientService string   `cfg:"smtpd.recipient_service_ref,maxlen=255,reload=next_transaction"`
+	Routes           []string `cfg:"smtpd.route_allowlist_ref,maxlen=64,max=256,reload=next_transaction"`
 	// Route is where the domain's mail goes; without it routing.defaults
 	// name the route for the domain's class (M12.1).
 	Route Ref `cfg:"smtpd.route_ref,ref=routes,reload=next_transaction"`
@@ -2219,7 +2225,7 @@ type LookupMap struct {
 	// Service selects the switchpost.lookup.v1 service of a gRPC
 	// connection (proposal): map (MapService), access (AccessService) or
 	// sender (SenderService). Socketmap has only maps.
-	Service string `cfg:"lookup.service,enum=map|access|sender,later=recipient,default=map,reload=restart"`
+	Service string `cfg:"lookup.service,enum=map|access|sender|recipient,default=map,reload=restart"`
 	// Entries map a key to its values; for sender_login an address to
 	// the accounts that may use it.
 	Entries map[string][]string `cfg:"lookup.entries,scalar,max=100000,maxlen=320,reload=next_transaction"`

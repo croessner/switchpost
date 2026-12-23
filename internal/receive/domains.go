@@ -2,9 +2,13 @@ package receive
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/manage"
 )
 
 // Served domains given by a map (smtpd.domain_map_ref, M5.3), like a
@@ -28,15 +32,21 @@ type domainEntry struct {
 	domain string // DomainKey of a static entry
 	name   string // the domain map of a mapped entry
 	m      lookup.Map
-	route  string
-	dir    rcptDir // of a domain without a map only its class
-	hasDir bool
+	// service answers for whole addresses, whose routes may be among allowed.
+	service lookup.RecipientResolver
+	allowed []string
+	route   string
+	dir     rcptDir // of a domain without a map only its class
+	hasDir  bool
 }
 
 // servedDomain is the answer for one domain: served, with its route and
 // directory, or not.
 type servedDomain struct {
 	served bool
+	// rcpt is a recipient service's answer about the address itself; nil where
+	// the domain's directory and the alias map answer.
+	rcpt   *lookup.Recipient
 	route  string
 	dir    rcptDir // of a domain without a map only its class
 	hasDir bool
@@ -71,7 +81,9 @@ func compileDomainEntries(r *rules, ic config.Instance, lk *lookups) {
 	for _, d := range ic.InboundDomains {
 		e := domainEntry{route: string(d.Route)}
 
-		if d.DomainMap != "" {
+		if d.RecipientService != "" {
+			e.name, e.service, e.allowed, e.dir.class = d.RecipientService, lk.recipient(d.RecipientService), d.Routes, d.Class
+		} else if d.DomainMap != "" {
 			e.name, e.m, e.dir.class = d.DomainMap, lk.build(ic, d.DomainMap, accessMap), d.Class
 			if d.RecipientsMap != "" {
 				e.dir, e.hasDir = rcptDir{name: d.RecipientsMap, m: lk.build(ic, d.RecipientsMap, directoryMap), class: d.Class}, true
@@ -86,10 +98,10 @@ func compileDomainEntries(r *rules, ic config.Instance, lk *lookups) {
 	}
 }
 
-// mappedDomains reports an inbound domain entry with a domain map.
+// mappedDomains reports an inbound domain entry that a lookup decides.
 func mappedDomains(ic config.Instance) bool {
 	for _, d := range ic.InboundDomains {
-		if d.DomainMap != "" {
+		if d.DomainMap != "" || d.RecipientService != "" {
 			return true
 		}
 	}
@@ -101,26 +113,28 @@ func mappedDomains(ic config.Instance) bool {
 // entries rather than the static domains alone.
 func (r *rules) hasDomainMaps() bool { return r != nil && len(r.domainEntries) > 0 }
 
-// resolveDomain answers whether an inbound domain entry serves domain,
-// in the configured order; failed reports a failed or empty lookup,
-// which defers. The answer is kept in the session's memo.
-func (r *rules) resolveDomain(ctx context.Context, f sessionFacts, domain string) (servedDomain, bool) {
+// resolve answers whether an inbound domain entry serves the domain of addr, in the
+// configured order; failed reports a failed or empty lookup, which defers. A recipient
+// service answers for the address, every other entry for its domain. The answer is kept
+// in the session's memo, that of a service until the next transaction.
+func (r *rules) resolve(ctx context.Context, f sessionFacts, addr string) (servedDomain, bool) {
+	domain := domainOf(addr)
 	if !r.hasDomainMaps() {
 		return r.staticServed(domain), false
 	}
 
 	f.domains.scope(r)
 
-	if sd, ok := f.domains.get(domain); ok {
+	if sd, ok := f.domains.find(addr); ok {
 		return sd, false
 	}
 
-	sd, failed := r.askEntries(ctx, domain)
+	sd, key, failed := r.askEntries(ctx, addr)
 	if failed {
 		return servedDomain{}, true
 	}
 
-	if !f.domains.put(domain, sd) {
+	if !f.domains.put(key, sd) {
 		r.lookupFailed("domains", "", lookup.Result{Kind: lookup.Contract, Detail: "too many domains in one session"})
 
 		return servedDomain{}, true
@@ -129,12 +143,28 @@ func (r *rules) resolveDomain(ctx context.Context, f sessionFacts, domain string
 	return sd, false
 }
 
-// askEntries asks the entries in order for domain.
-func (r *rules) askEntries(ctx context.Context, domain string) (servedDomain, bool) {
+// askEntries asks the entries in order. key is what the answer holds for: the domain,
+// or the address once a recipient service had a word.
+func (r *rules) askEntries(ctx context.Context, addr string) (sd servedDomain, key string, failed bool) {
+	domain := domainOf(addr)
+	key = domain
+
 	for _, e := range r.domainEntries {
+		served := servedDomain{served: true, route: e.route, dir: e.dir, hasDir: e.hasDir}
+
+		if e.service != nil {
+			key = addressKey(addr)
+
+			if served, failed = r.askService(ctx, e, addr, served); failed || served.served {
+				return served, key, failed
+			}
+
+			continue
+		}
+
 		if e.m == nil {
 			if e.domain == domain {
-				return servedDomain{served: true, route: e.route, dir: e.dir, hasDir: e.hasDir}, false
+				return served, key, false
 			}
 
 			continue
@@ -146,20 +176,77 @@ func (r *rules) askEntries(ctx context.Context, domain string) (servedDomain, bo
 		case res.Failed():
 			r.lookupFailed("domains", e.name, res)
 
-			return servedDomain{}, true
+			return servedDomain{}, key, true
 		case res.Kind == lookup.Miss:
 			continue
 		case res.Empty():
 			// An empty value grants nothing (docs/lookup.md).
 			r.lookupFailed("domains", e.name, lookup.Result{Kind: lookup.Contract, Detail: "empty value"})
 
+			return servedDomain{}, key, true
+		}
+
+		return served, key, false
+	}
+
+	return servedDomain{}, key, false
+}
+
+// askService asks a recipient service for addr and, where it does not know it, for the
+// address without its extension, as a recipients map is asked. Every part of the answer
+// comes from that one call.
+func (r *rules) askService(ctx context.Context, e domainEntry, addr string, served servedDomain) (servedDomain, bool) {
+	rcpt, ok := r.serviceAnswer(ctx, e, recipientKey(addr))
+	if !ok {
+		return servedDomain{}, true
+	}
+
+	if base, ext, split := r.extension(addr); split && rcpt.Status == lookup.UnknownRecipient {
+		if rcpt, ok = r.serviceAnswer(ctx, e, recipientKey(base)); !ok {
 			return servedDomain{}, true
 		}
 
-		return servedDomain{served: true, route: e.route, dir: e.dir, hasDir: e.hasDir}, false
+		if rcpt.Status == lookup.AliasRecipient {
+			rcpt.Targets = withExtension(rcpt.Targets, ext)
+		}
 	}
 
-	return servedDomain{}, false
+	switch {
+	case rcpt.Status == lookup.NotServed:
+		return servedDomain{}, false
+	case rcpt.Route != "" && !slices.Contains(e.allowed, rcpt.Route):
+		r.lookupFailed("domains", e.name, lookup.Result{Kind: lookup.Contract, Detail: "a route outside smtpd.route_allowlist_ref"})
+
+		return servedDomain{}, true
+	case rcpt.Status == lookup.AliasRecipient && !validAliasTargets(rcpt.Targets):
+		r.lookupFailed("domains", e.name, lookup.Result{Kind: lookup.Contract, Detail: "invalid target address"})
+
+		return servedDomain{}, true
+	case rcpt.Route != "":
+		served.route = rcpt.Route
+	}
+
+	served.rcpt = &rcpt
+
+	return served, false
+}
+
+var recipientNames = map[lookup.RecipientStatus]string{
+	lookup.NotServed: "domain_not_served", lookup.UnknownRecipient: "unknown_recipient", lookup.ValidRecipient: "valid", lookup.AliasRecipient: "alias",
+}
+
+func (r *rules) serviceAnswer(ctx context.Context, e domainEntry, key string) (lookup.Recipient, bool) {
+	rcpt, res := e.service.ResolveRecipient(ctx, key)
+
+	d := manage.Decision{Kind: "lookup", Map: e.name, About: key, Result: recipientNames[rcpt.Status]}
+	if res.Failed() {
+		d.Result, d.Text = res.Kind.String(), res.Detail
+		r.lookupFailed("domains", e.name, res)
+	}
+
+	journalOf(ctx).add(d)
+
+	return rcpt, !res.Failed()
 }
 
 // staticServed is the answer of the static entries alone.
@@ -174,40 +261,32 @@ func (r *rules) staticServed(domain string) servedDomain {
 	return servedDomain{served: true, route: r.routes[domain], dir: d, hasDir: ok}
 }
 
-// knownRoute is the route of domain as the session last resolved it,
+// knownRoute is the route of the domain of addr as the session last resolved it,
 // without a lookup; with nil domains no domain is served (a prepared
 // input does not expand aliases). Without domain maps the static
 // domains answer.
-func (r *rules) knownRoute(f sessionFacts, domains map[string]string, domain string) (string, bool) {
+func (r *rules) knownRoute(f sessionFacts, domains map[string]string, addr string) (string, bool) {
 	if domains == nil {
 		return "", false
 	}
 
 	if !r.hasDomainMaps() {
-		route, ok := domains[domain]
+		route, ok := domains[domainOf(addr)]
 
 		return route, ok
 	}
 
 	f.domains.scope(r)
-	sd, _ := f.domains.get(domain)
+	sd, _ := f.domains.find(addr)
 
 	return sd.route, sd.served
 }
 
-// isServed reports a served domain; failed reports a failed lookup.
-func (r *rules) isServed(ctx context.Context, f sessionFacts, domain string) (served, failed bool) {
-	sd, failed := r.resolveDomain(ctx, f, domain)
+// isServed reports an address at a served domain; failed reports a failed lookup.
+func (r *rules) isServed(ctx context.Context, f sessionFacts, addr string) (served, failed bool) {
+	sd, failed := r.resolve(ctx, f, addr)
 
 	return sd.served, failed
-}
-
-// dirOf is the recipient directory of a served domain; failed reports a
-// failed domain lookup, which must defer rather than skip the directory.
-func (r *rules) dirOf(ctx context.Context, f sessionFacts, domain string) (dir rcptDir, ok, failed bool) {
-	sd, failed := r.resolveDomain(ctx, f, domain)
-
-	return sd.dir, sd.served && sd.hasDir, failed
 }
 
 // scope drops the answers of an earlier policy generation: a reload
@@ -218,20 +297,34 @@ func (m *domainMemo) scope(r *rules) {
 	}
 }
 
-// get is the kept answer for domain; a nil memo keeps nothing.
-func (m *domainMemo) get(domain string) (servedDomain, bool) {
+// find is the kept answer for addr or for its domain; a nil memo keeps nothing.
+func (m *domainMemo) find(addr string) (servedDomain, bool) {
 	if m == nil {
 		return servedDomain{}, false
 	}
 
-	sd, ok := m.m[domain]
+	if sd, ok := m.m[addressKey(addr)]; ok {
+		return sd, true
+	}
+
+	sd, ok := m.m[domainOf(addr)]
 
 	return sd, ok
 }
 
+// addressKey is the memo's key of an address, never that of a domain.
+func addressKey(addr string) string { return "<" + foldDomain(addr) + ">" }
+
+// transaction forgets what a service said about addresses.
+func (m *domainMemo) transaction() {
+	if m != nil {
+		maps.DeleteFunc(m.m, func(k string, _ servedDomain) bool { return strings.HasPrefix(k, "<") })
+	}
+}
+
 // put keeps an answer; false when the session holds too many. Without a
 // memo (facts built by hand) nothing is kept and every use asks again.
-func (m *domainMemo) put(domain string, sd servedDomain) bool {
+func (m *domainMemo) put(key string, sd servedDomain) bool {
 	if m == nil {
 		return true
 	}
@@ -244,7 +337,7 @@ func (m *domainMemo) put(domain string, sd servedDomain) bool {
 		return false
 	}
 
-	m.m[domain] = sd
+	m.m[key] = sd
 
 	return true
 }

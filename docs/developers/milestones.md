@@ -199,7 +199,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 **Walkthrough:** [JMAP submission](../../ARCHITECTURE.md#jmap-as-an-additional-submission-path) · [Lua](../../ARCHITECTURE.md#10-switchpost-lua-policy-api-v1)
 
 - [ ] **M17.1** Native JMAP submission adapter with its Lua rows and replay window. ShardPost keeps ownership of JMAP and of delayed submission.
-- [ ] **M17.2** CDB maps and RecipientService.
+- [x] **M17.2** CDB maps and RecipientService.
 - [ ] **M17.3** Lua JIT per qualified platform, with the interpreter as default.
 - [ ] **M17.4** Trusted SPF, DKIM and DMARC findings as rule input, ARC and classic DKIM signing (`smtp.signing`). These are drafts in the architecture: settle the contract there first. Evaluation of SPF, DKIM and DMARC stays with external services.
 
