@@ -23,7 +23,7 @@ Install exactly the versions pinned in [`tools/versions.mk`](../../tools/version
 
 | Target | Behavior |
 |---|---|
-| `make build` | Builds every role under `cmd/` into `bin/`. `VERSION=1.2.3` embeds the version; without it the binaries report `dev`. |
+| `make build` | Builds every role under `cmd/` into `bin/`. `VERSION=1.2.3` embeds the version; without it the binaries report `dev`. Programs from `go install …@VERSION` report the version of the module. |
 | `make build-check` | Builds the module, then calls `make build` once for all roles and once per role with one unique version, compares the binaries, runs `--version` with an empty environment, repeats the `dev` fallback and checks the import boundaries. |
 | `make fix` | Runs `go fix`, `gofmt -w` and `go mod tidy`. Never part of a check. |
 | `make fmt-check`, `make vet`, `make lint` | Fail on unformatted or unparsable Go files (including files excluded by build tags) or an untidy `go.mod`, run `go vet`, verify the linter configuration, then lint. |
