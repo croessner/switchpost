@@ -2,6 +2,7 @@ package luavm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -170,5 +171,21 @@ func TestParseNumber(t *testing.T) {
 		if _, err := parseNumber(in); err == nil {
 			t.Errorf("%q accepted", in)
 		}
+	}
+}
+
+// TestLoadDeadline: a deadline that ends the module's own statements is one, no broken
+// module.
+func TestLoadDeadline(t *testing.T) {
+	p, err := Prepare("load.lua", []byte("while true do end\nreturn {}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
+	defer cancel()
+
+	if _, err := Call(ctx, p, "inbound.rcpt", nil, nil, nil, lim); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("%v", err)
 	}
 }

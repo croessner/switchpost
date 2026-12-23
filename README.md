@@ -4,6 +4,22 @@ SwitchPost is a mail transfer agent in Go. It receives SMTP mail and authenticat
 
 The role programs receive, queue and deliver mail; the [milestones](docs/developers/milestones.md) say what is built and how it is tested, and the [conformance table](docs/developers/conformance.md) where the program departs from the architecture. Build and check with `make build` and `make guardrails`; see the [engineering toolchain](docs/developers/toolchain.md) and the [container deployment](docs/deployment.md).
 
+## Build from source
+
+No container is needed. With Git and Go installed:
+
+```sh
+git clone https://github.com/croessner/switchpost.git
+cd switchpost
+make build
+```
+
+The programs are then in `bin/`: one for each role, such as `bin/switchpost-receive`, and the tools beside them. Without `make`, `go build -o bin/ ./cmd/...` does the same but for the version stamp. A bare `go build` in the top directory finds no program there; they are below `cmd/`.
+
+The module needs Go 1.27.5. Go 1.21 and later fetch that version on their own, unless `GOTOOLCHAIN=local` forbids it. Linux and macOS run all roles. The programs also compile for FreeBSD, but the roles refuse to talk to each other there, because the check of the peer's user is not implemented for it. Windows is not supported.
+
+Look around with `bin/switchpost-receive --help` and check a configuration without starting anything with `bin/switchpost-receive config check --offline --config FILE`. The [guides](docs/README.md) go on from there.
+
 - [Architecture and release gates](ARCHITECTURE.md)
 - [Developer guide and UML diagrams](docs/developers/README.md)
 - [Development milestones and evidence](docs/developers/milestones.md)

@@ -75,5 +75,9 @@ for role in "$@"; do
 	check_version "$tmp/dev/$role" "$role dev"
 done
 
+echo "==> other systems"
+CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 "$GO" build -o /dev/null ./cmd/...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -o /dev/null ./cmd/...
+
 echo "==> import boundaries"
 "$GO" run ./tools/importcheck

@@ -325,6 +325,11 @@ func export(L *lua.LState, proto *lua.FunctionProto, stage string) (*lua.LFuncti
 	L.Push(L.NewFunctionFromProto(proto))
 
 	if err := L.PCall(0, 1, nil); err != nil {
+		// A deadline may end the module's own statements too.
+		if ctx := L.Context(); ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
 		return nil, errors.New("module failed to load")
 	}
 

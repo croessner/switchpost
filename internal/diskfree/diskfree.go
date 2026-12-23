@@ -13,14 +13,14 @@ func Bytes(dir string) (int64, error) {
 		return 0, err
 	}
 
-	free := st.Bavail * blockSize(st.Bsize)
+	free := positive(st.Bavail) * positive(st.Bsize)
 
 	return int64(min(free, math.MaxInt64)), nil
 }
 
-// blockSize takes the block size as Linux (signed, 32 bits on 386 and
-// ARM) and Darwin (unsigned) declare it.
-func blockSize[T int64 | int32 | uint32](v T) uint64 {
+// positive takes a count as each system declares it. FreeBSD's free blocks are
+// negative once only the superuser may still write.
+func positive[T int64 | int32 | uint32 | uint64](v T) uint64 {
 	if v <= 0 {
 		return 0
 	}
