@@ -401,7 +401,8 @@ func (s *Service) peerReplies(ctx context.Context, qid queue.QueueID, n int) map
 	out := map[int]peerReply{}
 
 	for _, e := range events {
-		if e.Attempt == 0 || e.Code == 0 {
+		// What needed no attempt only keeps the reply of an earlier one.
+		if e.Attempt == 0 || e.Code == 0 || queue.NoAttempt(e.Reason) {
 			continue
 		}
 

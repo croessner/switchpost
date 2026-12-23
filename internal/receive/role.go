@@ -321,7 +321,7 @@ func (r *role) control() *manage.Control[Candidate] {
 		Trusts:   func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
 		Judge: func(ctx context.Context, n Candidate) (manage.ConfigPlan, error) {
 			plan := manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "receive", r.o.Instance, restartBound(r.o, n), manage.RenewsTLS(r.o.Gen))
-			findings, err := r.review.Findings(ctx, n.Config, n.Gen, plan.Generation)
+			findings, err := r.review.Findings(ctx, n.Config, n.Gen, strconv.FormatUint(r.gens.current(), 10))
 			plan.Findings = manage.Findings(findings)
 
 			return plan, err

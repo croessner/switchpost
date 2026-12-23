@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -503,6 +504,12 @@ func (s *Store) blocksComplete(ctx context.Context, tx pgx.Tx, qid string, lengt
 func envSum(env queue.Envelope) string {
 	// Advice may differ at a repetition; the first class stands.
 	env.Class, env.Trace = "", ""
+
+	// A report's is made from its original's record, which may end meanwhile.
+	if env.Report != nil {
+		env.Provenance = ""
+	}
+
 	b, _ := json.Marshal(env) //nolint:errchkjson // strings and bools only
 
 	h := sha256.Sum256(b)
@@ -674,10 +681,20 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 	j := queue.Job{QID: qid, Acc: string(acc), Env: env, Len: length, Sum: sum, AcceptedAt: now, Expires: now.Add(policy.MaxAge), MaxAttempts: policy.MaxAttempts}
 	expand := env.ExpandedOrigins()
 
+	// A lifetime handed over is on this host's clock, the job on the namespace's.
+	life := env
+	life.Recipients = slices.Clone(env.Recipients)
+
+	for i, r := range life.Recipients {
+		if !r.Expires.IsZero() {
+			life.Recipients[i].Expires = s.shared(r.Expires)
+		}
+	}
+
 	var removed []int
 
 	for i, r := range env.Recipients {
-		st := env.Initial(i, now, j.Expires)
+		st := life.Initial(i, now, j.Expires)
 		st.ExpandPending = len(expand[i]) > 0
 		j.Rcpts = append(j.Rcpts, st)
 

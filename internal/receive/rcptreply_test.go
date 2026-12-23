@@ -178,3 +178,32 @@ func TestRcptDecisionLog(t *testing.T) {
 		t.Errorf("log names the address: %s", l)
 	}
 }
+
+// TestUnknownReasonMatrix (docs/status.md "Acceptance tests"): a peer never learns
+// which of the four reasons applied, in no disclosure mode, hard and soft.
+func TestUnknownReasonMatrix(t *testing.T) {
+	to := smtp.RcptTo{Path: smtp.Path{Local: "anna", Domain: "example.org"}}
+
+	for _, mode := range []string{"generic", "reason", "address"} {
+		for _, soft := range []bool{false, true} {
+			seen := map[string]bool{}
+
+			for _, k := range unknownKeys {
+				rp := testSession(mode, soft, nil).rcptReply(k.reply, to)
+				seen[wire(rp)] = true
+
+				if want := map[bool]int{false: 550, true: 450}[soft]; rp.Code != want || rp.Enhanced.Class != want/100 {
+					t.Errorf("%s soft=%v %s: %q", mode, soft, k.key, wire(rp))
+				}
+
+				if shown := strings.Contains(wire(rp), "anna@example.org"); shown != (mode == "address") {
+					t.Errorf("%s soft=%v %s: %q", mode, soft, k.key, wire(rp))
+				}
+			}
+
+			if len(seen) != 1 {
+				t.Errorf("%s soft=%v: the kind of address shows: %v", mode, soft, seen)
+			}
+		}
+	}
+}

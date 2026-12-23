@@ -3,6 +3,7 @@ package deliver
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -359,5 +360,31 @@ func TestMXBudget(t *testing.T) {
 
 	if len(good.messages) != 0 {
 		t.Fatal("the third exchanger was tried beyond the budget")
+	}
+}
+
+// TestShuffleSpreads (ARCHITECTURE "Next hop and MX selection"): each exchanger of one
+// preference comes first about equally often, and none passes a better one.
+func TestShuffleSpreads(t *testing.T) {
+	const rounds = 3000
+
+	rnd := rand.New(rand.NewPCG(1, 2))
+	m := MXConfig{Shuffle: rnd.Shuffle}
+	hosts := []dnsres.MXHost{{Host: "best", Pref: 5}, {Host: "a", Pref: 10}, {Host: "b", Pref: 10}, {Host: "c", Pref: 10}, {Host: "last", Pref: 20}}
+	second := map[string]int{}
+
+	for range rounds {
+		got := m.shuffled(hosts)
+		if got[0].Host != "best" || got[4].Host != "last" {
+			t.Fatalf("order %v", got)
+		}
+
+		second[got[1].Host]++
+	}
+
+	for _, h := range []string{"a", "b", "c"} {
+		if n := second[h]; n < rounds/3-200 || n > rounds/3+200 {
+			t.Errorf("%s led %d of %d times", h, n, rounds)
+		}
 	}
 }

@@ -119,3 +119,27 @@ func TestValidReportOf(t *testing.T) {
 		}
 	}
 }
+
+// TestLifetimeBeforeAttempts (ARCHITECTURE §5 "Calculation example"): at five minutes
+// doubling to four hours and five days of lifetime, the attempts a recipient gets
+// without and with the full jitter, both below the limit of 48.
+func TestLifetimeBeforeAttempts(t *testing.T) {
+	p := RetryPolicy{InitialInterval: 5 * time.Minute, MaxInterval: 4 * time.Hour, JitterPercent: 10}
+
+	for name, rnd := range map[string]func() float64{"none": func() float64 { return 0 }, "full": func() float64 { return 1 }} {
+		attempts, at := int64(1), time.Duration(0)
+
+		for {
+			d, _ := p.Delay(attempts, rnd)
+			if at += d; at >= 120*time.Hour {
+				break
+			}
+
+			attempts++
+		}
+
+		if attempts != 35 {
+			t.Errorf("%s jitter: %d attempts", name, attempts)
+		}
+	}
+}

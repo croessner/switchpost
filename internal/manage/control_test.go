@@ -391,3 +391,26 @@ func TestControlBounds(t *testing.T) {
 		t.Errorf("reported %d times:\n%s", n, logs.String())
 	}
 }
+
+// TestSlowLoad: core.reload_timeout counts the time to load a candidate.
+func TestSlowLoad(t *testing.T) {
+	d, c := newDesk()
+	c.o.Bounds = func(string) config.ReloadBounds { return config.ReloadBounds{Reload: 50 * time.Millisecond} }
+	c.o.Load = func() (string, error) {
+		time.Sleep(100 * time.Millisecond)
+
+		return "slow", nil
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() { c.Run(ctx, nil); close(done) }()
+
+	if _, err := c.Activate(t.Context(), "1"); !errors.Is(err, context.DeadlineExceeded) || d.serving != "one" || d.open["slow"] != 0 {
+		t.Errorf("a slow load: %v, serving %s", err, d.serving)
+	}
+
+	stop()
+	<-done
+}

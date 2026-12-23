@@ -64,6 +64,8 @@ These parts of the design have no code. The loader refuses their settings, and t
 | `cleanup.hook_ref` | MTA Hooks has no stage behind `data`, which runs directly before `cleanup.before_queue`. A local program decides there as a Lua binding. |
 | Nauthilus policies after acceptance (delivery, reports) and obligations | No operation needs them yet. A decision with an obligation is refused rather than half carried out. |
 | Encrypted evidence store for returning DKIM2 reports, reports correlated with the original attempt | The daemon validates a report by the signatures inside it, and the queue draws no conclusion from a report. |
+| BINARYMIME | No next hop in use offers it, and a conversion on the way out would break signatures ([decision](../../ARCHITECTURE.md), "Decision on BINARYMIME"). |
+| SASL EXTERNAL | The identity provider would have to accept a login that is only a certificate. |
 | Fencing nodes of a rollout, emergency revocation past a pinned generation | A rollout activates one node after the other and rolls back on a failure. To cut a node off, stop it; a revoked login or certificate counts at the next session. |
 | Distinct permissions per configuration step, a generation identity over certificate and key versions | One permission covers them. The manifest covers settings and scripts; certificates renew on their own. |
 | A fixture runner for scripts, a simulation of cleanup and of supplied hook answers | `switchpost-receive simulate`, the route preview and observed bindings show what the rules do. |
@@ -91,3 +93,15 @@ These parts of the design have no code. The loader refuses their settings, and t
 | File store: indexed views of due work | It scans the open jobs | It serves one host; the shared store has the index. |
 | Default disclosure by service role | `generic` everywhere | One predictable default; submission instances can say more. |
 | Compiler findings of scripts are checked for truth | Their path must exist; they only ever warn | Only a person can judge the claim. |
+
+## Acceptance scenarios proven in parts
+
+The architecture names some scenarios as one long run. The tests prove their steps one by one, and these combinations have no run of their own:
+
+| Scenario | What the tests show instead |
+|---|---|
+| One, two and four nodes per role under mixed load, and the scaling factor it should reach | Load runs on one node (`TestLoad` and the host run of the image), and several queue managers racing on one PostgreSQL store (`TestSharedManagersRace`). |
+| Latency, memory and CPU of delivery with export off, on and impaired, and of SMTP against gRPC, in one report | Delivery under an impaired export (`TestLoadWithExport`), and both transports side by side (`TestRelayComparison`). |
+| 100 egress instances with separate domain budgets | Budgets of two owners and the handover of one (`TestBudgetPairs`, `TestEgressHandover`). |
+| Every Lua callback with every malformed result, in both modes and during a reload | The result contract is tested once for all callbacks, each callback with its own effects, and replacement of the runtime on its own. |
+| Two mail exchangers with a changing DNSSEC, TLSA and MTA-STS zone in containers | The same changes against a test resolver and policy server in the process. |

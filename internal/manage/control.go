@@ -400,6 +400,9 @@ func (c *Control[C]) judge(ctx context.Context, n C) (ConfigPlan, error) {
 
 // prepare always returns a value whose plan can be shown.
 func (c *Control[C]) prepare(ctx context.Context) (*prepared[C], error) {
+	ctx, cancel := c.within(ctx)
+	defer cancel()
+
 	n, err := c.o.Load()
 	if err != nil {
 		return &prepared[C]{plan: ConfigPlan{Generation: c.number(), Changed: []string{}, Restart: []string{}}}, err
@@ -485,17 +488,22 @@ func (c *Control[C]) room(ctx context.Context) error {
 	}
 }
 
+// within bounds a preparation by core.reload_timeout.
+func (c *Control[C]) within(ctx context.Context) (context.Context, context.CancelFunc) {
+	if limit := c.bounds().Reload; limit > 0 {
+		return context.WithTimeout(ctx, limit)
+	}
+
+	return context.WithCancel(ctx)
+}
+
 // build prepares a candidate within core.reload_timeout, the wait for room
 // included.
 func (c *Control[C]) build(ctx context.Context, n C) (*prepared[C], error) {
 	p := &prepared[C]{kept: kept[C]{n, c.o.Revision(n)}, base: c.id, at: c.o.Now()}
 
-	if limit := c.bounds().Reload; limit > 0 {
-		var cancel context.CancelFunc
-
-		ctx, cancel = context.WithTimeout(ctx, limit)
-		defer cancel()
-	}
+	ctx, cancel := c.within(ctx)
+	defer cancel()
 
 	var err error
 	if p.plan, err = c.judge(ctx, n); err != nil {

@@ -904,6 +904,11 @@ func (s *session) merge(r cleanupwire.Recipient, v queuewire.Via) {
 			continue
 		}
 
+		// A copy another instance handed over stays apart.
+		if len(e.Via) > 0 && e.Via[0].Hidden {
+			continue
+		}
+
 		if e.Removed == nil && e.Effective == r.Effective && e.Route == r.Route && len(e.Via) < queuewire.MaxVias && fits(*e, v) && !slices.ContainsFunc(e.Via, func(o queuewire.Via) bool {
 			return o.ORCPT != v.ORCPT || o.Notify != v.Notify || o.Origin == v.Origin
 		}) {

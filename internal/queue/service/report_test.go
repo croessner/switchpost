@@ -1990,3 +1990,38 @@ func TestReportWhoSaid(t *testing.T) {
 		t.Errorf("report:\n%s", got)
 	}
 }
+
+// TestReplyKept: a deferral without an attempt keeps the peer's last reply, and the
+// history still tells whose it was.
+func TestReplyKept(t *testing.T) {
+	f := newFixture(t, Limits{})
+	in := f.dial(f.ingestP, queuewire.RoleCleanup)
+	_, id := in.accept("Subject: t\r\n\r\nbody\r\n", "b@remote.test")
+	st := f.store.Contract()
+
+	for _, r := range []queue.Result{
+		{Outcome: queue.OutcomeDeferred, Code: 451, Enhanced: "4.2.1", Reason: "smtp.rcpt", Evidence: "host=mx.remote.test"},
+		{Outcome: queue.OutcomeDeferred, Reason: "budget.wait"},
+	} {
+		f.clk.Advance(5 * time.Hour)
+
+		j, _ := f.store.Job(queue.QueueID(id))
+
+		l, err := st.Lease(t.Context(), queue.Candidate{QID: queue.QueueID(id), Route: j.Env.Recipients[0].Route, Rcpts: []int{0}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := st.Report(t.Context(), queue.Token(l.Token), []queue.Result{r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if j, _ := f.store.Job(queue.QueueID(id)); j.Rcpts[0].Code != 451 {
+		t.Fatalf("the reply is gone: %+v", j.Rcpts[0])
+	}
+
+	if got := f.svc.peerReplies(t.Context(), queue.QueueID(id), 1)[0]; !got.peer || got.host != "mx.remote.test" {
+		t.Errorf("said by %+v", got)
+	}
+}

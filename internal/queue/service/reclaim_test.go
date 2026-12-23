@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,8 @@ type endlessReclaim struct {
 	mu                     sync.Mutex
 	expire, reclaim, sweep int
 	swept                  chan struct{}
+	// done reports that nothing more is to be removed.
+	done bool
 }
 
 func (s *endlessReclaim) count(n *int) {
@@ -33,7 +36,7 @@ func (s *endlessReclaim) Expire(ctx context.Context) (bool, error) {
 func (s *endlessReclaim) Reclaim(context.Context) (bool, error) {
 	s.count(&s.reclaim)
 
-	return true, nil
+	return !s.done, nil
 }
 
 func (s *endlessReclaim) Sweep(ctx context.Context) (bool, error) {
@@ -82,5 +85,43 @@ func TestReclaimBoundedPerTick(t *testing.T) {
 
 	if took < reclaimBudget || took > reclaimBudget+5*time.Second {
 		t.Fatalf("tick took %s with a budget of %s", took, reclaimBudget)
+	}
+}
+
+// TestReclaimInterval: queue.reclaim_interval spaces the removal of content while the
+// other maintenance runs at every tick.
+func TestReclaimInterval(t *testing.T) {
+	w := &endlessReclaim{swept: make(chan struct{}, 1), done: true}
+	f := newFixture(t, Limits{})
+	f.stop()
+
+	f.reclaimEvery = 3 * time.Hour
+	f.wrap = func(s queue.Store) queue.Store {
+		w.Store = s
+
+		return w
+	}
+	f.start()
+
+	var got []int
+
+	for range 7 {
+		f.clk.BlockUntil(1)
+		f.clk.Advance(time.Hour)
+
+		select {
+		case <-w.swept:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no sweep at this tick")
+		}
+
+		w.mu.Lock()
+		got = append(got, w.reclaim)
+		w.mu.Unlock()
+	}
+
+	// The first tick reclaims, whatever ran before the start.
+	if want := []int{1, 1, 1, 2, 2, 2, 3}; !slices.Equal(got, want) || w.expire != 7 {
+		t.Fatalf("reclaims by tick %v, want %v; %d expiries", got, want, w.expire)
 	}
 }

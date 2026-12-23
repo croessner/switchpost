@@ -32,3 +32,13 @@ func TestRoutesUsed(t *testing.T) {
 		t.Error("a grant without values may name any route")
 	}
 }
+
+// TestRoutesUsedOverride: a default the instance replaces is none of its routes.
+func TestRoutesUsedOverride(t *testing.T) {
+	c := Config{RoutingDefaults: RoutingDefaults{RelayHost: "hub", MailboxTransport: "box"}, Routes: map[string]Route{"hub": {}, "own": {}, "box": {}}}
+
+	got := RoutesUsed(c, Instance{RoutingDefaults: RoutingDefaults{RelayHost: "own"}})
+	if got["hub"] || !got["own"] || !got["box"] {
+		t.Errorf("used: %v", got)
+	}
+}

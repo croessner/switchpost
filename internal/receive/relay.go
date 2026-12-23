@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/relay"
@@ -365,10 +367,10 @@ func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Rep
 			continue
 		}
 
-		before := len(h.s.rcpts)
+		before := h.mark()
 
 		if out[i] = h.s.Rcpt(ctx, smtp.RcptTo{Path: path, Params: params([2]string{"NOTIFY", r.GetNotify()}, [2]string{"ORCPT", r.GetOrcpt()})}); out[i].Code == 0 {
-			h.lifetime(before, r)
+			h.handed(before, r)
 
 			out[i] = smtp.Reply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, Lines: []string{"Recipient OK"}}
 		}
@@ -405,24 +407,98 @@ func sourceOf(b *relayv1.Begin) *queuewire.Accepted {
 	return &queuewire.Accepted{Instance: b.GetSourceInstance(), QueueID: b.GetQueueId(), Session: p.GetSession(), Ingress: p.GetIngress(), Origin: p.GetOrigin(), Kind: p.GetMessageKind(), Account: p.GetAccount(), AtMs: p.GetAcceptedAtMs()}
 }
 
-// lifetime ends the recipients RCPT added since before when the time the source had
-// left for them is over.
-func (h *handoffSession) lifetime(before int, r *relayv1.Recipient) {
-	// An automatic copy stays one here: no report about it leaves, nobody else on
-	// the message learns of it, and it is not copied again.
-	if r.GetHidden() {
-		for i := before; i < len(h.s.rcpts); i++ {
-			h.s.rcpts[i].Via = []queuewire.Via{{Origin: queuewire.NoOrigin, Address: r.GetAddress(), Rule: "bcc", RuleID: "handoff", Hidden: true}}
-		}
+// handoffMark is the transaction before a RCPT.
+type handoffMark struct{ rcpts, origins, edits int }
+
+func (h *handoffSession) mark() handoffMark {
+	m := handoffMark{rcpts: len(h.s.rcpts), origins: h.s.origins}
+	if h.s.milters != nil {
+		m.edits = len(h.s.milters.edits)
 	}
 
-	if r.GetRemainingMs() <= 0 {
+	return m
+}
+
+// handed gives the recipients the RCPT since m reached what the source instance knows
+// of them: the time left, and that a copy is one.
+func (h *handoffSession) handed(m handoffMark, r *relayv1.Recipient) {
+	var end time.Time
+	if r.GetRemainingMs() > 0 {
+		end = time.Now().Add(time.Duration(min(r.GetRemainingMs(), int64(maxHandoffLifetime/time.Millisecond))) * time.Millisecond).UTC().Truncate(time.Microsecond)
+	}
+
+	if r.GetHidden() {
+		h.hide(m, r.GetAddress(), end)
+
 		return
 	}
 
-	end := time.Now().Add(time.Duration(min(r.GetRemainingMs(), int64(maxHandoffLifetime/time.Millisecond))) * time.Millisecond).UTC().Truncate(time.Microsecond)
-	for i := before; i < len(h.s.rcpts); i++ {
-		h.s.rcpts[i].Expires = end
+	for i := range h.s.rcpts {
+		e := &h.s.rcpts[i]
+
+		switch {
+		case i >= m.rcpts:
+			e.Expires = end
+		case slices.ContainsFunc(e.Via, func(v queuewire.Via) bool { return v.Origin == m.origins }):
+			// One copy serves both, for as long as either may wait.
+			e.Expires = longer(e.Expires, end)
+		}
+	}
+}
+
+// longer is the later end of two lifetimes; zero is the queue's own.
+func longer(a, b time.Time) time.Time {
+	if a.IsZero() || b.IsZero() {
+		return time.Time{}
+	}
+
+	if a.After(b) {
+		return a
+	}
+
+	return b
+}
+
+// hide makes the RCPT since m an automatic copy as it was at the source: no report
+// about it leaves, nobody else on the message learns of it, it is not copied again,
+// and it is no RCPT of the transaction, so that the visible ones are numbered without
+// it. One mailbox gets one copy.
+func (h *handoffSession) hide(m handoffMark, address string, end time.Time) {
+	s := h.s
+	of := func(v queuewire.Via) bool { return v.Origin == m.origins }
+	kept := slices.Clone(s.rcpts[:m.rcpts])
+	added := slices.Clone(s.rcpts[m.rcpts:])
+
+	for i := range kept {
+		if slices.ContainsFunc(kept[i].Via, of) {
+			c := kept[i]
+			added = append(added, c)
+			kept[i].Via = slices.DeleteFunc(slices.Clone(c.Via), of)
+		}
+	}
+
+	for _, c := range added {
+		i := slices.IndexFunc(kept, func(e cleanupwire.Recipient) bool {
+			return e.Effective == c.Effective && e.Route == c.Route && len(e.Via) == 1 && e.Via[0].Hidden
+		})
+		if i >= 0 {
+			kept[i].Expires = longer(kept[i].Expires, end)
+
+			continue
+		}
+
+		c.Via, c.Expires = []queuewire.Via{{Origin: queuewire.NoOrigin, Address: address, Rule: "bcc", RuleID: "handoff", Hidden: true}}, end
+		kept = append(kept, c)
+	}
+
+	s.rcpts = kept
+	if s.origins > m.origins {
+		s.origins = m.origins
+		s.sources = s.sources[:len(s.sources)-1]
+	}
+
+	if s.milters != nil {
+		s.milters.edits = s.milters.edits[:m.edits]
 	}
 }
 

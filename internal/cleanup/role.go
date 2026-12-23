@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -253,7 +254,7 @@ func (r *reloader) control() *manage.Control[Candidate] {
 			}
 
 			plan := manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "cleanup", r.o.Instance, bound, nil)
-			findings, err := r.review.Findings(ctx, n.Config, n.Gen, plan.Generation)
+			findings, err := r.review.Findings(ctx, n.Config, n.Gen, strconv.FormatUint(r.svc.Generation(), 10))
 			plan.Findings = manage.Findings(findings)
 
 			return plan, err

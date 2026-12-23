@@ -41,8 +41,8 @@ func TestHandoffFacts(t *testing.T) {
 
 	s.rcpts = make([]cleanupwire.Recipient, 3)
 	h := &handoffSession{s: s}
-	h.lifetime(1, &relayv1.Recipient{RemainingMs: 60_000})
-	h.lifetime(2, &relayv1.Recipient{RemainingMs: 1 << 62})
+	h.handed(handoffMark{rcpts: 1}, &relayv1.Recipient{RemainingMs: 60_000})
+	h.handed(handoffMark{rcpts: 2}, &relayv1.Recipient{RemainingMs: 1 << 62})
 
 	if left := time.Until(s.rcpts[1].Expires); !s.rcpts[0].Expires.IsZero() || left < 50*time.Second || left > time.Minute || time.Until(s.rcpts[2].Expires) < 300*24*time.Hour {
 		t.Errorf("lifetimes %v", s.rcpts)
@@ -55,7 +55,7 @@ func TestHandoffCopy(t *testing.T) {
 	s := newSession(&Policy{Rules: &rules{bcc: []bccRule{{id: "all"}}}}, "192.0.2.1", false)
 	s.rcpts = []cleanupwire.Recipient{{Original: "archive@example.test", Effective: "archive@example.test"}}
 
-	(&handoffSession{s: s}).lifetime(0, &relayv1.Recipient{Address: "archive@example.test", Hidden: true})
+	(&handoffSession{s: s}).handed(handoffMark{}, &relayv1.Recipient{Address: "archive@example.test", Hidden: true})
 
 	if v := s.rcpts[0].Via; len(v) != 1 || !v[0].Hidden || !queuewire.ValidVias(v) {
 		t.Errorf("path %+v", v)
@@ -63,5 +63,45 @@ func TestHandoffCopy(t *testing.T) {
 
 	if c, ok := s.copies(t.Context()); !ok || len(c) != 0 {
 		t.Errorf("copied again: %v %t", c, ok)
+	}
+}
+
+// TestHandoffMerged: recipients handed over that reach one mailbox get one copy, for the
+// longer of their lifetimes, and hidden ones stay hidden, whatever comes first.
+func TestHandoffMerged(t *testing.T) {
+	s := newSession(&Policy{Rules: &rules{}}, "192.0.2.1", false)
+	h := &handoffSession{s: s}
+
+	add := func(address string, hidden bool, left time.Duration) {
+		m := h.mark()
+
+		s.addRecipient(cleanupwire.Recipient{Original: address, Effective: "box@example.test", Route: "r"}, s.via(smtp.RcptTo{}, address, ""))
+		h.handed(m, &relayv1.Recipient{Address: address, Hidden: hidden, RemainingMs: left.Milliseconds()})
+	}
+
+	add("archive1@example.test", true, time.Minute)
+	add("archive2@example.test", true, time.Hour)
+	add("a@example.test", false, time.Hour)
+	add("b@example.test", false, time.Minute)
+	add("archive3@example.test", true, time.Minute)
+
+	vias := make([][]queuewire.Via, 0, 2)
+
+	for _, r := range s.rcpts {
+		vias = append(vias, r.Via)
+
+		if left := time.Until(r.Expires); left < 50*time.Minute {
+			t.Errorf("%v ends in %v", r.Via, left)
+		}
+	}
+
+	if len(vias) != 2 || !vias[0][0].Hidden || len(vias[1]) != 2 || !queuewire.ConsistentOrigins(vias) || s.origins != 2 || len(s.sources) != 2 {
+		t.Fatalf("%+v, %d origins", vias, s.origins)
+	}
+
+	add("c@example.test", false, 0)
+
+	if !s.rcpts[1].Expires.IsZero() {
+		t.Errorf("a recipient without a limit ends at %v", s.rcpts[1].Expires)
 	}
 }

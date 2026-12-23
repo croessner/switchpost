@@ -837,3 +837,35 @@ func TestLimitMapKinds(t *testing.T) {
 		t.Errorf("horizon %s, %+v, %v", horizon, built["r"], err)
 	}
 }
+
+// TestBudgetPartlyUsedSource (ARCHITECTURE "Local delivery rates", first acceptance
+// test): with exactly 49 source slots left, 50 recipients within their domains' limits
+// get no more than 49.
+func TestBudgetPartlyUsedSource(t *testing.T) {
+	clk := &budgetClock{t: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}
+
+	b, err := OpenBudgets(budgetDir(t), map[netip.Addr][]Limit{egressIP: perMinute(50)}, time.Minute, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	_, _, r, err := b.Reserve(egressIP, claims("other.example", 1, perMinute(10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.Settle(r, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	g, _, _, err := b.Reserve(egressIP, append(claims("partner.example", 10, perMinute(10)), claims("shop.example", 40, perMinute(100))...))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := granted(g); n != 49 {
+		t.Fatalf("%d granted with 49 slots left", n)
+	}
+}

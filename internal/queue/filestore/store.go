@@ -289,6 +289,11 @@ func envSum(env *queue.Envelope) string {
 	plain := *env
 	plain.Class, plain.Trace = "", ""
 
+	// A report's is made from its original's record, which may end meanwhile.
+	if env.Report != nil {
+		plain.Provenance = ""
+	}
+
 	b, _ := json.Marshal(plain)
 	h := sha256.Sum256(b)
 
@@ -364,8 +369,8 @@ func (s *Store) prepare(acc queue.AcceptanceID, qid string, deadline time.Time, 
 		qid = string(queue.NewAcceptanceID())
 	}
 
-	// The ID names the content's file and the job.
-	if s.st.taken(qid) {
+	// The ID names the content's file and the job; a file still to be removed keeps it.
+	if s.st.taken(qid) || s.leftover[qid] {
 		return "", queue.ErrConflict
 	}
 

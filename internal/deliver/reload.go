@@ -3,6 +3,7 @@ package deliver
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -46,7 +47,7 @@ func (r *reloader) control() *manage.Control[Candidate] {
 			}
 
 			plan := manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "deliver", r.o.Instance, bound, manage.RenewsTLS(r.o.Gen, r.fixedTLS()...))
-			findings, err := r.review.Findings(ctx, n.Config.Instances[r.o.Instance], n.Gen, plan.Generation)
+			findings, err := r.review.Findings(ctx, n.Config.Instances[r.o.Instance], n.Gen, strconv.FormatUint(r.svc.Generation(), 10))
 			plan.Findings = manage.Findings(findings)
 
 			return plan, err

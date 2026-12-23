@@ -156,9 +156,15 @@ func startReceiveAll(t *testing.T, ic config.Instance, opts func(*RoleOptions)) 
 		opts(&o)
 	}
 
-	serve(t, func(ctx context.Context) { _ = RunRole(ctx, o) })
+	failed := make(chan error, 1)
 
-	<-ready
+	serve(t, func(ctx context.Context) { failed <- RunRole(ctx, o) })
+
+	select {
+	case <-ready:
+	case err := <-failed:
+		t.Fatalf("receive did not start: %v", err)
+	}
 
 	services := 0
 	if ic.JMAPSubmit.Enabled {

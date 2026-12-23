@@ -40,16 +40,22 @@ func managers(t *testing.T, n int, edit func(*Config)) []*Store {
 func publishOne(t *testing.T, s *Store, route string, rcpts int) queue.QueueID {
 	t.Helper()
 
-	ctx, body := context.Background(), []byte("Subject: t\r\n\r\nbody\r\n")
-	acc := queue.NewAcceptanceID()
-	h := sha256.Sum256(body)
-
 	env := queue.Envelope{From: "a@example.org"}
 
 	for i := range rcpts {
 		a := fmt.Sprintf("r%d@example.test", i)
 		env.Recipients = append(env.Recipients, queue.Recipient{Original: a, Effective: a, Route: route})
 	}
+
+	return publishEnv(t, s, env)
+}
+
+func publishEnv(t *testing.T, s *Store, env queue.Envelope) queue.QueueID {
+	t.Helper()
+
+	ctx, body := context.Background(), []byte("Subject: t\r\n\r\nbody\r\n")
+	acc := queue.NewAcceptanceID()
+	h := sha256.Sum256(body)
 
 	if _, err := s.Prepare(ctx, acc, s.now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
@@ -214,6 +220,18 @@ func TestSharedClock(t *testing.T) {
 
 	if d := time.Until(l.Deadline); d > queue.LeaseDuration || d < queue.LeaseDuration-10*time.Second {
 		t.Errorf("a worker on the slow host has %v", d)
+	}
+
+	// So is a lifetime another instance handed over to the slow host.
+	qid = publishEnv(t, s[1], queue.Envelope{From: "a@example.org", Recipients: []queue.Recipient{{Original: "b@example.test", Effective: "b@example.test", Route: "r", Expires: time.Now().Add(time.Minute)}}})
+
+	j, ok, err := s[1].Job(t.Context(), qid)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+
+	if left := j.Rcpts[0].Expires.Sub(s[1].now()); left < 50*time.Second || left > time.Minute {
+		t.Errorf("a minute handed over became %v", left)
 	}
 
 	if s[0].now().After(s[1].now()) {
@@ -486,5 +504,25 @@ func TestSharedWriters(t *testing.T) {
 	h := sha256.New()
 	if _, err := io.Copy(h, rc); err != nil || hex.EncodeToString(h.Sum(nil)) != sum {
 		t.Errorf("the content is not what its checksum says: %v", err)
+	}
+}
+
+// TestReportRepeat: a repeated publication of a report is the same one, whether or not
+// its original's record still names a session.
+func TestReportRepeat(t *testing.T) {
+	first := queue.Envelope{Report: &queue.ReportOf{QueueID: "Q"}, Provenance: "session"}
+	repeat, mail := first, first
+	repeat.Provenance = ""
+	mail.Report = nil
+
+	other := mail
+	other.Provenance = ""
+
+	if envSum(first) != envSum(repeat) {
+		t.Error("a repeated report is another one")
+	}
+
+	if envSum(mail) == envSum(other) {
+		t.Error("the provenance of other mail does not count")
 	}
 }

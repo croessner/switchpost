@@ -17,7 +17,14 @@ func RoutesUsed(c Config, in Instance) map[string]bool {
 	}
 
 	eachString(reflect.ValueOf(in), add)
-	eachString(reflect.ValueOf(c.RoutingDefaults), add)
+
+	// The defaults the instance has none of its own for.
+	own, global := reflect.ValueOf(in.RoutingDefaults), reflect.ValueOf(c.RoutingDefaults)
+	for i := range own.NumField() {
+		if own.Field(i).String() == "" {
+			add(global.Field(i).String())
+		}
+	}
 
 	for _, r := range in.HookRegistrations {
 		for _, s := range r.Subscriptions {

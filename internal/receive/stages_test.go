@@ -3,6 +3,7 @@ package receive
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -134,4 +135,127 @@ func TestConnectRefused(t *testing.T) {
 
 		_ = conn.Close()
 	}
+}
+
+// TestAcceptedRecipients (ARCHITECTURE "Client, HELO and session rules"): the count is
+// of accepted RCPT commands: an alias of ten targets is one, a refused one is none, RSET
+// starts anew, DATA and the first BDAT ask alike, and an observed rule refuses nothing.
+func TestAcceptedRecipients(t *testing.T) {
+	for _, mode := range []string{"enforce", "observe"} {
+		addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+			ten := make([]string, 0, 10)
+			for i := range cap(ten) {
+				ten = append(ten, fmt.Sprintf("t%d@example.test", i))
+			}
+
+			ic.Extensions = []string{"SIZE", "PIPELINING", "ENHANCEDSTATUSCODES", "CHUNKING"}
+
+			users := map[string][]string{"user@example.test": {"x"}}
+			for _, a := range ten {
+				users[a] = []string{"x"}
+			}
+
+			ic.Maps = map[string]config.LookupMap{
+				"users":   {Type: "static", Entries: users},
+				"aliases": {Type: "static", Entries: map[string][]string{"team@example.test": ten}},
+			}
+			ic.InboundDomains[0].RecipientsMap, ic.AliasMap = "users", "aliases"
+			ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
+			ic.BeforeDataRules = []config.StageRule{{ID: "one", Mode: mode, When: config.StageCondition{AcceptedRcptGT: 1}, Action: "reject"}}
+		}, nil)
+
+		refused := map[string]string{"enforce": "554 5.7.1", "observe": "354"}[mode]
+
+		c := dial(t, addrs["mx"])
+		c.ehlo()
+
+		begin := func(rcpts ...string) {
+			t.Helper()
+			expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+
+			for _, r := range rcpts {
+				want := "250 "
+				if r == "nobody" {
+					want = "550 "
+				}
+
+				expect(t, c.cmd("RCPT TO:<"+r+"@example.test>"), want)
+			}
+		}
+
+		begin("team", "nobody")
+		expect(t, c.cmd("DATA"), "354")
+		expect(t, c.cmd("Subject: t\r\n\r\nbody\r\n."), "250 ")
+
+		begin("user")
+		expect(t, c.cmd("RSET"), "250 ")
+		begin("team")
+		expect(t, c.cmd("BDAT 8 LAST\r\nX: y\r\n"), "250 ")
+
+		begin("team", "user")
+		expect(t, c.cmd("BDAT 8 LAST\r\nX: y\r\n"), map[string]string{"enforce": "554 5.7.1", "observe": "250 "}[mode])
+
+		if mode == "enforce" {
+			expect(t, c.cmd("RSET"), "250 ")
+		}
+
+		begin("team", "user")
+		expect(t, c.cmd("DATA"), refused)
+	}
+}
+
+// TestHeloVerbs: a hello rule holds for HELO as for EHLO, for the names it lists and
+// its listener only, and is asked again after STARTTLS.
+func TestHeloVerbs(t *testing.T) {
+	ca, profiles := tlsProfiles(t, "none")
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.MaxConnections = 100
+		mx := ic.Listeners["mx"]
+		mx.MaxConnections = 100
+		mx.TLSMode, mx.TLSProfile = "starttls", "mail"
+		other := mx
+		other.Port = 26
+		ic.Listeners["mx"], ic.Listeners["other"] = mx, other
+		ic.HeloRules = []config.StageRule{
+			{ID: "own", When: config.StageCondition{Listeners: []string{"mx"}, HeloNames: []string{"mx1.example.test", "mx2.example.test"}, AcceptedRcptGT: -1}, Action: "reject"},
+			{ID: "single", When: config.StageCondition{Listeners: []string{"mx"}, HeloNameKind: "single_label", AcceptedRcptGT: -1}, Action: "reject"},
+		}
+	}, profiles)
+
+	for _, verb := range []string{"HELO", "EHLO"} {
+		for _, name := range []string{"mx1.example.test", "mx2.example.test", "localhost"} {
+			expect(t, dial(t, addrs["mx"]).cmd(verb+" "+name), "550 Hello rejected")
+			expect(t, dial(t, addrs["other"]).cmd(verb+" "+name), "250")
+		}
+
+		expect(t, dial(t, addrs["mx"]).cmd(verb+" client.example.test"), "250")
+	}
+
+	c := dial(t, addrs["mx"])
+	c.ehlo()
+	c.startTLS(ca, nil)
+	expect(t, c.cmd("EHLO mx1.example.test"), "550 Hello rejected")
+	expect(t, c.cmd("EHLO client.example.test"), "250")
+}
+
+// TestVrfyTellsNothing: a known and an unknown address get the same answer to VRFY and
+// their own at RCPT.
+func TestVrfyTellsNothing(t *testing.T) {
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.Maps = map[string]config.LookupMap{"users": {Type: "static", Entries: map[string][]string{"user@example.test": {"x"}}}}
+		ic.InboundDomains[0].RecipientsMap = "users"
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	c.ehlo()
+
+	known, unknown := c.cmd("VRFY user@example.test"), c.cmd("VRFY nobody@example.test")
+	if known != unknown || !strings.HasPrefix(known, "252 ") {
+		t.Fatalf("%q and %q", known, unknown)
+	}
+
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<nobody@example.test>"), "550 ")
 }

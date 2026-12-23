@@ -330,3 +330,32 @@ func TestAccessTokens(t *testing.T) {
 		t.Error("keys used past their bound")
 	}
 }
+
+// TestRotationAcrossRestart: a server started during the overlap ends the previous key
+// at the same absolute time.
+func TestRotationAcrossRestart(t *testing.T) {
+	var end time.Time
+
+	for _, restarted := range []bool{false, true} {
+		f := newFixture(t, nil)
+		if !restarted {
+			end = f.clock().Add(time.Hour)
+		} else {
+			f.set(func() { f.now = end.Add(-time.Minute) })
+		}
+
+		w := f.reg.Services["west"]
+		w.Secret, w.Previous, w.PreviousUntil = []byte(secretB), []byte(secretA), end
+		old := f.client(nil)
+
+		if c := login(t, old); c != codes.OK {
+			t.Fatalf("restarted %v: old key %v before its end", restarted, c)
+		}
+
+		f.set(func() { f.now = end })
+
+		if c := login(t, old); c != codes.Unauthenticated {
+			t.Fatalf("restarted %v: old key %v at its end", restarted, c)
+		}
+	}
+}

@@ -560,3 +560,76 @@ func TestPlaintextSessionAction(t *testing.T) {
 	expect(t, d.cmd("AUTH PLAIN "+plain("anna@example.test", marker)), "235 2.7.0")
 	expect(t, d.cmd("MAIL FROM:<tls@example.test>"), "250")
 }
+
+// TestEveryMechanismOnBothListeners: each mechanism takes the right credential and
+// refuses a wrong one, with implicit TLS as after STARTTLS.
+func TestEveryMechanismOnBothListeners(t *testing.T) {
+	addrs, ca, _, _ := authPipeline(t, "none", func(ic *config.Instance) {
+		l := ic.Listeners["s465"]
+		l.AuthMechanisms = ic.Listeners["s587"].AuthMechanisms
+		ic.Listeners["s465"] = l
+	})
+
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+	open := map[string]func() *smtpClient{
+		"s465": func() *smtpClient {
+			c := dialTLS(t, addrs["s465"], ca)
+			c.ehlo()
+
+			return c
+		},
+		"s587": func() *smtpClient {
+			c := dial(t, addrs["s587"])
+			c.ehlo()
+			c.startTLS(ca, nil)
+			c.ehlo()
+
+			return c
+		},
+	}
+
+	login := func(c *smtpClient, user string) string {
+		expect(t, c.cmd("AUTH LOGIN"), "334 ")
+		expect(t, c.cmd(b64(user)), "334 ")
+
+		return c.cmd(b64(marker))
+	}
+
+	oauth := func(c *smtpClient, line string) string {
+		r := c.cmd(line)
+		if strings.HasPrefix(r, "334 ") {
+			// The client acknowledges the error object.
+			r = c.cmd("AQ==")
+		}
+
+		return r
+	}
+
+	for name, dialed := range open {
+		for mech, try := range map[string]func(c *smtpClient, good bool) string{
+			"PLAIN": func(c *smtpClient, good bool) string {
+				return c.cmd("AUTH PLAIN " + plain(map[bool]string{true: "anna@example.test", false: "nobody@example.test"}[good], marker))
+			},
+			"LOGIN": func(c *smtpClient, good bool) string {
+				return login(c, map[bool]string{true: "anna@example.test", false: "nobody@example.test"}[good])
+			},
+			"XOAUTH2": func(c *smtpClient, good bool) string {
+				return oauth(c, "AUTH XOAUTH2 "+b64("user=anna@example.test\x01auth=Bearer "+map[bool]string{true: "tok-anna", false: "tok-none"}[good]+"\x01\x01"))
+			},
+			"OAUTHBEARER": func(c *smtpClient, good bool) string {
+				return oauth(c, "AUTH OAUTHBEARER "+b64("n,,\x01auth=Bearer "+map[bool]string{true: "tok-anna", false: "tok-none"}[good]+"\x01\x01"))
+			},
+		} {
+			c := dialed()
+
+			if r := try(c, false); !strings.HasPrefix(r, "535 5.7.8") {
+				t.Errorf("%s %s with a wrong credential: %q", name, mech, r)
+			}
+
+			if r := try(c, true); !strings.HasPrefix(r, "235 2.7.0") {
+				t.Errorf("%s %s: %q", name, mech, r)
+			}
+		}
+	}
+}
