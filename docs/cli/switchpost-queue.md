@@ -363,3 +363,28 @@ Inherited flags:
 | `--log-format string` | override logging.format (highest priority) |
 | `--log-level string` | override logging.level (highest priority) |
 | `--offline` | report unavailable protected files as not verified instead of failing (startup never does this) |
+
+## switchpost-queue move-store
+
+Move the queue to another store, with the queue roles of both stopped.
+
+Move an instance's queue from the store of one configuration to the store of
+another, from files to PostgreSQL, back, or to another directory or namespace.
+
+Stop every role of the instance first. Deliveries that still hold a lease are
+waited for. Every job, its history and its content is copied and compared at the
+target before the source is closed for good and the target opens, so a move that
+is interrupted never leaves two queues; run the same command again. A store the
+queue has left refuses to start. It can take the queue back by a move the other way.
+
+```text
+switchpost-queue move-store [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--from-config string` | configuration whose store holds the queue |
+| `--instance string` | instance name, the same in both; needed with several instances |
+| `--to-config string` | configuration whose store takes it |

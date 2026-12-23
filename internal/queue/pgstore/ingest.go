@@ -403,6 +403,10 @@ func (s *Store) insertGroup(ctx context.Context, tx pgx.Tx, acc queue.Acceptance
 		return err
 	}
 
+	return s.insertBlocks(ctx, tx, qid, seq, group)
+}
+
+func (s *Store) insertBlocks(ctx context.Context, tx pgx.Tx, qid string, seq int, group [][]byte) error {
 	for i, b := range group {
 		if _, err := tx.Exec(ctx, "INSERT INTO sp_block (namespace, qid, seq, len, data) VALUES ($1, $2, $3, $4, $5)",
 			s.cfg.Namespace, qid, seq+i, len(b), b); err != nil {
@@ -601,7 +605,7 @@ func releasable(a acceptance, env *queue.Envelope, length int64, sum string) boo
 // release checks the blocks, then writes the job, its recipients and the
 // acceptance's new state.
 func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, qid string, env queue.Envelope, length int64, sum string, policy queue.RetryPolicy) error {
-	ns, now := s.cfg.Namespace, s.now()
+	now := s.now()
 
 	if err := s.blocksComplete(ctx, tx, qid, length); err != nil {
 		return err
@@ -611,69 +615,117 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 		return err
 	}
 
-	var reportOf *string
-
 	if env.Report != nil {
 		if err := s.discharge(ctx, tx, env.Report); err != nil {
 			return err
 		}
-
-		b, err := json.Marshal(env.Report)
-		if err != nil {
-			return err
-		}
-
-		v := string(b)
-		reportOf = &v
 	}
 
-	hold, err := s.holdable(ctx, tx, env.Hold, length)
+	if err := s.holdable(ctx, tx, env.Hold, length); err != nil {
+		return err
+	}
+
+	j := queue.Job{QID: qid, Acc: string(acc), Env: env, Len: length, Sum: sum, AcceptedAt: now, Expires: now.Add(policy.MaxAge), MaxAttempts: policy.MaxAttempts}
+	expand := env.ExpandedOrigins()
+
+	for i, r := range env.Recipients {
+		st := env.Initial(i, now, j.Expires)
+		st.ExpandPending = len(expand[i]) > 0
+		j.Rcpts = append(j.Rcpts, st)
+
+		if r.Removed != nil {
+			e := queue.Event{Recipient: i, At: now, Route: r.Route, State: st.State, Code: st.Code, Enhanced: st.Enhanced, Reason: st.Reason, Evidence: queue.RemovalEvidence(r.Removed.Source)}
+			if err := s.insertEvent(ctx, tx, qid, e); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := s.insertJob(ctx, tx, j); err != nil {
+		return err
+	}
+
+	return s.settleRelease(ctx, tx, acc, qid, env, length)
+}
+
+// insertJob writes a job and its recipients as they are.
+func (s *Store) insertJob(ctx context.Context, tx pgx.Tx, j queue.Job) error {
+	ns, env := s.cfg.Namespace, j.Env
+
+	reportOf, err := optJSON(env.Report)
 	if err != nil {
 		return err
 	}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO sp_job (namespace, qid, acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, env_account, env_sender, require_tls, env_ret, env_envid, report_of, smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class, trace, provenance, hold, hook_data)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)`,
-		ns, qid, string(acc), env.From, env.EightBit, length, sum, micro(now), micro(now.Add(policy.MaxAge)), policy.MaxAttempts, env.Account, env.Sender, env.RequireTLS, env.Ret, env.EnvID, reportOf, env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared, env.RedirectMarker, env.RedirectRoute, nonNil(env.ReturnRoutes), nonNil(env.ForwardRoutes), nonNil(env.ReturnBindings), env.DKIM2, env.Class, env.Trace, env.Provenance, hold, env.HookData); err != nil {
+	hold, err := optJSON(env.Hold)
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO sp_job (namespace, qid, acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, env_account, env_sender, require_tls, env_ret, env_envid, report_of, smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class, trace, provenance, hold, hook_data, content_released)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)`,
+		ns, j.QID, j.Acc, env.From, env.EightBit, j.Len, j.Sum, micro(j.AcceptedAt), micro(j.Expires), j.MaxAttempts, env.Account, env.Sender, env.RequireTLS, env.Ret, env.EnvID, reportOf, env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared, env.RedirectMarker, env.RedirectRoute, nonNil(env.ReturnRoutes), nonNil(env.ForwardRoutes), nonNil(env.ReturnBindings), env.DKIM2, env.Class, env.Trace, env.Provenance, hold, env.HookData, j.ContentReleased); err != nil {
 		return err
 	}
 
 	rows := make([][]any, len(env.Recipients))
-	split, expand := env.SplitOrigins(), env.ExpandedOrigins()
+	split := env.SplitOrigins()
 
 	for i, r := range env.Recipients {
 		var via *string
 
 		if len(r.Via) > 0 {
-			b, err := json.Marshal(r.Via)
-			if err != nil {
+			if via, err = optJSON(&r.Via); err != nil {
 				return err
 			}
-
-			v := string(b)
-			via = &v
 		}
 
-		st := env.Initial(i, now, now.Add(policy.MaxAge))
+		st := j.Rcpts[i]
+
+		var binding *string
+		if st.Binding != "" {
+			binding = &st.Binding
+		}
+
 		rows[i] = []any{
-			ns, qid, i, r.Original, r.Effective, r.Route, string(st.State), nullMicro(st.Due), micro(st.Expires), via, r.Hidden(), !env.OwesFailureReport(i), r.WantsSuccessReport(split),
-			env.From != "" && r.WantsDelayReport(), len(expand[i]) > 0, st.Code, st.Enhanced, st.Reason, st.ReportPending,
-		}
-
-		if r.Removed != nil {
-			if _, err := tx.Exec(ctx, `INSERT INTO sp_event (namespace, qid, r, attempt, at, route, state, code, enhanced, reason, evidence) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9, $10)`,
-				ns, qid, i, micro(now), r.Route, string(st.State), st.Code, st.Enhanced, st.Reason, queue.RemovalEvidence(r.Removed.Source)); err != nil {
-				return err
-			}
+			ns, j.QID, i, r.Original, r.Effective, j.RouteOf(i), string(st.State), st.Attempts, st.Failures, nullMicro(st.Due), int64(st.Base), st.Risk, st.Doubt,
+			st.Code, st.Enhanced, st.Reason, st.ReportPending, nullMicro(st.Expires), nonNil(st.Locks), nullMicro(st.PausedAt), int64(st.Remaining),
+			via, r.Hidden(), !env.OwesFailureReport(i), r.WantsSuccessReport(split), env.From != "" && r.WantsDelayReport(),
+			st.DelayPending, st.DelayDone, nullMicro(st.DelayAt), st.ExpandPending, binding, st.Selected, st.Override,
 		}
 	}
 
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"sp_recipient"}, []string{"namespace", "qid", "r", "original", "effective", "route", "state", "due", "expires", "via", "hidden", "no_report", "success", "delay", "expand_pending", "code", "enhanced", "reason", "report_pending"},
-		pgx.CopyFromRows(rows)); err != nil {
-		return err
+	_, err = tx.CopyFrom(ctx, pgx.Identifier{"sp_recipient"}, []string{
+		"namespace", "qid", "r", "original", "effective", "route", "state", "attempts", "failures", "due", "base", "risk", "doubt",
+		"code", "enhanced", "reason", "report_pending", "expires", "locks", "paused_at", "remaining",
+		"via", "hidden", "no_report", "success", "delay",
+		"delay_pending", "delay_done", "delay_at", "expand_pending", "binding", "selected", "override",
+	}, pgx.CopyFromRows(rows))
+
+	return err
+}
+
+func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, qid string, e queue.Event) error {
+	_, err := tx.Exec(ctx, `INSERT INTO sp_event (namespace, qid, r, attempt, at, route, state, code, enhanced, reason, evidence) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		s.cfg.Namespace, qid, e.Recipient, e.Attempt, micro(e.At), e.Route, string(e.State), e.Code, e.Enhanced, e.Reason, e.Evidence)
+
+	return err
+}
+
+// optJSON encodes a value for a column that is NULL without one.
+func optJSON[T any](v *T) (*string, error) {
+	if v == nil {
+		return nil, nil //nolint:nilnil // SQL NULL
 	}
 
-	return s.settleRelease(ctx, tx, acc, qid, env, length)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+
+	t := string(b)
+
+	return &t, nil
 }
 
 // settleRelease ends the release: the acceptance's new state, the counters and a
@@ -694,36 +746,29 @@ func (s *Store) settleRelease(ctx context.Context, tx pgx.Tx, acc queue.Acceptan
 	return err
 }
 
-// holdable encodes a hold at acceptance, once the hold area has room for it.
+// holdable checks that the hold area has room for a hold at acceptance.
 // The namespace's counter row serializes the publications that check.
-func (s *Store) holdable(ctx context.Context, tx pgx.Tx, h *queue.AcceptHold, length int64) (*string, error) {
+func (s *Store) holdable(ctx context.Context, tx pgx.Tx, h *queue.AcceptHold, length int64) error {
 	if h == nil {
-		return nil, nil //nolint:nilnil // not held
+		return nil
 	}
 
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM sp_counter WHERE namespace = $1 FOR UPDATE`, s.cfg.Namespace); err != nil {
-		return nil, err
+		return err
 	}
 
 	var messages, bytes int64
 
 	if err := tx.QueryRow(ctx, `SELECT count(*), coalesce(sum(len), 0) FROM sp_job j WHERE j.namespace = $1 AND j.qid IN (SELECT qid FROM sp_recipient
 			WHERE namespace = $1 AND cardinality(locks) > 0 AND state NOT IN ('delivered', 'relayed', 'failed'))`, s.cfg.Namespace).Scan(&messages, &bytes); err != nil {
-		return nil, err
+		return err
 	}
 
 	if !s.cfg.Hold.Admits(messages, bytes, length) {
-		return nil, queue.ErrHoldFull
+		return queue.ErrHoldFull
 	}
 
-	b, err := json.Marshal(h)
-	if err != nil {
-		return nil, err
-	}
-
-	v := string(b)
-
-	return &v, nil
+	return nil
 }
 
 // discharge clears the report obligation of the recipients a generated

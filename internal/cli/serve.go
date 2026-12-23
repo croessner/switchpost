@@ -215,3 +215,9 @@ func (f *ClientFlags) TLSProfile(cmd *cobra.Command, role, name string) (string,
 
 	return l.Name, p, nil
 }
+
+// LoadFile compiles the configuration at path as Load does and returns the view
+// of role for one instance, for a command that needs two configurations.
+func LoadFile(cmd *cobra.Command, path, instance, role string) (Loaded, error) {
+	return (&ServeFlags{flags: configFlags{path: path}, instance: instance}).Load(cmd, role)
+}

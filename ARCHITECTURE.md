@@ -2232,7 +2232,7 @@ core.instances:
       queue.namespace: egress-prod
 ```
 
-Unknown PostgreSQL, Redis, or TLS profiles prevent activation. In the event of a faulty reload, the previous state remains active. In the event of a failure, there is no silent switch to another store or namespace. Every change of the store type requires a planned migration. Declare the storage failure profile and qualify it against section 9 before enabling production acceptance. The connection profile alone provides no durability guarantee.
+Unknown PostgreSQL, Redis, or TLS profiles prevent activation. In the event of a faulty reload, the previous state remains active. In the event of a failure, there is no silent switch to another store or namespace. Every change of the store type requires a planned migration. `switchpost-queue move-store` performs it (M15.5): the target is filled and compared in full before the source closes, and a phase recorded in each store keeps an unfinished target and a source that was left from being served (`internal/queue/move.go`). Declare the storage failure profile and qualify it against section 9 before enabling production acceptance. The connection profile alone provides no durability guarantee.
 
 <a id="proposed-handling-of-an-uncertain-inbound-commit"></a>
 

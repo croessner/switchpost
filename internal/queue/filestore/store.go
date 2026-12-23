@@ -66,6 +66,9 @@ type Config struct {
 	// ends (ARCHITECTURE "Archive copies and role-specific controls");
 	// it is called after Expire released the store's lock.
 	CopyEnded func(queue.EndedCopy)
+
+	// moving: opened by a move, fill: as its target (move.go).
+	moving, fill bool
 }
 
 // Store is a FileQueueStore. Its methods are safe for concurrent use; state
@@ -124,9 +127,7 @@ const (
 func (s *Store) contentPath(qid string) string { return filepath.Join(s.cfg.Dir, dirContent, qid) }
 func (s *Store) partPath(qid string) string    { return s.contentPath(qid) + ".part" }
 
-// Open takes the store lock, recovers the state and opens a new journal
-// segment.
-func Open(cfg Config) (*Store, error) {
+func (cfg Config) withDefaults() Config {
 	if cfg.Clock == nil {
 		cfg.Clock = clock.System{}
 	}
@@ -148,6 +149,14 @@ func Open(cfg Config) (*Store, error) {
 	if cfg.SegmentBytes <= 0 {
 		cfg.SegmentBytes = 64 << 20
 	}
+
+	return cfg
+}
+
+// Open takes the store lock, recovers the state and opens a new journal
+// segment.
+func Open(cfg Config) (*Store, error) {
+	cfg = cfg.withDefaults()
 
 	if err := cfg.Retry.Validate(); err != nil {
 		return nil, fmt.Errorf("filestore: %w", err)
@@ -176,7 +185,11 @@ func Open(cfg Config) (*Store, error) {
 
 	s := &Store{cfg: cfg, lock: lock, parts: map[string]*part{}}
 
-	err = s.recover()
+	err = s.moved()
+	if err == nil {
+		err = s.recover()
+	}
+
 	if err == nil {
 		err = s.settle()
 	}

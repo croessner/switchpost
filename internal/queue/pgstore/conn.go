@@ -68,6 +68,8 @@ type Config struct {
 	// ends, after the transaction that ended it committed (ARCHITECTURE
 	// "Archive copies and role-specific controls").
 	CopyEnded func(queue.EndedCopy)
+
+	moving bool // opened by a move (move.go)
 }
 
 // Advisory lock keys: the two-key form with a fixed class keeps clear of
@@ -274,6 +276,10 @@ func (s *Store) repair(ctx context.Context) error {
 		}
 
 		if err := s.history(ctx, tx); err != nil {
+			return err
+		}
+
+		if err := s.inService(ctx, tx); err != nil {
 			return err
 		}
 
@@ -488,7 +494,7 @@ func (s *Store) end(ctx context.Context, op string, tx pgx.Tx) error {
 func sentinel(err error) bool {
 	for _, e := range []error{
 		queue.ErrUnknownAcceptance, queue.ErrAborted, queue.ErrReleased, queue.ErrConflict, queue.ErrFull, queue.ErrRateLimited, queue.ErrRateLimitExceeded, queue.ErrCopyConflict, queue.ErrCopyExpired,
-		queue.ErrStaleToken, queue.ErrNotDue, queue.ErrRaced, queue.ErrPaced, queue.ErrFailed, queue.ErrHeld, queue.ErrNoJob, queue.ErrInvalid, queue.ErrStale, queue.ErrNoReport, errNoRow,
+		queue.ErrStaleToken, queue.ErrNotDue, queue.ErrRaced, queue.ErrPaced, queue.ErrFailed, queue.ErrHeld, queue.ErrNoJob, queue.ErrInvalid, queue.ErrStale, queue.ErrNoReport, queue.ErrMoved, errNoRow,
 	} {
 		if errors.Is(err, e) {
 			return true

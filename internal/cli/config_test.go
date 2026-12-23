@@ -81,8 +81,14 @@ func TestConfigShowRoleView(t *testing.T) {
 	}
 
 	code, out, _ = runConfig(t, "queue", "config", "show", "--config", fixture, "core.instances", "mx.Kunde.example", "queue.store")
-	if code != ExitOK || strings.Count(out, "\n") != 6 || !strings.Contains(out, "queue.store/queue.type = \"file\"") {
+	if code != ExitOK || !strings.Contains(out, "queue.store/queue.type = \"file\"") {
 		t.Fatalf("prefix: code %d out %q", code, out)
+	}
+
+	for l := range strings.Lines(out) {
+		if l[0] != '#' && !strings.HasPrefix(l, "core.instances/mx.Kunde.example/queue.store/") {
+			t.Errorf("outside the prefix: %s", l)
+		}
 	}
 }
 

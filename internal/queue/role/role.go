@@ -18,14 +18,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/croessner/switchpost/internal/clock"
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/dkim2"
 	"github.com/croessner/switchpost/internal/dkim2/daemonconf"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/metrics"
-	"github.com/croessner/switchpost/internal/pgpool"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/admin"
 	"github.com/croessner/switchpost/internal/queue/dsn"
@@ -318,21 +316,14 @@ func openStore(ctx context.Context, o Options, policy queue.RetryPolicy, copyEnd
 
 		return st.Contract(), nil
 	case "postgresql":
-		p, ok := o.Profiles[string(sc.ProfileRef)]
-		if !ok {
-			return nil, fmt.Errorf("postgresql profile %q not found", sc.ProfileRef)
-		}
-
-		conn, err := pgpool.FromProfile(p, o.TLS)
+		cfg, err := pgConfig(o, policy)
 		if err != nil {
 			return nil, err
 		}
 
-		return waitStore(ctx, o, pgstore.Config{
-			Conn: conn, Namespace: sc.Namespace, Shared: sc.Shared, Durability: p.Durability, AcceptTimeline: sc.AcceptTimeline, ReservedDispatch: int(p.ReservedDispatch),
-			Clock: clock.System{}, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Tuning: tuning(o.Config), Hold: holdLimits(o.Config), Quotas: quotas(o),
-			CopyEnded: copyEnded,
-		})
+		cfg.CopyEnded = copyEnded
+
+		return waitStore(ctx, o, cfg)
 	default:
 		return nil, fmt.Errorf("queue.type %q is not implemented", sc.Type)
 	}

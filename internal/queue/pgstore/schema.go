@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 45
+const schemaVersion = 46
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -359,6 +359,10 @@ var schema = []string{
 	// Version 45 (M15.4): the server's history the last owner wrote on; 0 for
 	// one before it was kept.
 	`ALTER TABLE sp_owner ADD COLUMN IF NOT EXISTS timeline bigint NOT NULL DEFAULT 0`,
+
+	// Version 46 (M15.5): the move phase of a namespace (queue.PhaseMoved and the
+	// others); empty for one in service.
+	`ALTER TABLE sp_owner ADD COLUMN IF NOT EXISTS phase text NOT NULL DEFAULT ''`,
 }
 
 // migrate creates or checks the schema under the migration lock.
