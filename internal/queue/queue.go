@@ -510,6 +510,9 @@ type Result struct {
 	// it owes no relayed report (RFC 3461 §6.2.1; M3.5 WP-3). Read only
 	// with a relay.
 	DSN bool `json:"dsn,omitempty"`
+	// Override goes with Route: properties the recipient is bound to beside it
+	// (M14.3).
+	Override string
 }
 
 // Clarification is the durable state of an acceptance ID.

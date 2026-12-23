@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -265,8 +266,64 @@ func (g *Generation) View(role string) Config {
 	var out Config
 
 	copyView(sp, reflect.ValueOf(g.model), reflect.ValueOf(&out).Elem(), role)
+	pruneHooks(&out, role)
+	pruneProfiles(sp, &out)
 
 	return out
+}
+
+// pruneHooks leaves a role the MTA Hooks registrations it calls: receive those
+// for inbound stages, deliver those smtp.outbound_hooks names.
+func pruneHooks(c *Config, role string) {
+	for name, in := range c.Instances {
+		in.HookRegistrations = maps.Clone(in.HookRegistrations)
+
+		maps.DeleteFunc(in.HookRegistrations, func(reg string, h HookRegistration) bool {
+			if role == "deliver" {
+				return !slices.Contains(in.OutboundHooks, reg)
+			}
+
+			return subscribesOutbound(h)
+		})
+
+		c.Instances[name] = in
+	}
+}
+
+// pruneProfiles leaves a role the TLS profiles its own view names: the others,
+// with the paths of their keys, are nothing it needs.
+func pruneProfiles(sp *spec, c *Config) {
+	named := map[string]bool{}
+
+	for _, f := range sp.fields {
+		if f.key != "tls.profiles" {
+			profileRefs(f, reflect.ValueOf(*c).FieldByIndex(f.index), named)
+		}
+	}
+
+	c.TLS = maps.Clone(c.TLS)
+	maps.DeleteFunc(c.TLS, func(name string, _ TLSProfile) bool { return !named[name] })
+}
+
+func profileRefs(sp *spec, v reflect.Value, named map[string]bool) {
+	switch sp.kind {
+	case kStruct:
+		for _, f := range sp.fields {
+			profileRefs(f, v.FieldByIndex(f.index), named)
+		}
+	case kList:
+		for i := range v.Len() {
+			profileRefs(sp.elem, v.Index(i), named)
+		}
+	case kMap:
+		for _, k := range v.MapKeys() {
+			profileRefs(sp.elem, v.MapIndex(k), named)
+		}
+	default:
+		if sp.ref == "tls_profiles" {
+			named[v.String()] = true
+		}
+	}
 }
 
 func copyView(sp *spec, src, dst reflect.Value, role string) {

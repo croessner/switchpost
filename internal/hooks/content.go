@@ -36,10 +36,10 @@ func (s *Subscription) Reads(name string) bool {
 	return slices.ContainsFunc(s.paths(), func(p Pointer) bool { return len(p) > 0 && p[0] == name })
 }
 
-// Relaxes reports a grant that lets the scanner move a top-level member in the
+// Relaxes reports a grant that lets the scanner move the member at a path in the
 // permissive direction (§6.3).
-func (s *Subscription) Relaxes(name string) bool {
-	g := applying(s.Grants, Pointer{name})
+func (s *Subscription) Relaxes(path ...string) bool {
+	g := applying(s.Grants, Pointer(path))
 
 	return g != nil && g.Relax
 }

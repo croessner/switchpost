@@ -53,16 +53,17 @@ type linkKey struct {
 	gen                      uint64
 	route, host, addr, trust string
 	policy                   string // the smtp.tls_profiles entry a map chose
+	override                 string // the properties a scanner chose
 	// client is the view XCLIENT gave the next hop for the whole session.
 	client string
 }
 
 func (a *run) hopKey(route Route) linkKey {
-	return linkKey{gen: a.gen, route: a.l.Route, addr: route.NextHop, policy: route.TLSName, client: fmt.Sprint(a.xclient(route).Attrs)}
+	return linkKey{gen: a.gen, route: a.l.Route, addr: route.NextHop, policy: route.TLSName, override: a.l.Override, client: fmt.Sprint(a.xclient(route).Attrs)}
 }
 
 func (a *run) exchangerKey(route Route, t target) linkKey {
-	k := linkKey{gen: a.gen, route: a.l.Route, host: t.host, addr: t.addr.String(), policy: route.TLSName}
+	k := linkKey{gen: a.gen, route: a.l.Route, host: t.host, addr: t.addr.String(), policy: route.TLSName, override: a.l.Override}
 	// Two domains share a link only under equal DANE and MTA-STS demands.
 	k.trust = fmt.Sprintf("%v %t %t %q %v", route.DANEOnly, t.dane.encrypt, t.dane.pkix, t.dane.names, t.dane.records)
 

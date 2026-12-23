@@ -616,11 +616,11 @@ func (s *Store) apply(ctx context.Context, tx pgx.Tx, qid, token string, results
 		u.ReportPending = u.ReportPending && !rs.hidden && (u.State != queue.StateFailed || !rs.noReport)
 
 		if _, err := tx.Exec(ctx, `UPDATE sp_recipient SET state = $4, failures = $5, due = $6, base = $7, token = NULL, risk = false,
-				code = $8, enhanced = $9, reason = $10, report_pending = $11, attempts = $12, selected = selected OR $13,
+				code = $8, enhanced = $9, reason = $10, report_pending = $11, attempts = $12, selected = selected OR $13, override = CASE WHEN $14 = '' THEN override ELSE $14 END,
 				delay_pending = delay_pending AND $4 NOT IN ('delivered', 'relayed', 'failed')
 			WHERE namespace = $1 AND qid = $2 AND r = $3`,
 			s.cfg.Namespace, qid, res.Recipient, string(u.State), u.Failures, nullMicro(u.Due), int64(u.Base),
-			u.Code, u.Enhanced, u.Reason, u.ReportPending, u.Attempts, u.Selected); err != nil {
+			u.Code, u.Enhanced, u.Reason, u.ReportPending, u.Attempts, u.Selected, u.Override); err != nil {
 			return err
 		}
 
@@ -847,11 +847,13 @@ func (s *Store) next(j jobRow, rs recipientState, res queue.Result, now time.Tim
 	u := queue.RecipientInfo{Attempts: rs.attempts, Failures: rs.failures, Code: res.Code, Enhanced: res.Enhanced, Reason: res.Reason}
 	// A bound route is never replaced: a result or a risk marker bound
 	// it. Only a deferral moves an unbound recipient.
-	rebind := res.Route != "" && !rs.selected && res.Outcome == queue.OutcomeDeferred && res.Route != rs.route
+	rebind := res.Route != "" && !rs.selected && res.Outcome == queue.OutcomeDeferred && (res.Route != rs.route || res.Override != "")
 	u.Selected = res.Route != ""
 
 	if rebind {
-		u.Route = res.Route
+		if u.Override = res.Override; res.Route != rs.route {
+			u.Route = res.Route
+		}
 	}
 
 	switch res.Outcome {
@@ -1350,7 +1352,7 @@ func (s *Store) Job(ctx context.Context, qid queue.QueueID) (queue.Job, bool, er
 func (s *Store) recipients(ctx context.Context, tx pgx.Tx, j *queue.Job) error {
 	rows, err := tx.Query(ctx, `SELECT original, effective, route, state, attempts, failures, due, base, coalesce(token, ''), risk,
 			code, enhanced, reason, report_pending, expires, locks, paused_at, remaining, coalesce(via, ''), coalesce(binding, ''), selected,
-			delay_pending, delay_done, expand_pending, delay_at, doubt
+			delay_pending, delay_done, expand_pending, delay_at, doubt, override
 		FROM sp_recipient WHERE namespace = $1 AND qid = $2 ORDER BY r`, s.cfg.Namespace, j.QID)
 	if err != nil {
 		return err
@@ -1369,7 +1371,7 @@ func (s *Store) recipients(ctx context.Context, tx pgx.Tx, j *queue.Job) error {
 
 	_, err = pgx.ForEachRow(rows, []any{&env.Original, &env.Effective, &env.Route, &st, &ri.Attempts, &ri.Failures, &due, &base, &ri.Token, &ri.Risk,
 		&ri.Code, &ri.Enhanced, &ri.Reason, &ri.ReportPending, &exp, &locks, &pause, &remaining, &via, &ri.Binding, &ri.Selected,
-		&ri.DelayPending, &ri.DelayDone, &ri.ExpandPending, &delayAt, &ri.Doubt}, func() error {
+		&ri.DelayPending, &ri.DelayDone, &ri.ExpandPending, &delayAt, &ri.Doubt, &ri.Override}, func() error {
 		env.Via = nil
 		if via != "" {
 			if err := json.Unmarshal([]byte(via), &env.Via); err != nil {

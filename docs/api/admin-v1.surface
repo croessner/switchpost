@@ -543,6 +543,9 @@ components.schemas.Recipient.properties.remaining.type=string
 components.schemas.Recipient.properties.route
 components.schemas.Recipient.properties.route.type
 components.schemas.Recipient.properties.route.type=string
+components.schemas.Recipient.properties.route_override
+components.schemas.Recipient.properties.route_override.type
+components.schemas.Recipient.properties.route_override.type=string
 components.schemas.Recipient.properties.state
 components.schemas.Recipient.properties.state.type
 components.schemas.Recipient.properties.state.type=string

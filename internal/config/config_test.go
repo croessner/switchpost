@@ -2693,7 +2693,8 @@ func TestOutboundHooks(t *testing.T) {
 		"mixed":              {"[route, delivery]", "[route, data]", CodeConflict, sp + "hooks.stages"},
 		"session filter":     {"              hooks.envelope_to: \"*@example.test\"\n", "              hooks.authenticated: required\n", CodeConflict, sp + "hooks.filter"},
 		"session property":   {"[/queue, /envelope]", "[/queue, /session]", CodeValueNotImplemented, sp + "hooks.properties/1"},
-		"route field grant":  {"              - hooks.path: /envelope/to/*/response\n", "              - hooks.path: /envelope/to/*/route/nextHop\n", CodeValueNotImplemented, sp + "hooks.grants/1/hooks.path"},
+		"route field grant":  {"              - hooks.path: /envelope/to/*/response\n", "              - hooks.path: /envelope/to/*/route/nextHop\n", CodeRequired, sp + "hooks.grants/1/hooks.values"},
+		"route object":       {"              - hooks.path: /envelope/to/*/response\n", "              - hooks.path: /envelope/to/*/route\n", CodeValueNotImplemented, sp + "hooks.grants/1/hooks.path"},
 		"broad grant":        {"              - hooks.path: /envelope/to/*/response\n", "              - hooks.path: /envelope/to\n", CodeValueNotImplemented, sp + "hooks.grants/1/hooks.path"},
 		"schedule transmit":  {"[route, delivery]", "[route, transmit]", CodeConflict, sp + "hooks.grants/2/hooks.path"},
 		"status value":       {"[deferred, failed, discarded]", "[deferred, delivered]", CodeInvalidValue, sp + "hooks.grants/0/hooks.values/1"},
@@ -3354,4 +3355,71 @@ func certVariants(t *testing.T, src string) {
 	if _, diags := compileString(strings.Replace(fx, pairs, bad, 1)); !hasDiag(diags, CodeInvalidValue, in+"smtpd.relay_rules/0/smtpd.when/smtpd.tls_client_fingerprint_in/0") {
 		t.Errorf("misplaced colon: %v", diags)
 	}
+}
+
+// TestViewNarrowed (M14): a role gets the scanner registrations it calls and the
+// TLS profiles its own settings name, no others.
+func TestViewNarrowed(t *testing.T) {
+	c := Config{
+		TLS: map[string]TLSProfile{"scan": {}, "out": {}, "ldap": {}, "none": {}},
+		Instances: map[string]Instance{"mx": {
+			HookRegistrations: map[string]HookRegistration{
+				"in":     {TLSProfile: "scan", Subscriptions: []HookSub{{Stages: []string{"data"}}}},
+				"out":    {TLSProfile: "out", Subscriptions: []HookSub{{Stages: []string{"route"}}}},
+				"unused": {TLSProfile: "none", Subscriptions: []HookSub{{Stages: []string{"route"}}}},
+			},
+			OutboundHooks: []string{"out"},
+		}},
+	}
+	g := &Generation{model: c}
+
+	for role, want := range map[string][2]string{"receive": {"in", "scan"}, "deliver": {"out", "out"}} {
+		v := g.View(role)
+		if got := strings.Join(sortedKeys(v.Instances["mx"].HookRegistrations), ","); got != want[0] {
+			t.Errorf("%s calls %s", role, got)
+		}
+
+		if got := strings.Join(sortedKeys(v.TLS), ","); got != want[1] {
+			t.Errorf("%s sees the profiles %s", role, got)
+		}
+	}
+
+	if len(g.model.TLS) != 4 || len(g.model.Instances["mx"].HookRegistrations) != 3 {
+		t.Error("the view changed the model")
+	}
+}
+
+// TestDirectRouteGrants (M14.3): a grant for a direct route property says what
+// the scanner may choose, at the route stage of a registration in the selection.
+func TestDirectRouteGrants(t *testing.T) {
+	fx := routeSelectionFixture(t)
+	name := "              - hooks.path: /envelope/to/*/route/name\n                hooks.values: [\"relay.example.test\", mailbox]\n"
+	at := "core.instances/mx.Kunde.example/hooks.registrations/router/hooks.subscriptions/0/hooks.grants/0/"
+
+	for grant, want := range map[string]Code{
+		"nextHop\n                hooks.values: [\"*.example.org\", 192.0.2.1]": "",
+		"port\n                hooks.max: 1024":                                 "",
+		"mxLookup":                                                              "",
+		"sourceIp\n                hooks.values: [192.0.2.1]":                   "",
+		"tls\n                hooks.values: [none, verified]\n                hooks.relax: true": "",
+		"nextHop": CodeRequired,
+		"nextHop\n                hooks.values: [\"*\"]": CodeInvalidValue,
+		"sourceIp": CodeRequired,
+		"sourceIp\n                hooks.values: [host]": CodeInvalidValue,
+		"tls\n                hooks.values: [maybe]":     CodeInvalidValue,
+		"port\n                hooks.relax: true":        CodeConflict,
+	} {
+		_, d := compileString(strings.Replace(fx, name, "              - hooks.path: /envelope/to/*/route/"+grant+"\n", 1))
+
+		switch {
+		case want == "" && d.HasErrors():
+			t.Errorf("%.40q refused: %v", grant, d)
+		case want != "" && !hasDiagBelow(d, want, at):
+			t.Errorf("%.40q: %v", grant, d)
+		}
+	}
+}
+
+func hasDiagBelow(d Diagnostics, code Code, path string) bool {
+	return slices.ContainsFunc(d, func(x Diagnostic) bool { return x.Code == code && strings.HasPrefix(x.Path.String(), path) })
 }

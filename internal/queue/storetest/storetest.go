@@ -75,6 +75,7 @@ func Run(t *testing.T, b Backend) {
 		{"publish keeps the account", testPublishAccount, Env{}},
 		{"a chosen queue ID", testPrepareAs, Env{}},
 		{"what hooks keep with a message", testHookData, Env{}},
+		{"route properties bind with the route", testRouteOverride, Env{}},
 		{"a removed recipient has a final state", testRemovedRecipient, Env{}},
 		{"a hold at acceptance", testAcceptHold, Env{Hold: queue.HoldLimits{MaxMessages: 2, MaxBytes: 1000}}},
 		{"a repeated prepared copy keeps its first queue ID", testCopyReplay, Env{}},

@@ -47,6 +47,8 @@ type hookRcpt struct {
 	// routes are the route names scanners chose at route, by
 	// registration name (M3.4 WP-9a).
 	routes map[string]string
+	// overrides are the properties chosen beside them (M14.3).
+	overrides map[string]string
 }
 
 func (h *hookRcpt) open() bool { return h.status == statusAccepted || h.status == statusDeferred }
@@ -290,6 +292,19 @@ func (a *run) state(stage string, ks []int) map[string]any {
 	}
 }
 
+// overrideShown are the properties recipient k is bound to, or that an earlier
+// scanner chose.
+func (a *run) overrideShown(k int) queuewire.RouteOverride {
+	s := a.l.Override
+	if a.sel != nil && a.sel.override[k] != "" {
+		s = a.sel.override[k]
+	}
+
+	o, _ := queuewire.DecodeRouteOverride(s)
+
+	return o
+}
+
 func (a *run) recipientView(stage string, k int) map[string]any {
 	r, h := a.l.Recipients[k], a.hk[k]
 
@@ -319,7 +334,7 @@ func (a *run) recipientView(stage string, k int) map[string]any {
 	return map[string]any{
 		"address": r.Address, "parameters": params, "status": h.status, "decidedBy": h.by,
 		"response": resp, "originalRecipient": orNull(r.Original), "attempts": json.Number(strconv.FormatInt(r.Attempts, 10)),
-		"nextAttemptAt": next, "nextDsnAt": dsnAt, "route": map[string]any{"name": a.routeName(k)}, "lastAttempt": a.lastAttempt(stage, k),
+		"nextAttemptAt": next, "nextDsnAt": dsnAt, "route": routeView(a.routeName(k), a.overrideShown(k)), "lastAttempt": a.lastAttempt(stage, k),
 	}
 }
 

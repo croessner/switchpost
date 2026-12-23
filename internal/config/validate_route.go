@@ -1,16 +1,26 @@
 package config
 
 import (
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/croessner/switchpost/smtp"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
 
 // routeNameGrant is the outbound grant by which a scanner names a route
 // of smtp.route_selection (MTA Hooks -03 §6.6; M3.4 WP-9a).
 const routeNameGrant = "/envelope/to/*/route/name"
+
+// routeTLSGrant and the other paths below routeGrants are the direct properties
+// of a route (draft-03 §6.6, M14.3).
+const (
+	routeGrants   = "/envelope/to/*/route"
+	routeTLSGrant = "/envelope/to/*/route/tls"
+)
 
 // validateRouteSelection checks smtp.route_selection: each entry one
 // shape, static transport maps whose hits name routes, conditions with
@@ -206,7 +216,7 @@ func validateRouteGrants(c *Config, in Instance, ip Path, hooked map[string]bool
 		h := in.HookRegistrations[reg]
 		for si, s := range h.Subscriptions {
 			for gi, g := range s.Grants {
-				if g.Path == routeNameGrant {
+				if below(g.Path, []string{routeGrants}) {
 					validateRouteGrant(c, s, g, ip.Child("hooks.registrations").Child(reg).Child("hooks.subscriptions").Index(si).Child("hooks.grants").Index(gi), fail)
 				}
 			}
@@ -435,14 +445,14 @@ func validateRouteHook(in Instance, name string, p Path, fail func(Code, Path, s
 	case !slices.Contains(in.OutboundHooks, name):
 		fail(CodeConflict, p, "a registration listed in smtp.outbound_hooks")
 	case !grantsRoute(h):
-		fail(CodeConflict, p, "a registration whose route subscription requests the "+routeNameGrant+" grant")
+		fail(CodeConflict, p, "a registration whose route subscription requests a grant below "+routeGrants)
 	}
 }
 
 func grantsRoute(h HookRegistration) bool {
 	for _, s := range h.Subscriptions {
 		for _, g := range s.Grants {
-			if g.Path == routeNameGrant {
+			if below(g.Path, []string{routeGrants}) {
 				return true
 			}
 		}
@@ -458,13 +468,39 @@ func validateRouteGrant(c *Config, s HookSub, g HookGrant, gp Path, fail func(Co
 		fail(CodeConflict, gp.Child("hooks.path"), "a route grant in a subscription for the route stage alone")
 	}
 
-	if len(g.Values) == 0 {
-		fail(CodeRequired, gp.Child("hooks.values"), "the routes the scanner may name")
+	need := func(what string) {
+		if len(g.Values) == 0 {
+			fail(CodeRequired, gp.Child("hooks.values"), what)
+		}
 	}
 
-	for j, v := range g.Values {
-		if _, ok := c.Routes[v]; !ok {
-			fail(CodeUnknownReference, gp.Child("hooks.values").Child(strconv.Itoa(j)), "the name of a routing.routes entry")
+	each := func(what string, ok func(string) bool) {
+		for j, v := range g.Values {
+			if !ok(v) {
+				fail(CodeInvalidValue, gp.Child("hooks.values").Child(strconv.Itoa(j)), what)
+			}
 		}
+	}
+
+	switch g.Path {
+	case routeNameGrant:
+		need("the routes the scanner may name")
+
+		for j, v := range g.Values {
+			if _, ok := c.Routes[v]; !ok {
+				fail(CodeUnknownReference, gp.Child("hooks.values").Child(strconv.Itoa(j)), "the name of a routing.routes entry")
+			}
+		}
+	case "/envelope/to/*/route/nextHop":
+		// A scanner that may name any host can send mail anywhere (§9.2).
+		need("the hosts or domains the scanner may name, such as *.example.org")
+		each("a host, a domain or an IP address, perhaps with *", func(v string) bool {
+			return queuewire.ValidHop(strings.ReplaceAll(v, "*", "x")) && strings.Trim(v, "*.") != ""
+		})
+	case "/envelope/to/*/route/sourceIp":
+		need("the local addresses the scanner may choose")
+		each("an IP address of this host", func(v string) bool { a, err := netip.ParseAddr(v); return err == nil && a.Zone() == "" })
+	case routeTLSGrant:
+		each("none, opportunistic, required or verified (draft-03 §6.6)", func(v string) bool { return queuewire.TLSRank(v) >= 0 })
 	}
 }

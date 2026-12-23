@@ -110,6 +110,11 @@ type Route struct {
 	// Relay hands the message to the queue of another instance instead of a
 	// next hop (routing.transport grpc, M8.1).
 	Relay *Relay
+	// Hop replaces the recipient domain of an exchanger route, and Unpublished
+	// leaves out what the destination publishes about TLS: a scanner chose both
+	// for the recipients (M14.3).
+	Hop         *chosenHop
+	Unpublished bool
 }
 
 // Config configures the deliver service.

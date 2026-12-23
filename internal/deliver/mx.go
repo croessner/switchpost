@@ -171,6 +171,22 @@ func (m MXConfig) plan(ctx context.Context, domain string) ([]target, *planFailu
 	return m.candidates(ctx, outer, ascii, mx)
 }
 
+// planHost plans one host without a lookup of exchangers: the same loop and
+// destination checks, and the DANE records of the host itself (RFC 7672 §2.2.3).
+func (m MXConfig) planHost(ctx context.Context, host string) ([]target, *planFailure) {
+	outer := ctx
+
+	ctx, cancel := context.WithTimeout(ctx, m.Budget)
+	defer cancel()
+
+	ascii, err := toASCII(host)
+	if err != nil {
+		return nil, &planFailure{queuewire.OutcomeFailed, 550, "5.1.2", reasonInvalidDomain}
+	}
+
+	return m.candidates(ctx, outer, ascii, dnsres.MX{Kind: dnsres.MXHosts, Status: dnsres.Secure, Hosts: []dnsres.MXHost{{Host: ascii}}})
+}
+
 // level is one exchanger with its addresses.
 type level struct {
 	dnsres.MXHost
@@ -397,20 +413,12 @@ func (a *run) viaMX(ctx context.Context, route Route, env smtp.Envelope, sendIdx
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
 	}
 
-	m := a.s.cfg.MX
-	m.DANEOnly = route.DANEOnly
-	m.TLSOptional = a.tlsOptional(route, env)
-
-	if m.TLSOptional {
-		// Nothing about a TLS report's own way goes into the next one, what
-		// dane_only finds while planning neither (RFC 8460 §3).
-		m.Report = nil
+	domain := env.To[0].Domain
+	if !route.Hop.named() {
+		sendIdx, env.To = oneDomain(domain, sendIdx, env.To, results)
 	}
 
-	domain := env.To[0].Domain
-	sendIdx, env.To = oneDomain(domain, sendIdx, env.To, results)
-
-	targets, fail := m.plan(ctx, domain)
+	targets, fail := a.planRoute(ctx, a.planConfig(route, env), route, domain)
 	if fail != nil && fail.reason == reasonBlocked {
 		// The destination guard refused every candidate: an operator
 		// matter (ARCHITECTURE "Network boundaries and MX selection").
@@ -457,6 +465,35 @@ func (a *run) viaMX(ctx context.Context, route Route, env smtp.Envelope, sendIdx
 	exchangerReasons(sendIdx, results, last)
 
 	return results
+}
+
+// planConfig is the exchanger configuration a route plans with.
+func (a *run) planConfig(route Route, env smtp.Envelope) MXConfig {
+	m := a.s.cfg.MX
+	m.DANEOnly = route.DANEOnly
+	m.TLSOptional = a.tlsOptional(route, env) || route.Unpublished
+
+	if m.TLSOptional {
+		// Nothing about a TLS report's own way goes into the next one, what
+		// dane_only finds while planning neither (RFC 8460 §3).
+		m.Report = nil
+	}
+
+	return m
+}
+
+// sessionConfig is the exchanger configuration a route connects with.
+func (a *run) sessionConfig(route Route) MXConfig {
+	m := a.s.cfg.MX
+	if route.Hop != nil && route.Hop.port != 0 {
+		m.Port = route.Hop.port
+	}
+
+	if route.Unpublished {
+		m.Report = nil
+	}
+
+	return m
 }
 
 // noExchanger defers the recipients of a pass without a session.
@@ -545,7 +582,7 @@ func (a *run) narrowPolicy(route Route, env smtp.Envelope, targets []target, sen
 // candidate got a session and every session ended at the REQUIRETLS
 // check; only then may REQUIRETLS fail for good.
 func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope, targets []target, sendIdx []int, data *queueConn) (smtp.Result, int, target, bool) {
-	m := a.s.cfg.MX
+	m := a.sessionConfig(route)
 
 	var (
 		res      smtp.Result

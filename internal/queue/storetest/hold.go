@@ -1075,3 +1075,47 @@ func testHookData(f *fixture) {
 		t.Errorf("stale lease: %v", err)
 	}
 }
+
+// testRouteOverride (M14.3): properties chosen beside a route bind the recipient
+// with it, also where the route stays, are due at once without an attempt, and
+// neither a later choice nor a restart changes them.
+func testRouteOverride(f *fixture) {
+	t := f.t
+	_, qid := f.publish(envelope(3, "base"), body)
+
+	const one, two = `{"port":2525}`, `{"tls":"verified"}`
+
+	l := f.leaseOf(qid, "base", 0, 1, 2)
+	if err := f.s.Report(f.ctx, queue.Token(l.Token), []queue.Result{
+		{Recipient: 0, Outcome: queue.OutcomeDeferred, Reason: queue.ReasonRouteSelected, Route: "base", Override: one},
+		{Recipient: 1, Outcome: queue.OutcomeDeferred, Reason: queue.ReasonRouteSelected, Route: "hub", Override: two},
+		{Recipient: 2, Outcome: queue.OutcomeDeferred, Reason: "connect.refused", Route: "base"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.reopen()
+
+	check := func() {
+		t.Helper()
+
+		j := f.job(qid)
+		for i, want := range [][2]string{{"base", one}, {"hub", two}, {"base", ""}} {
+			if j.RouteOf(i) != want[0] || j.Rcpts[i].Override != want[1] || !j.Rcpts[i].Selected {
+				t.Errorf("recipient %d: %s %+v", i, j.RouteOf(i), j.Rcpts[i])
+			}
+		}
+	}
+	check()
+
+	if j := f.job(qid); j.Rcpts[0].Attempts != 0 || j.Rcpts[0].Failures != 0 {
+		t.Errorf("the choice counted as an attempt: %+v", j.Rcpts[0])
+	}
+
+	l = f.leaseOf(qid, "base", 0)
+	if err := f.s.Report(f.ctx, queue.Token(l.Token), []queue.Result{{Recipient: 0, Outcome: queue.OutcomeDeferred, Reason: queue.ReasonRouteSelected, Route: "base", Override: two}}); err != nil {
+		t.Fatal(err)
+	}
+
+	check()
+}

@@ -302,6 +302,9 @@ type RecipientInfo struct {
 	// never runs again for the recipient (M3.4 WP-9a).
 	Route    string `json:"route,omitempty"`
 	Selected bool   `json:"selected,omitempty"`
+	// Override are properties bound with the route, opaque here
+	// (queuewire.RouteOverride, M14.3).
+	Override string `json:"override,omitempty"`
 }
 
 // RouteOf is recipient i's current route: the selected one, or the

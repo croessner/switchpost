@@ -1056,7 +1056,7 @@ core.instances:
                 hooks.values: [accept, reject, disconnect]
               - hooks.path: /ext/org.example.reputation
                 hooks.max: 1024
-      outbound:  # names a route in smtp.route_selection (M3.4); direct route fields are refused
+      outbound:  # names a route in smtp.route_selection (M3.4); next hop, port, source and TLS need grants of their own (M14.3)
         hooks.registration_url: "https://hooks.internal.example.org/v1/route/registrations"
         hooks.tls_profile_ref: service-client
         hooks.timeout: "3s"

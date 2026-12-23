@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 42
+const schemaVersion = 43
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -340,6 +340,10 @@ var schema = []string{
 	// Version 42 (M14): what MTA hook scanners keep with a job
 	// (queue.Envelope.HookData).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS hook_data text NOT NULL DEFAULT ''`,
+
+	// Version 43 (M14.3): properties a recipient is bound to beside its route
+	// (queue.RecipientInfo.Override).
+	`ALTER TABLE sp_recipient ADD COLUMN IF NOT EXISTS override text NOT NULL DEFAULT ''`,
 }
 
 // migrate creates or checks the schema under the migration lock.

@@ -192,13 +192,23 @@ func changedMembers(x, y map[string]any, at Pointer, out *[]Pointer) {
 		yv, yok := y[k]
 
 		if xok != yok {
-			replaced(xv, yv, at.child(k), out)
+			// An omitted property equals null (§1.3), except in the maps where
+			// a name alone says something.
+			if xv != nil || yv != nil || named(at) {
+				replaced(xv, yv, at.child(k), out)
+			}
 
 			continue
 		}
 
 		changes(xv, yv, at.child(k), out)
 	}
+}
+
+// named reports a map whose members may be null and present: capabilities and
+// ESMTP parameters (§§5.4, 5.10).
+func named(at Pointer) bool {
+	return len(at) > 0 && (at[len(at)-1] == "capabilities" || at[len(at)-1] == "parameters")
 }
 
 func changedElements(x, y []any, at Pointer, out *[]Pointer) {

@@ -113,7 +113,12 @@ func (s *Service) report(c *ipc.Conn, m ipc.Message) error {
 		}
 
 		if err = s.cfg.Store.Report(ctx, queue.Token(req.Token), stored); err == nil && known && ierr == nil {
-			s.out.report(info.Route, queue.Token(req.Token), res, s.cfg.Clock.Now())
+			if req.Detached {
+				s.out.lost(info.Route, queue.Token(req.Token)) // no word about the route's own next hop
+			} else {
+				s.out.report(info.Route, queue.Token(req.Token), res, s.cfg.Clock.Now())
+			}
+
 			s.reported(ctx, info, res, soft)
 			out.Brakes = s.brakes(ctx, job, info.Route, res)
 		}
@@ -165,11 +170,11 @@ func results(in []queuewire.Result) ([]queue.Result, error) {
 			return nil, ipc.ErrMalformed
 		}
 
-		if !diagnostics(r) {
+		if _, ok := queuewire.DecodeRouteOverride(r.Override); !ok || r.Override != "" && r.Route == "" || !diagnostics(r) {
 			return nil, ipc.ErrMalformed
 		}
 
-		out[i] = queue.Result{Recipient: r.Recipient, Outcome: queue.Outcome(r.Outcome), Code: r.Code, Enhanced: r.Enhanced, Reason: r.Reason, Evidence: r.Evidence, NotBefore: r.NotBefore, DelayAt: r.DelayAt, Route: r.Route, DSN: r.DSN}
+		out[i] = queue.Result{Recipient: r.Recipient, Outcome: queue.Outcome(r.Outcome), Code: r.Code, Enhanced: r.Enhanced, Reason: r.Reason, Evidence: r.Evidence, NotBefore: r.NotBefore, DelayAt: r.DelayAt, Route: r.Route, Override: r.Override, DSN: r.DSN}
 	}
 
 	return out, nil
@@ -364,6 +369,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 			c.Binding = ""
 		}
 
+		sameOverride(j, &c)
 		fitFrame(j, &c)
 
 		sign := s.signed(j, c)
@@ -647,6 +653,38 @@ func (s *Service) history(ctx context.Context, j queue.Job, w *queuewire.Lease) 
 	}
 }
 
+// sameOverride keeps the recipients bound to the same properties as the first:
+// different ones never share a transaction (draft-03 §6.6). The others stay due
+// for a later lease.
+func sameOverride(j queue.Job, c *queue.Candidate) {
+	if len(c.Rcpts) == 0 {
+		return
+	}
+
+	want := j.Rcpts[c.Rcpts[0]].Override
+	n := 0
+
+	for k, i := range c.Rcpts {
+		if j.Rcpts[i].Override != want {
+			continue
+		}
+
+		c.Rcpts[n], c.Addrs[n] = i, c.Addrs[k]
+		if k < len(c.Selected) {
+			c.Selected[n] = c.Selected[k]
+		}
+
+		if k < len(c.Bound) {
+			c.Bound[n] = c.Bound[k]
+		}
+
+		n++
+	}
+
+	c.Rcpts, c.Addrs = c.Rcpts[:n], c.Addrs[:n]
+	c.Selected, c.Bound = c.Selected[:min(n, len(c.Selected))], c.Bound[:min(n, len(c.Bound))]
+}
+
 func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	w := queuewire.Lease{
 		Token: l.Token, QueueID: string(c.QID), Route: c.Route, Deadline: l.Deadline, FixedEnd: l.FixedEnd,
@@ -657,6 +695,10 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 	// outbound stages, and no dsn grant can suppress it (ARCHITECTURE "Double bounce").
 	if j.Env.Report != nil && !j.Env.Report.Alert {
 		w.Report, w.ReportKind, w.ReportReturn = string(j.Env.Report.QueueID), reportKindName(j.Env.Report), j.Env.Report.Return
+	}
+
+	if len(c.Rcpts) > 0 && c.Rcpts[0] < len(j.Rcpts) {
+		w.Override = j.Rcpts[c.Rcpts[0]].Override
 	}
 
 	// Outbound MAIL FROM is the canonical sender; reports still go to From.

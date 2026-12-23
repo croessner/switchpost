@@ -391,7 +391,7 @@ func (s *Store) next(j *Job, res queue.Result, leaseHeld bool, now time.Time) (u
 	// A bound route is never replaced (ARCHITECTURE "Scope of
 	// precedence"): a result or a risk marker bound it. Only a deferral
 	// moves an unbound recipient, never a possible handoff (AK5).
-	rebind := res.Route != "" && !r.Selected && res.Outcome == queue.OutcomeDeferred && res.Route != j.RouteOf(res.Recipient)
+	rebind := res.Route != "" && !r.Selected && res.Outcome == queue.OutcomeDeferred && (res.Route != j.RouteOf(res.Recipient) || res.Override != "")
 	u := update{R: res.Recipient, Attempts: r.Attempts, Failures: r.Failures, Code: res.Code, Enhanced: res.Enhanced, Reason: res.Reason, Evidence: res.Evidence}
 
 	switch res.Outcome {
@@ -421,7 +421,7 @@ func (s *Store) next(j *Job, res queue.Result, leaseHeld bool, now time.Time) (u
 	if res.Route != "" {
 		u.Selected = true
 		if rebind {
-			u.Route = res.Route
+			u.Route, u.Override = res.Route, res.Override
 		}
 	}
 

@@ -2,10 +2,14 @@ package deliver
 
 import (
 	"context"
+	"crypto/tls"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +19,8 @@ import (
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
+	"github.com/croessner/switchpost/internal/queue/service"
+	"github.com/croessner/switchpost/internal/testpki"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -575,5 +581,162 @@ func TestDiscardRoute(t *testing.T) {
 	routes, err := buildRoutes(config.Config{Routes: map[string]config.Route{"void": {Transport: "discard"}, "out": {Transport: "smtp", NextHop: b, TLSPolicy: "none"}}}, config.Instance{}, nil)
 	if err != nil || !routes["void"].Discard || routes["out"].Discard {
 		t.Fatalf("routes %+v %v", routes, err)
+	}
+}
+
+// TestDirectRoute (M14.3, draft-03 §6.6): a scanner chooses next hop, port and TLS
+// beside a route. The recipient is bound to them across attempts, others keep
+// the route's own, and a hop outside the network boundary, a requirement below
+// the route's without relax and a login route refuse.
+func TestDirectRoute(t *testing.T) {
+	_, a, sentA := countingPeer(t)
+	ca := testpki.NewCA(t, "direct CA")
+	secure := tlsPeer(ca.Server(t, "secure.test"))
+	port := secure.listen(t, "tcp", "127.0.0.1:0")
+	port = port[strings.LastIndexByte(port, ':')+1:]
+
+	var tries atomic.Int32
+
+	secure.rcpt = func(a string) string {
+		if a == "direct@x.test" && tries.Add(1) == 1 {
+			return "451 4.3.0 later"
+		}
+
+		return "250 2.1.5 ok"
+	}
+
+	route := func(name, nextHop, tls string) string {
+		return `route={"name":"` + name + `","nextHop":"` + nextHop + `","port":` + port + `,"mxLookup":false,"tls":` + tls + `}`
+	}
+
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] != "route" {
+			return http.StatusNoContent, ""
+		}
+
+		if p := patchFor(body, map[string]string{
+			"direct@x.test": route("base", "secure.test", `"verified"`), "literal@x.test": route("base", "127.0.0.1", "null"), "away@x.test": route("base", "away.test", "null"),
+			"clear@x.test": `route/tls="none"`, "again@x.test": route("login", "secure.test", `"required"`),
+		}); p != "" {
+			return http.StatusOK, p
+		}
+
+		return http.StatusNoContent, ""
+	})
+
+	var gs []config.HookGrant
+	for _, k := range []string{"name", "nextHop", "port", "mxLookup", "tls"} {
+		gs = append(gs, config.HookGrant{Path: "/envelope/to/*/route/" + k, Max: -1})
+	}
+
+	reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/envelope"}, Grants: gs, OnFailure: "continue"})
+
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) {
+		c.Retry = queue.RetryPolicy{InitialInterval: 50 * time.Millisecond, MaxInterval: time.Second, MaxAttempts: 5, MaxAge: time.Hour}
+	})
+
+	ids := map[string]queue.QueueID{}
+	for _, u := range []string{"direct", "literal", "away", "plain"} {
+		ids[u] = f.publish("a@example.test", message, "base", u+"@x.test")
+	}
+
+	ids["clear"] = f.publish("a@example.test", message, "strict", "clear@x.test")
+	ids["again"] = f.publish("a@example.test", message, "login", "again@x.test")
+
+	local := netip.MustParsePrefix("127.0.0.0/8")
+	strict := &smtp.ClientTLS{Config: &tls.Config{RootCAs: ca.Pool(), ServerName: "secure.test", MinVersion: tls.VersionTLS12}, Required: true}
+
+	f.delivererCfg(map[string]Route{
+		"base": {NextHop: a, Networks: []netip.Prefix{local}}, "strict": {NextHop: "127.0.0.1:" + port, TLS: strict}, "login": {NextHop: a, Networks: []netip.Prefix{local}, Auth: &smtp.ClientAuth{Username: "u"}},
+	}, func(c *Config) {
+		c.Selection, c.Hooks = []Choice{{Hook: "audit"}}, []*hookhost.Reg{reg}
+		c.MX = MXConfig{Resolver: fakeDNS{addrs: map[string][]string{"secure.test": {"127.0.0.1"}, "away.test": {"10.0.0.1"}}}, Budget: time.Second, MaxAddresses: 10, MaxSessions: 5, Port: 25, STSRoots: ca.Pool()}
+	})
+
+	job := func(u string, done func(filestore.Job) bool) filestore.Job {
+		t.Helper()
+
+		return f.waitFinal(ids[u], done)
+	}
+
+	relayed := func(j filestore.Job) bool { return j.Rcpts[0].State.Final() }
+
+	checkDirect(t, f, ids["direct"], port, job("direct", relayed))
+	job("literal", relayed)
+
+	if j := job("away", func(j filestore.Job) bool { return j.Rcpts[0].Reason == reasonBlocked }); j.Rcpts[0].State.Final() {
+		t.Errorf("a private address: %+v", j.Rcpts[0])
+	}
+
+	// The refused patches leave the routes as they are.
+	job("plain", relayed)
+
+	if j := job("clear", relayed); j.Rcpts[0].Override != "" {
+		t.Errorf("below the route's requirement: %+v", j.Rcpts[0])
+	}
+
+	if j := job("again", func(j filestore.Job) bool { return j.Rcpts[0].Reason != "" || j.Rcpts[0].State.Final() }); j.Rcpts[0].Override != "" {
+		t.Errorf("a login route: %+v", j.Rcpts[0])
+	}
+
+	if got := sentA(); slices.Contains(got, "direct@x.test") || !slices.Contains(got, "plain@x.test") {
+		t.Errorf("the route's own next hop got %v", got)
+	}
+}
+
+// checkDirect: the recipient stays bound to the choice, and its last attempt went
+// to the chosen host with a verified certificate.
+func checkDirect(t *testing.T, f *fixture, id queue.QueueID, port string, j filestore.Job) {
+	t.Helper()
+
+	if want := `{"nextHop":"secure.test","port":` + port + `,"mxLookup":false,"tls":"verified"}`; j.Rcpts[0].Override != want || j.RouteOf(0) != "base" || !j.Rcpts[0].Selected {
+		t.Errorf("bound to %s: %+v", j.RouteOf(0), j.Rcpts[0])
+	}
+
+	ev, _ := f.st.Contract().Events(t.Context(), id, 0, 1)
+	if n := len(ev); n < 3 || !strings.Contains(ev[n-1].Evidence, "host=secure.test addr=127.0.0.1") || !strings.Contains(ev[n-1].Evidence, "auth=pkix") || !strings.Contains(ev[n-1].Evidence, "port="+port) {
+		t.Errorf("history %+v", ev)
+	}
+}
+
+// TestOverridden: how each property changes a route.
+func TestOverridden(t *testing.T) {
+	yes, no := true, false
+	mx, fixed := Route{MX: true, NextHop: "mx", TLS: unverifiedTLS("", false)}, Route{NextHop: "hub.test:2525", TLS: unverifiedTLS("hub.test", true), Auth: nil}
+
+	for name, tc := range map[string]struct {
+		base Route
+		o    queuewire.RouteOverride
+		hop  *chosenHop
+		rank string
+	}{
+		"domain on mx":     {mx, queuewire.RouteOverride{NextHop: "a.test"}, &chosenHop{"a.test", true, 25}, "opportunistic"},
+		"host on mx":       {mx, queuewire.RouteOverride{NextHop: "a.test", MXLookup: &no}, &chosenHop{"a.test", false, 25}, "opportunistic"},
+		"port on mx":       {mx, queuewire.RouteOverride{Port: 26}, &chosenHop{"", true, 26}, "opportunistic"},
+		"host on fixed":    {fixed, queuewire.RouteOverride{NextHop: "a.test"}, &chosenHop{"a.test", false, 2525}, "required"},
+		"lookup on fixed":  {fixed, queuewire.RouteOverride{MXLookup: &yes}, &chosenHop{"hub.test", true, 2525}, "required"},
+		"stricter":         {fixed, queuewire.RouteOverride{TLS: "verified"}, nil, "verified"},
+		"relaxed":          {fixed, queuewire.RouteOverride{TLS: "none", Relaxed: true}, nil, "none"},
+		"source alone":     {fixed, queuewire.RouteOverride{SourceIP: "192.0.2.7"}, nil, "required"},
+		"nothing but same": {fixed, queuewire.RouteOverride{TLS: "required"}, nil, "required"},
+	} {
+		if why := checkOverride(tc.base, tc.o); why != "" {
+			t.Errorf("%s refused: %s", name, why)
+		}
+
+		r := overridden(tc.base, tc.o, nil)
+		if (r.Hop == nil) != (tc.hop == nil) || r.Hop != nil && *r.Hop != *tc.hop || tlsRank(r) != queuewire.TLSRank(tc.rank) || r.Unpublished != tc.o.Relaxed {
+			t.Errorf("%s: %+v hop %+v rank %d", name, r, r.Hop, tlsRank(r))
+		}
+
+		if tc.o.SourceIP != "" && (r.Source.V4.String() != tc.o.SourceIP || !r.Source.NoV6) {
+			t.Errorf("%s: %+v", name, r.Source)
+		}
+	}
+
+	for name, r := range map[string]Route{"lmtp": {NextHop: "a:24", LMTP: true}, "final": {NextHop: "a:25", FinalDelivery: true}, "socket": {NextHop: "unix:/s"}, "srsmail": {NextHop: "unix:/s", SRSMail: &SRSMail{}}, "relay": {NextHop: "a:1", Relay: &Relay{}}} {
+		if checkOverride(r, queuewire.RouteOverride{Port: 26}) == "" {
+			t.Errorf("%s takes direct properties", name)
+		}
 	}
 }

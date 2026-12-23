@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -431,7 +432,9 @@ func mapKey(k string) string {
 // route.
 type selection struct {
 	chosen []string
-	closed []bool
+	// override are the properties a scanner chose beside the route (M14.3).
+	override []string
+	closed   []bool
 	// held is the reason of a recipient an outbound.route binding or a
 	// transport map lookup deferred: it waits unbound without an
 	// attempt (M4.4 WP-3b, M5); "" when none.
@@ -451,7 +454,7 @@ type selection struct {
 // (ARCHITECTURE "Scope of precedence").
 func (a *run) selectBefore() {
 	n := len(a.l.Recipients)
-	a.sel = &selection{chosen: make([]string, n), closed: make([]bool, n), held: make([]string, n), next: make([]int, n), ran: map[string]bool{}, kept: make([]bool, n), pending: make([]bool, n)}
+	a.sel = &selection{chosen: make([]string, n), override: make([]string, n), closed: make([]bool, n), held: make([]string, n), next: make([]int, n), ran: map[string]bool{}, kept: make([]bool, n), pending: make([]bool, n)}
 
 	for k := range n {
 		if !a.eligible(k) {
@@ -508,7 +511,9 @@ func (a *run) advance() {
 			if a.hk != nil {
 				if r := a.hk[k].routes[c.Hook]; r != "" {
 					// A scanner's choice meets the same route rules.
-					a.sel.chosen[k], a.sel.closed[k] = a.choice(k, r), true
+					if a.sel.chosen[k], a.sel.closed[k] = a.choice(k, r), true; a.sel.chosen[k] != "" {
+						a.sel.override[k] = a.hk[k].overrides[c.Hook]
+					}
 
 					break
 				}
@@ -558,7 +563,7 @@ func (a *run) reroute(k int) (queuewire.Result, bool) {
 	}
 
 	to := a.sel.chosen[k]
-	if to == "" || to == a.l.Route || (a.hk != nil && !a.hk[k].sent()) {
+	if to == "" || to == a.l.Route && a.sel.override[k] == "" || (a.hk != nil && !a.hk[k].sent()) {
 		return queuewire.Result{}, false
 	}
 
@@ -598,10 +603,10 @@ func (a *run) reroute(k int) (queuewire.Result, bool) {
 		return queuewire.Result{}, false
 	}
 
-	res := queuewire.Result{Recipient: a.l.Recipients[k].Index, Outcome: queuewire.OutcomeDeferred, Reason: reasonRouteSelected, Route: to}
+	res := queuewire.Result{Recipient: a.l.Recipients[k].Index, Outcome: queuewire.OutcomeDeferred, Reason: reasonRouteSelected, Route: to, Override: a.sel.override[k]}
 
 	if _, ok := a.g.routes[to]; !ok {
-		res.Reason, res.Route = reasonRouteUnknown, ""
+		res.Reason, res.Route, res.Override = reasonRouteUnknown, "", ""
 	}
 
 	return res, true
@@ -644,6 +649,9 @@ func (a *run) bind(results []queuewire.Result) []queuewire.Result {
 
 		if _, known := a.g.routes[to]; known {
 			results[i].Route = to
+			if a.sel != nil {
+				results[i].Override = a.sel.override[k]
+			}
 		}
 	}
 
@@ -681,64 +689,104 @@ func redirectBinding(b string) bool {
 	return strings.HasPrefix(b, "route=") && strings.Contains(b, " srsmail=") && strings.Contains(b, " mode=redirect ")
 }
 
-// routeChoices takes the route names a scanner chose in a valid result:
-// a changed name, or one the patch sets explicitly, so that a scanner
-// may confirm the route shown (ARCHITECTURE "Selection for an unbound recipient"). Only an open recipient may get
-// another route: a change for a bound recipient, or one an earlier
-// entry decided, makes the whole patch invalid, as a change outside the
-// grant does (ARCHITECTURE "Scope of precedence"; MTA Hooks -03 §6.6).
-// The grant's values already limit the names.
+// routeChoices takes the routes a scanner chose in a valid result: a changed
+// route object, or a name the patch sets explicitly, so that a scanner may
+// confirm the route shown (ARCHITECTURE "Selection for an unbound recipient").
+// Only an open recipient may get another route: a change for a bound recipient,
+// or one an earlier entry decided, makes the whole patch invalid, as a change
+// outside the grant does (ARCHITECTURE "Scope of precedence"; MTA Hooks -03
+// §6.6). The grants already limit names and properties; what the route cannot
+// take makes the patch invalid too.
 func (a *run) routeChoices(reg string, ks []int, sub *hooks.Subscription, patch hooks.Patch, orig, res any) error {
 	ot, _ := hooks.Get(orig, hooks.Pointer{"envelope", "to"})
 	nt, _ := hooks.Get(res, hooks.Pointer{"envelope", "to"})
 	olds, _ := ot.([]any)
 	news, _ := nt.([]any)
 
-	choices := map[int]string{}
+	choices := map[int]routeChoice{}
 
 	for i, k := range ks {
 		if i >= len(news) || i >= len(olds) {
 			continue
 		}
 
-		was, now := routeOf(olds[i]), routeOf(news[i])
-		if now == was {
-			if !setsRoute(patch, i) {
-				continue
-			}
-
-			// A confirmation is a choice: the grant's values apply as
-			// to a change.
-			if err := sub.CheckWrite(res, hooks.Pointer{"envelope", "to", strconv.Itoa(i), "route", "name"}); err != nil {
-				return err
-			}
+		changed := !sameRoute(olds[i], news[i])
+		if !changed && !setsRoute(patch, i) {
+			continue
 		}
 
 		if !a.openChoice(k) {
 			// A scanner cannot tell an open recipient from a decided one:
 			// naming the route shown again changes nothing, naming another one invalidates the patch.
-			if now == was {
+			if !changed {
 				continue
 			}
 
 			return fmt.Errorf("%w: route of a bound recipient", hooks.ErrInvalid)
 		}
 
-		choices[k] = now
-	}
-
-	for k, r := range choices {
-		if a.hk[k].routes == nil {
-			a.hk[k].routes = map[string]string{}
+		// A confirmation is a choice: the grant's values apply as to a
+		// change.
+		if !changed {
+			if err := sub.CheckWrite(res, hooks.Pointer{"envelope", "to", strconv.Itoa(i), "route", "name"}); err != nil {
+				return err
+			}
 		}
 
-		a.hk[k].routes[reg] = r
+		c, err := a.routeChosen(news[i], sub.Relaxes("envelope", "to", strconv.Itoa(i), "route", "tls"))
+		if err != nil {
+			return err
+		}
+
+		choices[k] = c
+	}
+
+	for k, c := range choices {
+		a.hk[k].choose(reg, c)
 
 		a.s.cfg.Log.Info("outbound hook chose route", "registration", reg, "queue_id", a.l.QueueID,
-			"recipient", a.logAddress(k), "route", r)
+			"recipient", a.logAddress(k), "route", c.name, "override", c.override)
 	}
 
 	return nil
+}
+
+// routeChoice is a route by name with the properties beside it.
+type routeChoice struct{ name, override string }
+
+// routeChosen reads a route object; without a name the recipient's own route
+// stands (§6.6 "null").
+func (a *run) routeChosen(rcpt any, relaxed bool) (routeChoice, error) {
+	o, err := overrideOf(rcpt, relaxed)
+	if err != nil {
+		return routeChoice{}, err
+	}
+
+	c := routeChoice{name: cmp.Or(routeOf(rcpt), a.l.Route), override: o.Encode()}
+
+	if r, known := a.g.routes[c.name]; known {
+		if why := checkOverride(r, o); why != "" {
+			return routeChoice{}, fmt.Errorf("%w: %s", hooks.ErrInvalid, why)
+		}
+	}
+
+	return c, nil
+}
+
+func (h *hookRcpt) choose(reg string, c routeChoice) {
+	if h.routes == nil {
+		h.routes, h.overrides = map[string]string{}, map[string]string{}
+	}
+
+	h.routes[reg], h.overrides[reg] = c.name, c.override
+}
+
+// sameRoute compares two route objects; an omitted property is null.
+func sameRoute(x, y any) bool {
+	a, _ := overrideOf(x, false)
+	b, err := overrideOf(y, false)
+
+	return err == nil && routeOf(x) == routeOf(y) && a.Encode() == b.Encode()
 }
 
 // setsRoute reports a patch operation that writes the route name of

@@ -229,20 +229,23 @@ type Hold struct {
 
 // Recipient is one recipient of a Job.
 type Recipient struct {
-	Index     int       `json:"index"`
-	Address   string    `json:"address"`
-	Route     string    `json:"route"`
-	State     string    `json:"state"`
-	Attempts  int64     `json:"attempts"`
-	Failures  int64     `json:"failures"`
-	Due       time.Time `json:"due,omitzero"`
-	Expires   time.Time `json:"expires,omitzero"`
-	Code      int       `json:"code,omitempty"`
-	Enhanced  string    `json:"enhanced,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	Locks     []string  `json:"locks,omitempty"`
-	PausedAt  time.Time `json:"paused_at,omitzero"`
-	Remaining string    `json:"remaining,omitempty"`
+	Index   int    `json:"index"`
+	Address string `json:"address"`
+	Route   string `json:"route"`
+	// RouteOverride are properties an MTA hook scanner chose beside the route,
+	// as JSON (M14.3).
+	RouteOverride string    `json:"route_override,omitempty"`
+	State         string    `json:"state"`
+	Attempts      int64     `json:"attempts"`
+	Failures      int64     `json:"failures"`
+	Due           time.Time `json:"due,omitzero"`
+	Expires       time.Time `json:"expires,omitzero"`
+	Code          int       `json:"code,omitempty"`
+	Enhanced      string    `json:"enhanced,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	Locks         []string  `json:"locks,omitempty"`
+	PausedAt      time.Time `json:"paused_at,omitzero"`
+	Remaining     string    `json:"remaining,omitempty"`
 	// Hidden marks an automatic copy (blind or archive copy) the sender
 	// never sees; a hold of every recipient holds it too.
 	Hidden bool `json:"hidden,omitempty"`
@@ -295,7 +298,7 @@ func view(j queue.Job) Job {
 
 	for i, r := range j.Rcpts {
 		rv := Recipient{
-			Index: i, Route: j.RouteOf(i), State: string(r.State), Attempts: r.Attempts, Failures: r.Failures,
+			Index: i, Route: j.RouteOf(i), RouteOverride: r.Override, State: string(r.State), Attempts: r.Attempts, Failures: r.Failures,
 			Due: utc(r.Due), Expires: utc(r.Expires), Code: r.Code, Enhanced: r.Enhanced, Reason: r.Reason,
 			Locks: r.Locks, PausedAt: utc(r.PausedAt),
 		}

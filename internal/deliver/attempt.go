@@ -101,7 +101,7 @@ func attemptTrace(ctx context.Context, l queuewire.Lease) (context.Context, *tim
 // the lease ends or shortly after the shutdown budget.
 // Any other refusal is final: the queue decided.
 func (a *run) report(hard context.Context, results []queuewire.Result) error {
-	rep := queuewire.Report{Token: a.l.Token, Results: results, HookData: a.changedData()}
+	rep := queuewire.Report{Token: a.l.Token, Results: results, HookData: a.changedData(), Detached: a.detached}
 	c := a.ctrl
 
 	var cutoff time.Time
@@ -181,8 +181,8 @@ func (a *run) advice(m ipc.Message) {
 // withoutExtras removes what an older queue does not know, and reports whether
 // there was any.
 func withoutExtras(rep *queuewire.Report) bool {
-	had := withoutEvidence(rep.Results) || rep.HookData != ""
-	rep.HookData = ""
+	had := withoutEvidence(rep.Results) || rep.HookData != "" || rep.Detached
+	rep.HookData, rep.Detached = "", false
 
 	return had
 }
@@ -225,6 +225,8 @@ type run struct {
 	// limits a rate reduction lowers (M7.1).
 	source netip.Addr
 
+	// detached: a scanner chose the next hop (M14.3).
+	detached bool
 	// sentAt is when the attempt began, ext and traceID what scanners keep with
 	// the message and kept what those of this attempt changed (M14).
 	// msg is the message at transmit and dsn, unread why there is none.
@@ -296,6 +298,11 @@ func (a *run) withHooks(ctx context.Context) []queuewire.Result {
 	// first hook entry first, the rest with the scanners' choices
 	// (M3.4 WP-9a).
 	a.ctx = ctx
+
+	if !a.applyOverride() {
+		return a.all(queuewire.OutcomeDeferred, reasonOverride)
+	}
+
 	a.selectBefore()
 
 	if len(a.g.hooks) == 0 {

@@ -312,7 +312,7 @@ var outboundProperties = []string{"/queue", "/envelope", "/ext", "/traceId"}
 // out, the route by name since M3.4 WP-9a and the delay notice schedule
 // since M3.5 WP-7. Direct route fields are not; a grant covering them is
 // refused rather than dropped.
-var outboundGrants = []string{"/envelope/to/*/status", "/envelope/to/*/response", "/envelope/to/*/nextAttemptAt", "/envelope/to/*/nextDsnAt", routeNameGrant, "/ext", "/traceId"}
+var outboundGrants = []string{"/envelope/to/*/status", "/envelope/to/*/response", "/envelope/to/*/nextAttemptAt", "/envelope/to/*/nextDsnAt", routeNameGrant, "/envelope/to/*/route/nextHop", "/envelope/to/*/route/port", "/envelope/to/*/route/mxLookup", "/envelope/to/*/route/sourceIp", routeTLSGrant, "/ext", "/traceId"}
 
 // validateDSNGrant checks a grant of a dsn subscription: the dsn stage
 // stands alone, since a report passes no other outbound stage. There a report's
@@ -383,7 +383,7 @@ func validateOutboundGrant(s HookSub, g HookGrant, gp Path, fail func(Code, Path
 	case (g.Path == "/envelope/to/*/nextAttemptAt" || g.Path == "/envelope/to/*/nextDsnAt") && slices.Contains(s.Stages, "transmit"):
 		fail(CodeConflict, gp.Child("hooks.path"), "a schedule grant in a subscription for route or delivery only (draft-03 §6.5)")
 	case !below(g.Path, outboundGrants):
-		fail(CodeValueNotImplemented, gp.Child("hooks.path"), strings.Join(outboundGrants, ", ")+" or a path below one at outbound stages; direct route fields are not carried out yet")
+		fail(CodeValueNotImplemented, gp.Child("hooks.path"), strings.Join(outboundGrants, ", ")+" or a path below one at outbound stages")
 	}
 
 	if g.Path != "/envelope/to/*/status" {
@@ -458,8 +458,8 @@ func validateHookGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 		validateActionValues(s, g.Values, p.Child("hooks.values"), fail)
 	}
 
-	if g.Relax && (g.Path != "/action" || slices.ContainsFunc(s.Stages, outsideTransaction)) {
-		fail(CodeConflict, p.Child("hooks.relax"), "on /action in a subscription for mail, rcpt or data only: a quarantine is all there is to relax, since a refusal ends the list before the scanner")
+	if g.Relax && g.Path != routeTLSGrant && (g.Path != "/action" || slices.ContainsFunc(s.Stages, outsideTransaction)) {
+		fail(CodeConflict, p.Child("hooks.relax"), "on /action in a subscription for mail, rcpt or data only, where a quarantine is all there is to relax, or on "+routeTLSGrant)
 	}
 
 	validateDelayGrant(s, g, p, fail)

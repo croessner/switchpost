@@ -136,6 +136,8 @@ type update struct {
 	// also drops the egress identity of the old (M3.4 WP-9a).
 	Selected bool   `json:"selected,omitempty"`
 	Route    string `json:"route,omitempty"`
+	// Override goes with a new Route (M14.3).
+	Override string `json:"override,omitempty"`
 }
 
 // Job is queue.Job.
@@ -679,7 +681,7 @@ func (s *state) applyUpdate(r *record) error {
 			ExpandPending: old.ExpandPending,
 			// A result never changes the lifetime or the hold.
 			Expires: old.Expires, Locks: old.Locks, PausedAt: old.PausedAt, Remaining: old.Remaining,
-			Binding: old.Binding, Route: old.Route, Selected: old.Selected || u.Selected,
+			Binding: old.Binding, Route: old.Route, Selected: old.Selected || u.Selected, Override: old.Override,
 			// A possible handoff stays in doubt (finding F1).
 			Doubt: old.Doubt,
 		}
@@ -687,6 +689,10 @@ func (s *state) applyUpdate(r *record) error {
 		if !u.DelayAt.IsZero() && !old.DelayDone {
 			// A hook's nextDsnAt moves a notice not yet recorded.
 			j.Rcpts[u.R].DelayAt = u.DelayAt
+		}
+
+		if u.Override != "" {
+			j.Rcpts[u.R].Override = u.Override
 		}
 
 		if u.Route != "" && u.Route != j.RouteOf(u.R) {

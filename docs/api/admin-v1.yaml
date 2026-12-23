@@ -329,6 +329,9 @@ components:
         index: {type: integer}
         address: {type: string}
         route: {type: string}
+        route_override:
+          type: string
+          description: Properties an MTA hook scanner chose beside the route, as JSON (M14.3); absent without any.
         state: {type: string}
         attempts: {type: integer}
         failures: {type: integer}

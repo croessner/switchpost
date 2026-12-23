@@ -163,9 +163,9 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 **Walkthrough:** [Full adapter](../../ARCHITECTURE.md#full-adapter-for-revision--03) · [Outbound hooks](../../ARCHITECTURE.md#outbound-mta-hooks-and-the-scope-of-revision--03) · [Acceptance tests](../../ARCHITECTURE.md#acceptance-tests-for-mta-hooks--03)
 
-- [ ] **M14.1** Protocol: CBOR, HTTP/3, `relax`, capabilities at EHLO, the remaining filter conditions and expansion.
-- [ ] **M14.2** Data and actions: message body and raw message at every stage, content changes at data, transmit and DSN, quarantine and discard on M13, ESMTP parameters, sender authentication, queue, trace and the remaining session facts.
-- [ ] **M14.3** The direct route fields SwitchPost requires, on the routing of M12.
+- [x] **M14.1** Protocol: CBOR, HTTP/3, `relax`, capabilities at EHLO, the remaining filter conditions and expansion.
+- [x] **M14.2** Data and actions: message body and raw message at every stage, content changes at data, transmit and DSN, quarantine and discard on M13, ESMTP parameters, sender authentication, queue, trace and the remaining session facts.
+- [x] **M14.3** The direct route fields SwitchPost requires, on the routing of M12.
 
 **Exit evidence.** Every row of the [-03 matrix](mta-hooks-03.md) built and tested or refused by the draft itself, in JSON and CBOR with equal results.
 

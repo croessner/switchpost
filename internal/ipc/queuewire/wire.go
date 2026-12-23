@@ -762,6 +762,9 @@ type Lease struct {
 	Trace   string  `json:"trace,omitempty"`
 	Attempt int64   `json:"attempt,omitempty"`
 	Prior   []int64 `json:"prior,omitempty"`
+	// Override are the properties the recipients are bound to beside Route
+	// (RouteOverride, M14.3); an older deliver refuses it.
+	Override string `json:"override,omitempty"`
 	// HookData is what scanners keep with the message (M14); an older deliver
 	// refuses it.
 	HookData string `json:"hook_data,omitempty"`
@@ -884,6 +887,9 @@ type Result struct {
 	// Route binds an unbound recipient after route selection; with
 	// reason route.selected it is the other route it waits for.
 	Route string `json:"route,omitempty"`
+	// Override are the properties chosen beside Route (RouteOverride, M14.3); an
+	// older queue refuses it.
+	Override string `json:"override,omitempty"`
 	// DSN reports a next hop that offered DSN and so got the DSN
 	// parameters; for a relay its reports answer them and no relayed
 	// report is owed (RFC 3461 §5.2.2, §6.2.1; M3.5 WP-3). Read only
@@ -906,6 +912,9 @@ type Report struct {
 	// HookData are the namespaces outbound hooks changed (MergeHookData, M14);
 	// an older queue refuses them.
 	HookData string `json:"hook_data,omitempty"`
+	// Detached: a scanner chose the next hop, so the outcome says nothing about
+	// the route's own (M14.3).
+	Detached bool `json:"detached,omitempty"`
 }
 
 // Reported answers a Report. Brakes are accepted queue.pace advice for
