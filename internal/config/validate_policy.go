@@ -1750,6 +1750,8 @@ func validateRcptRules(in Instance, ip Path, fail func(Code, Path, string, ...So
 	}
 
 	validateFilterSources(in, ip, fail)
+	validateFindings(in, ip, fail)
+	validateSigning(in, ip, fail)
 	validateHoldArea(in, ip, fail)
 }
 
@@ -2154,6 +2156,102 @@ func validateFilterSources(in Instance, ip Path, fail func(Code, Path, string, .
 
 			seen[s.MilterRef] = true
 		}
+	}
+}
+
+// validateFindings checks the trusted filters and the rules that use their
+// results (M17.4): a rule needs a source for its check and stands behind that
+// filter's own enforced entry on the same listeners, or its finding would always
+// be unknown.
+func validateFindings(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	seen := map[string]bool{}
+
+	for i, s := range in.FindingSources {
+		p := ip.Child("smtpd.finding_sources").Index(i).Child("smtpd.milter_ref")
+
+		switch m, ok := in.MilterFilters[s.MilterRef]; {
+		case !ok:
+			fail(CodeUnknownReference, p, "the name of a milter.filters entry of this instance")
+		case seen[s.MilterRef]:
+			fail(CodeConflict, p, "each filter once")
+		case !m.Permissions.AddHeaders && !m.Permissions.ChangeHeaders:
+			fail(CodeConflict, p, "a filter with milter.add_headers, which reports in a header field")
+		}
+
+		seen[s.MilterRef] = true
+	}
+
+	if id := in.AuthservID; id != "" && strings.ContainsAny(id, " \t\r\n;()\"") {
+		fail(CodeInvalidValue, ip.Child("smtpd.authserv_id"), "a host name or another single word")
+	}
+
+	for _, l := range []struct {
+		key   string
+		rules []StageRule
+	}{{"smtpd.connect_rules", in.ConnectRules}, {"smtpd.helo_rules", in.HeloRules}, {"smtpd.before_data_rules", in.BeforeDataRules}} {
+		for i, r := range l.rules {
+			if len(r.When.Findings) > 0 {
+				fail(CodeConflict, ip.Child(l.key).Index(i).Child("smtpd.when").Child("smtpd.findings"), "smtpd.end_of_message_rules, since a filter reports at the end of the message")
+			}
+		}
+	}
+
+	for i, r := range in.EndOfMessageRules {
+		for j, f := range r.When.Findings {
+			if !in.reported(in.EndOfMessageRules[:i], r.When.Listeners, f.Check) {
+				fail(CodeRequired, ip.Child("smtpd.end_of_message_rules").Index(i).Child("smtpd.when").Child("smtpd.findings").Index(j),
+					"an enforced entry before this one, for the same listeners, of a filter in smtpd.finding_sources that reports "+f.Check)
+			}
+		}
+	}
+}
+
+// reported: one of the rules asks a source of check for every message of the
+// listeners.
+func (in Instance) reported(rules []StageRule, listeners []string, check string) bool {
+	return slices.ContainsFunc(rules, func(r StageRule) bool {
+		return r.MilterRef != "" && r.Mode != "observe" && scopesOverlap(r.When.Listeners, listeners) && slices.ContainsFunc(in.FindingSources, func(s FindingSource) bool {
+			return s.MilterRef == r.MilterRef && (len(s.Checks) == 0 || slices.Contains(s.Checks, check))
+		})
+	})
+}
+
+// validateSigning checks the signing keys (M17.4).
+func validateSigning(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
+	s, p := in.Signing, ip.Child("cleanup.signing")
+
+	if len(s.Domains) == 0 && (len(s.ClientIPs) > 0 || s.ARCDomain != "") {
+		fail(CodeRequired, p.Child("cleanup.domains"), "the domains to sign for, with their keys")
+	}
+
+	for _, name := range sortedKeys(s.Domains) {
+		dp := p.Child("cleanup.domains").Child(name)
+
+		if DomainKey(name) != name || !strings.Contains(name, ".") {
+			fail(CodeInvalidValue, dp, "a domain in lower case, an internationalized one as its A-label")
+		}
+
+		selectors := map[string]bool{}
+
+		for i, k := range s.Domains[name].Keys {
+			if selectors[k.Selector] {
+				fail(CodeConflict, dp.Child("cleanup.keys").Index(i).Child("cleanup.dkim_selector"), "each selector once")
+			}
+
+			selectors[k.Selector] = true
+		}
+	}
+
+	if s.ARCDomain == "" {
+		return
+	}
+
+	if _, ok := s.Domains[s.ARCDomain]; !ok && len(s.Domains) > 0 {
+		fail(CodeUnknownReference, p.Child("cleanup.arc_domain"), "a domain of cleanup.domains, whose first key seals")
+	}
+
+	if len(in.FindingSources) == 0 {
+		fail(CodeRequired, ip.Child("smtpd.finding_sources"), "the filter whose results an ARC set reports")
 	}
 }
 

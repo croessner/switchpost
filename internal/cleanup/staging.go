@@ -119,6 +119,7 @@ func (m *msg) runStaged(ctx context.Context) error {
 	// never gives up on a message that is published later.
 	m.handoff = m.s.cfg.Clock.Now()
 
+	header := st.fields
 	st.fields = nil
 
 	if m.g.policy.stages() {
@@ -127,12 +128,21 @@ func (m *msg) runStaged(ctx context.Context) error {
 			return m.refuseAfterAbort(ctx, reason)
 		}
 
-		st.fields = fields
+		if st.fields = fields; fields != nil {
+			header = fields
+		}
+	}
+
+	signatures, err := m.signatures(st, header)
+	if err != nil {
+		m.s.cfg.OnError("signing", err)
+
+		return m.refuseAfterAbort(ctx, "cleanup.staging_failed")
 	}
 
 	_ = m.q.SetDeadline(m.handoffLimit())
 
-	length, sum, result := m.seal(st)
+	length, sum, result := m.seal(st, signatures)
 	if result != streamOK {
 		return m.finishAbort(ctx)
 	}
@@ -496,11 +506,11 @@ func (o *sealOut) close() bool {
 	return o.write(o.hdr)
 }
 
-// seal streams the Received field, the header section (changed when
-// st.fields is set) and the rest of the staged message to the queue and
+// seal streams the Received field, the signatures below it, the header section
+// (changed when st.fields is set) and the rest of the staged message to the queue and
 // checks what it stored.
-func (m *msg) seal(st *staged) (int64, string, streamResult) {
-	out := &sealOut{q: m.q, hdr: m.traceHeader(m.trace()), sealed: sha256.New(), mime: newMIMEScanner(m.parse())}
+func (m *msg) seal(st *staged, signatures []byte) (int64, string, streamResult) {
+	out := &sealOut{q: m.q, hdr: m.traceHeader(m.trace(), signatures), sealed: sha256.New(), mime: newMIMEScanner(m.parse())}
 	ok := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil
 
 	from := int64(0)

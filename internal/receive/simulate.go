@@ -426,7 +426,7 @@ func Simulate(ctx context.Context, o RoleOptions, sc Scenario) (Simulation, erro
 	}
 
 	p := policy(o.Instance, o.Config)
-	p.OriginalTo, p.Rules = originalTo(o.Routes), compileRules(o.Config, lk, o.Log)
+	p.OriginalTo, p.Onward, p.Rules = originalTo(o.Routes), onward(o.Routes), compileRules(o.Config, lk, o.Log)
 
 	marker := o.Routes[string(o.Config.RoutingDefaults.RelayHost)].SRSMail.MarkerField
 

@@ -59,6 +59,10 @@ type Policy struct {
 	Instance string
 	// Domains maps a served domain (lower case) to its route.
 	Domains map[string]string
+	// Findings names the filters whose authentication results count, nil without
+	// one, and Onward the routes to other hosts (M17.4).
+	Findings *findingPolicy
+	Onward   map[string]bool
 	// Postmaster is the effective target of the bare <Postmaster>.
 	Postmaster string
 	// MaxFinal is cleanup.max_final_recipients: an RCPT whose alias
@@ -125,6 +129,8 @@ type session struct {
 	// empty without one; partner is what the listener's identity map says
 	// of it in this transaction.
 	spki, partner string
+	// checked are the findings of trusted filters in the current transaction.
+	checked *authChecks
 	// prepend is the current transaction's PREPEND header fields.
 	prepend *prependSet
 	// mechs caches the AUTH offer narrowed by Lua for the current hello,
@@ -406,7 +412,7 @@ func (s *session) waiverLost() bool {
 }
 
 func (s *session) facts() sessionFacts {
-	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, partner: s.partner, certVerified: s.verified && !s.delegated, certPresented: s.certPresented && !s.delegated, encrypted: s.tls != nil, prepend: s.prepend, nullSender: s.inMail && s.from == ""}
+	return sessionFacts{listener: s.listener, ingress: s.ingress, account: s.account(), client: s.clientAddr, peer: s.peer, proxied: s.proxied, delegated: s.delegated, clientName: s.clientName, stage: s.stageFacts, milters: s.milters, hooks: s.hooks, lua: s.lua, heloName: s.helo, dns: s.dnsMemo, domains: s.domainMemo, certFP: s.certFP, partner: s.partner, certVerified: s.verified && !s.delegated, certPresented: s.certPresented && !s.delegated, encrypted: s.tls != nil, prepend: s.prepend, checked: s.checked, nullSender: s.inMail && s.from == ""}
 }
 
 // Mail decides MAIL FROM under the instance's soft bounce.
@@ -472,6 +478,7 @@ func (s *session) begins(from smtp.MailFrom) {
 		s.milters.edits = nil // a refused MAIL leaves none behind
 	}
 
+	s.checked = &authChecks{}
 	s.prepend = &prependSet{log: s.logger(), noBcc: s.removeBcc}
 	// A fresh budget: an observation of the last message still queued
 	// keeps charging its own (PR 3 review).
@@ -953,7 +960,7 @@ func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		QueueID: s.qid,
 		Trace:   s.trace.SpanContext().String(), Provenance: s.provenance(), HookData: s.hooks.kept(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), Submission: s.submission, RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), Submission: s.submission, AuthResults: s.authResults(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
 
@@ -1237,7 +1244,7 @@ func (s *session) data(ctx context.Context, body io.Reader) smtp.DataResult {
 // changesContent reports whether the session itself needs the whole message:
 // to verify it, or to change its header.
 func (s *session) changesContent() bool {
-	return s.verifies() || s.removeBcc || s.addMissingHeaders || s.rewritesHeaders()
+	return len(s.ownAuthservIDs()) > 0 || s.removeBcc || s.addMissingHeaders || s.rewritesHeaders()
 }
 
 // contentSpool opens the spool a content-stage entry or DKIM2
@@ -1274,6 +1281,11 @@ func (s *session) beforePublication(ctx context.Context, scan *headerScan, sp *s
 		return nil, rp
 	}
 
+	stripped, rp := s.stripForged(sp)
+	if rp.Code != 0 {
+		return r, rp
+	}
+
 	// Filters, hooks and signers see the added fields.
 	added, rp := s.addMissing(sp)
 	if rp.Code != 0 {
@@ -1288,7 +1300,7 @@ func (s *session) beforePublication(ctx context.Context, scan *headerScan, sp *s
 	// The end_of_headers rules see the header without the forged
 	// fields and with the added ones, as filters and hooks do, which
 	// read the spool.
-	if (added || rewritten || r != nil && len(r.removed) > 0) && scan != nil {
+	if (added || rewritten || stripped) && scan != nil {
 		if scan = s.headerScan(); scan != nil {
 			scan.recheck = rewritten
 

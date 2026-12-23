@@ -17,8 +17,9 @@ func addrText(a netip.Addr) string {
 
 // findings are the results of SwitchPost's own checks of the client, for the
 // ctx field of that name: its certificate, its partner identity, and the DNS
-// and block list answers a rule asked for. A failed check gives none, and no
-// field of the message is ever one.
+// and block list answers a rule asked for; and what the filters of
+// smtpd.finding_sources found about the message. A failed check gives none, and
+// no field the message brought is ever one.
 func (f sessionFacts) findings() []cleanupwire.Finding {
 	var out []cleanupwire.Finding
 
@@ -44,6 +45,12 @@ func (f sessionFacts) findings() []cleanupwire.Finding {
 
 	if f.partner != "" {
 		add("identity", "partner", f.partner)
+	}
+
+	if f.checked != nil {
+		for _, x := range f.checked.list {
+			add(x.source, x.Method, x.Value)
+		}
 	}
 
 	for _, x := range f.dns.findings(addrText(f.client), strings.ToLower(f.heloName)) {

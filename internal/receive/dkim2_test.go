@@ -245,21 +245,6 @@ func TestDKIM2VerifyNotSubmitted(t *testing.T) {
 	}
 }
 
-// TestARAuthserv: the authserv-id after comments and white space.
-func TestARAuthserv(t *testing.T) {
-	for in, want := range map[string]string{
-		"mx.example.test; dkim2=pass":         "mx.example.test",
-		" (a (b) \\) c) mx.example.test 1; x": "mx.example.test",
-		"\n\tmx.example.test(c);":             "mx.example.test",
-		"(unclosed mx.example.test":           "",
-		"mx.example.test":                     "mx.example.test",
-	} {
-		if got := arAuthserv(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
-}
-
 // TestVerifyBudget: holding the message waits for the working set,
 // which the verification gives back; a wait that ends with the session
 // deadline defers, the role's context alive.
@@ -364,20 +349,19 @@ func spoolOf(t *testing.T, msg string) *spool {
 }
 
 // TestReportDKIM2: stripping removes every field of the own
-// authserv-id in one rewrite and reports their occurrences; the daemon's
-// fields go on top without stripping; a broken action changes nothing.
+// authserv-ids in one rewrite; the daemon's fields go on top without
+// stripping; a broken action changes nothing.
 func TestReportDKIM2(t *testing.T) {
-	s := &session{p: &Policy{DKIM2: &Verifier{AuthservID: "mx.example.test"}}}
+	s := &session{p: &Policy{DKIM2: &Verifier{AuthservID: "mx.example.test"}, Findings: &findingPolicy{id: "scan.example.test"}}}
 	sp := spoolOf(t, "Authentication-Results: mx.example.test; a\r\nX: 1\r\nAuthentication-Results: \"mx.example.test\"; b\r\n"+
-		"Authentication-Results: other; c\r\nauthentication-results: MX.EXAMPLE.TEST.; d\r\n\r\nbody\r\n")
+		"Authentication-Results: other; c\r\nauthentication-results: MX.EXAMPLE.TEST.; d\r\nAuthentication-Results: scan.example.test; e\r\n\r\nbody\r\n")
 
-	removed, err := s.reportDKIM2(sp, nil, true)
-	if err != nil || len(removed) != 3 || removed[0] != 1 || removed[1] != 2 || removed[2] != 4 {
-		t.Fatalf("removed %v, %v", removed, err)
+	if removed, rp := s.stripForged(sp); !removed || rp.Code != 0 {
+		t.Fatalf("removed %v, %v", removed, rp)
 	}
 
 	// A local field the daemon adds is not stripped again.
-	if _, err := s.reportDKIM2(sp, []dkim2.Action{{Name: "Authentication-Results", Value: "mx.example.test; dkim2=none"}}, false); err != nil {
+	if err := s.reportDKIM2(sp, []dkim2.Action{{Name: "Authentication-Results", Value: "mx.example.test; dkim2=none"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -387,17 +371,17 @@ func TestReportDKIM2(t *testing.T) {
 	}
 
 	before := sp.f.Name()
-	if _, err := s.reportDKIM2(sp, []dkim2.Action{{Name: "Authentication-Results", Value: ""}}, false); err == nil || sp.f.Name() != before {
+	if err := s.reportDKIM2(sp, []dkim2.Action{{Name: "Authentication-Results", Value: ""}}); err == nil || sp.f.Name() != before {
 		t.Fatalf("broken action: %v", err)
 	}
 
-	if _, err := s.reportDKIM2(sp, []dkim2.Action{{Name: "Bad Name", Value: "x"}}, false); err == nil || sp.f.Name() != before {
+	if err := s.reportDKIM2(sp, []dkim2.Action{{Name: "Bad Name", Value: "x"}}); err == nil || sp.f.Name() != before {
 		t.Fatalf("broken name: %v", err)
 	}
 
 	// Nothing to change keeps the spool.
 	sp = spoolOf(t, "X: 1\r\n\r\nbody\r\n")
-	if removed, err := s.reportDKIM2(sp, nil, true); removed != nil || err != nil || sp.edited {
+	if removed, rp := s.stripForged(sp); removed || rp.Code != 0 || sp.edited {
 		t.Fatal("no change rewrote the spool")
 	}
 }
@@ -412,14 +396,6 @@ func testOpenVerifierShared(t *testing.T, ic config.Instance) {
 
 	if v, _ := openVerifier(ic, nil, quiet, shared); v == nil || v.AuthservID != "auth.example.test" || v.Budget != shared {
 		t.Fatalf("configured authserv-id: %+v", v)
-	}
-}
-
-// TestSameAuthserv: case and one trailing dot do not matter; nothing
-// matches an unparsed id.
-func TestSameAuthserv(t *testing.T) {
-	if !sameAuthserv("MX.example.test.", "mx.example.test") || sameAuthserv("", "") || sameAuthserv("", ".") || sameAuthserv("mx.example", "mx.example.test") {
-		t.Fatal("sameAuthserv")
 	}
 }
 

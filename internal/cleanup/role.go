@@ -113,6 +113,13 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return fmt.Errorf("cleanup: %w", err)
 	}
 
+	keys, err := newSigning(ic.Signing)
+	if err != nil {
+		rt.Close()
+
+		return err
+	}
+
 	policy := NewPolicy(ic, rt, o.Log)
 	if policy == nil {
 		rt.Close()
@@ -148,6 +155,10 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		HandoffTimeout: ic.HandoffTimeout.Std(), BeforeQueue: ic.Timeouts.BeforeQueue.Std(),
 		Policy: policy, StagingDir: ic.Staging.Directory, StagingMax: ic.Staging.MaxBytes,
 		StagingMinFree: ic.Staging.MinFreeBytes,
+		Signing:        keys,
+		OnUnsealed: func(qid string) {
+			o.Log.Info("message passed on without an ARC set, its chain cannot go on", "queue_id", qid)
+		},
 		OnError: func(component string, err error) {
 			o.Log.Warn("cleanup connection failed", "component", component, "error", err)
 		},
@@ -262,6 +273,14 @@ func (r *reloader) build(ctx context.Context, c Candidate, id uint64) (*manage.R
 		return nil, fmt.Errorf("cleanup: %w", err)
 	}
 
+	keys, err := newSigning(c.Config.Signing)
+	if err != nil {
+		review.Close()
+		rt.Close()
+
+		return nil, err
+	}
+
 	policy := NewPolicy(c.Config, rt, r.o.Log)
 
 	return &manage.Ready{Drop: func() { review.Close(); rt.Close() }, Publish: func() {
@@ -269,7 +288,7 @@ func (r *reloader) build(ctx context.Context, c Candidate, id uint64) (*manage.R
 			rt.Close()
 		}
 
-		r.svc.Activate(Update{ID: id, Policy: policy, MaxRecipients: int(c.Config.MaxFinalRecipient), StagingMax: c.Config.Staging.MaxBytes, Handoff: c.Config.HandoffTimeout.Std(), BeforeQueue: c.Config.Timeouts.BeforeQueue.Std()})
+		r.svc.Activate(Update{ID: id, Policy: policy, Signing: keys, MaxRecipients: int(c.Config.MaxFinalRecipient), StagingMax: c.Config.Staging.MaxBytes, Handoff: c.Config.HandoffTimeout.Std(), BeforeQueue: c.Config.Timeouts.BeforeQueue.Std()})
 
 		r.review.Close()
 		r.review = review

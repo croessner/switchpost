@@ -135,6 +135,8 @@ type sessionFacts struct {
 	partner string
 	// encrypted says the connection to this server runs over TLS.
 	encrypted bool
+	// checked are the findings of trusted filters in the transaction.
+	checked *authChecks
 	// nullSender says the transaction's reverse-path is null.
 	nullSender bool
 	// prepend collects the transaction's PREPEND header fields; nil in

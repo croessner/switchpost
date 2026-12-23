@@ -1,6 +1,6 @@
-// Package dkimsign signs a message that SwitchPost itself wrote with DKIM
-// (RFC 6376, RFC 8463), for the reports of the TLS reporting service. Mail
-// that passes through is signed elsewhere.
+// Package dkimsign signs with DKIM (RFC 6376, RFC 8463): the reports of the TLS
+// reporting service, and what an instance's own users send. It seals what an
+// instance passes on with ARC (RFC 8617). It verifies nothing.
 package dkimsign
 
 import (
@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,9 +67,8 @@ func New(domain, selector string, keyPEM []byte) (*Signer, error) {
 }
 
 // Sign returns the DKIM-Signature field, with its CRLF, that goes before msg.
-// msg has CRLF line ends. Each name of fields is signed as often as the
-// message has it and once more, so none can be added later (RFC 6376 §8.15).
-// The whole body is signed: there is no l= tag.
+// msg has CRLF line ends. The fields are those of Field; the whole body is signed:
+// there is no l= tag.
 func (s *Signer) Sign(msg []byte, fields []string, now time.Time) ([]byte, error) {
 	head, body, ok := bytes.Cut(msg, []byte("\r\n\r\n"))
 	if !ok {
@@ -79,8 +79,23 @@ func (s *Signer) Sign(msg []byte, fields []string, now time.Time) ([]byte, error
 		return nil, errors.New("dkim: a line does not end with CRLF")
 	}
 
-	header := unfold(string(head))
+	h := NewBodyHash()
+	_, _ = h.Write(body)
 
+	return s.Field(unfold(string(head)), h.Sum(), fields, now)
+}
+
+// Field returns the DKIM-Signature field, with its CRLF, for a message with these
+// header fields, each unfolded to one line, and the hash of its body. Each name
+// of fields is signed as often as the message has it and once more, so none can
+// be added later (RFC 6376 §8.15).
+func (s *Signer) Field(header []string, bodyHash []byte, fields []string, now time.Time) ([]byte, error) {
+	return s.signature("DKIM-Signature", "v=1", header, bodyHash, fields, now)
+}
+
+// signature signs header fields and the body under a DKIM-Signature, or an
+// ARC-Message-Signature, whose tags are the same but for the first.
+func (s *Signer) signature(field, first string, header []string, bodyHash []byte, fields []string, now time.Time) ([]byte, error) {
 	var names []string
 
 	h := sha256.New()
@@ -88,7 +103,7 @@ func (s *Signer) Sign(msg []byte, fields []string, now time.Time) ([]byte, error
 	for _, name := range fields {
 		// The last field of a name is signed first (§5.4.2).
 		for _, f := range slices.Backward(header) {
-			if k, v, _ := strings.Cut(f, ":"); strings.EqualFold(strings.TrimRight(k, " \t"), name) {
+			if k, v, _ := strings.Cut(f, ":"); sameName(k, name) {
 				names = append(names, name)
 				_, _ = h.Write([]byte(relaxed(k, v) + "\r\n"))
 			}
@@ -97,12 +112,17 @@ func (s *Signer) Sign(msg []byte, fields []string, now time.Time) ([]byte, error
 		names = append(names, name) // the absent one adds nothing to the hash
 	}
 
-	sum := sha256.Sum256(relaxedBody(body))
-	value := " v=1; a=" + s.algorithm + "; c=relaxed/relaxed; d=" + s.domain + "; s=" + s.selector +
+	value := " " + first + "; a=" + s.algorithm + "; c=relaxed/relaxed; d=" + s.domain + "; s=" + s.selector +
 		";\r\n\tt=" + strconv.FormatInt(now.Unix(), 10) + "; h=" + foldNames(names) +
-		";\r\n\tbh=" + base64.StdEncoding.EncodeToString(sum[:]) + ";\r\n\tb="
+		";\r\n\tbh=" + base64.StdEncoding.EncodeToString(bodyHash) + ";\r\n\tb="
 
-	_, _ = h.Write([]byte(relaxed("DKIM-Signature", strings.ReplaceAll(value, "\r\n", ""))))
+	return s.finish(field, value, h)
+}
+
+// finish signs what h has taken in and the field itself without its signature,
+// and returns the field with it.
+func (s *Signer) finish(field, value string, h hash.Hash) ([]byte, error) {
+	_, _ = h.Write([]byte(relaxed(field, strings.ReplaceAll(value, "\r\n", ""))))
 
 	opts := crypto.SignerOpts(crypto.SHA256)
 	if s.algorithm == "ed25519-sha256" {
@@ -118,7 +138,7 @@ func (s *Signer) Sign(msg []byte, fields []string, now time.Time) ([]byte, error
 
 	var out strings.Builder
 
-	out.WriteString("DKIM-Signature:" + value)
+	out.WriteString(field + ":" + value)
 
 	for len(b) > 70 {
 		out.WriteString(b[:70] + "\r\n\t ")
@@ -128,6 +148,10 @@ func (s *Signer) Sign(msg []byte, fields []string, now time.Time) ([]byte, error
 	out.WriteString(b + "\r\n")
 
 	return []byte(out.String()), nil
+}
+
+func sameName(field, name string) bool {
+	return strings.EqualFold(strings.TrimRight(field, " \t"), name)
 }
 
 // foldNames joins the h= names with colons, folding long lists between them.
@@ -203,21 +227,102 @@ func squeeze(s string) string {
 	return b.String()
 }
 
-// relaxedBody is the relaxed form of a body (RFC 6376 §3.4.4).
-func relaxedBody(body []byte) []byte {
-	lines := strings.Split(string(body), "\r\n")
+// BodyHash takes a body in pieces and hashes its relaxed form (RFC 6376 §3.4.4).
+type BodyHash struct {
+	h   hash.Hash
+	buf []byte
+	// space is white space not yet written, text a line with something in it,
+	// empty the empty lines not yet written: those at the end do not count.
+	space, text, cr bool
+	empty           int
+}
 
-	for i, l := range lines {
-		lines[i] = strings.TrimRight(squeeze(l), " ")
+// NewBodyHash returns one for an empty body.
+func NewBodyHash() *BodyHash { return &BodyHash{h: sha256.New()} }
+
+// Write never fails.
+func (b *BodyHash) Write(p []byte) (int, error) {
+	for _, c := range p {
+		b.octet(c)
 	}
 
-	for len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+	b.flush()
+
+	return len(p), nil
+}
+
+func (b *BodyHash) octet(c byte) {
+	if b.cr {
+		b.cr = false
+
+		if c == '\n' {
+			b.line()
+
+			return
+		}
+
+		b.char('\r')
 	}
 
-	if len(lines) == 0 {
-		return nil
+	switch c {
+	case '\r':
+		b.cr = true
+	case ' ', '\t':
+		b.space = true
+	default:
+		b.char(c)
+	}
+}
+
+func (b *BodyHash) line() {
+	if b.text {
+		b.buf = append(b.buf, '\r', '\n')
+	} else {
+		b.empty++
 	}
 
-	return []byte(strings.Join(lines, "\r\n") + "\r\n")
+	b.text, b.space = false, false
+}
+
+func (b *BodyHash) char(c byte) {
+	for ; b.empty > 0; b.empty-- {
+		b.buf = append(b.buf, '\r', '\n')
+
+		if len(b.buf) > 32<<10 {
+			b.flush()
+		}
+	}
+
+	if b.space {
+		b.buf = append(b.buf, ' ')
+		b.space = false
+	}
+
+	b.buf = append(b.buf, c)
+	b.text = true
+
+	if len(b.buf) > 32<<10 {
+		b.flush()
+	}
+}
+
+func (b *BodyHash) flush() {
+	_, _ = b.h.Write(b.buf)
+	b.buf = b.buf[:0]
+}
+
+// Sum ends the body, which counts as ending with a line break.
+func (b *BodyHash) Sum() []byte {
+	if b.cr {
+		b.cr = false
+		b.char('\r')
+	}
+
+	if b.text {
+		b.line()
+	}
+
+	b.flush()
+
+	return b.h.Sum(nil)
 }

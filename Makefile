@@ -49,7 +49,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual postfix-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual lua-jit-qual image image-smoke image-rehearsal image-hostrun \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual postfix-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual lua-jit-qual sign-qual image image-smoke image-rehearsal image-hostrun \
 	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli man check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
@@ -175,6 +175,12 @@ milter-qual:
 lua-jit-qual:
 	@[ -x contrib/lua-jit-qual/run.sh ] || { echo "lua-jit-qual: FAIL: contrib/lua-jit-qual/run.sh is missing or not executable"; exit 1; }
 	contrib/lua-jit-qual/run.sh
+
+## sign-qual: M17.4, dkimpy verifies the DKIM signatures and ARC chains of
+## cleanup.signing, in a container without network.
+sign-qual:
+	@[ -x contrib/sign-qual/run.sh ] || { echo "sign-qual: FAIL: contrib/sign-qual/run.sh is missing or not executable"; exit 1; }
+	contrib/sign-qual/run.sh
 
 ## skew-qual: release gate 10, the management program and the roles of
 ## this checkout against those of SKEW_REV. On demand, not part of

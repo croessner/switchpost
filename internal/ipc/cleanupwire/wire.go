@@ -158,6 +158,10 @@ type Begin struct {
 	// Submission identifies a native submission (M17.1); an older cleanup
 	// refuses the field as unknown.
 	Submission *queuewire.Submission `json:"submission,omitempty"`
+	// AuthResults are the results of trusted filters for the ARC set of a message
+	// that is passed on (M17.4): an Authentication-Results value; empty seals
+	// nothing. An older cleanup refuses the field as unknown.
+	AuthResults string `json:"auth_results,omitempty"`
 	// RedirectInput marks a message a redirect account submitted
 	// (smtpd.redirect_accounts, M6.1), recorded with the job; an older
 	// cleanup refuses the field as unknown.

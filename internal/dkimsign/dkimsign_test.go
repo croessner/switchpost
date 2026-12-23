@@ -44,9 +44,18 @@ func TestCanonical(t *testing.T) {
 		t.Errorf("header %q", got)
 	}
 
-	for in, want := range map[string]string{" C \r\nD \t E\r\n\r\n\r\n": " C\r\nD E\r\n", "": "", "\r\n\r\n": "", "x": "x\r\n"} {
-		if got := string(relaxedBody([]byte(in))); got != want {
-			t.Errorf("body %q: %q", in, got)
+	for in, want := range map[string]string{" C \r\nD \t E\r\n\r\n\r\n": " C\r\nD E\r\n", "": "", "\r\n\r\n": "", "x": "x\r\n", "a\r\n \t\r\n\r\nb": "a\r\n\r\n\r\nb\r\n", " \t": "", "a \r": "a \r\r\n"} {
+		// In one piece and octet by octet.
+		sum := sha256.Sum256([]byte(want))
+		one, all := NewBodyHash(), NewBodyHash()
+		_, _ = all.Write([]byte(in))
+
+		for i := range len(in) {
+			_, _ = one.Write([]byte{in[i]})
+		}
+
+		if string(all.Sum()) != string(sum[:]) || string(one.Sum()) != string(sum[:]) {
+			t.Errorf("body %q is not hashed as %q", in, want)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import "time"
 // contract").
 type gen struct {
 	policy        *Policy
+	signing       *signing
 	maxRecipients int
 	stagingMax    int64
 	handoff       time.Duration

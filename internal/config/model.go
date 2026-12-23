@@ -658,8 +658,13 @@ type Instance struct {
 	LuaCalls    []LuaCall             `cfg:"lua.calls,max=256,reload=next_transaction,view=receive|cleanup|queue|deliver"`
 	// HoldSources and DiscardSources are the filters whose quarantine holds
 	// a message at its acceptance and whose DISCARD drops it (M13.1).
-	HoldSources    []FilterSource `cfg:"smtpd.hold_sources,max=64,reload=next_transaction,view=receive"`
-	DiscardSources []FilterSource `cfg:"smtpd.discard_sources,max=64,reload=next_transaction,view=receive"`
+	// FindingSources are the filters whose authentication results count, and
+	// AuthservID the name they report under; empty is dkim2.authserv_id or
+	// core.hostname (M17.4).
+	FindingSources []FindingSource `cfg:"smtpd.finding_sources,max=16,reload=next_transaction,view=receive"`
+	AuthservID     string          `cfg:"smtpd.authserv_id,maxlen=255,reload=next_transaction,view=receive"`
+	HoldSources    []FilterSource  `cfg:"smtpd.hold_sources,max=64,reload=next_transaction,view=receive"`
+	DiscardSources []FilterSource  `cfg:"smtpd.discard_sources,max=64,reload=next_transaction,view=receive"`
 	// LookupParallel bounds concurrent external lookups of the instance;
 	// LookupWaiting more wait at most LookupWait for a slot.
 	LookupParallel int64    `cfg:"lookup.max_parallel,min=1,max=10000,default=64,reload=next_transaction,view=receive|deliver"`
@@ -720,6 +725,10 @@ type Instance struct {
 	// BeforeQueueDefault applies at the normal end of the list.
 	BeforeQueueDefault string        `cfg:"cleanup.before_queue_default,enum=permit|reject|defer,default=permit,reload=next_transaction,view=cleanup"`
 	BeforeQueueRules   []CleanupRule `cfg:"cleanup.before_queue_rules,max=256,reload=next_transaction,view=cleanup"`
+
+	// Signing signs with DKIM what the instance's own users and hosts send, and
+	// seals with ARC what it passes on (M17.4).
+	Signing Signing `cfg:"cleanup.signing,reload=next_transaction,view=cleanup"`
 
 	Store QueueStore `cfg:"queue.store,required,reload=restart,view=queue"`
 	// ReserveBytes is the free space the file store's file system keeps for its
@@ -1847,6 +1856,46 @@ type FilterSource struct {
 	Stage string `cfg:"smtpd.stage,enum=inbound.end_of_message,default=inbound.end_of_message,reload=parent"`
 }
 
+// Signing is an instance's classic DKIM signing (RFC 6376) and ARC sealing (RFC
+// 8617), done by cleanup when it seals a message for the queue.
+type Signing struct {
+	// Domains are the author domains signed for, by the exact domain of the
+	// From field.
+	Domains map[string]SigningDomain `cfg:"cleanup.domains,max=1000,reload=next_transaction"`
+	// ClientIPs are hosts whose mail is signed without a login.
+	ClientIPs []string `cfg:"cleanup.client_ip_in,format=cidr,max=64,reload=next_transaction"`
+	// ARCDomain is the domain of Domains whose first key seals; empty seals
+	// nothing.
+	ARCDomain string `cfg:"cleanup.arc_domain,format=hostname,reload=next_transaction"`
+}
+
+// SigningDomain holds a domain's keys: every one signs, so an RSA and an Ed25519
+// key may stand beside each other (RFC 8463).
+type SigningDomain struct {
+	Keys []SigningKey `cfg:"cleanup.keys,required,nonempty,max=4,reload=next_transaction"`
+}
+
+// SigningKey is a selector and its private key in PEM form.
+type SigningKey struct {
+	Selector   string `cfg:"cleanup.dkim_selector,required,format=hostname,maxlen=63,reload=next_transaction"`
+	PrivateKey Secret `cfg:"cleanup.private_key,required,reload=next_transaction"`
+}
+
+// FindingSource is a filter whose SPF, DKIM, DMARC and ARC results rules may use
+// (M17.4). It reports them in an Authentication-Results field under
+// smtpd.authserv_id that it adds at the end of the message.
+type FindingSource struct {
+	MilterRef string `cfg:"smtpd.milter_ref,required,maxlen=255,reload=parent"`
+	// Checks are the methods taken from it; none takes all four.
+	Checks []string `cfg:"smtpd.checks,enum=spf|dkim|dmarc|arc,max=4,reload=parent"`
+}
+
+// FindingCondition matches a check's result; unknown is one without a finding.
+type FindingCondition struct {
+	Check   string   `cfg:"smtpd.check,required,enum=spf|dkim|dmarc|arc,reload=parent"`
+	Results []string `cfg:"smtpd.result_in,required,nonempty,enum=pass|fail|softfail|neutral|none|policy|temperror|permerror|unknown,max=9,reload=parent"`
+}
+
 // MilterFilter is one milter.filters entry. The protocol does not
 // authenticate the peer, so the endpoint is a Unix socket or loopback
 // TCP. Each change right is off unless granted.
@@ -2108,6 +2157,9 @@ type StageCondition struct {
 	// nothing.
 	Origins      []string `cfg:"smtpd.origin_in,enum=external|system,max=2,reload=parent"`
 	MessageKinds []string `cfg:"smtpd.message_kind_in,enum=message|dsn,max=2,reload=parent"`
+	// Findings (M17.4) are results of smtpd.finding_sources, all of which must
+	// match, at the end of the message.
+	Findings []FindingCondition `cfg:"smtpd.findings,max=4,reload=parent"`
 }
 
 // HeaderRule is an end_of_headers rule: a static condition with an action,

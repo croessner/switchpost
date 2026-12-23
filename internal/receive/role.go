@@ -123,7 +123,7 @@ func rolePolicy(o RoleOptions) (*Policy, *lookups, error) {
 	}
 
 	p := policy(o.Instance, o.Config)
-	p.OriginalTo = originalTo(o.Routes)
+	p.OriginalTo, p.Onward = originalTo(o.Routes), onward(o.Routes)
 	p.Rules = compileRules(o.Config, lk, o.Log)
 
 	if p.DKIM2, err = openVerifier(o.Config, o.TLS, o.Log, o.verifyBudget); err != nil {
@@ -739,6 +739,8 @@ func policy(name string, ic config.Instance) *Policy {
 	for _, f := range ic.RejectFooters {
 		p.Footers[f.ReplyKey] = f.Text
 	}
+
+	p.Findings = newFindingPolicy(ic)
 
 	p.Disclosure, p.Dispositions = ic.UnknownRecipientReply, map[string]string{}
 	for _, r := range ic.RejectPolicy {

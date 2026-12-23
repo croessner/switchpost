@@ -31,10 +31,11 @@ type Trace struct {
 
 // traceHeader is the Received field and below it the header fields of
 // receive's PREPEND actions (M5), each on its own line.
-func (m *msg) traceHeader(t Trace) []byte {
+func (m *msg) traceHeader(t Trace, signatures []byte) []byte {
 	var b strings.Builder
 
 	b.WriteString(Received(t))
+	b.Write(signatures)
 
 	for _, f := range m.b.Prepend {
 		b.WriteString(f)

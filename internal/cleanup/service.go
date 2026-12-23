@@ -32,6 +32,7 @@ import (
 
 	"math"
 
+	"github.com/croessner/switchpost/internal/authres"
 	"github.com/croessner/switchpost/internal/clock"
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/failpoint"
@@ -82,7 +83,11 @@ type Config struct {
 	// Policy is the before_queue stage and the committed notices, nil
 	// without; StagingDir and StagingMax are cleanup.staging.directory
 	// and cleanup.staging.max_bytes.
-	Policy     *Policy
+	Policy *Policy
+	// Signing holds the keys of cleanup.signing, nil without; OnUnsealed hears of
+	// a message whose ARC chain cannot go on.
+	Signing    *signing
+	OnUnsealed func(queueID string)
 	StagingDir string
 	StagingMax int64
 	// StagingMinFree is cleanup.staging.min_free_bytes: a message starts
@@ -122,6 +127,10 @@ func New(cfg Config) (*Service, error) {
 		cfg.OnError = func(string, error) {}
 	}
 
+	if cfg.OnUnsealed == nil {
+		cfg.OnUnsealed = func(string) {}
+	}
+
 	par, err := worker.NewLimiter(worker.LimiterConfig{Name: "cleanup", Capacity: cfg.Parallel, MaxWaiting: cfg.Waiting, MaxWait: cfg.Wait, Clock: cfg.Clock})
 	if err != nil {
 		return nil, err
@@ -133,7 +142,7 @@ func New(cfg Config) (*Service, error) {
 	}
 
 	s := &Service{cfg: cfg, tel: newTelemetry(cfg.Metrics), parallel: par, inflight: inf}
-	s.gens = generation.New(1, gen{policy: cfg.Policy, maxRecipients: cfg.MaxRecipients, stagingMax: cfg.StagingMax, handoff: cfg.HandoffTimeout, beforeQueue: cfg.BeforeQueue}, func(id uint64, g gen) {
+	s.gens = generation.New(1, gen{policy: cfg.Policy, signing: cfg.Signing, maxRecipients: cfg.MaxRecipients, stagingMax: cfg.StagingMax, handoff: cfg.HandoffTimeout, beforeQueue: cfg.BeforeQueue}, func(id uint64, g gen) {
 		g.policy.Close()
 
 		if s.closed != nil {
@@ -150,6 +159,7 @@ func New(cfg Config) (*Service, error) {
 type Update struct {
 	ID            uint64
 	Policy        *Policy
+	Signing       *signing
 	MaxRecipients int
 	StagingMax    int64
 	Handoff       time.Duration
@@ -158,7 +168,7 @@ type Update struct {
 
 // Activate makes u the generation of new messages.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{policy: u.Policy, maxRecipients: u.MaxRecipients, stagingMax: u.StagingMax, handoff: u.Handoff, beforeQueue: u.BeforeQueue})
+	s.gens.Swap(u.ID, gen{policy: u.Policy, signing: u.Signing, maxRecipients: u.MaxRecipients, stagingMax: u.StagingMax, handoff: u.Handoff, beforeQueue: u.BeforeQueue})
 }
 
 // Generation is the id of the active generation.
@@ -536,7 +546,7 @@ func (m *msg) run(ctx context.Context) error {
 		return m.abandon(ctx, err)
 	}
 
-	if m.g.policy != nil && !m.b.Prepared {
+	if (m.g.policy != nil && !m.b.Prepared) || m.signs() {
 		return m.runStaged(ctx)
 	}
 
@@ -621,7 +631,7 @@ const (
 // and hashes both versions: the raw one is compared with receive's end
 // frame, the sealed one is what the queue must have stored.
 func (m *msg) stream() (int64, string, streamResult) {
-	hdr := m.traceHeader(m.trace())
+	hdr := m.traceHeader(m.trace(), nil)
 	sealed, raw := sha256.New(), sha256.New()
 
 	queueOK := m.q.WriteMessage(queuewire.OpContent, queuewire.Content{Acceptance: m.acc}) == nil
@@ -1070,6 +1080,21 @@ func validBegin(b cleanupwire.Begin) bool {
 	return queuewire.ConsistentOrigins(vias)
 }
 
+// maxAuthResults bounds the results of trusted filters.
+const maxAuthResults = 8 << 10
+
+// validAuthResults checks the results cleanup writes into an ARC set: mail from
+// outside only, and one line that reads as Authentication-Results.
+func validAuthResults(b cleanupwire.Begin) bool {
+	if b.AuthResults == "" {
+		return true
+	}
+
+	_, results, err := authres.Parse(b.AuthResults)
+
+	return err == nil && len(results) > 0 && len(b.AuthResults) <= maxAuthResults && !strings.ContainsAny(b.AuthResults, "\r\n") && b.Account == "" && !b.Prepared
+}
+
 // validSRSRoutes checks the srsmail route lists and the return
 // bindings receive recorded at admission (M6.1).
 func validSRSRoutes(b cleanupwire.Begin) bool {
@@ -1079,7 +1104,7 @@ func validSRSRoutes(b cleanupwire.Begin) bool {
 // validPrepared checks the mark of a prepared copy (M6.1): only an SMTP
 // session without a login sends it; a redirect input is a login.
 func validPrepared(b cleanupwire.Begin) bool {
-	if !validSRSRoutes(b) {
+	if !validSRSRoutes(b) || !validAuthResults(b) {
 		return false
 	}
 
@@ -1127,7 +1152,7 @@ func validProvenance(b cleanupwire.Begin) bool {
 }
 
 func sessionless(b cleanupwire.Begin) bool {
-	return cmp.Or(b.From, b.Sender, b.Helo, b.Protocol, b.ClientAddress, b.Ingress, b.Account, b.Service, b.Ret, b.EnvID, b.Provenance) == "" && b.TLS == nil && b.Prepend == nil && !b.Prepared && b.Copy == nil && b.Submission == nil && !b.RedirectInput &&
+	return cmp.Or(b.From, b.Sender, b.Helo, b.Protocol, b.ClientAddress, b.Ingress, b.Account, b.Service, b.Ret, b.EnvID, b.Provenance) == "" && b.TLS == nil && b.Prepend == nil && !b.Prepared && b.Copy == nil && b.Submission == nil && b.AuthResults == "" && !b.RedirectInput &&
 		len(b.Findings) == 0
 }
 

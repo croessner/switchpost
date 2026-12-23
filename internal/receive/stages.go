@@ -40,6 +40,7 @@ type stageRule struct {
 	null             bool
 	rcptGT           int64
 	origins, kinds   []string
+	findings         []config.FindingCondition
 	ext              *extEntry // an external entry instead of an action
 }
 
@@ -95,7 +96,7 @@ func compileStage(name string, def string, in []config.StageRule, ic config.Inst
 		st.rules = append(st.rules, stageRule{
 			id: c.ID, mode: luaMode(c.Mode, c.LuaRef, lk), action: c.Action, listeners: w.Listeners,
 			peers: prefixes(w.PeerIPs), clients: prefixes(w.ClientIPs), notClients: prefixes(w.ClientIPsNot), heloKind: w.HeloNameKind, helos: lower(w.HeloNames),
-			authenticated: w.Authenticated, null: w.SenderIsNull, rcptGT: w.AcceptedRcptGT, origins: w.Origins, kinds: w.MessageKinds,
+			authenticated: w.Authenticated, null: w.SenderIsNull, rcptGT: w.AcceptedRcptGT, origins: w.Origins, kinds: w.MessageKinds, findings: w.Findings,
 			ext: ruleExt(c, ic, lk),
 		})
 	}
@@ -116,7 +117,8 @@ func (c *stageRule) matches(f stageFacts) bool {
 		c.rcptGT >= 0 && int64(f.rcpts) <= c.rcptGT,
 		// Whatever a listener receives came from outside the queue.
 		len(c.origins) > 0 && !slices.Contains(c.origins, "external"),
-		len(c.kinds) > 0 && !slices.Contains(c.kinds, f.kind):
+		len(c.kinds) > 0 && !slices.Contains(c.kinds, f.kind),
+		slices.ContainsFunc(c.findings, func(w config.FindingCondition) bool { return !slices.Contains(w.Results, f.checked.result(w.Check)) }):
 		return false
 	}
 

@@ -224,6 +224,8 @@ func (d *dialogues) decide(ctx context.Context, f *milterFilter, req extRequest)
 // changes are checked against the envelope the stage shows so far, like a Lua
 // result, and resolved again after the stage.
 func (d *dialogues) stageEdits(f *milterFilter, req extRequest, mods []milter.Modification) error {
+	d.s.takeResults(f.name, mods)
+
 	mods, envelope, err := milterEnvelope(mods)
 	if err != nil {
 		return err

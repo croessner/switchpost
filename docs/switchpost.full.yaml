@@ -755,18 +755,13 @@ core.instances:
       smtpd.max_pipelined_commands: 32
     smtpd.rate_limits_ref: [by-client]
     smtpd.on_rate_limit_exceeded: defer
-    smtpd.domain_checks:  # draft
-      smtpd.client_dns: false
-      smtpd.helo_dns: false
-      smtpd.sender_dns: false
-      smtpd.recipient_dns: false
-      smtpd.dnsbl_zones: []
-      smtpd.external_authentication:
-        smtpd.milter_ref: rspamd
-        smtpd.checks: [spf, dkim, dmarc]
-        smtpd.trust_individual_results: false
-        smtpd.dmarc_quarantine: continue
-        smtpd.arc_verify: false
+    # M17.4: SwitchPost evaluates neither SPF nor DKIM, DMARC or ARC itself. A filter named here does, and reports in
+    # an Authentication-Results field that it adds under smtpd.authserv_id (default: dkim2.authserv_id or
+    # core.hostname); the message's own fields under that name are removed first. smtpd.end_of_message_rules decide on
+    # the results behind the filter's entry with smtpd.when -> smtpd.findings; without a rule a result changes nothing.
+    smtpd.finding_sources:
+      - smtpd.milter_ref: rspamd
+        smtpd.checks: [spf, dkim, dmarc, arc]
     # M13.1: filters whose quarantine holds a message at its acceptance, and whose DISCARD drops it unseen. Without an
     # entry a filter gets neither: a Milter DISCARD then refuses. Rules and access maps hold with "hold" and HOLD.
     smtpd.hold_sources: []
@@ -2646,14 +2641,19 @@ core.instances:
     dsn.failure_report:
       dsn.default_return: headers
       dsn.max_full_message_bytes: 1048576
-    smtp.signing:  # draft
-      smtp.enabled: false
-      smtp.domains:
-        example.org:
-          smtp.dkim_selector: mail
-          smtp.signer_endpoint: "unix:/run/switchpost/signing.sock"
-          smtp.arc_seal: false
-          smtp.timeout: "3s"
+    # M17.4: cleanup signs with DKIM what this instance's users, the listed hosts and its report generator send, for the
+    # exact domain of the From field and with every key of the domain, and seals with ARC what is passed on from outside
+    # (cleanup.arc_domain, which needs smtpd.finding_sources). Leave it out where a filter signs already.
+    # cleanup.signing:
+    #   cleanup.domains:
+    #     example.org:
+    #       cleanup.keys:
+    #         - cleanup.dkim_selector: mail-rsa
+    #           cleanup.private_key: "${file:/run/secrets/dkim-rsa.pem}"
+    #         - cleanup.dkim_selector: mail-ed25519
+    #           cleanup.private_key: "${file:/run/secrets/dkim-ed25519.pem}"
+    #   cleanup.client_ip_in: ["192.0.2.0/28"]
+    #   cleanup.arc_domain: example.org
 
 # 11 | Substitutions and callback index
 #

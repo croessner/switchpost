@@ -60,9 +60,6 @@ type received struct {
 	in     dkim2.Envelope
 	held   int64 // budget held
 	budget *dkim2.Budget
-	// removed are the occurrence numbers of the forged fields removed;
-	// rules, filters and hooks see the header without them.
-	removed []uint32
 }
 
 func (r *received) done() {
@@ -99,9 +96,7 @@ func (r *received) grow(ctx context.Context, end time.Time, n int64) error {
 }
 
 // holdReceived keeps the spooled message as received for verification,
-// within dkim2.message_bytes and the working set, and removes every
-// received Authentication-Results field that claims the instance's
-// authserv-id (RFC 8601 §5), so no rule, filter or hook trusts one. A
+// within dkim2.message_bytes and the working set. A
 // message over the limit is refused (552 5.3.4). nil without
 // verification.
 func (s *session) holdReceived(ctx context.Context, sp *spool) (*received, smtp.Reply) {
@@ -141,16 +136,6 @@ func (s *session) holdReceived(ctx context.Context, sp *spool) (*received, smtp.
 		return nil, replyDataDefer
 	}
 
-	removed, err := s.reportDKIM2(sp, nil, true)
-	if err != nil {
-		r.done()
-		s.logger().Warn("forged results not removed", "session", s.sid, "error", err)
-
-		return nil, replyDataDefer
-	}
-
-	r.removed = removed
-
 	return r, smtp.Reply{}
 }
 
@@ -189,7 +174,7 @@ func (s *session) verifyDKIM2(ctx context.Context, sp *spool, r *received) smtp.
 		return rp
 	}
 
-	if _, err := s.reportDKIM2(sp, verdict.Actions, false); err != nil {
+	if err := s.reportDKIM2(sp, verdict.Actions); err != nil {
 		s.logger().Warn("dkim2 result not recorded", "session", s.sid, "error", err)
 
 		return replyDataDefer
@@ -227,17 +212,10 @@ func (s *session) judge(verdict dkim2.Verdict, err error) smtp.Reply {
 	return smtp.Reply{}
 }
 
-// reportDKIM2 puts the daemon's fields on top and, with strip, removes
-// the Authentication-Results fields that claim the instance's
-// authserv-id. It reports whether a field was removed.
-func (s *session) reportDKIM2(sp *spool, acts []dkim2.Action, strip bool) ([]uint32, error) {
-	if !strip && len(acts) == 0 {
-		return nil, nil
-	}
-
-	fields, _, err := parseHeader(sp.f, sp.n)
-	if err != nil {
-		return nil, err
+// reportDKIM2 puts the daemon's fields on top of the header.
+func (s *session) reportDKIM2(sp *spool, acts []dkim2.Action) error {
+	if len(acts) == 0 {
+		return nil
 	}
 
 	top := make([]headerField, 0, len(acts))
@@ -245,116 +223,15 @@ func (s *session) reportDKIM2(sp *spool, acts []dkim2.Action, strip bool) ([]uin
 	for _, a := range acts {
 		value, err := a.Folded()
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		if !validFieldName(a.Name) {
-			return nil, errors.New("dkim2: invalid field name")
+			return errDKIM2Field
 		}
 
 		top = append(top, headerField{name: a.Name, raw: []byte(a.Name + ": " + value + "\r\n")})
 	}
 
-	// One pass and one rewrite, however many fields a message forges.
-	var (
-		kept    = fields
-		removed []uint32 // occurrence numbers among the received fields
-	)
-
-	if strip {
-		kept = make([]headerField, 0, len(fields))
-		seen := uint32(0)
-
-		for _, f := range fields {
-			if strings.EqualFold(f.name, arField) {
-				if seen++; sameAuthserv(arAuthserv(f.milterValue(false)), s.p.DKIM2.AuthservID) {
-					removed = append(removed, seen)
-
-					continue
-				}
-			}
-
-			kept = append(kept, f)
-		}
-	}
-
-	if len(top) == 0 && len(removed) == 0 {
-		return nil, nil
-	}
-
-	return removed, sp.applyEdits([]milterEdits{{filter: "dkim2", replace: true, header: append(top, kept...)}})
-}
-
-const arField = "Authentication-Results"
-
-// sameAuthserv compares authserv-ids without regard to case or one
-// trailing dot.
-func sameAuthserv(a, b string) bool {
-	return a != "" && strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
-}
-
-// arAuthserv is the authserv-id of an Authentication-Results value: the
-// first value after white space and comments, a token or a quoted
-// string without its quotes (RFC 8601 §2.2, RFC 2045 §5.1).
-func arAuthserv(v string) string {
-	for {
-		v = strings.TrimLeft(v, " \t\r\n")
-		if !strings.HasPrefix(v, "(") {
-			break
-		}
-
-		depth, i := 0, 0
-
-		for ; i < len(v); i++ {
-			switch v[i] {
-			case '\\':
-				i++
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
-
-			if depth == 0 {
-				break
-			}
-		}
-
-		if i >= len(v) {
-			return ""
-		}
-
-		v = v[i+1:]
-	}
-
-	if strings.HasPrefix(v, `"`) {
-		return unquote(v)
-	}
-
-	if i := strings.IndexAny(v, "; \t\r\n(\""); i >= 0 {
-		return v[:i]
-	}
-
-	return v
-}
-
-// unquote is the content of the quoted string v starts with, quoted
-// pairs resolved; "" when it does not end.
-func unquote(v string) string {
-	var b strings.Builder
-
-	for i := 1; i < len(v); i++ {
-		switch v[i] {
-		case '"':
-			return b.String()
-		case '\\':
-			if i++; i == len(v) {
-				return ""
-			}
-		}
-
-		b.WriteByte(v[i])
-	}
-
-	return ""
+	return sp.addOnTop(top)
 }
