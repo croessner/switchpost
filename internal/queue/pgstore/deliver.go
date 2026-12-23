@@ -911,7 +911,7 @@ func (s *Store) deferred(j jobRow, rs recipientState, res queue.Result, u *queue
 	if !res.NotBefore.IsZero() && u.State == queue.StateDeferred {
 		// At least the initial interval.
 		nb := s.shared(res.NotBefore)
-		if floor := now.Add(s.cfg.Retry.InitialInterval); nb.Before(floor) {
+		if floor := now.Add(s.retryPolicy().InitialInterval); nb.Before(floor) {
 			nb = floor
 		}
 
@@ -930,7 +930,7 @@ func (s *Store) deferred(j jobRow, rs recipientState, res queue.Result, u *queue
 func (s *Store) retry(j jobRow, life queue.RecipientInfo, u *queue.RecipientInfo, st queue.State, prof *queue.RetryProfile, now time.Time) {
 	u.Failures++
 
-	delay, base := s.cfg.Retry.Advised(prof, u.Failures, s.cfg.Rand)
+	delay, base := s.retryPolicy().Advised(prof, u.Failures, s.cfg.Rand)
 
 	if end := queue.Termination(life.Lifetime(now), j.maxAttempts > 0 && u.Attempts >= j.maxAttempts); end != "" {
 		// The local reason ends the recipient; the last reply stays

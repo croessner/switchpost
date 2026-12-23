@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -46,12 +47,17 @@ func Revision(g *config.Generation) string {
 
 // Compare lists what a candidate changes in role's view and, on top of the restart
 // reasons found, what of it needs a restart. Restart-class values compare with the
-// generation the role started with: only a restart can change them.
-func Compare(start, active, next *config.Generation, role, instance string, restart []string) ConfigPlan {
+// generation the role started with: only a restart can change them, but for the
+// paths the role renews with each generation.
+func Compare(start, active, next *config.Generation, role, instance string, restart []string, renews func(path string) bool) ConfigPlan {
 	p := ConfigPlan{Restart: restart}
 
 	if start != nil && next != nil {
-		p.Restart = append(p.Restart, config.RestartChanges(start, next, role, instance)...)
+		for _, c := range config.RestartChanges(start, next, role, instance) {
+			if renews == nil || !renews(c) {
+				p.Restart = append(p.Restart, c)
+			}
+		}
 	}
 
 	if active != nil && next != nil {
@@ -86,4 +92,31 @@ func LogLevel(g *config.Generation, role string) string {
 	}
 
 	return g.View(role).LogLevel
+}
+
+// RenewsTLS reports the paths of tls.profiles that a role builds anew with each
+// generation: all of them but the profiles of the scrape listener, of telemetry and
+// the ones named, whose users live as long as the role.
+func RenewsTLS(start *config.Generation, fixed ...string) func(path string) bool {
+	if start != nil {
+		for name := range start.ScrapeProfiles() {
+			fixed = append(fixed, name)
+		}
+
+		for name := range start.OTelProfiles() {
+			fixed = append(fixed, name)
+		}
+	}
+
+	return func(path string) bool {
+		if !strings.HasPrefix(path, "tls.profiles/") {
+			return false
+		}
+
+		return !slices.ContainsFunc(fixed, func(name string) bool {
+			p := config.Path{"tls.profiles", name}.String()
+
+			return name != "" && (path == p || strings.HasPrefix(path, p+"/"))
+		})
+	}
 }

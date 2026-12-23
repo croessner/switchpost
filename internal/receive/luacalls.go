@@ -165,20 +165,15 @@ func (s *session) takeHandshake() bool {
 		return true
 	}
 
-	select {
-	case s.handshakes <- struct{}{}:
-		s.shaking = true
+	s.shaking = s.handshakes.enter()
 
-		return true
-	default:
-		return false
-	}
+	return s.shaking
 }
 
 func (s *session) freeHandshake() {
 	if s.shaking {
 		s.shaking = false
-		<-s.handshakes
+		s.handshakes.leave()
 	}
 }
 

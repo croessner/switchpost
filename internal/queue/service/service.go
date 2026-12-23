@@ -226,6 +226,17 @@ type Live struct {
 	Reports    *Reports
 	Classes    map[string]int
 	Overload   Overload
+	Retry      queue.RetryPolicy
+	Limits     Limits
+	Routes     Routes
+}
+
+// Routes is what leases and publications follow of the routes (M16.3); the fields
+// are those of Config.
+type Routes struct {
+	OneDomain, OneRecipient, FinalRoutes map[string]bool
+	RecipientCaps                        map[string]int
+	SRSModes, SRSMarkers, Bindings       map[string]string
 }
 
 // Reload replaces the live values (M4.5 WP-1); the caller has checked
@@ -239,8 +250,14 @@ func (s *Service) live() *Live {
 		return l
 	}
 
-	return &Live{SoftBounce: s.cfg.SoftBounce, DSNMaxAge: s.cfg.DSNMaxAge, Reports: s.cfg.Reports, Classes: s.cfg.Classes, Overload: s.cfg.Overload}
+	return &Live{SoftBounce: s.cfg.SoftBounce, DSNMaxAge: s.cfg.DSNMaxAge, Reports: s.cfg.Reports, Classes: s.cfg.Classes, Overload: s.cfg.Overload, Retry: s.cfg.Retry, Limits: s.cfg.Limits, Routes: Routes{
+		OneDomain: s.cfg.OneDomain, OneRecipient: s.cfg.OneRecipient, FinalRoutes: s.cfg.FinalRoutes, RecipientCaps: s.cfg.RecipientCaps,
+		SRSModes: s.cfg.SRSModes, SRSMarkers: s.cfg.SRSMarkers, Bindings: s.cfg.Bindings,
+	}}
 }
+
+// routes is the current shape of the routes.
+func (s *Service) routes() *Routes { return &s.live().Routes }
 
 // reports is the current report settings, or nil.
 func (s *Service) reports() *Reports { return s.live().Reports }
@@ -293,7 +310,7 @@ func New(cfg Config) *Service {
 		s.nextStart[route] = cfg.Clock.Now().Add(d)
 	}
 
-	s.Reload(Live{SoftBounce: cfg.SoftBounce, DSNMaxAge: cfg.DSNMaxAge, Reports: cfg.Reports, Classes: cfg.Classes, Overload: cfg.Overload})
+	s.Reload(*s.live())
 
 	return s
 }

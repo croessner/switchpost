@@ -462,7 +462,7 @@ func (s *Store) deferred(j *Job, r RecipientInfo, res queue.Result, u *update, r
 	if !res.NotBefore.IsZero() && u.State == queue.StateDeferred {
 		// At least the initial interval: a scanner cannot drive a
 		// tight retry loop.
-		u.Due = r.ScheduleBefore(maxTime(res.NotBefore, now.Add(s.cfg.Retry.InitialInterval)))
+		u.Due = r.ScheduleBefore(maxTime(res.NotBefore, now.Add(s.retryPolicy().InitialInterval)))
 
 		if queue.NoAttempt(res.Reason) {
 			// Waiting for a known time, such as the egress budget,
@@ -478,7 +478,7 @@ func (s *Store) deferred(j *Job, r RecipientInfo, res queue.Result, u *update, r
 func (s *Store) retry(j *Job, u *update, st queue.State, prof *queue.RetryProfile, now time.Time) {
 	u.Failures++
 
-	delay, base := s.cfg.Retry.Advised(prof, u.Failures, s.cfg.Rand)
+	delay, base := s.retryPolicy().Advised(prof, u.Failures, s.cfg.Rand)
 	r := j.Rcpts[u.R]
 
 	if end := queue.Termination(r.Lifetime(now), j.MaxAttempts > 0 && u.Attempts >= j.MaxAttempts); end != "" {

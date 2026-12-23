@@ -34,7 +34,7 @@ func serveAdmin(ctx context.Context, o Options, st queue.Store, control *manage.
 		return nil
 	}
 
-	s := &admin.Server{Store: st, Instance: o.Instance, Generation: control.Generation, Revision: control.Revision, Config: control, Explain: explain, Route: func(name string) bool { _, ok := o.Routes[name]; return ok }, Grants: g, Principals: pr, Log: o.Log, Audit: o.Audit}
+	s := &admin.Server{Store: st, Instance: o.Instance, Generation: control.Generation, Revision: control.Revision, Config: control, Explain: explain, Route: func(name string) bool { _, ok := control.Active().Config.Routes[name]; return ok }, Grants: g, Principals: pr, Log: o.Log, Audit: o.Audit}
 
 	var (
 		wg   sync.WaitGroup

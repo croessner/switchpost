@@ -152,22 +152,6 @@ func TestDeliverReload(t *testing.T) {
 
 	loadErr = nil
 
-	next = with(func(c *config.Config) { c.Routes["relay"] = config.Route{NextHop: "mx", TLSPolicy: "none"} })
-
-	refused("fixed to mx", "routing.routes.relay")
-
-	next = with(func(c *config.Config) { delete(c.Routes, "out") })
-
-	refused("removed route", "routing.routes.out")
-
-	next = with(func(c *config.Config) {
-		ic := c.Instances["mx1"]
-		ic.EHLOName = "other.example.test"
-		c.Instances["mx1"] = ic
-	})
-
-	refused("egress identity", "egress identity")
-
 	next = with(func(c *config.Config) {
 		c.RateLimits = map[string]config.RateProfile{"slow": {Windows: []config.RateWindow{{Window: config.Duration(time.Hour), MaxRecipientAttempts: 5}}}}
 		rt := c.Routes["out"]
@@ -176,16 +160,6 @@ func TestDeliverReload(t *testing.T) {
 	})
 
 	refused("budget window", "egress budgets")
-
-	// The queue leases one recipient on a route with Delivered-To or
-	// X-Original-To (M4.1 WP-1).
-	next = with(func(c *config.Config) {
-		rt := c.Routes["out"]
-		rt.DeliveryHeaders.XOriginalTo = true
-		c.Routes["out"] = rt
-	})
-
-	refused("per-recipient headers", "per-recipient headers")
 
 	// srsmail's working set spans generations (M6.1).
 	next = with(func(c *config.Config) {
@@ -196,8 +170,16 @@ func TestDeliverReload(t *testing.T) {
 
 	refused("working set", "working_set_bytes")
 
+	// Everything the queue shares follows its own reload (M16.3): a new route, one
+	// less, another kind of next hop, headers and the egress identity.
 	next = with(func(c *config.Config) {
-		c.Routes["relay"] = config.Route{NextHop: "hub.example.test:587", TLSPolicy: "none"}
+		c.Routes["relay"] = config.Route{NextHop: "hub.example.test:587", TLSPolicy: "none", MaxRecipients: 3}
+		c.Routes["new"] = config.Route{NextHop: "mx", TLSPolicy: "none", DeliveryHeaders: config.DeliveryHeaders{XOriginalTo: true}}
+		delete(c.Routes, "out")
+
+		ic := c.Instances["mx1"]
+		ic.EHLOName, ic.MXLimits = "other.example.test", config.MXLimits{MaxAddresses: 4, MaxSessions: 3}
+		c.Instances["mx1"] = ic
 	})
 
 	if err := r.reload(t.Context()); err != nil || svc.Generation() != 2 {
@@ -206,6 +188,11 @@ func TestDeliverReload(t *testing.T) {
 
 	if _, g := svc.gens.Current(); g.routes["relay"].NextHop != "hub.example.test:587" {
 		t.Fatalf("active route %+v", g.routes["relay"])
+	}
+
+	_, g := svc.gens.Current()
+	if _, old := g.routes["out"]; old || !g.routes["new"].MX || g.local != "other.example.test" || (&run{s: svc, g: g}).mxConfig().MaxSessions != 3 {
+		t.Fatalf("active routes %+v as %s", g.routes, g.local)
 	}
 
 	if _, g := svc.gens.Current(); g.routes["forward"].SRSMail.Budget != routes["forward"].SRSMail.Budget {
@@ -257,6 +244,20 @@ func TestPeerLimitsNoProgress(t *testing.T) {
 
 	if r := j.Rcpts[1]; r.Attempts != 0 || r.Failures != 0 || !r.Due.After(time.Now()) {
 		t.Fatalf("limited recipient %+v", r)
+	}
+}
+
+// TestLongerWindows (M16.3): only a gRPC route that stays one and widens its window
+// needs a restart.
+func TestLongerWindows(t *testing.T) {
+	r := func(transport string, w time.Duration) config.Route {
+		return config.Route{Transport: transport, GRPCWindow: config.Duration(w)}
+	}
+	old := map[string]config.Route{"a": r("grpc", time.Minute), "b": r("grpc", time.Minute), "c": r("smtp", time.Minute)}
+	next := map[string]config.Route{"a": r("grpc", time.Hour), "b": r("grpc", time.Second), "c": r("smtp", time.Hour), "d": r("grpc", time.Hour)}
+
+	if got := longerWindows(old, next); len(got) != 1 || !strings.Contains(got[0], "routes/a/") {
+		t.Errorf("%v", got)
 	}
 }
 

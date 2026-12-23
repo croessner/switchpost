@@ -54,6 +54,10 @@ type Store interface {
 	Abort(ctx context.Context, acc AcceptanceID, deadline time.Time) error
 	Clarify(ctx context.Context, acc AcceptanceID, sum string) (Clarification, QueueID, error)
 
+	// SetRetry replaces the retry schedule of failures to come; a job keeps its
+	// lifetime and attempt cap (M16.3).
+	SetRetry(policy RetryPolicy) error
+
 	// Cursor is the durable 3:1 selection position.
 	Cursor(ctx context.Context) (int64, error)
 	// Select lists due work in due order, at most limit groups that keep

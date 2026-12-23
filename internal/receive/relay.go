@@ -264,7 +264,7 @@ func (r *role) serveRelay(ctx context.Context, wg *sync.WaitGroup) (func(), erro
 // those of the SMTP listeners; one beyond it is closed.
 type boundedListener struct {
 	net.Listener
-	slots chan struct{}
+	slots *gate
 }
 
 func (l boundedListener) Accept() (net.Conn, error) {
@@ -274,8 +274,8 @@ func (l boundedListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 
-		if admit(l.slots) {
-			return &boundedConn{Conn: c, free: sync.OnceFunc(func() { <-l.slots })}, nil
+		if l.slots.enter() {
+			return &boundedConn{Conn: c, free: sync.OnceFunc(l.slots.leave)}, nil
 		}
 
 		_ = c.Close()

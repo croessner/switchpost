@@ -1,12 +1,17 @@
 package receive
 
 import (
+	"bufio"
 	"crypto/tls"
 	"errors"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,7 +71,6 @@ func TestReload(t *testing.T) {
 		reloaded = make(chan [2]any, 1)
 		closed   = make(chan uint64, 8)
 		levels   = make(chan string, 8)
-		tlsNext  map[string]config.TLSProfile
 	)
 
 	addrs, _ := pipelineOpts(t, func(ic *config.Instance) {
@@ -82,7 +86,7 @@ func TestReload(t *testing.T) {
 			c.Listeners = maps.Clone(base.Listeners)
 			next(&c)
 
-			return Candidate{Config: c, TLS: tlsNext, LogLevel: "debug"}, loadErr
+			return Candidate{Config: c, LogLevel: "debug"}, loadErr
 		}
 	})
 
@@ -134,22 +138,6 @@ func TestReload(t *testing.T) {
 			ic.Connections = map[string]config.LookupConnection{"x": {Type: "bogus"}}
 		}, nil},
 		"runtime directory": {func(ic *config.Instance) { ic.RuntimeDirectory += "-other" }, nil},
-		"listener port": {func(ic *config.Instance) {
-			l := ic.Listeners["mx"]
-			l.Port++
-			ic.Listeners["mx"] = l
-		}, nil},
-		"listener added": {func(ic *config.Instance) { ic.Listeners["extra"] = ic.Listeners["mx"] }, nil},
-		"listener tls": {func(ic *config.Instance) {
-			l := ic.Listeners["mx"]
-			l.TLSMode = "starttls"
-			ic.Listeners["mx"] = l
-		}, nil},
-		"listener proxy": {func(ic *config.Instance) {
-			l := ic.Listeners["mx"]
-			l.ProxyProtocol = config.ProxyProtocol{Version: "v2", TrustedPeers: []string{"127.0.0.0/8"}}
-			ic.Listeners["mx"] = l
-		}, nil},
 	}
 
 	for name, r := range refusals {
@@ -157,14 +145,6 @@ func TestReload(t *testing.T) {
 			t.Errorf("%s: generation %d, %v", name, id, err)
 		}
 	}
-
-	tlsNext = map[string]config.TLSProfile{"p": {MinVersion: "1.3"}}
-
-	if id, err := try(func(*config.Instance) {}, nil); id != 2 || err == nil {
-		t.Errorf("tls profiles: generation %d, %v", id, err)
-	}
-
-	tlsNext = nil
 
 	// Refused candidates closed whatever they built; none was active.
 	select {
@@ -183,6 +163,147 @@ func TestReload(t *testing.T) {
 	if id := <-closed; id != 1 {
 		t.Fatalf("closed %d, want 1", id)
 	}
+}
+
+// TestReloadListeners (M16.3): a reload opens, closes, moves and renames listeners. An
+// address that is taken refuses the candidate and closes nothing; an open session
+// goes on, but starts no transaction once its listener is gone or another one.
+func TestReloadListeners(t *testing.T) {
+	var (
+		next     func(map[string]config.Listener)
+		reload   = make(chan struct{})
+		reloaded = make(chan error, 1)
+	)
+
+	ports := make([]int64, 3)
+	for i := range ports {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ports[i] = int64(l.Addr().(*net.TCPAddr).Port)
+		_ = l.Close()
+	}
+
+	at := func(i int) string { return net.JoinHostPort("127.0.0.1", strconv.FormatInt(ports[i], 10)) }
+
+	pipelineOpts(t, func(ic *config.Instance) {
+		mx := ic.Listeners["mx"]
+		mx.Port, mx.Addresses = ports[0], []string{"127.0.0.1"}
+		ic.Listeners = map[string]config.Listener{"mx": mx}
+	}, func(o *RoleOptions) {
+		base, bound := o.Config, o.Bound
+		once := sync.OnceFunc(func() { bound("mx", &net.TCPAddr{}) })
+		o.Bound = func(string, net.Addr) { once() }
+		o.Listen, o.Reload = net.Listen, reload
+		o.Reloaded = func(_ uint64, err error) { reloaded <- err }
+		o.Candidates = func() (Candidate, error) {
+			c := base
+			c.Listeners = maps.Clone(base.Listeners)
+			next(c.Listeners)
+
+			return Candidate{Config: c}, nil
+		}
+	})
+
+	try := func(edit func(map[string]config.Listener)) error {
+		next = edit
+
+		reload <- struct{}{}
+
+		return <-reloaded
+	}
+
+	closed := func(i int) {
+		t.Helper()
+
+		if c, err := net.Dial("tcp", at(i)); err == nil {
+			_ = c.Close()
+
+			t.Errorf("port %d still answers", i)
+		}
+	}
+
+	add := func(name string, port int) func(map[string]config.Listener) {
+		return func(ls map[string]config.Listener) {
+			l := ls["mx"]
+			l.Port = ports[port]
+			ls[name] = l
+		}
+	}
+
+	open := dial(t, at(0))
+	open.ehlo()
+
+	if err := try(add("second", 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	dial(t, at(1)).ehlo()
+	expect(t, open.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, open.cmd("RSET"), "250 ")
+
+	// Something else has the third port: the second one stays open.
+	taken, err := net.Listen("tcp", at(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := try(add("third", 2)); err == nil || !strings.Contains(err.Error(), "listener third") {
+		t.Errorf("a taken address: %v", err)
+	}
+
+	dial(t, at(1)).ehlo()
+
+	_ = taken.Close()
+
+	// Renamed on its port, moved to another one: both without a gap.
+	if err := try(func(ls map[string]config.Listener) {
+		ls["front"] = ls["mx"]
+		delete(ls, "mx")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	closed(1)
+	dial(t, at(0)).ehlo()
+	expect(t, open.cmd("MAIL FROM:<a@example.org>"), "421 ")
+
+	if err := try(func(ls map[string]config.Listener) {
+		l := ls["mx"]
+		l.Port, l.MaxConnections = ports[2], 1
+		ls["mx"] = l
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	closed(0)
+
+	one := dial(t, at(2))
+	one.ehlo()
+
+	c, err := net.Dial("tcp", at(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = c.Close() }()
+
+	if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || !strings.HasPrefix(line, "421 ") {
+		t.Errorf("a second connection: %q %v", line, err)
+	}
+
+	// More room for the same socket.
+	if err := try(func(ls map[string]config.Listener) {
+		l := ls["mx"]
+		l.Port, l.MaxConnections = ports[2], 2
+		ls["mx"] = l
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dial(t, at(2)).ehlo()
 }
 
 // TestCredentialRotation (M10.4): a reload reads SwitchPost's own login at
@@ -326,5 +447,37 @@ func TestControlStart(t *testing.T) {
 	got := (&role{o: o}).control().Active()
 	if got.Config.Hostname != "mx.example.test" || len(got.TLS)+len(got.Nauthilus)+len(got.Routes)+len(got.DNS) != 4 {
 		t.Errorf("start %+v", got)
+	}
+}
+
+// TestSessionMoved (M16.3): what a session was admitted for decides whether it may go
+// on after a reload; limits and rules may change under it.
+func TestSessionMoved(t *testing.T) {
+	was := config.Listener{Protocol: "smtp", TLSMode: "starttls", Port: 25, MaxConnections: 5}
+	s := &session{listener: "mx", admitted: was}
+
+	for name, tc := range map[string]struct {
+		edit func(*config.Listener)
+		want bool
+	}{
+		"same":     {func(*config.Listener) {}, false},
+		"limits":   {func(l *config.Listener) { l.MaxConnections, l.Port = 9, 2525 }, false},
+		"profile":  {func(l *config.Listener) { l.TLSProfile = "other" }, false},
+		"protocol": {func(l *config.Listener) { l.Protocol = "submission" }, true},
+		"tls":      {func(l *config.Listener) { l.TLSMode = "starttls_required" }, true},
+		"prepared": {func(l *config.Listener) { l.Prepared = true }, true},
+		"proxy":    {func(l *config.Listener) { l.ProxyProtocol.Version = "v2" }, true},
+		"redirect": {func(l *config.Listener) { l.RedirectAccounts = []string{"a"} }, true},
+	} {
+		l := was
+		tc.edit(&l)
+
+		if got := s.moved(config.Instance{Listeners: map[string]config.Listener{"mx": l}}); got != tc.want {
+			t.Errorf("%s: moved %t", name, got)
+		}
+	}
+
+	if !s.moved(config.Instance{}) {
+		t.Error("a listener that is gone")
 	}
 }

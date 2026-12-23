@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
@@ -54,5 +55,42 @@ func TestSoftBounceReload(t *testing.T) {
 
 	if out, _ := s.soften(failed); out[0].Outcome != queue.OutcomeFailed {
 		t.Fatal("still softened after turning it off")
+	}
+}
+
+// TestRoutesReload (M16.3): a reload changes the retry schedule, the limits and the
+// shape of leases for what comes next.
+func TestRoutesReload(t *testing.T) {
+	f := newFixture(t, Limits{MaxActive: 1})
+	in, de := f.dial(f.ingestP, queuewire.RoleCleanup), f.dial(f.deliveP, queuewire.RoleDeliver)
+
+	in.accept("one", "a@one.test", "b@two.test")
+	in.accept("two", "c@one.test", "d@two.test")
+
+	reserve := func() int {
+		var l queuewire.Lease
+
+		if op, code := de.call(queuewire.OpReserve, queuewire.Reserve{}, &l); op != queuewire.OpLease {
+			t.Fatalf("no lease: %s %s", op, code)
+		}
+
+		return len(l.Recipients)
+	}
+
+	if n := reserve(); n != 2 {
+		t.Fatalf("a lease of %d recipients, want both", n)
+	}
+
+	if op, _ := de.call(queuewire.OpReserve, queuewire.Reserve{}, nil); op != queuewire.OpIdle {
+		t.Fatalf("a second lease past the limit: %s", op)
+	}
+
+	live := *f.svc.live()
+	live.Limits.MaxActive = 5
+	live.Routes.OneRecipient = map[string]bool{"mailbox": true, "relay": true, "out": true, "": true}
+	f.svc.Reload(live)
+
+	if n := reserve(); n != 1 {
+		t.Errorf("a lease of %d recipients, want one by the new shape", n)
 	}
 }

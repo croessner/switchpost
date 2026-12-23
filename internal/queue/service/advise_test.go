@@ -215,7 +215,9 @@ func TestAdviceCounts(t *testing.T) {
 		t.Fatalf("recent failures %d, want 2", n)
 	}
 
-	f.svc.Reload(Live{SoftBounce: true})
+	soft := *f.svc.live()
+	soft.SoftBounce = true
+	f.svc.Reload(soft)
 	in.accept(adviceBody, "g@slow.test")
 
 	before := len(a.retries)

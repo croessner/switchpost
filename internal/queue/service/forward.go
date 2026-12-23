@@ -37,7 +37,7 @@ import (
 // address, never to the originator.
 func (s *Service) revision(j queue.Job, c *queue.Candidate) *queuewire.Revision {
 	// A prepared copy leaves as srsmail prepared it (M6.1).
-	if s.cfg.ForwardReturn == "" || j.Env.Account != "" || j.Env.Report != nil || j.Env.From == "" || j.Env.Prepared || c.Hidden || s.cfg.FinalRoutes[c.Route] {
+	if s.cfg.ForwardReturn == "" || j.Env.Account != "" || j.Env.Report != nil || j.Env.From == "" || j.Env.Prepared || c.Hidden || s.routes().FinalRoutes[c.Route] {
 		return nil
 	}
 
@@ -79,7 +79,7 @@ const nullReturn = "<>"
 // something: a canonical rewrite or the postmaster's does not forward, and a
 // recipient the originator also addressed directly is known.
 func (s *Service) aliasReturn(j queue.Job, c *queue.Candidate) string {
-	if s.cfg.AliasReturn == "" || j.Env.Report != nil || j.Env.Prepared || c.Hidden || s.cfg.FinalRoutes[c.Route] || s.cfg.SRSModes[c.Route] != "" {
+	if s.cfg.AliasReturn == "" || j.Env.Report != nil || j.Env.Prepared || c.Hidden || s.routes().FinalRoutes[c.Route] || s.routes().SRSModes[c.Route] != "" {
 		return ""
 	}
 
@@ -124,7 +124,7 @@ func (s *Service) forwards(env queue.Envelope) (ones, onward []int) {
 	}
 
 	for i, r := range env.Recipients {
-		if s.cfg.FinalRoutes[r.Route] {
+		if s.routes().FinalRoutes[r.Route] {
 			continue
 		}
 
@@ -177,7 +177,7 @@ func (s *Service) batch(env queue.Envelope, self int) *queuewire.Revision {
 		// plan does not repeat it.
 		p := queuewire.PlanCopy{ID: planID(i), Local: true, Rcpt: r.Effective}
 
-		if !s.cfg.FinalRoutes[r.Route] {
+		if !s.routes().FinalRoutes[r.Route] {
 			// An onward copy that is no forward has no signing context.
 			via, ok := replaced(r)
 			if !ok {

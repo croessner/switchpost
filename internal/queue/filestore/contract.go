@@ -46,6 +46,8 @@ func (c contract) Clarify(_ context.Context, acc queue.AcceptanceID, sum string)
 	return c.s.Clarify(acc, sum)
 }
 
+func (c contract) SetRetry(p queue.RetryPolicy) error { return c.s.SetRetry(p) }
+
 func (c contract) Cursor(context.Context) (int64, error) { return c.s.Cursor(), nil }
 
 func (c contract) Select(_ context.Context, limit int, keep func(*queue.Candidate) bool) ([]queue.Candidate, error) {

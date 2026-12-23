@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/internal/clientcreds"
@@ -76,7 +77,9 @@ func openRelay(r config.Route, profiles map[string]config.TLSProfile, name strin
 	}
 
 	if gate != nil {
-		c.Dial = func(ctx context.Context, address string) (net.Conn, error) { return gate.own.dial(ctx, "tcp", address) }
+		c.Dial = func(ctx context.Context, address string) (net.Conn, error) {
+			return gate.own.Load().dial(ctx, "tcp", address)
+		}
 	}
 
 	out := &Relay{Destination: r.GRPCDestination, Service: a.ServiceID}
@@ -140,7 +143,7 @@ type relayGate struct {
 	// windows are the started calls by route; every generation's client of
 	// the route counts in the same one.
 	windows map[string]*relay.Calls
-	own     own
+	own     atomic.Pointer[own]
 
 	mu     sync.Mutex
 	active int
@@ -150,11 +153,16 @@ type relayGate struct {
 }
 
 func newRelayGate(ic config.Instance) *relayGate {
-	return &relayGate{
+	g := &relayGate{
 		total: int(ic.GRPCMaxActive), perHost: int(ic.GRPCMaxPerEgress), waiting: int(ic.GRPCMaxWaiting), wait: ic.GRPCWait.Std(),
-		windows: map[string]*relay.Calls{}, own: ownEndpoints(ic),
-		hosts: map[string]int{}, freed: make(chan struct{}),
+		windows: map[string]*relay.Calls{},
+		hosts:   map[string]int{}, freed: make(chan struct{}),
 	}
+
+	inputs := ownEndpoints(ic)
+	g.own.Store(&inputs)
+
+	return g
 }
 
 // calls is the call window of a route, shared by all generations.
@@ -263,7 +271,7 @@ func (a *run) viaRelay(ctx context.Context, route Route, env smtp.Envelope, send
 		return luaDeferFill(results, sendIdx)
 	}
 
-	if a.s.cfg.Own.named(route.NextHop) {
+	if a.s.own.Load().named(route.NextHop) {
 		a.s.cfg.Log.Error("the route leads back to this instance", "route", a.l.Route, "next_hop", route.NextHop)
 
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reasonOwnEndpoint)

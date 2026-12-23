@@ -120,7 +120,7 @@ func TestInheritedValues(t *testing.T) {
 	out := showText(t, g, ShowOptions{Provenance: true})
 	for _, want := range []string{
 		"core.instances/mx.Kunde.example/core.postmaster = \"postmaster@example.test\"  # reload next_session, inherited from core.postmaster test.yaml:2:18",
-		"smtpd.listeners/test/smtpd.max_connections = 50  # reload restart, inherited from smtpd.max_connections test.yaml:",
+		"smtpd.listeners/test/smtpd.max_connections = 50  # reload next_session, inherited from smtpd.max_connections test.yaml:",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)

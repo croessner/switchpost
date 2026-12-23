@@ -130,7 +130,7 @@ func TestShowIsDeterministicAndLabelled(t *testing.T) {
 		t.Fatalf("header: %q", a[:120])
 	}
 
-	if !strings.Contains(a, "smtpd.port = 2525  # reload restart, file test.yaml:21:") ||
+	if !strings.Contains(a, "smtpd.port = 2525  # reload next_session, file test.yaml:21:") ||
 		!strings.Contains(a, "smtpd.greeting = 30s  # reload next_session, default (built-in)") ||
 		!strings.Contains(a, "logging.level = \"info\"  # reload next_session, draft, default") {
 		t.Fatalf("provenance missing:\n%s", a)
@@ -1737,7 +1737,11 @@ func TestRestartChanges(t *testing.T) {
 		t.Fatalf("identical: %v", got)
 	}
 
-	if got := changed("smtpd.port: 2525", "smtpd.port: 2527"); !slices.Equal(got, []string{"core.instances/mx.Kunde.example/smtpd.listeners/test/smtpd.port"}) {
+	if got := changed("core.hostname: \"mx.example.test\"", "core.hostname: \"mx2.example.test\""); !slices.Equal(got, []string{"core.instances/mx.Kunde.example/core.hostname"}) {
+		t.Fatalf("hostname: %v", got)
+	}
+
+	if got := changed("smtpd.port: 2525", "smtpd.port: 2527"); len(got) != 0 {
 		t.Fatalf("port: %v", got)
 	}
 

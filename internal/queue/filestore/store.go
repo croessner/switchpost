@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -77,7 +78,9 @@ type Config struct {
 // changes are serialized.
 type Store struct {
 	cfg Config
-	mu  sync.Mutex
+	// schedule is the retry schedule a reload set (SetRetry).
+	schedule atomic.Pointer[queue.RetryPolicy]
+	mu       sync.Mutex
 	// split caches the split origins of job splitQID, computed once per
 	// batch of results; under mu.
 	split    map[int]bool

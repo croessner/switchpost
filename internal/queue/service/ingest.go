@@ -231,7 +231,7 @@ func validClient(c string) bool {
 // alert starts its own clock with queue.dsn_max_age when set (M3.5
 // WP-4).
 func (s *Service) policy(report bool) queue.RetryPolicy {
-	p := s.cfg.Retry
+	p := s.live().Retry
 	if age := s.live().DSNMaxAge; report && age > 0 {
 		p.MaxAge = age
 	}
@@ -391,9 +391,9 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	qe := envelope(env)
 	// The admitting generation's view and the queue's own: a route
 	// either takes as srsmail keeps the requirement (M6.1).
-	ret, fwd := srsRoutes(qe, s.cfg.SRSModes)
+	ret, fwd := srsRoutes(qe, s.routes().SRSModes)
 	qe.ReturnRoutes, qe.ForwardRoutes = union(ret, env.ReturnRoutes), union(fwd, env.ForwardRoutes)
-	qe.ReturnBindings = returnBindings(qe.ReturnRoutes, env, s.cfg.Bindings)
+	qe.ReturnBindings = returnBindings(qe.ReturnRoutes, env, s.routes().Bindings)
 
 	// A route both views hold in different modes is a reload under way
 	// between receive and the queue: neither classification may stand,

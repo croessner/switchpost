@@ -218,16 +218,16 @@ type Route struct {
 	// (M5, Postfix transport_destination_recipient_limit); 0 sets no
 	// cap. The queue leases at most that many, so a change needs a
 	// restart of the queue.
-	MaxRecipients int64 `cfg:"smtp.max_recipients,min=0,max=100000,default=0,reload=restart"`
+	MaxRecipients int64 `cfg:"smtp.max_recipients,min=0,max=100000,default=0,reload=next_attempt"`
 	// MaxConcurrency caps the route's concurrent deliveries (M5, Postfix
 	// transport_destination_concurrency_limit); 0 takes
 	// queue.max_per_next_hop. The queue enforces it, so a change needs a
 	// restart of the queue.
-	MaxConcurrency int64 `cfg:"smtp.max_concurrency,min=0,max=100000,default=0,reload=restart"`
+	MaxConcurrency int64 `cfg:"smtp.max_concurrency,min=0,max=100000,default=0,reload=next_attempt"`
 	// MinTransactionInterval spaces the starts of deliveries on the route
 	// over every worker of the queue (M11.2, Postfix
 	// transport_destination_rate_delay); the queue enforces it.
-	MinTransactionInterval Duration `cfg:"smtp.min_transaction_interval,max=1h,reload=restart"`
+	MinTransactionInterval Duration `cfg:"smtp.min_transaction_interval,max=1h,reload=next_attempt"`
 	// Chunking sends the content with BDAT where the next hop offers
 	// CHUNKING (RFC 3030, M11.1), otherwise with DATA.
 	Chunking bool `cfg:"smtp.chunking,default=false,reload=next_attempt"`
@@ -268,8 +268,8 @@ type Route struct {
 	// DestinationLimitMap names a lookup.maps entry of the using
 	// instance whose hit names a smtp.rate_limits profile for the
 	// recipient domain; a miss takes DefaultDestinationLimit (M3.4 WP-8).
-	DestinationLimitMap     string `cfg:"smtp.destination_limit_map_ref,maxlen=64,reload=restart"`
-	DefaultDestinationLimit Ref    `cfg:"smtp.default_destination_limit_ref,ref=rate_limits,reload=restart"`
+	DestinationLimitMap     string `cfg:"smtp.destination_limit_map_ref,maxlen=64,reload=next_attempt"`
+	DefaultDestinationLimit Ref    `cfg:"smtp.default_destination_limit_ref,ref=rate_limits,reload=next_attempt"`
 	// Auth is the service login to a fixed relay host (M4.4 WP-3b,
 	// ARCHITECTURE "Outbound SMTP AUTH for a fixed relay host"). The
 	// password is read when deliver activates the generation.
@@ -291,7 +291,7 @@ type Route struct {
 	GRPCKeepalive   GRPCKeepalive `cfg:"grpc.keepalive,reload=next_attempt,view=deliver"`
 	// GRPCWindow and GRPCMaxCalls bound the RPCs a deliver process starts to
 	// the host in any sliding window, every attempt included.
-	GRPCWindow   Duration `cfg:"grpc.window,min=1s,max=1h,default=1m,reload=restart,view=deliver"`
+	GRPCWindow   Duration `cfg:"grpc.window,min=1s,max=1h,default=1m,reload=next_attempt,view=deliver"`
 	GRPCMaxCalls int64    `cfg:"grpc.max_rpc_attempts,min=1,max=1000000,default=300,reload=next_attempt,view=deliver"`
 }
 
@@ -519,11 +519,11 @@ type Instance struct {
 	// English texts (M3.5 WP-5b).
 	TemplateRef Ref `cfg:"dsn.template_ref,ref=dsn_templates,reload=next_attempt,view=queue"`
 
-	MaxConnections int64 `cfg:"smtpd.max_connections,min=1,max=1000000,default=100,reload=restart,view=receive"`
+	MaxConnections int64 `cfg:"smtpd.max_connections,min=1,max=1000000,default=100,reload=next_session,view=receive"`
 	// MaxHandshakes bounds the TLS handshakes running at once: one more
 	// gets 454 4.7.0 on STARTTLS and a closed connection on implicit TLS
 	// (M10.3).
-	MaxHandshakes int64 `cfg:"smtpd.max_tls_handshakes,min=1,max=1000000,default=1000,reload=restart,view=receive"`
+	MaxHandshakes int64 `cfg:"smtpd.max_tls_handshakes,min=1,max=1000000,default=1000,reload=next_session,view=receive"`
 	// PostmasterTarget takes the mail of Postmaster (RFC 5321 §4.5.1)
 	// where no mailbox of that name answers; empty uses core.postmaster.
 	PostmasterTarget string `cfg:"smtpd.postmaster_target,format=address,maxlen=320,reload=next_transaction,view=receive"`
@@ -531,7 +531,7 @@ type Instance struct {
 	// everything this build serves but CHUNKING (M11.1), which is offered
 	// only where it is listed.
 	Extensions []string            `cfg:"smtpd.extensions,enum=SIZE|8BITMIME|PIPELINING|ENHANCEDSTATUSCODES|SMTPUTF8|DSN|STARTTLS|REQUIRETLS|LIMITS|AUTH|CHUNKING,later=BINARYMIME,max=16,reload=next_session,view=receive"`
-	Listeners  map[string]Listener `cfg:"smtpd.listeners,required,nonempty,reload=restart,view=receive"`
+	Listeners  map[string]Listener `cfg:"smtpd.listeners,required,nonempty,reload=next_session,view=receive"`
 	Limits     SessionLimits       `cfg:"smtpd.limits,reload=next_session,view=receive"`
 	// Admission bounds what one client may try across its sessions and
 	// the instance's listeners (M4.5f, ARCHITECTURE "SMTP framing and
@@ -724,13 +724,13 @@ type Instance struct {
 	OnRateLimitExceeded string   `cfg:"smtpd.on_rate_limit_exceeded,enum=defer,default=defer,reload=restart,view=queue"`
 	BindIPv4            string   `cfg:"smtp.bind_ipv4,maxlen=64,reload=next_attempt,view=queue|deliver"`
 	BindIPv6            string   `cfg:"smtp.bind_ipv6,maxlen=64,reload=next_attempt,view=queue|deliver"`
-	MaxParallel         int64    `cfg:"smtp.max_parallel,min=1,max=10000,default=32,reload=restart,view=deliver"`
+	MaxParallel         int64    `cfg:"smtp.max_parallel,min=1,max=10000,default=32,reload=next_attempt,view=deliver"`
 	// Timeouts bound the steps of outbound sessions (M11.2).
 	SMTPTimeouts SMTPTimeouts `cfg:"smtp.timeouts,reload=next_attempt,view=deliver"`
 	// OutboundHooks are the registrations called at the outbound stages
 	// route, transmit and delivery, in this order (MTA Hooks -03 §2.4;
 	// M3.3 WP-7). Deliver takes them at start.
-	OutboundHooks []string `cfg:"smtp.outbound_hooks,maxlen=255,max=16,reload=restart,view=deliver"`
+	OutboundHooks []string `cfg:"smtp.outbound_hooks,maxlen=255,max=16,reload=next_attempt,view=deliver"`
 	// DKIM2 is the DKIM2 daemon of the instance (M3.5 WP-7c2): deliver
 	// signs submitted mail through it. Other operations follow.
 	DKIM2 DKIM2Daemon `cfg:"dkim2.daemon,reload=restart,view=receive|deliver|queue"`
@@ -738,7 +738,7 @@ type Instance struct {
 	// its first attempt, entry by entry; the first concrete choice wins
 	// and is bound for good (ARCHITECTURE "Recipient and sender routing
 	// sequence"; M3.4 WP-9a).
-	RouteSelection []RouteChoice `cfg:"smtp.route_selection,max=32,reload=restart,view=deliver"`
+	RouteSelection []RouteChoice `cfg:"smtp.route_selection,max=32,reload=next_attempt,view=deliver"`
 	// OutboundTLS are the policies smtp.policy_map_ref names (M12.2).
 	OutboundTLS map[string]OutboundTLS `cfg:"smtp.tls_profiles,max=1000,reload=next_attempt,view=deliver"`
 	// RouteGroups and SenderRoutes choose for external recipients that
@@ -767,9 +767,9 @@ type Instance struct {
 	// own MX level and every worse one (M3.4 WP-2b; only port 25 entries
 	// apply to mx routes). No fixed route connects to one of them or to a
 	// listener (M10.1).
-	SelfEndpoints []string `cfg:"smtp.self_endpoints,format=hostport,max=64,reload=restart,view=deliver"`
+	SelfEndpoints []string `cfg:"smtp.self_endpoints,format=hostport,max=64,reload=next_attempt,view=deliver"`
 	// MXLimits bound one delivery pass over the mail exchangers.
-	MXLimits MXLimits `cfg:"smtp.mx_limits,reload=restart,view=deliver"`
+	MXLimits MXLimits `cfg:"smtp.mx_limits,reload=next_attempt,view=deliver"`
 	// TargetOutage pauses an endpoint after consecutive connection or
 	// handshake failures; the queue manager applies it (M2.4).
 	TargetOutage TargetOutage `cfg:"smtp.target_outage,draft,reload=restart,view=queue|deliver"`
@@ -835,15 +835,15 @@ type IPCPeers struct {
 
 // Listener is one SMTP, submission or LMTP listener of an instance.
 type Listener struct {
-	Protocol  string   `cfg:"smtpd.protocol,required,enum=smtp|submission|lmtp,reload=restart"`
-	Addresses []string `cfg:"smtpd.addresses,required,nonempty,max=16,format=ip,reload=restart,view=receive|deliver"`
-	Port      int64    `cfg:"smtpd.port,required,min=1,max=65535,reload=restart,view=receive|deliver"`
+	Protocol  string   `cfg:"smtpd.protocol,required,enum=smtp|submission|lmtp,reload=next_session"`
+	Addresses []string `cfg:"smtpd.addresses,required,nonempty,max=16,format=ip,reload=next_session,view=receive|deliver"`
+	Port      int64    `cfg:"smtpd.port,required,min=1,max=65535,reload=next_session,view=receive|deliver"`
 	// MaxConnections defaults to the instance smtpd.max_connections.
-	MaxConnections int64 `cfg:"smtpd.max_connections,min=1,max=1000000,reload=restart"`
+	MaxConnections int64 `cfg:"smtpd.max_connections,min=1,max=1000000,reload=next_session"`
 	// TLSProfile names a tls.profiles entry; TLSMode selects how it is
 	// used (RFC 3207 STARTTLS, or implicit TLS per RFC 8314 §3.3).
-	TLSProfile Ref    `cfg:"smtpd.tls_profile_ref,ref=tls_profiles,reload=restart"`
-	TLSMode    string `cfg:"smtpd.tls_mode,enum=none|starttls|starttls_required|implicit,default=none,reload=restart"`
+	TLSProfile Ref    `cfg:"smtpd.tls_profile_ref,ref=tls_profiles,reload=next_session"`
+	TLSMode    string `cfg:"smtpd.tls_mode,enum=none|starttls|starttls_required|implicit,default=none,reload=next_session"`
 	// IdentityMap (M10.4) names the lookup.maps entry that maps the SHA-256
 	// of a verified client certificate's public key (SPKI) to the partner
 	// smtpd.partner compares. It grants nothing by itself.
@@ -867,7 +867,7 @@ type Listener struct {
 	// MilterService is the Milter macro {daemon_name}; without it the
 	// instance host name applies. It names the service and grants no
 	// right.
-	MilterService string `cfg:"smtpd.milter_service,maxlen=64,reload=restart"`
+	MilterService string `cfg:"smtpd.milter_service,maxlen=64,reload=next_session"`
 	// RemoveBcc removes every Bcc field from messages of this submission
 	// listener before cleanup, for a JMAP service that relays its
 	// EmailSubmission copies here (RFC 8621 §7.5; M4.2 WP-1).
@@ -882,7 +882,7 @@ type Listener struct {
 	// no_header_body_checks: no DKIM2 verification, canonical rewriting,
 	// alias expansion, automatic blind copies or cleanup content rules,
 	// and only static rules apply to it (validate_prepared.go).
-	Prepared bool `cfg:"smtpd.prepared,reload=restart"`
+	Prepared bool `cfg:"smtpd.prepared,reload=next_session"`
 	// OfferRequireTLS advertises REQUIRETLS (RFC 8689) inside TLS. A
 	// listener whose recipients sit behind a final hop that cannot meet the
 	// requirement turns it off, so a sender never gets a late 5.7.10 for a
@@ -904,7 +904,7 @@ type Listener struct {
 	// by its marker; from any other client, here or on another listener,
 	// the marker is a client's text and the message takes the route's
 	// unmarked route.
-	RedirectAccounts []string `cfg:"smtpd.redirect_accounts,max=16,maxlen=256,reload=restart"`
+	RedirectAccounts []string `cfg:"smtpd.redirect_accounts,max=16,maxlen=256,reload=next_session"`
 	// AuthProxyAccounts are the account IDs of services that may name
 	// another user as PLAIN authorization identity on this listener; the
 	// user is resolved with Nauthilus and the job carries the user's
@@ -916,7 +916,7 @@ type Listener struct {
 	// ProxyProtocol makes the listener expect a PROXY protocol header
 	// from a trusted proxy before anything else (ARCHITECTURE "Optional
 	// PROXY protocol per listener").
-	ProxyProtocol ProxyProtocol `cfg:"smtpd.proxy_protocol,reload=restart"`
+	ProxyProtocol ProxyProtocol `cfg:"smtpd.proxy_protocol,reload=next_session"`
 	// XClient offers XCLIENT to trusted SMTP intermediaries (ARCHITECTURE
 	// "Optional SMTP provenance information"); never LOGIN.
 	XClient XClient `cfg:"smtpd.xclient,reload=next_session"`
@@ -942,9 +942,9 @@ type XClient struct {
 // ProxyProtocol is a listener's PROXY protocol mode: none, or a required
 // header of one version from one of the trusted peers.
 type ProxyProtocol struct {
-	Version       string   `cfg:"smtpd.version,enum=none|v1|v2,default=none,reload=restart"`
-	TrustedPeers  []string `cfg:"smtpd.trusted_peers,format=cidr,max=64,reload=restart"`
-	HeaderTimeout Duration `cfg:"smtpd.header_timeout,min=100ms,max=30s,default=3s,reload=restart"`
+	Version       string   `cfg:"smtpd.version,enum=none|v1|v2,default=none,reload=next_session"`
+	TrustedPeers  []string `cfg:"smtpd.trusted_peers,format=cidr,max=64,reload=next_session"`
+	HeaderTimeout Duration `cfg:"smtpd.header_timeout,min=100ms,max=30s,default=3s,reload=next_session"`
 }
 
 // Authentication names the instance's authentication service.
@@ -1551,8 +1551,8 @@ type LookupProvider struct {
 // SMTP sessions per delivery pass (ARCHITECTURE "MX ordering and
 // budgets").
 type MXLimits struct {
-	MaxAddresses int64 `cfg:"smtp.max_addresses,min=2,max=100,default=10,reload=restart"`
-	MaxSessions  int64 `cfg:"smtp.max_sessions,min=2,max=100,default=5,reload=restart"`
+	MaxAddresses int64 `cfg:"smtp.max_addresses,min=2,max=100,default=10,reload=next_attempt"`
+	MaxSessions  int64 `cfg:"smtp.max_sessions,min=2,max=100,default=5,reload=next_attempt"`
 }
 
 // Concurrency bounds parallel deliveries.
@@ -1890,31 +1890,31 @@ type HookRegistration struct {
 // a condition with a route, or an outbound hook registration whose route
 // grant may name a route. A Lua selector is owed by M4.4.
 type RouteChoice struct {
-	Use    string `cfg:"smtp.use,enum=transport_map,reload=restart"`
-	MapRef string `cfg:"smtp.map_ref,maxlen=64,reload=restart"`
+	Use    string `cfg:"smtp.use,enum=transport_map,reload=next_attempt"`
+	MapRef string `cfg:"smtp.map_ref,maxlen=64,reload=next_attempt"`
 	// LookupKey searches a transport map by the recipient (the default)
 	// or by the envelope sender, as Postfix
 	// sender_dependent_default_transport_maps does (M5).
-	LookupKey string `cfg:"smtp.lookup_key,enum=recipient|sender,reload=restart"`
+	LookupKey string `cfg:"smtp.lookup_key,enum=recipient|sender,reload=next_attempt"`
 	// Routes are the routes a transport map behind a lookup connection
 	// may name (M5); a result outside them defers the recipient.
-	Routes   []string  `cfg:"smtp.route_allowlist_ref,maxlen=64,max=256,reload=restart"`
-	When     RouteWhen `cfg:"smtp.when,reload=restart"`
-	RouteRef Ref       `cfg:"smtp.route_ref,ref=routing.routes,reload=restart"`
-	HookRef  string    `cfg:"smtp.mta_hook_ref,maxlen=255,reload=restart"`
-	LuaRef   string    `cfg:"smtp.lua_ref,maxlen=255,reload=restart"`
+	Routes   []string  `cfg:"smtp.route_allowlist_ref,maxlen=64,max=256,reload=next_attempt"`
+	When     RouteWhen `cfg:"smtp.when,reload=next_attempt"`
+	RouteRef Ref       `cfg:"smtp.route_ref,ref=routing.routes,reload=next_attempt"`
+	HookRef  string    `cfg:"smtp.mta_hook_ref,maxlen=255,reload=next_attempt"`
+	LuaRef   string    `cfg:"smtp.lua_ref,maxlen=255,reload=next_attempt"`
 	// FinalRecipients applies a transport map or condition also to
 	// recipients on a final delivery route, which it may move to another
 	// final route only, as Postfix transport_maps apply to every
 	// recipient (M5.3).
-	FinalRecipients bool `cfg:"smtp.final_recipients,reload=restart"`
+	FinalRecipients bool `cfg:"smtp.final_recipients,reload=next_attempt"`
 }
 
 // RouteWhen holds the predicates of a condition; all set must match the
 // effective envelope sender and recipient.
 type RouteWhen struct {
-	EnvelopeSender  string `cfg:"smtp.envelope_sender,maxlen=320,reload=restart"`
-	RecipientDomain string `cfg:"smtp.recipient_domain,format=hostname,reload=restart"`
+	EnvelopeSender  string `cfg:"smtp.envelope_sender,maxlen=320,reload=next_attempt"`
+	RecipientDomain string `cfg:"smtp.recipient_domain,format=hostname,reload=next_attempt"`
 }
 
 // HookSub is one requested subscription (§4.1).

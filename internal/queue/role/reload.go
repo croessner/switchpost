@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/manage"
+	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/admin"
 	"github.com/croessner/switchpost/internal/queue/service"
 )
@@ -39,6 +41,9 @@ type reloader struct {
 	cur *config.Generation
 	// admission learns of a change of the overload state (M15.1).
 	admission func(service.Admission, int64)
+	// prime gives new routes their counters, store takes the retry schedule.
+	prime func(routes []string)
+	store interface{ SetRetry(queue.RetryPolicy) error }
 	// generation reports the active generation's sequence number.
 	generation func() uint64
 	// lua holds the active generation's config.check and ops.explain
@@ -52,7 +57,7 @@ type reloader struct {
 func newReloader(o Options, svc *service.Service, base service.Reports) *reloader {
 	return &reloader{
 		o: o, svc: svc, base: base, cur: o.Gen, generation: func() uint64 { return 1 },
-		active: startView(o.Config, o.Routes, o.Profiles, o.Quotas), digests: luahost.Digests(o.Config),
+		active: startView(o.Config, o.Profiles, o.Quotas), digests: luahost.Digests(o.Config),
 	}
 }
 
@@ -128,6 +133,11 @@ func (r *reloader) judge(ctx context.Context, c Candidate) (admin.ConfigPlan, er
 func (r *reloader) build(_ context.Context, c Candidate, _ uint64) (*manage.Ready, error) {
 	ic := c.Config.Instances[r.o.Instance]
 
+	policy := retryPolicy(ic.Retry)
+	if err := policy.Validate(); err != nil {
+		return nil, fmt.Errorf("queue.retry: %w", err)
+	}
+
 	lg, err := openLuaGen(r.o.Instance, ic)
 	if err != nil {
 		return nil, fmt.Errorf("lua: %w", err)
@@ -143,8 +153,16 @@ func (r *reloader) build(_ context.Context, c Candidate, _ uint64) (*manage.Read
 	}
 
 	return &manage.Ready{Drop: closeLua, Publish: func() {
-		r.svc.Reload(service.Live{SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Reports: &reports, Classes: classLimits(ic), Overload: overload(ic, r.admission)})
-		r.active, r.cur, r.digests = startView(ic, c.Config.Routes, c.Config.PostgreSQL, c.Config.InboundRateLimits), c.Gen, luahost.Digests(ic)
+		if r.prime != nil {
+			r.prime(slices.Sorted(maps.Keys(c.Config.Routes)))
+		}
+
+		if r.store != nil {
+			_ = r.store.SetRetry(policy) // valid, as checked above
+		}
+
+		r.svc.Reload(service.Live{Retry: policy, Limits: leaseLimits(ic, c.Config.Routes), Routes: leaseRoutes(c.Config.Routes, ic), SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Reports: &reports, Classes: classLimits(ic), Overload: overload(ic, r.admission)})
+		r.active, r.cur, r.digests = startView(ic, c.Config.PostgreSQL, c.Config.InboundRateLimits), c.Gen, luahost.Digests(ic)
 
 		if r.lua != nil {
 			r.lua.swap(lg)
@@ -175,7 +193,7 @@ func (r *reloader) plan(plan *admin.ConfigPlan, c Candidate, ic config.Instance)
 	// Restart-class values compare with the start generation; the values
 	// the role builds once at start compare with the active ones.
 	bound := slices.DeleteFunc(config.RestartChanges(r.o.Gen, c.Gen, "queue", r.o.Instance), r.foreign)
-	next := startView(ic, c.Config.Routes, c.Config.PostgreSQL, c.Config.InboundRateLimits)
+	next := startView(ic, c.Config.PostgreSQL, c.Config.InboundRateLimits)
 
 	for k, v := range next {
 		if !reflect.DeepEqual(v, r.active[k]) {
@@ -231,22 +249,11 @@ func (r *reloader) foreign(path string) bool {
 }
 
 // startView is what the queue role builds once at start, by the
-// configuration names an operator recognizes: the store, retry policy
-// (but for queue.dsn_max_age), limits, outage control, sockets, DKIM2,
-// quotas and the lease shapes of the routes. A reload that changes any
-// of it is refused; soft bounce, the report settings and the log level
-// apply in place (M4.5 WP-1).
-func startView(ic config.Instance, routes map[string]config.Route, profiles map[string]config.PostgreSQLProfile, quotas map[string]config.InboundRateProfile) map[string]any {
-	retry := ic.Retry
-	retry.DSNMaxAge = 0
-
-	mx, bindings := map[string]bool{}, map[string]string{}
-
-	for name, r := range routes {
-		mx[name] = r.NextHop == "mx"
-		bindings[name] = config.EgressIdentity(name, r, ic)
-	}
-
+// configuration names an operator recognizes: the store, outage control, sockets,
+// DKIM2 and quotas. A reload that changes any of it is refused; everything else
+// applies in place (M4.5 WP-1), since M16.3 also the retry schedule, the
+// concurrency and the routes.
+func startView(ic config.Instance, profiles map[string]config.PostgreSQLProfile, quotas map[string]config.InboundRateProfile) map[string]any {
 	selected := map[string]config.InboundRateProfile{}
 	for _, q := range ic.RateLimitsRef {
 		selected[q] = quotas[q]
@@ -254,12 +261,9 @@ func startView(ic config.Instance, routes map[string]config.Route, profiles map[
 
 	return map[string]any{
 		"core.hostname": ic.Hostname, "core.runtime_directory": ic.RuntimeDirectory, "core.ipc": ic.IPC,
-		"dkim2": ic.DKIM2, "queue.store": ic.Store, "queue.reserve_bytes": ic.ReserveBytes, "queue.lease": ic.Lease, "queue.retry": retry, "queue.concurrency": ic.Concurrency,
+		"dkim2": ic.DKIM2, "queue.store": ic.Store, "queue.reserve_bytes": ic.ReserveBytes, "queue.lease": ic.Lease,
 		"smtp.target_outage": ic.TargetOutage, "prometheus.textfile": ic.MetricsFile,
 		"smtpd.rate_limits_ref": selected, "postgresql.profiles": profiles[string(ic.Store.ProfileRef)],
-		"routing.routes (mx leases)": mx, "routing.routes (egress identities)": bindings,
-		"routing.routes (final delivery)": finalRoutes(routes), "routing.routes (per-recipient headers)": perRecipient(routes),
-		"routing.routes (recipient caps)": recipientCaps(routes), "routing.routes (concurrency)": routeConcurrency(routes),
 	}
 }
 

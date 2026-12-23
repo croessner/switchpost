@@ -105,7 +105,7 @@ func (s *Service) dialAddr(ctx context.Context, src Source, remote netip.AddrPor
 // here and its addresses are tried IPv6 first, each from its family's
 // source, skipping a disabled family.
 func (s *Service) dialHop(ctx context.Context, src Source, network, addr string) (net.Conn, error) {
-	if network == "tcp" && s.cfg.Own.named(addr) {
+	if network == "tcp" && s.own.Load().named(addr) {
 		return nil, errOwnEndpoint
 	}
 

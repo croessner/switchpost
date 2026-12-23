@@ -284,9 +284,9 @@ func (m MXConfig) logStore(log *slog.Logger) {
 	}
 }
 
-func mxConfig(ctx context.Context, c config.Config, instance string, ic config.Instance) (MXConfig, error) {
-	m := MXConfig{MaxAddresses: int(ic.MXLimits.MaxAddresses), MaxSessions: int(ic.MXLimits.MaxSessions), Port: 25, Outage: ic.TargetOutage}
-	m.Self = Self{Names: map[string]bool{strings.ToLower(ic.Hostname): true}, Addrs: map[netip.Addr]bool{}}
+// selfOf names this instance among mail exchangers.
+func selfOf(ic config.Instance) Self {
+	self := Self{Names: map[string]bool{strings.ToLower(ic.Hostname): true}, Addrs: map[netip.Addr]bool{}}
 
 	// EHLO names are no claim to an exchanger name: one may be another
 	// machine's MX of the same organization. Only
@@ -299,15 +299,22 @@ func mxConfig(ctx context.Context, c config.Config, instance string, ic config.I
 		}
 
 		if a, err := netip.ParseAddr(host); err == nil {
-			m.Self.Addrs[a.Unmap()] = true
+			self.Addrs[a.Unmap()] = true
 		} else {
-			m.Self.Names[strings.ToLower(host)] = true
+			self.Names[strings.ToLower(host)] = true
 		}
 	}
 
 	if inputs := ownEndpoints(ic); inputs.on(25) {
-		m.Self.Input = func(a netip.Addr) bool { return inputs.reaches(netip.AddrPortFrom(a, 25)) }
+		self.Input = func(a netip.Addr) bool { return inputs.reaches(netip.AddrPortFrom(a, 25)) }
 	}
+
+	return self
+}
+
+func mxConfig(ctx context.Context, c config.Config, instance string, ic config.Instance) (MXConfig, error) {
+	m := MXConfig{MaxAddresses: int(ic.MXLimits.MaxAddresses), MaxSessions: int(ic.MXLimits.MaxSessions), Port: 25, Outage: ic.TargetOutage}
+	m.Self = selfOf(ic)
 
 	if ic.DNSProfile == "" {
 		return m, nil

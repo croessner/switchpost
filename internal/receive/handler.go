@@ -213,7 +213,7 @@ type session struct {
 	rcptOptions []string
 	// handshakes are the instance's slots of smtpd.max_tls_handshakes, and
 	// shaking whether the session holds one.
-	handshakes chan struct{}
+	handshakes *gate
 	shaking    bool
 	// perDomain counts the accepted recipients by received domain.
 	perDomain map[string]int
@@ -229,6 +229,8 @@ type session struct {
 	trace *timing.Span
 	// grant is the check of a prepared copy's grant (M6.1).
 	grant copyCheck
+	// admitted is the listener as it was when the session began.
+	admitted config.Listener
 	// redirectAccounts is the listener's smtpd.redirect_accounts (M6.1).
 	redirectAccounts []string
 	// redirectMarker is the marker field of the instance's relay host,
@@ -406,6 +408,12 @@ func (s *session) mailFrom(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	ctx, s.trace = timing.Root(ctx, "submission", timing.Attr{Key: "switchpost.listener", Value: s.listener}, timing.Attr{Key: "switchpost.session_id", Value: s.sid})
 
 	s.pinTransaction()
+
+	if s.fixed == nil && s.txGen != nil && s.moved(s.txGen.cfg) {
+		s.refusalKey = noKey
+
+		return s.finish(phaseMail, replyDisconnect)
+	}
 
 	if s.waiverLost() {
 		return s.finish(phaseMail, replyLoginRequired)

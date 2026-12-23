@@ -1,9 +1,6 @@
 package receive
 
 import (
-	"fmt"
-	"reflect"
-	"slices"
 	"sync"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -180,48 +177,20 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 	return g, nil
 }
 
-// restartBound lists what a reload cannot change: the bound listeners
-// and their limits, TLS and PROXY mode, the TLS profiles (certificate reload is
-// M3.6), the runtime directory and the cleanup identity.
+// restartBound lists what a reload cannot change beyond the restart class: the
+// runtime directory and the cleanup identity.
 func restartBound(o RoleOptions, c Candidate) []string {
-	old, next := o.Config, c.Config
-
 	var out []string
 
-	if (len(o.TLS) > 0 || len(c.TLS) > 0) && !reflect.DeepEqual(o.TLS, c.TLS) {
-		out = append(out, "tls.profiles")
-	}
-
-	if old.RuntimeDirectory != next.RuntimeDirectory {
+	if o.Config.RuntimeDirectory != c.Config.RuntimeDirectory {
 		out = append(out, "core.runtime_directory")
 	}
 
-	if old.IPC.CleanupUID != next.IPC.CleanupUID {
+	if o.Config.IPC.CleanupUID != c.Config.IPC.CleanupUID {
 		out = append(out, "ipc.cleanup_uid")
 	}
 
-	if old.MaxConnections != next.MaxConnections {
-		out = append(out, "smtpd.max_connections")
-	}
-
-	names := sortedNames(old.Listeners)
-	if !slices.Equal(names, sortedNames(next.Listeners)) {
-		return append(out, "smtpd.listeners")
-	}
-
-	for _, n := range names {
-		if listenerBound(old.Listeners[n], next.Listeners[n]) {
-			out = append(out, fmt.Sprintf("smtpd.listeners/%s", n))
-		}
-	}
-
 	return out
-}
-
-// listenerBound reports whether b changes a restart-bound setting of a.
-func listenerBound(a, b config.Listener) bool {
-	return a.Protocol != b.Protocol || a.Port != b.Port || !slices.Equal(a.Addresses, b.Addresses) || a.MaxConnections != b.MaxConnections ||
-		a.TLSProfile != b.TLSProfile || a.TLSMode != b.TLSMode || !reflect.DeepEqual(a.ProxyProtocol, b.ProxyProtocol)
 }
 
 // srsBindings holds the egress identities of the srsmail routes (M6.1).

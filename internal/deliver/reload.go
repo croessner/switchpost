@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/manage"
 )
@@ -43,7 +44,9 @@ func (r *reloader) control() *manage.Control[Candidate] {
 				return manage.ConfigPlan{}, err
 			}
 
-			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "deliver", r.o.Instance, bound), nil
+			bound = append(bound, longerWindows(c.Active().Config.Routes, n.Config.Routes)...)
+
+			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "deliver", r.o.Instance, bound, manage.RenewsTLS(r.o.Gen, r.fixedTLS()...)), nil
 		},
 		Build: r.build, Changed: r.o.Reloaded,
 	}, Candidate{Config: r.o.Config, Gen: r.o.Gen, LogLevel: r.o.Config.LogLevel}, r.o.Log)
@@ -69,7 +72,7 @@ func (r *reloader) routes(c Candidate) (map[string]Route, []string, error) {
 		return routes, nil, err
 	}
 
-	bound := append(sharedChanges(r.active, routes), shareBudgets(r.active, routes)...)
+	bound := shareBudgets(r.active, routes)
 
 	if horizon > r.horizon() {
 		bound = append(bound, "smtp.destination_limit_map (a window beyond the open egress budgets)")
@@ -122,7 +125,7 @@ func (r *reloader) build(ctx context.Context, c Candidate, id uint64) (*manage.R
 		},
 		Publish: func() {
 			r.svc.cfg.Telemetry.prime(routes)
-			r.svc.Activate(Update{ID: id, Routes: routes, Selection: plan.sel, Senders: plan.senders, Maps: plan.maps, LimitMaps: plan.limits, Policies: plan.policies, Profiles: plan.profiles, Hooks: regs, LocalName: localName(ic), Timeouts: ic.SMTPTimeouts, Lua: plan.lua, Revision: manage.Revision(c.Gen), Instance: ic})
+			r.svc.Activate(Update{ID: id, Routes: routes, Selection: plan.sel, Senders: plan.senders, Maps: plan.maps, LimitMaps: plan.limits, Policies: plan.policies, Profiles: plan.profiles, Hooks: regs, LocalName: localName(ic), Timeouts: ic.SMTPTimeouts, Lua: plan.lua, Revision: manage.Revision(c.Gen), Instance: ic, Parallel: int(ic.MaxParallel)})
 			r.active = routes
 
 			r.review.Close()
@@ -133,6 +136,20 @@ func (r *reloader) build(ctx context.Context, c Candidate, id uint64) (*manage.R
 			}
 		},
 	}, nil
+}
+
+// longerWindows are the gRPC routes whose grpc.window grows: the calls before the
+// window so far are forgotten, so the longer one would let too many through.
+func longerWindows(old, next map[string]config.Route) []string {
+	var out []string
+
+	for name, n := range next {
+		if o, ok := old[name]; ok && o.Transport == "grpc" && n.Transport == "grpc" && n.GRPCWindow > o.GRPCWindow {
+			out = append(out, "routing.routes/"+name+"/grpc.window (longer than the calls remembered)")
+		}
+	}
+
+	return out
 }
 
 // horizon is the longest window the open egress budgets keep.
@@ -168,31 +185,18 @@ func shareBudgets(old, next map[string]Route) []string {
 	return out
 }
 
-// sharedChanges lists route changes the queue manager also holds: it
-// does not reload, so they need a restart of queue and deliver. The
-// queue leases one domain per mx route, keeps the copies of final routes
-// from forwarding and binds recipients to the egress identity
-// (internal/queue/role), and gives a route with per-recipient headers
-// one recipient per lease.
-func sharedChanges(old, next map[string]Route) []string {
-	var out []string
+// fixedTLS are the TLS profiles of what the role opens once at its start: the DKIM2
+// daemon, the resolver, the policy state and the reports of TLS failures.
+func (r *reloader) fixedTLS() []string {
+	c := r.o.Config
+	out := []string{string(c.Instances[r.o.Instance].DKIM2.TLSProfile)}
 
-	for name, o := range old {
-		n, ok := next[name]
-
-		switch {
-		case !ok:
-			out = append(out, "routing.routes."+name+" (removed; shared with the queue)")
-		case o.MX != n.MX, o.FinalDelivery != n.FinalDelivery, o.LMTP != n.LMTP, o.Binding != n.Binding,
-			o.Headers.PerRecipient() != n.Headers.PerRecipient(), o.MaxRecipients != n.MaxRecipients:
-			out = append(out, "routing.routes."+name+" (next hop kind, final delivery, per-recipient headers, recipient cap or egress identity; shared with the queue)")
-		}
+	for _, p := range c.DNS {
+		out = append(out, string(p.TLSProfile))
 	}
 
-	for name := range next {
-		if _, ok := old[name]; !ok {
-			out = append(out, "routing.routes."+name+" (added; shared with the queue)")
-		}
+	for _, p := range c.PostgreSQL {
+		out = append(out, string(p.TLSProfile))
 	}
 
 	return out

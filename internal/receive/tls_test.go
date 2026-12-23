@@ -675,12 +675,12 @@ func TestClientCertificateWaiverReload(t *testing.T) {
 			}
 		})
 
-		return &generation{id: id, lk: &lookups{}, p: &Policy{Rules: r}}
+		return &generation{id: id, lk: &lookups{}, p: &Policy{Rules: r}, cfg: config.Instance{Listeners: map[string]config.Listener{"sub": {}}}}
 	}
 
 	g := &gens{cur: mk(1, false)}
 	s := newSession(g.cur.p, "127.0.0.1", false)
-	s.gens, s.ingress, s.certFP = g, "submission", fp
+	s.gens, s.listener, s.ingress, s.certFP = g, "sub", "submission", fp
 
 	if s.LoginWaived(context.Background()) {
 		t.Error("waived without a permit")

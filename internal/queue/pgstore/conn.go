@@ -90,10 +90,12 @@ const (
 
 // Store is a PostgreSQLQueueStore.
 type Store struct {
-	cfg   Config
-	pool  *pgxpool.Pool
-	lock  *pgx.Conn
-	epoch int64
+	cfg Config
+	// schedule is the retry schedule a reload set (SetRetry).
+	schedule atomic.Pointer[queue.RetryPolicy]
+	pool     *pgxpool.Pool
+	lock     *pgx.Conn
+	epoch    int64
 	// me names this process among the managers; offset is how far the
 	// database's clock is ahead of this host's, which only managers that share
 	// a namespace need (shared.go).

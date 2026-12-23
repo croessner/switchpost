@@ -101,42 +101,6 @@ type RoleOptions struct {
 	testPolicy func(*Policy)
 }
 
-// openListeners binds every address of every listener; on a failure it
-// closes those already bound.
-func openListeners(o RoleOptions) ([]listener, error) {
-	ic := o.Config
-
-	var lns []listener
-
-	for _, name := range sortedNames(ic.Listeners) {
-		lc := ic.Listeners[name]
-
-		for _, a := range lc.Addresses {
-			l, err := o.Listen(listenNetwork(a), net.JoinHostPort(a, strconv.FormatInt(lc.Port, 10)))
-			if err != nil {
-				for _, x := range lns {
-					_ = x.l.Close()
-				}
-
-				return nil, fmt.Errorf("listener %s: %w", name, err)
-			}
-
-			if o.Bound != nil {
-				o.Bound(name, l.Addr())
-			}
-
-			limit := lc.MaxConnections
-			if limit <= 0 {
-				limit = ic.MaxConnections
-			}
-
-			lns = append(lns, listener{name: name, cfg: lc, l: l, slots: make(chan struct{}, limit)})
-		}
-	}
-
-	return lns, nil
-}
-
 // rolePolicy opens the lookup clients and compiles the rules.
 func rolePolicy(o RoleOptions) (*Policy, *lookups, error) {
 	lk, err := openLookups(o.Instance, o.Config, o.TLS)
@@ -219,7 +183,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	r := &role{o: o, tel: NewTelemetry(o.Metrics), journals: &journals{max: int(ic.Limits.DecisionHistory)}, adm: newAdmission(), gens: &gens{cur: first}, instance: make(chan struct{}, ic.MaxConnections), handshakes: make(chan struct{}, max(ic.MaxHandshakes, 1))}
+	r := &role{o: o, tel: NewTelemetry(o.Metrics), journals: &journals{max: int(ic.Limits.DecisionHistory)}, adm: newAdmission(), gens: &gens{cur: first}, instance: newGate(ic.MaxConnections), handshakes: newGate(ic.MaxHandshakes)}
 	defer r.gens.stop()
 
 	if r.review, err = luahost.NewReviewer(o.Instance, ic, o.Gen, o.Log); err != nil {
@@ -232,7 +196,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return nil // stopped before cleanup became ready
 	}
 
-	lns, err := openListeners(o)
+	lns, err := sockets(nil).bind(o, ic)
 	if err != nil {
 		return err
 	}
@@ -241,9 +205,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 
 	stopRelay, err := r.serveRelay(ctx, &wg)
 	if err != nil {
-		for _, l := range lns {
-			_ = l.l.Close()
-		}
+		lns.drop()
 
 		return err
 	}
@@ -252,19 +214,25 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		o.Ready()
 	}
 
-	o.Log.Info("receive role ready", "instance", o.Instance, "listeners", len(lns))
+	o.Log.Info("receive role ready", "instance", o.Instance, "listeners", len(lns.all))
 
-	for i := range lns {
-		wg.Go(func() { r.accept(ctx, &lns[i], &wg) })
+	r.started = func(s *socket) { wg.Go(func() { r.accept(ctx, s, &wg) }) }
+	r.use(lns, ic)
+
+	for _, s := range lns.fresh {
+		r.started(s)
 	}
 
-	manage.Watch(ctx, &wg, manage.RoleOptions{Role: "receive", Instance: o.Instance, Directory: ic.RuntimeDirectory, Roles: o.AdminRoles, Log: o.Log, Audit: o.Audit},
+	var control sync.WaitGroup
+
+	manage.Watch(ctx, &control, manage.RoleOptions{Role: "receive", Instance: o.Instance, Directory: ic.RuntimeDirectory, Roles: o.AdminRoles, Log: o.Log, Audit: o.Audit},
 		r.control(), o.Reload, func(s *manage.Server) { s.AddMaps(r.askMap); s.AddDecisions(r.journals.find) })
 
 	<-ctx.Done()
+	control.Wait() // no socket opens after this
 
-	for _, l := range lns {
-		_ = l.l.Close()
+	for _, s := range r.open {
+		_ = s.l.Close()
 	}
 
 	stopRelay()
@@ -302,21 +270,17 @@ func prepare(o RoleOptions) (map[string]*listenerTLS, *authService, error) {
 	return tlsByListener, auth, nil
 }
 
-type listener struct {
-	name  string
-	cfg   config.Listener
-	l     net.Listener
-	slots chan struct{}
-}
-
 type role struct {
-	handshakes chan struct{} // smtpd.max_tls_handshakes
-	tel        *Telemetry
-	adm        *admission
-	load       queueLoad
-	o          RoleOptions
-	gens       *gens
-	instance   chan struct{}
+	handshakes *gate // smtpd.max_tls_handshakes
+	open       sockets
+	// started runs the accept loop of a new socket.
+	started  func(*socket)
+	tel      *Telemetry
+	adm      *admission
+	load     queueLoad
+	o        RoleOptions
+	gens     *gens
+	instance *gate // smtpd.max_connections
 	// review runs the active generation's config.check bindings over a
 	// candidate (M7.1).
 	review *luahost.Reviewer
@@ -340,7 +304,7 @@ func (r *role) control() *manage.Control[Candidate] {
 		},
 		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
 		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
-			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "receive", r.o.Instance, restartBound(r.o, n)), nil
+			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "receive", r.o.Instance, restartBound(r.o, n), manage.RenewsTLS(r.o.Gen)), nil
 		},
 		Build: r.build, Changed: r.o.Reloaded,
 	}, Candidate{Config: r.o.Config, TLS: r.o.TLS, Nauthilus: r.o.Nauthilus, Routes: r.o.Routes, DNS: r.o.DNS, Gen: r.o.Gen, LogLevel: manage.LogLevel(r.o.Gen, "receive")}, r.o.Log)
@@ -366,7 +330,10 @@ func (r *role) build(ctx context.Context, c Candidate, id uint64) (*manage.Ready
 		return nil, err
 	}
 
+	var bound plan
+
 	drop := func() {
+		bound.drop()
 		review.Close()
 		g.close()
 	}
@@ -381,8 +348,22 @@ func (r *role) build(ctx context.Context, c Candidate, id uint64) (*manage.Ready
 		return nil, err
 	}
 
+	// Bound now, so that a port that is taken refuses the candidate; served once
+	// it is published.
+	if bound, err = r.open.bind(r.o, c.Config); err != nil {
+		drop()
+
+		return nil, err
+	}
+
 	return &manage.Ready{Drop: drop, Publish: func() {
 		r.gens.swap(g)
+		r.use(bound, c.Config)
+
+		for _, s := range bound.fresh {
+			r.started(s)
+		}
+
 		r.review.Close()
 		r.review = review
 
@@ -400,45 +381,6 @@ func (r *role) askMap(ctx context.Context, name, key string) (manage.MapAnswer, 
 	res, live, ok := g.lk.set.Query(ctx, g.cfg, name, key)
 
 	return manage.Answered(res, live), ok
-}
-
-// accept admits connections within the listener and instance limits
-// before a session starts.
-func (r *role) accept(ctx context.Context, l *listener, wg *sync.WaitGroup) {
-	for {
-		c, err := l.l.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
-				return
-			}
-
-			r.o.Log.Warn("accept failed", "listener", l.name, "error", err)
-			time.Sleep(100 * time.Millisecond)
-
-			continue
-		}
-
-		if !admit(l.slots) {
-			r.refuse(l, c)
-
-			continue
-		}
-
-		if !admit(r.instance) {
-			<-l.slots
-
-			r.refuse(l, c)
-
-			continue
-		}
-
-		wg.Go(func() {
-			defer func() { <-r.instance; <-l.slots }()
-			defer c.Close()
-
-			r.serve(ctx, l, c)
-		})
-	}
 }
 
 // refuse answers a connection over a limit with 421; a PROXY listener
@@ -525,7 +467,7 @@ func refusePrepared(c net.Conn, lc config.Listener, client, hostname string, imp
 
 // configure gives the session what its listener and generation say.
 func (s *session) configure(g *generation, name string, lc config.Listener, log *slog.Logger) {
-	s.listener, s.ingress = name, lc.Protocol
+	s.listener, s.ingress, s.admitted = name, lc.Protocol, lc
 
 	s.milterService, s.removeBcc, s.addMissingHeaders, s.prepared = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders, lc.Prepared
 	s.grant.key, s.grant.log = g.grantKeys[name], log.With("listener", name)

@@ -238,7 +238,7 @@ func (r *reloader) control() *manage.Control[Candidate] {
 				bound = append(bound, "prometheus.tls_profile_ref")
 			}
 
-			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "cleanup", r.o.Instance, bound), nil
+			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "cleanup", r.o.Instance, bound, nil), nil
 		},
 		Build: r.build, Changed: r.o.Reloaded,
 	}, Candidate{Config: r.o.Config, Gen: r.o.Gen, LogLevel: manage.LogLevel(r.o.Gen, "cleanup")}, r.o.Log)

@@ -306,7 +306,7 @@ func (s *Service) reserveOnce() (queuewire.Lease, bool, error) {
 	}
 
 	st := s.cfg.Store
-	lim := s.cfg.Limits
+	lim := s.live().Limits
 
 	ctx, cancel := s.decide()
 	defer cancel()
@@ -355,7 +355,7 @@ func (s *Service) reserveOnce() (queuewire.Lease, bool, error) {
 			s.sameBinding(c)
 			withinDomains(c, perDomain, lim.PerDomain)
 
-			if s.cfg.OneDomain[c.Route] {
+			if s.routes().OneDomain[c.Route] {
 				firstDomain(c)
 			}
 
@@ -380,7 +380,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 	}
 
 	for _, c := range cands {
-		c.Binding = s.cfg.Bindings[c.Route]
+		c.Binding = s.routes().Bindings[c.Route]
 
 		// The lease must fit one control frame; recipients beyond the
 		// budget stay due for a later lease.
@@ -405,9 +405,9 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		fitFrame(j, &c)
 
 		sign := s.signed(j, c)
-		if sign || s.cfg.OneRecipient[c.Route] {
+		if sign || s.routes().OneRecipient[c.Route] {
 			capRecipients(&c, 1)
-		} else if n := s.cfg.RecipientCaps[c.Route]; n > 0 {
+		} else if n := s.routes().RecipientCaps[c.Route]; n > 0 {
 			capRecipients(&c, n)
 		}
 
@@ -433,7 +433,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		s.granted.add(l.Attempt)
 		s.out.granted(c.Route, queue.Token(l.Token), now)
 
-		if d := s.cfg.Limits.Interval[c.Route]; d > 0 {
+		if d := s.live().Limits.Interval[c.Route]; d > 0 {
 			// From the grant on: selecting and leasing took time as well.
 			s.nextStart[c.Route] = s.cfg.Clock.Now().Add(d)
 		}
@@ -610,7 +610,7 @@ func withinDomains(c *queue.Candidate, perDomain map[string]int, limit int) {
 // than their route has now: they wait without a lease, an attempt or a
 // cursor step (ARCHITECTURE "Required stable mapping"). Each such job is logged once per process.
 func (s *Service) sameBinding(c *queue.Candidate) {
-	want := s.cfg.Bindings[c.Route]
+	want := s.routes().Bindings[c.Route]
 	rcpts, addrs := c.Rcpts[:0:0], c.Addrs[:0:0]
 
 	for k, i := range c.Rcpts {
@@ -804,8 +804,8 @@ func wireLease(j queue.Job, c queue.Candidate, l queue.Lease) queuewire.Lease {
 // admission: the relay host of a redirect input with its marker field,
 // and the srsmail mode of a recorded return or forward route (M6.1).
 func (s *Service) admitted(e queue.Envelope, route string) bool {
-	mode := s.cfg.SRSModes[route]
-	if e.RedirectRoute == route && (mode != "redirect" || !strings.EqualFold(s.cfg.SRSMarkers[route], e.RedirectMarker)) {
+	mode := s.routes().SRSModes[route]
+	if e.RedirectRoute == route && (mode != "redirect" || !strings.EqualFold(s.routes().SRSMarkers[route], e.RedirectMarker)) {
 		return false
 	}
 
@@ -823,7 +823,7 @@ func (s *Service) admitted(e queue.Envelope, route string) bool {
 func (s *Service) sameProvider(e queue.Envelope, route string) bool {
 	for _, b := range e.ReturnBindings {
 		if strings.HasPrefix(b, "route="+route+" ") {
-			return b == s.cfg.Bindings[route]
+			return b == s.routes().Bindings[route]
 		}
 	}
 

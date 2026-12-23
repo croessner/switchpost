@@ -158,6 +158,7 @@ func Run(t *testing.T, b Backend) {
 		{"checked hold", testHoldChecked, Env{}},
 		{"job listing", testJobListing, Env{}},
 		{"attempt history", testAttemptHistory, Env{}},
+		{"a new retry schedule", testSetRetry, Env{}},
 		{"attempt history bound", testAttemptHistoryBound, Env{Retry: manyAttempts}},
 		{"integrity hold", testIntegrityHold, Env{}},
 		{"a changed lifetime reaches only new mail", testLifetimeNewMailOnly, Env{}},

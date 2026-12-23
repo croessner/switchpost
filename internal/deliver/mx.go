@@ -467,9 +467,23 @@ func (a *run) viaMX(ctx context.Context, route Route, env smtp.Envelope, sendIdx
 	return results
 }
 
+// mxConfig is the exchanger configuration of the attempt's generation.
+func (a *run) mxConfig() MXConfig {
+	m := a.s.cfg.MX
+	if l := a.g.instance.MXLimits; l.MaxAddresses > 0 {
+		m.MaxAddresses, m.MaxSessions = int(l.MaxAddresses), int(l.MaxSessions)
+	}
+
+	if a.g.self.Names != nil {
+		m.Self = a.g.self
+	}
+
+	return m
+}
+
 // planConfig is the exchanger configuration a route plans with.
 func (a *run) planConfig(route Route, env smtp.Envelope) MXConfig {
-	m := a.s.cfg.MX
+	m := a.mxConfig()
 	m.DANEOnly = route.DANEOnly
 	m.TLSOptional = a.tlsOptional(route, env) || route.Unpublished
 
@@ -484,7 +498,7 @@ func (a *run) planConfig(route Route, env smtp.Envelope) MXConfig {
 
 // sessionConfig is the exchanger configuration a route connects with.
 func (a *run) sessionConfig(route Route) MXConfig {
-	m := a.s.cfg.MX
+	m := a.mxConfig()
 	if route.Hop != nil && route.Hop.port != 0 {
 		m.Port = route.Hop.port
 	}

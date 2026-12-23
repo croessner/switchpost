@@ -282,6 +282,50 @@ func TestConfigSteps(t *testing.T) {
 	}
 }
 
+// TestReloadRoutes (M16.3): without a restart, all roles take a new listener, a new
+// route for a new domain, another retry schedule and other limits; mail over the new
+// listener leaves by the new route, and a removed route holds its mail.
+func TestReloadRoutes(t *testing.T) {
+	const down = "      - smtpd.domain: \"down.example.test\"\n        smtpd.route_ref: down\n"
+
+	e := startConfig(t, "1m", func(cfg, _ string) string {
+		return cfg + fmt.Sprintf("admin.roles:\n  ops:\n    admin.permissions: [inspect, activate]\n    admin.users: [\"%d\"]\n", os.Getuid())
+	})
+	e.dialWhenReady()
+
+	first, err := os.ReadFile(e.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	port := freePort(t)
+	next := mustReplace(string(first), "        smtpd.addresses: [\"127.0.0.1\"]\n", fmt.Sprintf("        smtpd.addresses: [\"127.0.0.1\"]\n        smtpd.port: %d\n      second:\n        smtpd.protocol: smtp\n        smtpd.addresses: [\"127.0.0.1\"]\n", port))
+	next = mustReplace(next, down, down+"      - smtpd.domain: \"fresh.example.test\"\n        smtpd.route_ref: fresh\n")
+	next = mustReplace(next, "routing.routes:\n", "routing.routes:\n  fresh:\n    routing.transport: lmtp\n    smtp.next_hop: \"unix:"+filepath.Join(e.dir, "lmtp.sock")+"\"\n")
+	next = mustReplace(next, "queue.initial_interval: \"1m\"", "queue.initial_interval: \"2s\"")
+	next = mustReplace(next, "smtp.max_parallel: 4", "smtp.max_parallel: 2")
+	e.writeConfig(t, next)
+
+	d := &desk{t: t, bin: build(t), config: e.config}
+
+	// Everything behind receive first, so that no recipient takes a route its
+	// next role does not know.
+	for _, r := range []string{"deliver", "queue", "cleanup", "receive"} {
+		d.must(r, "activate", "--generation", "1", "--reason", "new route")
+	}
+
+	d.revision()
+
+	old := e.smtp
+	e.smtp = fmt.Sprintf("127.0.0.1:%d", port)
+	expect(t, e.sendTo(t, "user@fresh.example.test", "new route"), "250 ")
+
+	e.lmtp.waitSubjects(t, map[string]bool{"new route": true})
+
+	e.smtp = old
+	expect(t, e.sendTo(t, "user@example.test", "same port, other listener"), "250 ")
+}
+
 // desk asks the roles of an instance through their programs.
 type desk struct {
 	t           *testing.T

@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -191,6 +192,10 @@ type Service struct {
 	gens  *generation.Set[gen]
 	links *links // connections kept between transactions (M11.2)
 	hosts *exchangers
+	slots slots
+	// own are the inputs of the active configuration: a new one is no target
+	// from the next connection on, for older attempts too.
+	own atomic.Pointer[own]
 	// closed is a test hook called when a generation closed.
 	closed func(id uint64)
 }
@@ -215,6 +220,7 @@ type gen struct {
 	// revision names the configuration in each attempt's record (M16.1).
 	revision string
 	instance config.Instance // whose maps an operator may ask
+	self     Self            // who this instance is on an exchanger route; the start's is in Config.MX
 }
 
 // Update is a reload's part for the deliver service.
@@ -233,11 +239,21 @@ type Update struct {
 	Lua       *luaStages
 	Revision  string
 	Instance  config.Instance
+	Parallel  int // smtp.max_parallel; 0 keeps the slots
 }
 
 // Activate makes u the generation of new attempts.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, senders: u.Senders, maps: u.Maps, limits: u.LimitMaps, policies: u.Policies, tlsProfiles: u.Profiles, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua, revision: u.Revision, instance: u.Instance})
+	defer s.slots.resize(u.Parallel)
+
+	inputs := ownEndpoints(u.Instance)
+	s.own.Store(&inputs)
+
+	if g := s.cfg.RelayGate; g != nil {
+		g.own.Store(&inputs)
+	}
+
+	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, senders: u.Senders, maps: u.Maps, limits: u.LimitMaps, policies: u.Policies, tlsProfiles: u.Profiles, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua, revision: u.Revision, instance: u.Instance, self: selfOf(u.Instance)})
 }
 
 // askMap answers an operator's question to a map of the active generation.
@@ -285,10 +301,11 @@ func connectTimed(ctx context.Context, network string, dial func(context.Context
 // New returns a service.
 func New(cfg Config) *Service {
 	s := &Service{}
+	s.own.Store(&cfg.Own)
 
 	if cfg.Dial == nil {
 		cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			return cfg.Own.dialer(netip.Addr{}).DialContext(ctx, network, address)
+			return s.own.Load().dialer(netip.Addr{}).DialContext(ctx, network, address)
 		}
 	}
 
@@ -298,7 +315,7 @@ func New(cfg Config) *Service {
 
 	if cfg.DialFrom == nil {
 		cfg.DialFrom = func(ctx context.Context, local netip.Addr, network, address string) (net.Conn, error) {
-			return cfg.Own.dialer(local).DialContext(ctx, network, address)
+			return s.own.Load().dialer(local).DialContext(ctx, network, address)
 		}
 	}
 
@@ -357,20 +374,15 @@ func New(cfg Config) *Service {
 // that aborts the attempt, after it the outcome is uncertain. hard must
 // end no earlier than ctx.
 func (s *Service) Run(ctx, hard context.Context) error {
-	var wg sync.WaitGroup
-
-	for range s.cfg.Parallel {
-		wg.Go(func() { s.slot(ctx, hard) })
-	}
-
-	wg.Wait()
+	s.slots.run(s.cfg.Parallel, func(goOn func() bool) { s.slot(ctx, hard, goOn) })
 	s.links.shut()
 
 	return nil
 }
 
-// slot reserves and runs one attempt at a time until ctx ends.
-func (s *Service) slot(ctx, hard context.Context) {
+// slot reserves and runs one attempt at a time until ctx ends or fewer slots are
+// wanted.
+func (s *Service) slot(ctx, hard context.Context, goOn func() bool) {
 	var q *queueConn
 
 	h := &hand{links: s.links}
@@ -382,7 +394,7 @@ func (s *Service) slot(ctx, hard context.Context) {
 		}
 	}()
 
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && goOn() {
 		if q == nil {
 			c, err := s.dialQueue(ctx)
 			if err != nil {

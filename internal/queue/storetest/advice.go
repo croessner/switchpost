@@ -85,3 +85,49 @@ func testRetryProfile(f *fixture) {
 		}
 	}
 }
+
+// testSetRetry (M16.3): a reload spaces the failures to come, of old jobs too, and
+// changes neither a time already set nor a job's attempt cap; an invalid schedule
+// is refused.
+func testSetRetry(f *fixture) {
+	t := f.t
+
+	fail := func(qid queue.QueueID) queue.RecipientInfo {
+		t.Helper()
+
+		l, err := f.s.Lease(f.ctx, queue.Candidate{QID: qid, Route: "a", Rcpts: []int{0}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := f.s.Report(f.ctx, queue.Token(l.Token), []queue.Result{{Outcome: queue.OutcomeDeferred, Code: 451}}); err != nil {
+			t.Fatal(err)
+		}
+
+		return f.job(qid).Rcpts[0]
+	}
+
+	_, qid := f.publish(envelope(1, "a"), body)
+	first := fail(qid)
+
+	next := queue.RetryPolicy{InitialInterval: time.Hour, MaxInterval: 6 * time.Hour, MaxAttempts: 1, MaxAge: 120 * time.Hour}
+
+	if err := f.s.SetRetry(queue.RetryPolicy{InitialInterval: -1}); err == nil {
+		t.Error("an invalid schedule was taken")
+	}
+
+	if err := f.s.SetRetry(next); err != nil {
+		t.Fatal(err)
+	}
+
+	if r := f.job(qid).Rcpts[0]; !r.Due.Equal(first.Due) {
+		t.Errorf("due %v, was %v", r.Due, first.Due)
+	}
+
+	f.advance(first.Due.Sub(f.now()))
+
+	want, _ := next.Delay(2, f.env.Rand)
+	if r := fail(qid); r.State != queue.StateDeferred || !r.Due.Equal(f.now().Add(want)) {
+		t.Errorf("%+v, want due in %v", r, want)
+	}
+}
