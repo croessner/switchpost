@@ -628,6 +628,11 @@ type Instance struct {
 	// AliasForwardAny (M5.3) lets an alias forward to any external
 	// domain through the relay host, like a Postfix virtual alias.
 	AliasForwardAny bool `cfg:"lookup.alias_forward_any,default=false,reload=next_transaction,view=receive"`
+	// AliasForwardReturn (M12.5) is the local part of the reverse-path every
+	// forwarded copy leaves with, at the domain of the received address. A
+	// failure behind the forward then comes back to that mailbox and never
+	// shows the originator the destination.
+	AliasForwardReturn string `cfg:"lookup.alias_forward_return,maxlen=64,reload=restart,view=queue"`
 	// AliasSelfTarget (M5.3) decides an alias that names itself among its
 	// targets (anna → anna, ben): loop (default) defers the RCPT like any
 	// loop; mailbox delivers to the address's own mailbox and expands the

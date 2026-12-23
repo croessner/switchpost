@@ -1972,6 +1972,68 @@ func TestExpandedReport(t *testing.T) {
 	}
 }
 
+// TestConfidentialForward (M12.5): with lookup.alias_forward_return a
+// forwarded copy leaves with a return address of the alias's domain and
+// without the originator's DSN parameters. The requested success report, and
+// one about a later refusal, come from here, name the alias and never the
+// destination; a bounce to the return address reaches its mailbox.
+func TestConfidentialForward(t *testing.T) {
+	e := startConfig(t, "1m", func(cfg, _ string) string {
+		return strings.Replace(cfg, `    core.hostname: "mx.example.test"`+"\n", `    core.hostname: "mx.example.test"`+`
+    routing.defaults:
+      routing.relayhost_ref: relay
+    lookup.alias_map_ref: aliases
+    lookup.alias_forward_domains: ["secret.test"]
+    lookup.alias_forward_return: forward-bounces
+    lookup.maps:
+      aliases:
+        lookup.type: static
+        lookup.entries:
+          "team@example.test": ["anna@secret.test"]
+          "gone@example.test": ["ben@secret.test"]
+`, 1)
+	})
+
+	e.relay.mu.Lock()
+	e.relay.rcpt = func(a string) string {
+		if strings.HasPrefix(a, "ben@") {
+			return "550 5.1.1 <ben@secret.test>: no such user at mx.secret.test"
+		}
+
+		return "250 2.1.5 ok"
+	}
+	e.relay.mu.Unlock()
+
+	for i, alias := range []string{"team@example.test", "gone@example.test"} {
+		c := e.dial()
+		expect(t, c.cmd("MAIL FROM:<sender@example.test> ENVID=E1"), "250 ")
+		expect(t, c.cmd("RCPT TO:<"+alias+"> NOTIFY=SUCCESS,FAILURE ORCPT=rfc822;"+alias), "250 ")
+		expect(t, c.cmd("DATA"), "354")
+		expect(t, c.cmd(message+"."), "250 2.0.0 Queued as ")
+
+		got := e.lmtp.wait(t, i+1)
+		d := got[len(got)-1]
+
+		if d.from != "" || !slices.Equal(d.to, []string{"sender@example.test"}) || !strings.Contains(d.data, "Final-Recipient: rfc822; "+alias) {
+			t.Errorf("%s: report from %q to %v\n%s", alias, d.from, d.to, d.data)
+		}
+
+		if strings.Contains(d.data, "secret.test") {
+			t.Errorf("%s: the report shows the destination\n%s", alias, d.data)
+		}
+	}
+
+	if d := e.relay.wait(t, 1)[0]; d.from != "forward-bounces@example.test" || !slices.Equal(d.to, []string{"anna@secret.test"}) {
+		t.Errorf("forwarded from %q to %v", d.from, d.to)
+	}
+
+	expect(t, send(t, e.dial(), "", []string{"forward-bounces@example.test"}, message), "250 ")
+
+	if got := e.lmtp.wait(t, 3); !slices.Equal(got[2].to, []string{"forward-bounces@example.test"}) {
+		t.Errorf("bounce went to %v", got[2].to)
+	}
+}
+
 // TestSoftBounce (M3.5 WP-6b): with core.soft_bounce, a relay refusal at
 // RCPT is 450 4.7.1, and a permanent refusal by the next hop is retried
 // instead of bounced: the second attempt delivers and the sender gets no

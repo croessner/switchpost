@@ -73,7 +73,12 @@ type Config struct {
 	// empty revises nothing (dkim2.forward, M3.5 WP-7c4b). FinalRoutes
 	// name the routes of final delivery, whose copies are never revised.
 	ForwardReturn string
-	FinalRoutes   map[string]bool
+	// AliasReturn is the same local part for every forwarded copy, signed
+	// or not, which hides its destination from the originator
+	// (lookup.alias_forward_return, M12.5); empty forwards with the
+	// received reverse-path.
+	AliasReturn string
+	FinalRoutes map[string]bool
 	// SRSModes are the srsmail routes' forwarding modes; publication
 	// records the return routes its recipients take and the redirect
 	// routes its alias forwards take (M6.1).

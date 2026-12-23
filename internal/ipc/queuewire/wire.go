@@ -721,6 +721,11 @@ type Lease struct {
 	// received address on an onward route (dkim2.forward, M3.5 WP-7c4b).
 	// An older deliver refuses the field.
 	Revise *Revision `json:"revise,omitempty"`
+	// Return is the reverse-path a forwarded copy leaves with instead of
+	// From, without the originator's DSN parameters, so that no later hop
+	// tells the originator where it went (lookup.alias_forward_return,
+	// M12.5). An older deliver refuses the field.
+	Return string `json:"return,omitempty"`
 }
 
 // Revision is what deliver needs to revise a forwarded copy: the

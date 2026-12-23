@@ -69,6 +69,32 @@ func (s *Service) revision(j queue.Job, c *queue.Candidate) *queuewire.Revision 
 	return nil
 }
 
+// aliasReturn is the reverse-path of a forwarded copy whose destination the
+// originator must not learn (RFC 3461 §5.2.7.4), and narrows c to that copy;
+// "" keeps the received one. The null reverse-path stays: nobody gets a
+// bounce to it. A recipient the originator also addressed directly hides
+// nothing.
+func (s *Service) aliasReturn(j queue.Job, c *queue.Candidate) string {
+	if s.cfg.AliasReturn == "" || j.Env.Report != nil || j.Env.From == "" || j.Env.Prepared || c.Hidden || s.cfg.FinalRoutes[c.Route] || s.cfg.SRSModes[c.Route] != "" {
+		return ""
+	}
+
+	for k, i := range c.Rcpts {
+		r := j.Env.Recipients[i]
+
+		vias := visible(r)
+		if len(vias) == 0 || slices.ContainsFunc(vias, func(v queue.Via) bool { return sameMailbox(v.Address, r.Effective) }) {
+			continue
+		}
+
+		keepOnly(c, k)
+
+		return s.cfg.AliasReturn + "@" + domainOf(vias[0].Address)
+	}
+
+	return ""
+}
+
 // forwards lists the onward forwards: one-to-one, and all. One pass
 // counts the recipients each received RCPT leads to.
 func (s *Service) forwards(env queue.Envelope) (ones, onward []int) {

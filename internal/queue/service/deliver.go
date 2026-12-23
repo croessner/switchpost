@@ -367,6 +367,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		}
 
 		rev := s.revision(j, &c)
+		back := s.aliasReturn(j, &c)
 
 		l, err := st.Lease(ctx, c)
 		if errors.Is(err, queue.ErrNotDue) {
@@ -393,7 +394,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		w.Unadmitted = unadmitted
 
 		s.traceLease(ctx, &w, j, l)
-		w.Sign, w.Revise = sign, rev
+		w.Sign, w.Revise, w.Return = sign, rev, back
 
 		return w, true, nil
 	}

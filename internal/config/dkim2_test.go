@@ -46,6 +46,8 @@ func TestDKIM2Daemon(t *testing.T) {
 		"private and reports":        {"http://127.0.0.1:9080\"\n", "https://10.0.0.2:8443\"\n      dkim2.sign_reports: true\n", CodeConflict, p + "dkim2.sign_reports"},
 		"private in cleartext":       {"http://127.0.0.1:9080", "http://10.0.0.2:8443", CodeInvalidValue, p + "dkim2.endpoint"},
 		"null sender without sign":   {"      dkim2.sign: true\n", "      dkim2.null_sender_accounts: [mailbox]\n", CodeConflict, p + "dkim2.null_sender_accounts"},
+		"alias return without map":   {"    dkim2.daemon:\n", "    lookup.alias_forward_return: back\n    dkim2.daemon:\n", CodeConflict, in + "lookup.alias_forward_return"},
+		"alias return not an atom":   {"    dkim2.daemon:\n", "    lookup.alias_forward_return: \"a b\"\n    dkim2.daemon:\n", CodeInvalidValue, in + "lookup.alias_forward_return"},
 		"path":                       {"http://127.0.0.1:9080", "http://127.0.0.1:9080/v1", CodeInvalidValue, p + "dkim2.endpoint"},
 		"no port":                    {"http://127.0.0.1:9080", "http://127.0.0.1", CodeInvalidValue, p + "dkim2.endpoint"},
 		"port zero":                  {"http://127.0.0.1:9080", "http://127.0.0.1:0", CodeInvalidValue, p + "dkim2.endpoint"},

@@ -146,7 +146,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 - [x] **M12.2** Partner TLS: the policy map (`smtp.policy_map_ref`, `smtp.tls_profiles`), `tls_policy: fingerprint` with SPKI pins, and `verify` on MX routes.
 - [x] **M12.3** DANE and MTA-STS: the durable policy cache shared through PostgreSQL, a resolver cache, the local DNSSEC validator, and TLSA and STS evidence in the attempt record.
 - [x] **M12.4** TLS-RPT: reports by mail, the replicated service on PostgreSQL, and receiving reports, which stays off by default.
-- [ ] **M12.5** DKIM2: propagation of received signed reports, the TLS mode passed to the daemon, and signing of other null-sender mail. Also the confidential forwarding profile.
+- [x] **M12.5** DKIM2: propagation of received signed reports, the TLS mode passed to the daemon, and signing of other null-sender mail. Also the confidential forwarding profile.
 
 **Exit evidence.** Route choice and failover reproduced from the recorded decision, no downgrade on any fallback path, and one report per policy domain and period across TLS-RPT replicas.
 

@@ -1305,6 +1305,16 @@ func validateForwardAny(in Instance, ip Path, fail func(Code, Path, string, ...S
 	case in.AliasMap == "" || in.RoutingDefaults.RelayHost == "":
 		fail(CodeConflict, ip.Child("lookup.alias_forward_any"), "lookup.alias_map_ref and routing.defaults routing.relayhost_ref, which carries the forwarded mail")
 	}
+
+	switch ret := in.AliasForwardReturn; {
+	case ret == "":
+	case !dotAtom.MatchString(ret):
+		fail(CodeInvalidValue, ip.Child("lookup.alias_forward_return"), "the local part of the return address, a dot-atom such as forward-bounces")
+	case in.AliasMap == "":
+		fail(CodeConflict, ip.Child("lookup.alias_forward_return"), "lookup.alias_map_ref")
+	case in.DKIM2.Enabled && in.DKIM2.Forward && in.DKIM2.ForwardReturn != ret:
+		fail(CodeConflict, ip.Child("lookup.alias_forward_return"), "the same local part as dkim2.forward_return")
+	}
 }
 
 // accessWant describes a valid access value.

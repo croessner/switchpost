@@ -274,3 +274,63 @@ func TestFitsFrame(t *testing.T) {
 		t.Fatal("escaped revision over the bound fits")
 	}
 }
+
+// TestAliasReturn (M12.5): every forwarded copy gets the return address at
+// its received domain, alone in its lease, submitted mail included; what
+// hides no destination, or has no originator to hide it from, keeps its
+// reverse-path.
+func TestAliasReturn(t *testing.T) {
+	svc := &Service{cfg: Config{AliasReturn: "back", FinalRoutes: map[string]bool{"local": true}, SRSModes: map[string]string{"srs": "redirect"}}}
+	via := func(as ...string) (out []queue.Via) {
+		for i, a := range as {
+			out = append(out, queue.Via{Origin: i, Address: a})
+		}
+
+		return out
+	}
+
+	for name, tc := range map[string]struct {
+		vias []queue.Via
+		edit func(*queue.Envelope)
+		cand func(*queue.Candidate)
+		want string
+	}{
+		"a forward":             {via("Team@Here.test"), nil, nil, "back@here.test"},
+		"submitted":             {via("team@here.test"), func(e *queue.Envelope) { e.Account = "acct" }, nil, "back@here.test"},
+		"two aliases":           {via("team@here.test", "all@here.test"), nil, nil, "back@here.test"},
+		"addressed as well":     {via("team@here.test", "bob@far.test"), nil, nil, ""},
+		"no forward":            {via("bob@FAR.test"), nil, nil, ""},
+		"a null reverse-path":   {via("team@here.test"), func(e *queue.Envelope) { e.From = "" }, nil, ""},
+		"a report":              {via("team@here.test"), func(e *queue.Envelope) { e.Report = &queue.ReportOf{QueueID: "Q"} }, nil, ""},
+		"prepared by srsmail":   {via("team@here.test"), func(e *queue.Envelope) { e.Prepared = true }, nil, ""},
+		"an automatic copy":     {via("team@here.test"), nil, func(c *queue.Candidate) { c.Hidden = true }, ""},
+		"a mailbox":             {via("team@here.test"), nil, func(c *queue.Candidate) { c.Route = "local" }, ""},
+		"on an srsmail route":   {via("team@here.test"), nil, func(c *queue.Candidate) { c.Route = "srs" }, ""},
+		"without any path left": {nil, nil, nil, ""},
+	} {
+		e := queue.Envelope{From: "a@origin.test", Recipients: []queue.Recipient{
+			{Effective: "plain@far.test", Via: via("plain@far.test")}, {Effective: "bob@far.test", Via: tc.vias},
+		}}
+		if tc.edit != nil {
+			tc.edit(&e)
+		}
+
+		c := queue.Candidate{Route: "relay", Rcpts: []int{0, 1}, Addrs: []string{"plain@far.test", "bob@far.test"}}
+		if tc.cand != nil {
+			tc.cand(&c)
+		}
+
+		rcpts := []int{0, 1}
+		if tc.want != "" {
+			rcpts = []int{1}
+		}
+
+		if got := svc.aliasReturn(queue.Job{Env: e}, &c); got != tc.want || !slices.Equal(c.Rcpts, rcpts) {
+			t.Errorf("%s: %q for %v", name, got, c.Rcpts)
+		}
+	}
+
+	if got := (&Service{}).aliasReturn(queue.Job{Env: queue.Envelope{From: "a@b.test"}}, &queue.Candidate{}); got != "" {
+		t.Errorf("switched off: %q", got)
+	}
+}

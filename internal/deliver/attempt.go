@@ -397,6 +397,10 @@ func (a *run) deliver(ctx context.Context) []queuewire.Result {
 		return a.all(queuewire.OutcomeFailed, "client.address")
 	}
 
+	if !a.returnTo(&env) {
+		return a.all(queuewire.OutcomeDeferred, "client.address")
+	}
+
 	results := make([]queuewire.Result, len(a.l.Recipients))
 	// An srsmail route binds no recipient before it read the marker,
 	// also when a hook defers every recipient first (viaSRSMail).
@@ -645,6 +649,22 @@ func (a *run) authWarn(res smtp.Result) {
 
 	a.authWarned = true
 	a.s.cfg.Log.Warn("outbound session failed before the service login completed", "queue_id", a.l.QueueID, "route", a.l.Route, "stage", stage, "code", rr.Reply.Code)
+}
+
+// returnTo gives a forwarded copy the reverse-path the queue chose, without
+// the originator's DSN parameters: a success report it asked for comes from
+// the queue (RFC 3461 §5.2.7.4). false means that the path cannot be read.
+func (a *run) returnTo(env *smtp.Envelope) bool {
+	if a.l.Return == "" {
+		return true
+	}
+
+	p, ok := path(a.l.Return, false)
+	if ok {
+		env.From, env.Ret, env.EnvID, a.revised = p, "", "", true
+	}
+
+	return ok
 }
 
 // dsn lists the DSN parameters the queue derived for the recipients

@@ -905,6 +905,9 @@ core.instances:
     # Proposal: external domains an alias may forward to, routed via the relay host.
     # An external target elsewhere defers the RCPT (451 4.3.0) and raises an alarm.
     # lookup.alias_forward_domains: ["partner.example"]  # draft
+    # Forwarded copies leave with forward-bounces@<alias domain>, so nobody tells the originator the destination
+    # (M12.5). Deliver that address to a mailbox somebody reads.
+    # lookup.alias_forward_return: forward-bounces
     # M5.3: lookup.alias_forward_any: true forwards to every external domain instead, like a Postfix
     # virtual alias; it needs routing.defaults routing.relayhost_ref and excludes the domain list.
     # M5.3: an alias that names itself (team → team, anna) delivers to its own mailbox, like Postfix;
