@@ -14,8 +14,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	lua "github.com/yuin/gopher-lua"
-	"github.com/yuin/gopher-lua/parse"
+	lua "github.com/croessner/gopher-lua-jit"
+	"github.com/croessner/gopher-lua-jit/parse"
 )
 
 // Limits bound one invocation; the process limits of the worker bound

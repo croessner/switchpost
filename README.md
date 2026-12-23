@@ -14,7 +14,7 @@ cd switchpost
 make build
 ```
 
-The programs are then in `bin/`: one for each role, such as `bin/switchpost-receive`, and the tools beside them. Without `make`, `go build -o bin/ ./cmd/...` does the same but for the version stamp. A bare `go build` in the top directory finds no program there; they are below `cmd/`.
+The programs are then in `bin/`: one for each role, such as `bin/switchpost-receive`, and the tools beside them. Without `make`, `go build -o bin/ ./cmd/...` does the same but for the version stamp. A bare `go build` in the top directory finds no program there; they are below `cmd/`. Without a checkout, `go install github.com/croessner/switchpost/cmd/...@latest` puts them into Go's `bin` directory.
 
 The module needs Go 1.27.5. Go 1.21 and later fetch that version on their own, unless `GOTOOLCHAIN=local` forbids it. Linux and macOS run all roles. The programs also compile for FreeBSD, but the roles refuse to talk to each other there, because the check of the peer's user is not implemented for it. Windows is not supported.
 

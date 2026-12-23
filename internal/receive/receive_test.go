@@ -60,7 +60,7 @@ func instance(run string) config.Instance {
 	var ic config.Instance
 
 	ic.Hostname, ic.Postmaster, ic.RuntimeDirectory = "mx.example.test", "admin@example.test", run
-	ic.MaxConnections = 10
+	ic.MaxConnections, ic.MaxHandshakes = 10, 100
 	ic.Listeners = map[string]config.Listener{"mx": {Protocol: "smtp", Addresses: []string{"127.0.0.1"}, Port: 25, MaxConnections: 10}}
 	ic.Limits = config.SessionLimits{MaxMessageBytes: 1 << 20, MaxAcceptedRecipients: 100, MaxDataLineBytes: 1000, MaxSessionMessages: 10, MaxCommandBufferBytes: 16384, MaxPipelinedCommands: 32}
 	ic.Timeouts = config.SessionTimeouts{Command: config.Duration(5 * time.Second), Data: config.Duration(5 * time.Second), Session: config.Duration(time.Minute)}

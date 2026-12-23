@@ -77,7 +77,7 @@ Each node verifies the signed manifest with content digests and local secret ref
 
 ## Lua library assessment
 
-Inspected locally on December 16, 2026. In `go.mod` line 195, Nauthilus replaces the import path `github.com/yuin/gopher-lua` with `github.com/croessner/gopher-lua-jit v0.2.2`. The local checkout’s `gopher-lua-jit/go.mod` retains the original module name. This review used the Go module cache for v0.2.2. SwitchPost uses the same version (`go.mod`).
+Inspected locally on December 16, 2026. In `go.mod` line 195, Nauthilus replaces the import path `github.com/yuin/gopher-lua` with `github.com/croessner/gopher-lua-jit v0.2.2`. The local checkout’s `gopher-lua-jit/go.mod` retains the original module name. This review used the Go module cache for v0.2.2. SwitchPost uses the same code under the fork's own module path, v0.2.2-standalone (`go.mod`).
 
 The fork is a Go runtime with its own optional native compiler. Integration requires no binding to the separate LuaJIT C runtime. Among other features, Nauthilus uses precompiled prototypes, a fresh restricted state, explicit library selection and a context in `server/lualib/policyprovider/script.go`.
 

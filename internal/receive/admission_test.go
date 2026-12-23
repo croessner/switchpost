@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -464,8 +465,19 @@ func TestAdmissionConnections(t *testing.T) {
 
 	_ = a.c.Close()
 
-	// The third start of the window: a place is free again.
-	d := dial(t, addrs["mx"])
+	// The server frees the place once it sees the end, and counts no start of a
+	// connection it refuses for the open ones: the third start.
+	d := dialRaw(t, addrs["mx"])
+	for deadline := time.Now().Add(5 * time.Second); ; d = dialRaw(t, addrs["mx"]) {
+		if r := d.reply(); strings.HasPrefix(r, "220") {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("no free place: %q", r)
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
 	expect(t, d.cmd("NOOP"), "250")
 	_ = d.c.Close()
 

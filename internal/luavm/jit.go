@@ -4,7 +4,7 @@ import (
 	"errors"
 	"runtime"
 
-	lua "github.com/yuin/gopher-lua"
+	lua "github.com/croessner/gopher-lua-jit"
 )
 
 // qualified are the platforms whose native code passes make lua-jit-qual: the

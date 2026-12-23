@@ -22,7 +22,7 @@ import (
 	"runtime/debug"
 	"time"
 
-	lua "github.com/yuin/gopher-lua"
+	lua "github.com/croessner/gopher-lua-jit"
 
 	"github.com/croessner/switchpost/internal/buildinfo"
 	"github.com/croessner/switchpost/internal/luaapi"

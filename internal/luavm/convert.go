@@ -7,7 +7,7 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	lua "github.com/yuin/gopher-lua"
+	lua "github.com/croessner/gopher-lua-jit"
 )
 
 // maxExact is the largest integer a result may carry (2^53−1).

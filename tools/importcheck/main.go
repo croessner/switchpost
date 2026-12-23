@@ -54,8 +54,8 @@ var thirdParty = map[string][]string{
 	"internal/yamlsrc":   {"go.yaml.in/yaml/v4"},
 	// Only the Lua VM wrapper, run by switchpost-lua alone, imports the
 	// interpreter (ARCHITECTURE "Isolation and failure contract").
-	"internal/luavm":     {"github.com/yuin/gopher-lua", "github.com/yuin/gopher-lua/parse"},
-	"cmd/switchpost-lua": {"github.com/yuin/gopher-lua"},
+	"internal/luavm":     {"github.com/croessner/gopher-lua-jit", "github.com/croessner/gopher-lua-jit/parse"},
+	"cmd/switchpost-lua": {"github.com/croessner/gopher-lua-jit"},
 	// Only the PostgreSQL store talks to the database driver.
 	"internal/dnsres":  {"golang.org/x/net/dns/dnsmessage"},
 	"internal/deliver": {"golang.org/x/net/idna"},
