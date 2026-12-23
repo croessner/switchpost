@@ -69,6 +69,9 @@ func (d servedDomain) destination() string {
 type domainMemo struct {
 	gen *rules // the generation that gave the answers
 	m   map[string]servedDomain
+	// asked holds what recipient services said in this transaction, by service
+	// and key: a base address has one answer for all its extensions.
+	asked map[string]lookup.Recipient
 }
 
 // compileDomainEntries builds the ordered inbound domain entries of ic
@@ -129,7 +132,7 @@ func (r *rules) resolve(ctx context.Context, f sessionFacts, addr string) (serve
 		return sd, false
 	}
 
-	sd, key, failed := r.askEntries(ctx, addr)
+	sd, key, failed := r.askEntries(ctx, f, addr)
 	if failed {
 		return servedDomain{}, true
 	}
@@ -145,7 +148,7 @@ func (r *rules) resolve(ctx context.Context, f sessionFacts, addr string) (serve
 
 // askEntries asks the entries in order. key is what the answer holds for: the domain,
 // or the address once a recipient service had a word.
-func (r *rules) askEntries(ctx context.Context, addr string) (sd servedDomain, key string, failed bool) {
+func (r *rules) askEntries(ctx context.Context, f sessionFacts, addr string) (sd servedDomain, key string, failed bool) {
 	domain := domainOf(addr)
 	key = domain
 
@@ -155,7 +158,7 @@ func (r *rules) askEntries(ctx context.Context, addr string) (sd servedDomain, k
 		if e.service != nil {
 			key = addressKey(addr)
 
-			if served, failed = r.askService(ctx, e, addr, served); failed || served.served {
+			if served, failed = r.askService(ctx, f.domains, e, addr, served); failed || served.served {
 				return served, key, failed
 			}
 
@@ -195,14 +198,14 @@ func (r *rules) askEntries(ctx context.Context, addr string) (sd servedDomain, k
 // askService asks a recipient service for addr and, where it does not know it, for the
 // address without its extension, as a recipients map is asked. Every part of the answer
 // comes from that one call.
-func (r *rules) askService(ctx context.Context, e domainEntry, addr string, served servedDomain) (servedDomain, bool) {
-	rcpt, ok := r.serviceAnswer(ctx, e, recipientKey(addr))
+func (r *rules) askService(ctx context.Context, m *domainMemo, e domainEntry, addr string, served servedDomain) (servedDomain, bool) {
+	rcpt, ok := r.serviceAnswer(ctx, m, e, recipientKey(addr))
 	if !ok {
 		return servedDomain{}, true
 	}
 
 	if base, ext, split := r.extension(addr); split && rcpt.Status == lookup.UnknownRecipient {
-		if rcpt, ok = r.serviceAnswer(ctx, e, recipientKey(base)); !ok {
+		if rcpt, ok = r.serviceAnswer(ctx, m, e, recipientKey(base)); !ok {
 			return servedDomain{}, true
 		}
 
@@ -235,7 +238,12 @@ var recipientNames = map[lookup.RecipientStatus]string{
 	lookup.NotServed: "domain_not_served", lookup.UnknownRecipient: "unknown_recipient", lookup.ValidRecipient: "valid", lookup.AliasRecipient: "alias",
 }
 
-func (r *rules) serviceAnswer(ctx context.Context, e domainEntry, key string) (lookup.Recipient, bool) {
+// serviceAnswer is what the service says about key, once in a transaction.
+func (r *rules) serviceAnswer(ctx context.Context, m *domainMemo, e domainEntry, key string) (lookup.Recipient, bool) {
+	if rcpt, ok := m.said(e.name, key); ok {
+		return rcpt, true
+	}
+
 	rcpt, res := e.service.ResolveRecipient(ctx, key)
 
 	d := manage.Decision{Kind: "lookup", Map: e.name, About: key, Result: recipientNames[rcpt.Status]}
@@ -246,7 +254,13 @@ func (r *rules) serviceAnswer(ctx context.Context, e domainEntry, key string) (l
 
 	journalOf(ctx).add(d)
 
-	return rcpt, !res.Failed()
+	if res.Failed() {
+		return rcpt, false
+	}
+
+	m.say(e.name, key, rcpt)
+
+	return rcpt, true
 }
 
 // staticServed is the answer of the static entries alone.
@@ -293,7 +307,7 @@ func (r *rules) isServed(ctx context.Context, f sessionFacts, addr string) (serv
 // between two transactions of a session takes effect at the next one.
 func (m *domainMemo) scope(r *rules) {
 	if m != nil && m.gen != r {
-		m.gen, m.m = r, nil
+		m.gen, m.m, m.asked = r, nil, nil
 	}
 }
 
@@ -319,7 +333,32 @@ func addressKey(addr string) string { return "<" + foldDomain(addr) + ">" }
 func (m *domainMemo) transaction() {
 	if m != nil {
 		maps.DeleteFunc(m.m, func(k string, _ servedDomain) bool { return strings.HasPrefix(k, "<") })
+		m.asked = nil
 	}
+}
+
+func (m *domainMemo) said(service, key string) (lookup.Recipient, bool) {
+	if m == nil {
+		return lookup.Recipient{}, false
+	}
+
+	rcpt, ok := m.asked[service+" "+key]
+	rcpt.Targets = slices.Clone(rcpt.Targets) // an extension changes the caller's
+
+	return rcpt, ok
+}
+
+func (m *domainMemo) say(service, key string, rcpt lookup.Recipient) {
+	if m == nil {
+		return
+	}
+
+	if m.asked == nil {
+		m.asked = map[string]lookup.Recipient{}
+	}
+
+	rcpt.Targets = slices.Clone(rcpt.Targets)
+	m.asked[service+" "+key] = rcpt
 }
 
 // put keeps an answer; false when the session holds too many. Without a

@@ -704,9 +704,11 @@ type Publish struct {
 	SHA256         string `json:"sha256"`
 }
 
-// Released answers Publish.
+// Released answers Publish. Replayed: an earlier publication of the same
+// prepared copy or native submission has this queue ID.
 type Released struct {
-	QueueID string `json:"queue_id"`
+	QueueID  string `json:"queue_id"`
+	Replayed bool   `json:"replayed,omitempty"`
 }
 
 // Abort makes an acceptance unpublishable.

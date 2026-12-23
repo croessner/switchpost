@@ -63,7 +63,10 @@ func Target(cfg Config, from, discard string) (queue.MoveTarget, error) {
 		return nil, err
 	}
 
-	if len(s.st.Jobs) > 0 || len(s.st.Accs) > 0 {
+	s.st.pruneSubmissions(s.now())
+
+	// A submission's record protects against a second delivery without its job.
+	if len(s.st.Jobs) > 0 || len(s.st.Accs) > 0 || len(s.st.Submissions) > 0 {
 		_ = s.Close()
 
 		return nil, fmt.Errorf("%s holds a queue already", cfg.Dir)

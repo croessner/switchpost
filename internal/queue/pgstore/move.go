@@ -104,7 +104,7 @@ func Target(ctx context.Context, cfg Config, from, discard string) (queue.MoveTa
 
 		if phase.Phase == "" {
 			var used bool
-			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM sp_job WHERE namespace = $1) OR EXISTS (SELECT 1 FROM sp_acceptance WHERE namespace = $1)", s.cfg.Namespace).Scan(&used); err != nil {
+			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM sp_job WHERE namespace = $1) OR EXISTS (SELECT 1 FROM sp_acceptance WHERE namespace = $1) OR EXISTS (SELECT 1 FROM sp_submission WHERE namespace = $1)", s.cfg.Namespace).Scan(&used); err != nil {
 				return err
 			}
 

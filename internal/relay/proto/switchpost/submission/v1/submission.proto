@@ -9,7 +9,7 @@
 // account, the envelope, the time of the first dispatch and a reference to the
 // unchangeable message, and every repetition carries the same values. After an
 // error without a SubmitResponse the outcome is open: the service repeats the
-// job, which tells it.
+// job, one call at a time, which tells it.
 syntax = "proto3";
 
 package switchpost.submission.v1;

@@ -823,7 +823,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 
 		m.outcome = outcomeReleased
 
-		return reply(m.c, cleanupwire.OpReleased, cleanupwire.Released{QueueID: r.QueueID})
+		return reply(m.c, cleanupwire.OpReleased, cleanupwire.Released{QueueID: r.QueueID, Replayed: r.Replayed})
 	case err == nil && op == queuewire.OpError && code == queuewire.CodeAborted:
 		return reply(m.c, cleanupwire.OpAborted, nil)
 	case err == nil && op == queuewire.OpError && quotaRefusal[code] != "":

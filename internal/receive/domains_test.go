@@ -238,9 +238,20 @@ func TestRecipientServiceView(t *testing.T) {
 		t.Errorf("asked %s", got)
 	}
 
+	// The base address has one answer for every extension and spelling.
+	svc.asked = nil
+
 	s.Mail(t.Context(), from)
 
-	if rp := s.Rcpt(t.Context(), smtp.RcptTo{Path: path("loop", "dyn.test")}); rp.Code != 0 || len(s.rcpts) != 1 {
+	for _, local := range []string{"anna+work", "anna", "Anna+x", "ANNA"} {
+		s.Rcpt(t.Context(), smtp.RcptTo{Path: path(local, "dyn.test")})
+	}
+
+	if got := strings.Join(svc.asked, " "); got != "anna+work@dyn.test anna@dyn.test anna+x@dyn.test" {
+		t.Errorf("asked %s", got)
+	}
+
+	if rp := s.Rcpt(t.Context(), smtp.RcptTo{Path: path("loop", "dyn.test")}); rp.Code != 0 || s.rcpts[len(s.rcpts)-1].Effective != "loop@dyn.test" {
 		t.Errorf("an alias with its own mailbox: %+v %v", rp, s.rcpts)
 	}
 

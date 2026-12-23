@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -27,9 +29,20 @@ type Submission interface {
 	// Admit resolves the account and decides the envelope. A refusal of all is
 	// one reply; the others are in the order of the recipients.
 	Admit(ctx context.Context, b *submissionv1.Begin, id *queuewire.Submission) (all smtp.Reply, rcpts []smtp.Reply)
-	// Content is that of Session.
-	Content(ctx context.Context, body io.Reader) (rp smtp.Reply, queueID string, known bool)
+	// Content takes the message for all recipients.
+	Content(ctx context.Context, body io.Reader) SubmitResult
 	Close()
+}
+
+// SubmitResult is the outcome of a submission's content.
+type SubmitResult struct {
+	Reply   smtp.Reply
+	QueueID string
+	// Known is false when the publication could not be resolved.
+	Known bool
+	// Replayed: the queue had the job already. Stale: it had none, and the
+	// time for a first acceptance ended meanwhile.
+	Replayed, Stale bool
 }
 
 // SubmitConfig configures the native submission service of one instance.
@@ -47,7 +60,8 @@ type SubmitConfig struct {
 	Now       func() time.Time
 	Log       *slog.Logger
 	// OnSubmit counts a finished submission by its result: accepted, replayed,
-	// refused, conflict, stale, busy, unknown or error.
+	// refused, conflict, stale, busy (too many, or the job under way), unknown or
+	// error.
 	OnSubmit func(result string, took time.Duration)
 }
 
@@ -58,7 +72,10 @@ type SubmitGeneration struct {
 	Open     func(ctx context.Context, s *Service) Submission
 	// Retain is how long the record outlives the job, Idle the longest wait for
 	// a part of the message.
-	Retain, Idle  time.Duration
+	Retain, Idle time.Duration
+	// Settle is how long a publication may still succeed after the call that
+	// began it has gone without knowing.
+	Settle        time.Duration
 	MaxBytes      int64
 	MaxRecipients int
 	MaxLine       int
@@ -71,11 +88,69 @@ type SubmitServer struct {
 
 	cfg SubmitConfig
 	door
+
+	started time.Time
+	mu      sync.Mutex
+	// jobs holds the submissions under way, and those whose last call ended
+	// without knowing until its publication can no longer succeed.
+	jobs map[string]submitted
+}
+
+type submitted struct {
+	running bool
+	open    time.Time
 }
 
 // NewSubmitServer returns a server for registration with a grpc.Server.
 func NewSubmitServer(c SubmitConfig) *SubmitServer {
-	return &SubmitServer{cfg: c, door: newDoor(c.MaxActive, c.Log)}
+	return &SubmitServer{cfg: c, door: newDoor(c.MaxActive, c.Log), started: c.Now(), jobs: map[string]submitted{}}
+}
+
+// begin admits one call for a job at a time.
+func (s *SubmitServer) begin(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.cfg.Now()
+
+	maps.DeleteFunc(s.jobs, func(_ string, j submitted) bool { return !j.running && !now.Before(j.open) })
+
+	j := s.jobs[id]
+	if j.running {
+		return false
+	}
+
+	j.running = true
+	s.jobs[id] = j
+
+	return true
+}
+
+// end closes a call; after one without a known outcome no other call's refusal
+// is final for as long as settle.
+func (s *SubmitServer) end(id string, known bool, settle time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j := s.jobs[id]
+	j.running = false
+
+	if !known {
+		j.open = s.cfg.Now().Add(settle)
+	}
+
+	s.jobs[id] = j
+}
+
+// settled reports that no earlier call for the job can still queue it, also
+// none of the process before this one.
+func (s *SubmitServer) settled(id *queuewire.Submission, settle time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.cfg.Now()
+
+	return !now.Before(s.jobs[id.ID].open) && (id.FirstDispatch.After(s.started) || now.Sub(s.started) >= settle)
 }
 
 // maxAhead is how far a first dispatch may lie in this clock's future.
@@ -124,7 +199,18 @@ func (s *SubmitServer) Submit(stream submitStream) error {
 
 	id := submissionOf(svc, b, g.Retain)
 
+	if !s.begin(id.ID) {
+		result = "busy"
+
+		return status.Error(codes.Unavailable, "the job is under way; repeat it")
+	}
+
+	known := false
+	defer func() { s.end(id.ID, known, g.Settle) }()
+
 	out, err := s.submit(ctx, g, svc, b, id, in)
+	known = !errors.Is(err, errOpen)
+
 	if err != nil {
 		if status.Code(err) == codes.Unavailable {
 			result = "unknown"
@@ -166,9 +252,31 @@ func (s *SubmitServer) submit(ctx context.Context, g SubmitGeneration, svc *Serv
 		return out, err
 	}
 
+	out, err := s.first(ctx, g, svc, b, id, in)
+	if err != nil || out.GetOutcome() == submissionv1.Outcome_OUTCOME_ACCEPTED {
+		return out, err
+	}
+
+	// Nothing was queued by this call. An earlier one may have been slower, here
+	// or at another server of the same queue.
+	if out, err := s.recorded(ctx, id); out != nil || err != nil {
+		return out, err
+	}
+
+	if !s.settled(id, g.Settle) {
+		return nil, errOpen
+	}
+
+	return out, nil
+}
+
+// first runs a submission that has no record.
+func (s *SubmitServer) first(ctx context.Context, g SubmitGeneration, svc *Service, b *submissionv1.Begin, id *queuewire.Submission, in *parts[*submissionv1.SubmitRequest]) (*submissionv1.SubmitResponse, error) {
+	stale := &submissionv1.SubmitResponse{Outcome: submissionv1.Outcome_OUTCOME_STALE}
+
 	switch {
-	case s.cfg.Now().Sub(id.FirstDispatch) > s.cfg.Claim:
-		return &submissionv1.SubmitResponse{Outcome: submissionv1.Outcome_OUTCOME_STALE}, nil
+	case s.cfg.Now().Sub(id.FirstDispatch) >= s.cfg.Claim:
+		return stale, nil
 	case b.GetLength() > uint64(g.MaxBytes): //nolint:gosec // a positive limit
 		return refused(replyTooBig), nil
 	case len(b.GetRecipients()) > g.MaxRecipients:
@@ -183,7 +291,7 @@ func (s *SubmitServer) submit(ctx context.Context, g SubmitGeneration, svc *Serv
 	}
 
 	body := &content{piece: submitPiece(in, b), max: int64(b.GetLength()), line: g.MaxLine, sum: sha256.New()} //nolint:gosec // checked against the limit
-	rp, qid, known := sess.Content(ctx, body)
+	res := sess.Content(ctx, body)
 
 	switch {
 	case body.err != nil && !errors.Is(body.err, errContent):
@@ -191,21 +299,25 @@ func (s *SubmitServer) submit(ctx context.Context, g SubmitGeneration, svc *Serv
 		return nil, body.err
 	case body.err != nil:
 		return refused(replyContent), nil
-	case known && rp.Code/100 == 2:
-		return &submissionv1.SubmitResponse{Outcome: submissionv1.Outcome_OUTCOME_ACCEPTED, QueueId: qid}, nil
+	case !res.Known:
+		return s.reconciled(ctx, id)
+	case res.Stale:
+		return stale, nil
+	case res.Reply.Code/100 != 2:
+		return refused(res.Reply), nil
 	}
 
-	// Another call for the same job may have been first, and an unknown outcome
-	// may be known by now.
+	return &submissionv1.SubmitResponse{Outcome: submissionv1.Outcome_OUTCOME_ACCEPTED, QueueId: res.QueueID, Replayed: res.Replayed}, nil
+}
+
+// reconciled answers a submission whose publication could not be resolved: by
+// its record, or not at all.
+func (s *SubmitServer) reconciled(ctx context.Context, id *queuewire.Submission) (*submissionv1.SubmitResponse, error) {
 	if out, err := s.recorded(ctx, id); out != nil || err != nil {
 		return out, err
 	}
 
-	if !known {
-		return nil, errOpen
-	}
-
-	return refused(rp), nil
+	return nil, errOpen
 }
 
 var (

@@ -443,7 +443,13 @@ func (h *handoffSession) Content(ctx context.Context, body io.Reader) (smtp.Repl
 
 	rp := res.Replies[0]
 
-	return rp, strings.TrimPrefix(strings.Join(rp.Lines, " "), "Queued as "), true
+	// A message a filter discarded has no queue ID.
+	qid, ok := strings.CutPrefix(strings.Join(rp.Lines, " "), "Queued as ")
+	if !ok {
+		qid = ""
+	}
+
+	return rp, qid, true
 }
 
 // Close ends the transaction.

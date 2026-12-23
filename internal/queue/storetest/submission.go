@@ -216,3 +216,32 @@ func testSubmissionRace(f *fixture) {
 		t.Fatalf("%d released", released)
 	}
 }
+
+// testSubmissionAhead: a producer whose clock is ahead claims for longer, and the
+// record stays as long: at no time is the job neither known nor stale.
+func testSubmissionAhead(f *fixture) {
+	t := f.t
+	first := Start.Add(5 * time.Hour)
+	env := submissionEnvelope("ahead", "b", first)
+
+	_, qid, err := f.tryPublish(env, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, l := f.lease()
+	f.outcomes(l, queue.Result{Recipient: 0, Outcome: queue.OutcomeDelivered, Code: 250}, queue.Result{Recipient: 1, Outcome: queue.OutcomeDelivered, Code: 250})
+	f.reclaimAll()
+	f.advance(3 * time.Hour)
+	f.sweepAll()
+
+	if _, ok, err := f.s.Job(f.ctx, qid); err != nil || ok {
+		t.Fatalf("the job is still there: %v %v", ok, err)
+	}
+
+	f.advance(first.Add(queue.SubmissionClaim).Sub(f.now()) - time.Second)
+	f.sweepAll()
+	f.again(env, qid, "at the end of the claim")
+	f.advance(first.Add(submissionRetain + 5*time.Hour).Sub(f.now()))
+	f.refusedCopy(env, queue.ErrSubmissionStale)
+}

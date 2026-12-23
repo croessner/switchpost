@@ -223,8 +223,10 @@ type session struct {
 	// service is the source service of a handoff, or of a login under one of
 	// its SMTP accounts (M8.1); empty otherwise.
 	service string
-	// submission identifies a native submission (M17.1), nil otherwise.
-	submission *queuewire.Submission
+	// submission identifies a native submission (M17.1), nil otherwise; replayed
+	// and stale are what the queue said about it.
+	submission      *queuewire.Submission
+	replayed, stale bool
 	// opened is when the connection was accepted, until its greeting.
 	opened time.Time
 	// trace is the open transaction's sampled span, nil without one.
@@ -1387,6 +1389,8 @@ func (s *session) outcome(m ipc.Message) smtp.DataResult {
 			return smtp.DataResult{Close: true}
 		}
 
+		s.replayed = r.Replayed
+
 		return s.result(smtp.Reply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 2}, Lines: []string{"Queued as " + r.QueueID}})
 	case cleanupwire.OpAborted:
 		return s.result(replyUnavailable)
@@ -1396,6 +1400,7 @@ func (s *session) outcome(m ipc.Message) smtp.DataResult {
 		_ = ipc.DecodeBody(m, &e)
 
 		s.refusedID = e.QueueID
+		s.stale = e.Reason == "cleanup.submission_stale"
 
 		// Cleanup refuses content only after a durable abort.
 		if rp, ok := contentRefusals[e.Reason]; ok && e.Code == cleanupwire.CodeContent {

@@ -328,3 +328,76 @@ func toMicro(list []queue.SubmissionRecord) []queue.SubmissionRecord {
 
 	return list
 }
+
+// TestMoveSparesSubmissions (M17.1): a store whose last job is gone still knows its
+// native submissions, so it is no empty target.
+func TestMoveSparesSubmissions(t *testing.T) {
+	ctx, clk := context.Background(), clock.NewManual(time.Unix(1_800_000_000, 0))
+	fc := filestore.Config{Dir: t.TempDir(), Clock: clk, Retry: policy}
+	pc := baseConfig(t)
+	pc.Clock = clk
+
+	f, err := filestore.Open(fc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, s := range []queue.Store{f.Contract(), open(t, pc)} {
+		endSubmission(t, s, clk)
+		closeStore(t, s)
+	}
+
+	if _, err := filestore.Target(fc, "elsewhere", ""); err == nil {
+		t.Error("the file store takes another queue")
+	}
+
+	if _, err := Target(ctx, pc, "elsewhere", ""); err == nil {
+		t.Error("PostgreSQL takes another queue")
+	}
+}
+
+// endSubmission delivers one native submission and forgets its job.
+func endSubmission(t *testing.T, s queue.Store, clk *clock.Manual) {
+	t.Helper()
+
+	ctx := context.Background()
+	acc := queue.NewAcceptanceID()
+
+	if _, err := s.Prepare(ctx, acc, clk.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	n, sum, err := s.WriteContent(ctx, acc, strings.NewReader("content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := queue.Envelope{From: "a@example.org", Recipients: []queue.Recipient{{Original: "b@example.test", Effective: "b@example.test", Route: "a"}},
+		Submission: &queue.Submission{ID: "s", Binding: "b", FirstDispatch: clk.Now(), Retain: queue.SubmissionClaim}}
+
+	qid, err := s.Publish(ctx, acc, env, n, sum, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := s.Lease(ctx, queue.Candidate{QID: qid, Route: "a", Rcpts: []int{0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Report(ctx, queue.Token(l.Token), []queue.Result{{Outcome: queue.OutcomeDelivered, Code: 250}}); err != nil {
+		t.Fatal(err)
+	}
+
+	clk.Advance(24 * time.Hour)
+
+	for _, step := range []func(context.Context) (bool, error){s.Reclaim, s.Sweep} {
+		if _, err := step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, ok, err := s.Job(ctx, qid); ok || err != nil {
+		t.Fatalf("the job is still there: %v", err)
+	}
+}

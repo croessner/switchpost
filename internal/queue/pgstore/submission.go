@@ -44,7 +44,7 @@ func (s *Store) claimSubmission(ctx context.Context, tx pgx.Tx, env *queue.Envel
 
 		if err := tx.QueryRow(ctx, `INSERT INTO sp_submission AS r (namespace, id, binding, qid, retain, origins) VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (namespace, id) DO UPDATE SET seq = r.seq RETURNING binding, qid`,
-			ns, c.ID, c.Binding, qid, c.Retain.Microseconds(), string(origins)).Scan(&binding, &first); err != nil {
+			ns, c.ID, c.Binding, qid, c.Kept(now).Microseconds(), string(origins)).Scan(&binding, &first); err != nil {
 			return "", err
 		}
 	}
@@ -64,7 +64,7 @@ func (s *Store) Submission(ctx context.Context, id string, after int64, limit in
 	var out queue.SubmissionRecord
 
 	err := s.inTx(ctx, "submission", func(tx pgx.Tx) error {
-		list, err := s.submissions(ctx, tx, "AND id = $2 AND (ended IS NULL OR ended + retain > $3)", id, micro(s.now()))
+		list, err := s.submissions(ctx, tx, "AND id = $2 AND (ended IS NULL OR ended + retain > $3)", " FOR SHARE", id, micro(s.now()))
 		if err != nil {
 			return err
 		}
@@ -85,9 +85,10 @@ func (s *Store) Submission(ctx context.Context, id string, after int64, limit in
 	return out, nil
 }
 
-// submissions reads the records that cond selects, without their statuses.
-func (s *Store) submissions(ctx context.Context, tx pgx.Tx, cond string, args ...any) ([]queue.SubmissionRecord, error) {
-	rows, err := tx.Query(ctx, "SELECT id, binding, qid, retain, ended, seq, origins FROM sp_submission WHERE namespace = $1 "+cond+" ORDER BY id", append([]any{s.cfg.Namespace}, args...)...)
+// submissions reads the records that cond selects, without their statuses; lock keeps
+// them as they are until the statuses are read as well.
+func (s *Store) submissions(ctx context.Context, tx pgx.Tx, cond, lock string, args ...any) ([]queue.SubmissionRecord, error) {
+	rows, err := tx.Query(ctx, "SELECT id, binding, qid, retain, ended, seq, origins FROM sp_submission WHERE namespace = $1 "+cond+" ORDER BY id"+lock, append([]any{s.cfg.Namespace}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +136,7 @@ func (s *Store) statuses(ctx context.Context, tx pgx.Tx, id string, after int64,
 
 // movedSubmissions are all records with all statuses, for a move.
 func (s *Store) movedSubmissions(ctx context.Context, tx pgx.Tx) ([]queue.SubmissionRecord, error) {
-	list, err := s.submissions(ctx, tx, "")
+	list, err := s.submissions(ctx, tx, "", "")
 	if err != nil {
 		return nil, err
 	}

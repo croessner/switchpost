@@ -473,7 +473,8 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 		s.cfg.OnPublish(Published{Trace: env.Trace, QID: qid, Recipients: len(env.Recipients), Length: req.Length})
 	}
 
-	if errors.Is(err, queue.ErrReplayed) {
+	replayed := errors.Is(err, queue.ErrReplayed)
+	if replayed {
 		// The message is queued since its first submission. The content of
 		// this one goes; if the abort is lost, the acceptance expires.
 		if aerr := s.cfg.Store.Abort(ctx, queue.AcceptanceID(req.Acceptance), s.cfg.Clock.Now().Add(time.Hour)); aerr != nil {
@@ -485,7 +486,7 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 		err = nil
 	}
 
-	return s.reply(c, queuewire.OpReleased, queuewire.Released{QueueID: string(qid)}, err)
+	return s.reply(c, queuewire.OpReleased, queuewire.Released{QueueID: string(qid), Replayed: replayed}, err)
 }
 
 // progressReader calls step before each read of content.

@@ -91,7 +91,7 @@ func (r *role) pinSubmit() relay.SubmitGeneration {
 	return relay.SubmitGeneration{
 		Registry: g.submitters, Release: func() { r.gens.release(g) },
 		Open:   func(ctx context.Context, svc *relay.Service) relay.Submission { return r.openSubmit(ctx, g, svc) },
-		Retain: j.ReplayWindow.Std(), Idle: j.Timeout.Std(),
+		Retain: j.ReplayWindow.Std(), Idle: j.Timeout.Std(), Settle: g.cfg.HandoffTimeout.Std() + clarifyWindow,
 		MaxBytes: g.cfg.Limits.MaxMessageBytes, MaxRecipients: int(g.cfg.Limits.MaxAcceptedRecipients), MaxLine: int(g.cfg.Limits.MaxDataLineBytes),
 	}
 }
@@ -217,9 +217,11 @@ func (h *submitSession) Admit(ctx context.Context, b *submissionv1.Begin, id *qu
 	return smtp.Reply{}, out
 }
 
-// Content is that of a handoff.
-func (h *submitSession) Content(ctx context.Context, body io.Reader) (smtp.Reply, string, bool) {
-	return h.handoffSession.Content(ctx, body)
+// Content runs DATA as for a handoff.
+func (h *submitSession) Content(ctx context.Context, body io.Reader) relay.SubmitResult {
+	rp, qid, known := h.handoffSession.Content(ctx, body)
+
+	return relay.SubmitResult{Reply: rp, QueueID: qid, Known: known, Replayed: h.s.replayed, Stale: h.s.stale}
 }
 
 // delegate logs in the user an authenticated service submits for, resolved with

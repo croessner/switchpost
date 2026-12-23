@@ -283,7 +283,7 @@ func (s *state) submit(r *record) {
 		s.Submissions = map[string]*queue.SubmissionRecord{}
 	}
 
-	s.Submissions[c.ID] = &queue.SubmissionRecord{ID: c.ID, Binding: c.Binding, QID: r.QID, Retain: c.Retain, Origins: r.Env.SubmittedOrigins()}
+	s.Submissions[c.ID] = &queue.SubmissionRecord{ID: c.ID, Binding: c.Binding, QID: r.QID, Retain: c.Kept(r.AcceptedAt), Origins: r.Env.SubmittedOrigins()}
 
 	if s.submitted != nil {
 		s.submitted[r.QID] = c.ID

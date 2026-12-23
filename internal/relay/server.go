@@ -276,7 +276,7 @@ func (s *Server) carry(ctx context.Context, g Generation, svc *Service, b *relay
 		return "cut", err
 	}
 
-	if qid == "" {
+	if rp.Code/100 != 2 {
 		return "rejected", nil
 	}
 

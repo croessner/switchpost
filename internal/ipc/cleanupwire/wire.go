@@ -228,9 +228,11 @@ type End struct {
 	Hold *queuewire.Hold `json:"hold,omitempty"`
 }
 
-// Released answers End when the message is durably published.
+// Released answers End when the message is durably published, by this call or
+// an earlier one (queuewire.Released).
 type Released struct {
-	QueueID string `json:"queue_id"`
+	QueueID  string `json:"queue_id"`
+	Replayed bool   `json:"replayed,omitempty"`
 }
 
 // Error answers a request that failed.

@@ -199,5 +199,10 @@ func (s *session) discarded() (smtp.DataResult, bool) {
 	s.logger().Warn("message discarded", "source", p.dropped, "sender", s.sender, "recipients", len(s.rcpts))
 	s.cancel()
 
+	// Its producer waits for outcomes, and nothing would ever have one.
+	if s.submission != nil {
+		return s.result(replyMessageDenied), true
+	}
+
 	return s.result(replyDiscarded), true
 }

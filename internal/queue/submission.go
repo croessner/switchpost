@@ -27,7 +27,13 @@ type Submission struct {
 
 // Stale reports that the time for a first publication is over.
 func (s *Submission) Stale(now time.Time) bool {
-	return now.Sub(s.FirstDispatch) > SubmissionClaim
+	return now.Sub(s.FirstDispatch) >= SubmissionClaim
+}
+
+// Kept is how long the record outlives the job: longer by what the producer's
+// clock was ahead at the acceptance, so that no record ends before its claim.
+func (s *Submission) Kept(accepted time.Time) time.Duration {
+	return s.Retain + max(0, s.FirstDispatch.Sub(accepted))
 }
 
 // Errors of native submissions; none of them changed anything.

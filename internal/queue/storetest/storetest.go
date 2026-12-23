@@ -87,6 +87,7 @@ func Run(t *testing.T, b Backend) {
 		{"the receipt of a prepared copy follows its latest grant", testCopyRenewed, Env{}},
 		{"a repeated native submission keeps its first queue ID", testSubmission, Env{}},
 		{"the record of a native submission outlives its job", testSubmissionWindow, Env{}},
+		{"the record of a native submission outlives its claim", testSubmissionAhead, Env{}},
 		{"concurrent publications of one native submission release one", testSubmissionRace, Env{}},
 		{"the delivery class of the first publication stands", testClass, Env{}},
 		{"a retry profile only widens the delay", testRetryProfile, Env{}},

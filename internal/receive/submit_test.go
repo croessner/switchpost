@@ -21,6 +21,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
+	"github.com/croessner/switchpost/internal/receive/milter/miltertest"
 	"github.com/croessner/switchpost/internal/relay"
 	"github.com/croessner/switchpost/internal/relay/relayv1"
 	"github.com/croessner/switchpost/internal/relay/submissionv1"
@@ -86,7 +87,7 @@ func (c *jmapClient) dial() submissionv1.SubmissionServiceClient {
 func jmapBegin(job, body string, rcpts ...string) *submissionv1.Begin {
 	sum := sha256.Sum256([]byte(body))
 	b := &submissionv1.Begin{
-		Job: &submissionv1.Job{Instance: "mx1", Account: "anna@example.test", Id: job}, FirstDispatchMs: time.Now().Add(-time.Minute).UnixMilli(),
+		Job: &submissionv1.Job{Instance: "mx1", Account: "anna@example.test", Id: job}, FirstDispatchMs: time.Now().Add(time.Second).UnixMilli(),
 		ReversePath: "anna@example.test", Length: uint64(len(body)), Sha256: sum[:],
 	}
 
@@ -243,16 +244,34 @@ func TestJMAPSubmitRefused(t *testing.T) {
 	refused("other content", jmapBegin("d", jmapBody, "rcpt@example.test"), strings.Replace(jmapBody, "synthetic", "different", 1), 554)
 	refused("bare line feed", jmapBegin("e", "Subject: x\n\r\n\r\n", "rcpt@example.test"), "Subject: x\n\r\n\r\n", 554)
 
-	stale := jmapBegin("f", jmapBody, "rcpt@example.test")
-	stale.FirstDispatchMs = time.Now().Add(-queue.SubmissionClaim - time.Minute).UnixMilli()
-	c.want(stale, jmapBody, submissionv1.Outcome_OUTCOME_STALE)
-
 	if n := jobs(t, st); n != 0 {
 		t.Fatalf("%d jobs", n)
 	}
 
 	for _, id := range []string{"a", "d"} {
 		c.want(jmapBegin(id, jmapBody, "rcpt@example.test"), jmapBody, submissionv1.Outcome_OUTCOME_ACCEPTED)
+	}
+}
+
+// TestJMAPSubmitDiscarded: a message a filter discards is refused, since no
+// outcome would ever follow.
+func TestJMAPSubmitDiscarded(t *testing.T) {
+	f := miltertest.Start(t, miltertest.Options{Answer: func(e miltertest.Event) []miltertest.Packet {
+		if e.Cmd == 'E' {
+			return []miltertest.Packet{miltertest.Discard}
+		}
+
+		return []miltertest.Packet{miltertest.Continue}
+	}})
+
+	c, _, st := jmapPipeline(t, func(ic *config.Instance) {
+		ic.MilterFilters = map[string]config.MilterFilter{"m": milterConfig(f)}
+		ic.EndOfMessageRules = []config.StageRule{{ID: "scan", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, MilterRef: "m"}}
+		ic.DiscardSources = []config.FilterSource{{MilterRef: "m"}}
+	})
+
+	if r := c.want(jmapBegin("d", jmapBody, "rcpt@example.test"), jmapBody, submissionv1.Outcome_OUTCOME_REFUSED); r.GetReply().GetCode() != 550 || jobs(t, st) != 0 {
+		t.Errorf("discarded: %v", r)
 	}
 }
 
@@ -381,6 +400,12 @@ func TestJMAPSubmitConcurrent(t *testing.T) {
 	for range n {
 		go func() {
 			r, err := c.submit(b, jmapBody)
+			for status.Code(err) == codes.Unavailable { // another call is under way
+				time.Sleep(5 * time.Millisecond)
+
+				r, err = c.submit(b, jmapBody)
+			}
+
 			got <- answer{r, err}
 		}()
 	}
@@ -400,8 +425,8 @@ func TestJMAPSubmitConcurrent(t *testing.T) {
 		}
 	}
 
-	if len(ids) != 1 || jobs(t, st) != 1 {
-		t.Errorf("queue IDs %v, %d jobs", ids, jobs(t, st))
+	if len(ids) != 1 || first != 1 || jobs(t, st) != 1 {
+		t.Errorf("queue IDs %v, %d first calls, %d jobs", ids, first, jobs(t, st))
 	}
 }
 
