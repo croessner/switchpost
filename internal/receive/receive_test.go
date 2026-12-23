@@ -144,7 +144,7 @@ func startReceiveAll(t *testing.T, ic config.Instance, opts func(*RoleOptions)) 
 	t.Helper()
 
 	addrs := map[string]string{}
-	bound := make(chan [2]string, len(ic.Listeners))
+	bound := make(chan [2]string, len(ic.Listeners)+2)
 	ready := make(chan struct{})
 
 	o := RoleOptions{
@@ -160,7 +160,16 @@ func startReceiveAll(t *testing.T, ic config.Instance, opts func(*RoleOptions)) 
 
 	<-ready
 
-	for range len(ic.Listeners) {
+	services := 0
+	if ic.JMAPSubmit.Enabled {
+		services++
+	}
+
+	if ic.GRPCRelay.Listen != "" {
+		services++
+	}
+
+	for range len(ic.Listeners) + services {
 		b := <-bound
 		addrs[b[0]] = b[1]
 	}

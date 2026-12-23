@@ -39,6 +39,10 @@ const (
 	OpReleased   = "released"   // reply: durably published
 	OpAborted    = "aborted"    // reply: durably not published
 	OpError      = "error"      // reply
+	// OpSubmission passes a queuewire.SubmissionQuery on to the queue manager
+	// (M17.1) → OpSubmissionRecord, or Error with CodeUnknown.
+	OpSubmission       = queuewire.OpSubmission
+	OpSubmissionRecord = queuewire.OpSubmissionRecord // reply
 )
 
 // Error codes.
@@ -48,6 +52,7 @@ const (
 	CodeUnavailable = "unavailable" // queue not reachable or stopped
 	CodeContent     = "content"     // content refused by a check: Reason holds the catalog key
 	CodeProtocol    = "protocol"    // malformed or unexpected request
+	CodeUnknown     = "unknown"     // the native submission has no record
 )
 
 // Recipient is one accepted envelope recipient with the received RCPTs
@@ -71,7 +76,11 @@ type Recipients struct {
 	Recipients []Recipient `json:"recipients"`
 }
 
-// ProtocolHandoff is Begin.Protocol of an internal gRPC handoff; the
+// IngressJMAP is Begin.Ingress of a native submission (M17.1).
+const IngressJMAP = "jmap"
+
+// ProtocolHandoff is Begin.Protocol of an internal gRPC handoff and of a
+// native submission; the
 // Received field then has no "with" clause, whose keywords are registered for
 // mail protocols (RFC 5321 §4.4).
 const ProtocolHandoff = "HANDOFF"
@@ -91,8 +100,8 @@ type Begin struct {
 	// Protocol is the hello's protocol: SMTP, ESMTP or LMTP. Cleanup
 	// derives the Received "with" keyword from it and TLS (RFC 3848).
 	Protocol string `json:"protocol"`
-	// Ingress is the listener's protocol: smtp, submission or lmtp; empty
-	// from an older receive.
+	// Ingress is the listener's protocol: smtp, submission, lmtp, relay or
+	// jmap; empty from an older receive.
 	Ingress string `json:"ingress,omitempty"`
 	// TLS is the negotiated TLS of the session, nil without.
 	TLS *TLS `json:"tls,omitempty"`
@@ -146,6 +155,9 @@ type Begin struct {
 	// Copy is the grant of a prepared copy, which receive verified; an
 	// older cleanup refuses the field as unknown.
 	Copy *queuewire.Copy `json:"copy,omitempty"`
+	// Submission identifies a native submission (M17.1); an older cleanup
+	// refuses the field as unknown.
+	Submission *queuewire.Submission `json:"submission,omitempty"`
 	// RedirectInput marks a message a redirect account submitted
 	// (smtpd.redirect_accounts, M6.1), recorded with the job; an older
 	// cleanup refuses the field as unknown.

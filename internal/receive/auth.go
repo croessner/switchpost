@@ -56,7 +56,7 @@ type capabilityRule struct {
 // listener offers AUTH. Secrets are read here; an unreadable or empty file
 // stops the role. Errors name the field, never a path or file content.
 func buildAuth(ic config.Instance, profiles map[string]config.NauthilusProfile, tlsProfiles map[string]config.TLSProfile, log *slog.Logger) (*authService, error) {
-	offered := false
+	offered := ic.JMAPSubmit.Enabled
 	for _, l := range ic.Listeners {
 		offered = offered || len(l.AuthMechanisms) > 0
 	}

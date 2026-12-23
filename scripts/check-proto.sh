@@ -6,7 +6,7 @@
 #
 # check-proto guards the protobuf contracts: copies of the Nauthilus API
 # definitions SwitchPost consumes, SwitchPost's own lookup and
-# handoff contracts (internal/lookup/proto, internal/relay/proto), and the Go code generated from them.
+# handoff and submission contracts (internal/lookup/proto, internal/relay/proto), and the Go code generated from them.
 #   1. Every *.proto and *.pb.go file in the repository is listed in
 #      internal/nauthilus/proto/SHA256SUMS; an unlisted file fails.
 #   2. Every listed file matches its recorded SHA-256, so neither the copy
@@ -42,7 +42,7 @@ generate() {
 	(cd internal/relay/proto && protoc -I . \
 		--go_out="$out" --go_opt=module=$module \
 		--go-grpc_out="$out" --go-grpc_opt=module=$module \
-		switchpost/relay/v1/relay.proto)
+		switchpost/relay/v1/relay.proto switchpost/submission/v1/submission.proto)
 	(cd "$dir" && protoc -I . \
 		--go_out="$out" --go_opt=module=$module \
 		--go_opt=Mapi/auth/v1/auth.proto=$module/nauthilus/authv1 \

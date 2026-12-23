@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,12 +17,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
-	"google.golang.org/grpc/peer"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
-	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
-	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/relay"
 	"github.com/croessner/switchpost/internal/relay/relayv1"
@@ -51,12 +47,13 @@ func newHandoffAccess(ic config.Instance, profiles map[string]config.TLSProfile)
 		return handoffAccess{}, err
 	}
 
-	tc, err := relayTLS(ic, profiles)
-	if err != nil {
-		return handoffAccess{}, fmt.Errorf("grpc.relay: %w", err)
-	}
+	var tc *tls.Config
 
-	if tc != nil {
+	if ic.GRPCRelay.Listen != "" {
+		if tc, err = grpcTLS(profiles[string(ic.GRPCRelay.TLSProfile)]); err != nil {
+			return handoffAccess{}, fmt.Errorf("grpc.relay: %w", err)
+		}
+
 		reg.ClientCAs = tc.ClientCAs
 	}
 
@@ -157,15 +154,9 @@ func smtpServices(ic config.Instance) map[string]string {
 	return out
 }
 
-// relayTLS is the listener's TLS, nil without a listener: a client certificate is verified when
+// grpcTLS is the TLS of a gRPC listener: a client certificate is verified when
 // given, and the method mtls requires one per RPC.
-func relayTLS(ic config.Instance, profiles map[string]config.TLSProfile) (*tls.Config, error) {
-	if ic.GRPCRelay.Listen == "" {
-		return nil, nil //nolint:nilnil // no listener is no error
-	}
-
-	p := profiles[string(ic.GRPCRelay.TLSProfile)]
-
+func grpcTLS(p config.TLSProfile) (*tls.Config, error) {
 	cfg, err := credfile.ServerTLS(config.TLSProfile{MinVersion: p.MinVersion, Certificates: p.Certificates, SNI: p.SNI, Reload: p.Reload})
 	if err != nil {
 		return nil, err
@@ -208,49 +199,66 @@ func (r *role) serveRelay(ctx context.Context, wg *sync.WaitGroup) (func(), erro
 		return func() {}, nil
 	}
 
-	// Every connection takes the active generation's certificate and client
-	// CA, so a reload renews them.
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		g := r.gens.acquire()
-		defer r.gens.release(g)
-
-		return g.relayTLS, nil
-	}}
-
-	open, err := r.o.Listen("tcp", ic.GRPCRelay.Listen)
-	if err != nil {
-		return nil, fmt.Errorf("grpc.relay: %w", err)
-	}
-
-	l := boundedListener{Listener: open, slots: r.instance}
-
-	if r.o.Bound != nil {
-		r.o.Bound(config.GRPCListener, l.Addr())
-	}
-
-	srv := grpc.NewServer(
-		grpc.Creds(credentials.NewTLS(cfg)),
-		grpc.MaxRecvMsgSize(4<<20), grpc.ConnectionTimeout(30*time.Second),
-		grpc.MaxConcurrentStreams(uint32(min(ic.GRPCMaxActive, 1000)+8)), //nolint:gosec // bounded
-		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: ic.GRPCPolicy.MinInterval.Std(), PermitWithoutStream: ic.GRPCPolicy.Idle}),
-	)
-
-	relayv1.RegisterRelayServiceServer(srv, relay.NewServer(relay.ServerConfig{
+	srv := relay.NewServer(relay.ServerConfig{
 		Instance: r.o.Instance, MaxActive: int(ic.GRPCMaxActive), Log: r.o.Log, Idle: relayIdle, Total: relayTotal,
 		Pin:     r.pinHandoff,
 		Serving: func() bool { return ctx.Err() == nil },
 		OnHandoff: func(service, result string, took time.Duration) {
 			r.tel.handoff(service, result, took)
 		},
-	}))
+	})
+
+	stop, err := r.serveGRPC(wg, config.GRPCListener, ic.GRPCRelay.Listen, int(ic.GRPCMaxActive), func(g *generation) *tls.Config { return g.relayTLS }, func(s *grpc.Server) {
+		relayv1.RegisterRelayServiceServer(s, srv)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("grpc.relay: %w", err)
+	}
+
+	return stop, nil
+}
+
+// serveGRPC opens a gRPC listener under the name rules use for it and returns
+// the call that ends it after the running calls.
+func (r *role) serveGRPC(wg *sync.WaitGroup, name, address string, active int, tlsOf func(*generation) *tls.Config, register func(*grpc.Server)) (func(), error) {
+	// Every connection takes the active generation's certificate and client
+	// CA, so a reload renews them.
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		g := r.gens.acquire()
+		defer r.gens.release(g)
+
+		return tlsOf(g), nil
+	}}
+
+	open, err := r.o.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+
+	l := boundedListener{Listener: open, slots: r.instance}
+
+	if r.o.Bound != nil {
+		r.o.Bound(name, l.Addr())
+	}
+
+	keep := r.o.Config.GRPCPolicy
+
+	srv := grpc.NewServer(
+		grpc.Creds(credentials.NewTLS(cfg)),
+		grpc.MaxRecvMsgSize(4<<20), grpc.ConnectionTimeout(30*time.Second),
+		grpc.MaxConcurrentStreams(uint32(min(active, 1000)+8)), //nolint:gosec // bounded
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: keep.MinInterval.Std(), PermitWithoutStream: keep.Idle}),
+	)
+
+	register(srv)
 
 	wg.Go(func() {
 		if err := srv.Serve(l); err != nil {
-			r.o.Log.Error("relay listener failed", "error", err)
+			r.o.Log.Error("gRPC listener failed", "listener", name, "error", err)
 		}
 	})
 
-	r.o.Log.Info("relay listener ready", "address", l.Addr().String(), "services", len(ic.GRPCRelay.Services))
+	r.o.Log.Info("gRPC listener ready", "listener", name, "address", l.Addr().String())
 
 	return func() {
 		t := time.AfterFunc(relayStop, srv.Stop)
@@ -308,29 +316,8 @@ func (r *role) pinHandoff() relay.Generation {
 }
 
 func (r *role) openHandoff(ctx context.Context, g *generation, svc *relay.Service) relay.Session {
-	client := ""
-
-	var remote netip.Addr
-
-	if p, ok := peer.FromContext(ctx); ok {
-		if ap, err := netip.ParseAddrPort(p.Addr.String()); err == nil {
-			remote = ap.Addr().Unmap()
-			client = remote.String()
-		}
-	}
-
-	s := newSession(g.p, client, false)
-	s.fixed, s.tel, s.peer, s.service = g, r.tel, remote, svc.ID
-	s.listener, s.ingress = config.GRPCListener, "relay"
-	s.srsModes, s.srsBindings = g.srsModes, g.srsBindings
-	s.protocol = cleanupwire.ProtocolHandoff
-	s.journal = r.journals.start(manage.SessionRecord{Session: s.sid, Listener: s.listener, Client: client})
-
-	if p, ok := peer.FromContext(ctx); ok {
-		if info, ok := p.AuthInfo.(credentials.TLSInfo); ok {
-			s.tls = &cleanupwire.TLS{Version: tls.VersionName(info.State.Version), Cipher: tls.CipherSuiteName(info.State.CipherSuite)}
-		}
-	}
+	s := r.grpcSession(ctx, g, config.GRPCListener, "relay")
+	s.service = svc.ID
 
 	return &handoffSession{s: s}
 }
@@ -360,6 +347,10 @@ func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Rep
 		}
 	}
 
+	if h.gated(ctx, b) {
+		return all(replyDataDefer)
+	}
+
 	if rp := h.s.Mail(ctx, from); rp.Code != 0 {
 		return all(rp)
 	}
@@ -378,6 +369,27 @@ func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Rep
 	}
 
 	return out
+}
+
+// gated runs the submission.handoff calls over the envelope as the service
+// handed it over and reports a deferral. A native submission has calls of its
+// own.
+func (h *handoffSession) gated(ctx context.Context, b *relayv1.Begin) bool {
+	r := h.s.p.Rules
+	if h.s.submission != nil || !r.hasCalls("submission.handoff") {
+		return false
+	}
+
+	n := &nativeCall{service: h.s.service, sender: b.GetReversePath(), kind: "message"}
+	if k := b.GetProvenance().GetMessageKind(); k != "" && k != "mail" {
+		n.kind = "dsn"
+	}
+
+	for _, rc := range b.GetRecipients() {
+		n.rcpts = append(n.rcpts, rc.GetAddress())
+	}
+
+	return r.callGate(ctx, "submission.handoff", h.s.facts(), extRequest{stage: "handoff", native: n}) == "defer"
 }
 
 // mailParams are the MAIL parameters of an envelope.

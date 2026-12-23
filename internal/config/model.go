@@ -343,6 +343,27 @@ type GRPCRelay struct {
 	Services   map[string]GRPCService `cfg:"grpc.services,max=256,reload=next_session"`
 }
 
+// JMAPSubmit is an instance's native submission service (jmap.submit, M17.1): a
+// JMAP service hands over the messages of its users under job IDs it may
+// repeat.
+type JMAPSubmit struct {
+	Enabled    bool   `cfg:"jmap.enabled,default=false,reload=restart"`
+	Listen     string `cfg:"jmap.listen,format=hostport,reload=restart"`
+	TLSProfile Ref    `cfg:"jmap.tls_profile_ref,ref=tls_profiles,reload=next_session"`
+	// ServiceID names the service in jobs and logs; AuthorizedSAN is the DNS
+	// name of the client certificate it must present.
+	ServiceID     string `cfg:"jmap.service_id,maxlen=64,reload=next_session"`
+	AuthorizedSAN string `cfg:"jmap.authorized_san,format=hostname,reload=next_session"`
+	// AccountDomains are the domains of the users the service may submit for.
+	AccountDomains []string `cfg:"jmap.account_domains,format=hostname,max=1000,reload=next_session"`
+	// ReplayWindow is how long a job stays known after its end. It is never
+	// shorter than the time a job may first be taken (queue.SubmissionClaim).
+	ReplayWindow Duration `cfg:"jmap.replay_window,min=168h,max=744h,default=168h,reload=next_session"`
+	// Timeout bounds the wait for each part of a message.
+	Timeout   Duration `cfg:"jmap.timeout,min=1s,max=10m,default=10s,reload=next_session"`
+	MaxActive int64    `cfg:"jmap.max_active,min=1,max=1000,default=20,reload=restart"`
+}
+
 // GRPCService is one source service: how it logs in, what it may do, whose
 // jobs it hands over and which recipient domains it may address.
 type GRPCService struct {
@@ -718,6 +739,7 @@ type Instance struct {
 	// received in the receive role and sent in deliver; the others are the
 	// sender's: per relay host, waiting for a slot, and for how long.
 	GRPCRelay        GRPCRelay           `cfg:"grpc.relay,reload=next_session,view=receive"`
+	JMAPSubmit       JMAPSubmit          `cfg:"jmap.submit,reload=next_session,view=receive"`
 	GRPCMaxActive    int64               `cfg:"grpc.max_active_transfers,min=1,max=10000,default=32,reload=restart,view=receive|deliver"`
 	GRPCMaxPerEgress int64               `cfg:"grpc.max_active_per_egress,min=1,max=10000,default=8,reload=restart,view=deliver"`
 	GRPCMaxWaiting   int64               `cfg:"grpc.max_waiting,min=0,max=10000,default=0,reload=restart,view=deliver"`
@@ -2165,7 +2187,7 @@ type RcptRule struct {
 // RcptCondition is a conjunction; an absent field does not constrain.
 type RcptCondition struct {
 	Listeners     []string `cfg:"smtpd.listener_in_ref,set=string,max=64,reload=next_transaction"`
-	Ingress       []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
+	Ingress       []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp|jmap,max=4,reload=next_transaction"`
 	Authenticated bool     `cfg:"smtpd.authenticated,default=false,reload=next_transaction"`
 	ClientIPs     []string `cfg:"smtpd.client_ip_in,set=network,format=cidr,max=256,reload=next_transaction"`
 	// ClientIPsNot (M5) excludes clients in these CIDR prefixes, like a
@@ -2186,8 +2208,9 @@ type RcptCondition struct {
 // MailCondition is a conjunction; an absent field does not constrain.
 type MailCondition struct {
 	Listeners []string `cfg:"smtpd.listener_in_ref,set=string,max=64,reload=next_transaction"`
-	// Ingress is the listener's protocol: smtp, submission or lmtp.
-	Ingress      []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
+	// Ingress is the listener's protocol: smtp, submission or lmtp, or jmap for
+	// a native submission.
+	Ingress      []string `cfg:"smtpd.ingress_in,enum=smtp|submission|lmtp|jmap,max=4,reload=next_transaction"`
 	SenderIsNull bool     `cfg:"smtpd.sender_is_null,default=false,reload=next_transaction"`
 	// SenderIsNotNull (M5.3) keeps a rule to a transaction with a sender,
 	// like Postfix, which skips its sender login checks for the null
@@ -2416,7 +2439,7 @@ type CleanupRule struct {
 type CleanupCondition struct {
 	Origins      []string `cfg:"cleanup.origin_in,enum=external|system,max=2,reload=next_transaction"`
 	MessageKinds []string `cfg:"cleanup.message_kind_in,enum=message|dsn,max=2,reload=next_transaction"`
-	Ingress      []string `cfg:"cleanup.ingress_in,enum=smtp|submission|lmtp,max=3,reload=next_transaction"`
+	Ingress      []string `cfg:"cleanup.ingress_in,enum=smtp|submission|lmtp|jmap,max=4,reload=next_transaction"`
 }
 
 // LuaCall is a call site without a rule list.

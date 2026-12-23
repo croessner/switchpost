@@ -239,10 +239,6 @@ func validateLuaBinding(c *Config, in Instance, b LuaBinding, p Path, fail func(
 		return
 	}
 
-	if !row.Executed {
-		fail(CodeValueNotImplemented, p.Child("lua.stage"), "a stage this build runs (docs/developers/lua-v1.md)")
-	}
-
 	if f := b.File; filepath.IsAbs(f) || filepath.Clean(f) != f || f == "." || strings.HasPrefix(f, "..") {
 		fail(CodeInvalidValue, p.Child("lua.file"), "a clean path relative to lua.root, without ..")
 	}
@@ -301,7 +297,7 @@ func validateLuaReplies(row luareg.Row, b LuaBinding, p Path, fail func(Code, Pa
 
 	for i, k := range b.ReplyKeys {
 		switch {
-		case !catalog && row.Executed, row.Native:
+		case !catalog:
 			fail(CodeConflict, p.Child("lua.reply_keys").Index(i), "no reply keys at this stage")
 		case catalog && keys[k] == "":
 			fail(CodeInvalidValue, p.Child("lua.reply_keys").Index(i), "a reply key registered for "+row.Stage+" (docs/status.md)")

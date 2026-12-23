@@ -32,6 +32,7 @@ const (
 // mailbox and the relay denial take their catalog pair in rcptReply
 // instead (M3.5 WP-6c); they stay listed as policy refusals.
 var policyRefusals = []smtp.Reply{
+	replyUnknownUser,
 	replyConnectDenied, replyHeloDenied, replySenderDenied, replyPartnerUnknown, replyRelayDenied,
 	replyUnknownRecipient, replyRcptDenied, replyDataDenied, replyMessageDenied,
 	replyHeaderDenied, replyOverLimit, replyVerifyTooBig, replyCopyConflict,

@@ -41,6 +41,11 @@ const (
 	OpAborted    = "aborted"    // reply
 	OpState      = "state"      // reply
 	OpError      = "error"      // reply to any request
+	// OpSubmission asks for the record of a native submission (M17.1):
+	// SubmissionQuery → SubmissionRecord, or Error with CodeUnknown. Cleanup
+	// passes both on for receive.
+	OpSubmission       = "submission"
+	OpSubmissionRecord = "submission_record" // reply
 )
 
 // Deliver operations.
@@ -73,14 +78,20 @@ const (
 	// CodeCopyExpired: the copy's grant ended before its publication;
 	// nothing changed.
 	CodeCopyExpired = "copy_expired"
-	CodeStale       = "stale"       // lease token unknown or expired
-	CodeNotDue      = "not_due"     // work is no longer available
-	CodeFailed      = "failed"      // store stopped after a sync failure
-	CodeUnavail     = "unavailable" // store unreachable; the request had no effect
-	CodeHeld        = "held"        // the recipient is held; the attempt stops before the terminator
-	CodeIntegrity   = "integrity"   // stored content does not match its checksum
-	CodeProtocol    = "protocol"    // malformed or unexpected request
-	CodeInternal    = "internal"    // any other failure; the request had no effect or its effect is unknown
+	// CodeSubmissionConflict: the native submission was accepted with other
+	// data; nothing changed.
+	CodeSubmissionConflict = "submission_conflict"
+	// CodeSubmissionStale: it has no record and is too old for a first
+	// acceptance; nothing changed.
+	CodeSubmissionStale = "submission_stale"
+	CodeStale           = "stale"       // lease token unknown or expired
+	CodeNotDue          = "not_due"     // work is no longer available
+	CodeFailed          = "failed"      // store stopped after a sync failure
+	CodeUnavail         = "unavailable" // store unreachable; the request had no effect
+	CodeHeld            = "held"        // the recipient is held; the attempt stops before the terminator
+	CodeIntegrity       = "integrity"   // stored content does not match its checksum
+	CodeProtocol        = "protocol"    // malformed or unexpected request
+	CodeInternal        = "internal"    // any other failure; the request had no effect or its effect is unknown
 )
 
 // Clarification states.
@@ -490,6 +501,9 @@ type Envelope struct {
 	// it as an unknown field, so a grant is never accepted without its
 	// receipt.
 	Copy *Copy `json:"copy,omitempty"`
+	// Submission identifies a native submission (M17.1); an older queue refuses
+	// it as an unknown field.
+	Submission *Submission `json:"submission,omitempty"`
 	// DKIM2 reports DKIM2 fields in the message as received, before any
 	// change (M6.1).
 	DKIM2 bool `json:"dkim2,omitempty"`
@@ -528,6 +542,62 @@ type Copy struct {
 // a prepared copy with one recipient.
 func ValidCopy(c *Copy, prepared bool, recipients int) bool {
 	return c == nil || prepared && recipients == 1 && validDigest(c.ID) && validDigest(c.Binding) && c.Expires > 0
+}
+
+// Submission identifies a native submission (queue.Submission): SHA-256 of
+// what names it and of what it binds, both in lowercase hexadecimal.
+type Submission struct {
+	ID            string        `json:"id"`
+	Binding       string        `json:"binding"`
+	FirstDispatch time.Time     `json:"first_dispatch"`
+	Retain        time.Duration `json:"retain"`
+}
+
+// MaxSubmissionRetain bounds how long a record outlives its job.
+const MaxSubmissionRetain = 31 * 24 * time.Hour
+
+// ValidSubmission checks a native submission: none, or one of a user's own
+// message.
+func ValidSubmission(s *Submission, account string) bool {
+	return s == nil || account != "" && validDigest(s.ID) && validDigest(s.Binding) && !s.FirstDispatch.IsZero() && s.Retain > 0 && s.Retain <= MaxSubmissionRetain
+}
+
+// SubmissionQuery asks for a submission's record with at most Limit outcomes
+// after After.
+type SubmissionQuery struct {
+	ID    string `json:"id"`
+	After int64  `json:"after"`
+	Limit int    `json:"limit"`
+}
+
+// Valid checks a query.
+func (q SubmissionQuery) Valid() bool {
+	return validDigest(q.ID) && q.After >= 0 && q.Limit >= 0 && q.Limit <= MaxSubmissionStatuses
+}
+
+// MaxSubmissionStatuses bounds the outcomes of one answer.
+const MaxSubmissionStatuses = 200
+
+// SubmissionRecord answers a SubmissionQuery.
+type SubmissionRecord struct {
+	Binding string `json:"binding"`
+	QueueID string `json:"queue_id"`
+	// Deliveries counts the job's recipients without automatic copies.
+	Deliveries int                `json:"deliveries"`
+	Seq        int64              `json:"seq"`
+	Statuses   []SubmissionStatus `json:"statuses,omitempty"`
+}
+
+// SubmissionStatus is the latest outcome of a recipient; Origins are the
+// submitted recipients it stands for.
+type SubmissionStatus struct {
+	Seq       int64     `json:"seq"`
+	Recipient int       `json:"recipient"`
+	Origins   []int     `json:"origins"`
+	State     string    `json:"state"`
+	Code      int       `json:"code,omitempty"`
+	Enhanced  string    `json:"enhanced,omitempty"`
+	At        time.Time `json:"at"`
 }
 
 func validDigest(s string) bool {

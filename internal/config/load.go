@@ -290,7 +290,7 @@ func (l *loader) readFile(abs, via string, data []byte, info os.FileInfo) *loade
 func (l *loader) checkValues(f *loadedFile) {
 	var scratch Config
 
-	sub := &decoder{file: f.name, implemented: l.d.implemented, partial: true}
+	sub := &decoder{file: f.name, partial: true}
 	sub.decodeStruct(l.sp, f.tree, reflect.ValueOf(&scratch).Elem(), nil, f.tree)
 	l.d.diags = append(l.d.diags, sub.diags...)
 }
@@ -350,7 +350,7 @@ func (l *loader) includeList(f *loadedFile) []includeEntry {
 
 	var inc includes
 
-	sub := &decoder{file: f.name, implemented: l.d.implemented}
+	sub := &decoder{file: f.name}
 	sub.decodeValue(includesSpec, node, reflect.ValueOf(&inc).Elem(), at)
 	l.d.diags = append(l.d.diags, sub.diags...)
 

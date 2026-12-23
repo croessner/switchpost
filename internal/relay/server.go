@@ -82,12 +82,34 @@ type Generation struct {
 type Server struct {
 	relayv1.UnimplementedRelayServiceServer
 
-	cfg   ServerConfig
+	cfg ServerConfig
+	door
+}
+
+// door admits the RPCs of a service.
+type door struct {
+	log   *slog.Logger
 	slots chan struct{}
-	// logins bounds the RPCs whose service is not known yet, and health
-	// checks.
+	// logins bounds the RPCs whose service is not known yet, and those that
+	// only ask.
 	logins chan struct{}
 }
+
+func newDoor(active int, log *slog.Logger) door {
+	return door{log: log, slots: make(chan struct{}, active), logins: make(chan struct{}, active+8)}
+}
+
+// enter takes a slot for a message.
+func (d *door) enter() bool {
+	select {
+	case d.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *door) leave() { <-d.slots }
 
 // loginTime bounds the login of an RPC, the read of an issuer's keys
 // included.
@@ -95,14 +117,14 @@ const loginTime = 15 * time.Second
 
 // NewServer returns a server for registration with a grpc.Server.
 func NewServer(c ServerConfig) *Server {
-	return &Server{cfg: c, slots: make(chan struct{}, c.MaxActive), logins: make(chan struct{}, c.MaxActive+8)}
+	return &Server{cfg: c, door: newDoor(c.MaxActive, c.Log)}
 }
 
 // login authenticates an RPC and checks its permission.
-func (s *Server) login(ctx context.Context, g Generation, perm string) (*Service, error) {
+func (d *door) login(ctx context.Context, r *Registry, perm string) (*Service, error) {
 	select {
-	case s.logins <- struct{}{}:
-		defer func() { <-s.logins }()
+	case d.logins <- struct{}{}:
+		defer func() { <-d.logins }()
 	default:
 		return nil, status.Error(codes.ResourceExhausted, "too many logins")
 	}
@@ -110,15 +132,15 @@ func (s *Server) login(ctx context.Context, g Generation, perm string) (*Service
 	ctx, cancel := context.WithTimeout(ctx, loginTime)
 	defer cancel()
 
-	svc, err := g.Registry.Authenticate(ctx)
+	svc, err := r.Authenticate(ctx)
 	if err != nil {
-		s.cfg.Log.Warn("relay login refused", "cause", cause(err))
+		d.log.Warn("relay login refused", "cause", cause(err))
 
 		return nil, status.Error(codes.Unauthenticated, "service not authenticated")
 	}
 
 	if !svc.Allows(perm) {
-		s.cfg.Log.Warn("relay request refused", "service", svc.ID, "permission", perm)
+		d.log.Warn("relay request refused", "service", svc.ID, "permission", perm)
 
 		return nil, status.Error(codes.PermissionDenied, "the service lacks the "+perm+" permission")
 	}
@@ -136,7 +158,7 @@ func (s *Server) Health(ctx context.Context, r *relayv1.HealthRequest) (*relayv1
 	g := s.cfg.Pin()
 	defer g.Release()
 
-	if _, err := s.login(ctx, g, PermHealth); err != nil {
+	if _, err := s.login(ctx, g.Registry, PermHealth); err != nil {
 		return nil, err
 	}
 
@@ -150,7 +172,7 @@ func (s *Server) Handoff(stream grpc.BidiStreamingServer[relayv1.HandoffRequest,
 	g := s.cfg.Pin()
 	defer g.Release()
 
-	svc, err := s.login(stream.Context(), g, PermSubmit)
+	svc, err := s.login(stream.Context(), g.Registry, PermSubmit)
 	if err != nil {
 		return err
 	}
@@ -163,19 +185,18 @@ func (s *Server) Handoff(stream grpc.BidiStreamingServer[relayv1.HandoffRequest,
 		}
 	}()
 
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	default:
+	if !s.enter() {
 		result = "busy"
 
 		return status.Error(codes.ResourceExhausted, "too many active handoffs")
 	}
 
+	defer s.leave()
+
 	ctx, cancel := context.WithTimeout(stream.Context(), s.cfg.Total)
 	defer cancel()
 
-	in := &parts{ctx: ctx, stream: stream, idle: s.cfg.Idle}
+	in := &parts[*relayv1.HandoffRequest]{ctx: ctx, stream: stream, idle: s.cfg.Idle}
 
 	first, err := in.next()
 	if err != nil {
@@ -199,7 +220,7 @@ func (s *Server) Handoff(stream grpc.BidiStreamingServer[relayv1.HandoffRequest,
 }
 
 // carry runs the admitted stages of one handoff and names its result.
-func (s *Server) carry(ctx context.Context, g Generation, svc *Service, b *relayv1.Begin, in *parts, out interface {
+func (s *Server) carry(ctx context.Context, g Generation, svc *Service, b *relayv1.Begin, in *parts[*relayv1.HandoffRequest], out interface {
 	Send(*relayv1.HandoffResponse) error
 }) (string, error) {
 	sess := g.Open(ctx, svc)
@@ -225,7 +246,7 @@ func (s *Server) carry(ctx context.Context, g Generation, svc *Service, b *relay
 		return "refused", nil
 	}
 
-	body := &content{in: in, max: g.MaxBytes, line: g.MaxLine, sum: sha256.New()}
+	body := &content{piece: handoffPiece(in), max: g.MaxBytes, line: g.MaxLine, sum: sha256.New()}
 	rp, qid, known := sess.Content(ctx, body)
 
 	switch {
@@ -409,22 +430,22 @@ func enhanced(e smtp.EnhancedCode) string {
 }
 
 // parts reads a stream with a deadline per part.
-type parts struct {
+type parts[T any] struct {
 	ctx    context.Context //nolint:containedctx // the stream's own
-	stream interface {
-		Recv() (*relayv1.HandoffRequest, error)
-	}
-	idle time.Duration
-}
-
-type part struct {
-	m   *relayv1.HandoffRequest
-	err error
+	stream interface{ Recv() (T, error) }
+	idle   time.Duration
 }
 
 // next waits for a part. Returning after a timeout ends the RPC, which ends
 // the pending receive.
-func (p *parts) next() (*relayv1.HandoffRequest, error) {
+func (p *parts[T]) next() (T, error) {
+	type part struct {
+		m   T
+		err error
+	}
+
+	var none T
+
 	got := make(chan part, 1)
 
 	go func() {
@@ -438,26 +459,27 @@ func (p *parts) next() (*relayv1.HandoffRequest, error) {
 	select {
 	case r := <-got:
 		if errors.Is(r.err, io.EOF) {
-			return nil, status.Error(codes.Aborted, "the stream ended early")
+			return none, status.Error(codes.Aborted, "the stream ended early")
 		}
 
 		return r.m, r.err
 	case <-t.C:
-		return nil, status.Error(codes.DeadlineExceeded, "no data within the time limit")
+		return none, status.Error(codes.DeadlineExceeded, "no data within the time limit")
 	case <-p.ctx.Done():
-		return nil, status.FromContextError(p.ctx.Err()).Err()
+		return none, status.FromContextError(p.ctx.Err()).Err()
 	}
 }
 
 // errContent is content the receiver refuses for good.
 var errContent = errors.New("relay: content refused")
 
-// content reads the chunks up to a matching End. Only then it answers
-// io.EOF, so a cut or altered stream never reaches a publication.
+// content reads the chunks up to the end that matches them. Only then it
+// answers io.EOF, so a cut or altered stream never reaches a publication.
 type content struct {
-	in   *parts
-	max  int64
-	line int
+	// piece reads the next chunk, or reports the end after comparing what came.
+	piece func(c *content) (chunk []byte, end bool, err error)
+	max   int64
+	line  int
 
 	sum  hash.Hash
 	n    int64
@@ -489,40 +511,65 @@ func (c *content) Read(p []byte) (int, error) {
 }
 
 func (c *content) fill() {
-	m, err := c.in.next()
-	if err != nil {
+	chunk, end, err := c.piece(c)
+
+	switch {
+	case err != nil:
 		c.err = err
+
+		return
+	case end:
+		if c.col != 0 || c.cr {
+			c.err = fmt.Errorf("%w: line format", errContent)
+		}
+
+		c.done = true
 
 		return
 	}
 
-	switch v := m.GetPart().(type) {
-	case *relayv1.HandoffRequest_Chunk:
-		c.n += int64(len(v.Chunk))
-		if c.n > c.max {
-			c.err = fmt.Errorf("%w: size", errContent)
+	c.n += int64(len(chunk))
+	if c.n > c.max {
+		c.err = fmt.Errorf("%w: size", errContent)
 
-			return
+		return
+	}
+
+	if !c.lines(chunk) {
+		c.err = fmt.Errorf("%w: line format", errContent)
+
+		return
+	}
+
+	_, _ = c.sum.Write(chunk)
+	c.rest = chunk
+}
+
+// matches compares what came with the announced length and checksum.
+func (c *content) matches(length uint64, sum []byte) error {
+	if length != uint64(c.n) || !bytes.Equal(sum, c.sum.Sum(nil)) { //nolint:gosec // a length
+		return fmt.Errorf("%w: length or checksum", errContent)
+	}
+
+	return nil
+}
+
+// handoffPiece reads the content of a handoff up to its End.
+func handoffPiece(in *parts[*relayv1.HandoffRequest]) func(*content) ([]byte, bool, error) {
+	return func(c *content) ([]byte, bool, error) {
+		m, err := in.next()
+		if err != nil {
+			return nil, false, err
 		}
 
-		if !c.lines(v.Chunk) {
-			c.err = fmt.Errorf("%w: line format", errContent)
-
-			return
+		switch v := m.GetPart().(type) {
+		case *relayv1.HandoffRequest_Chunk:
+			return v.Chunk, false, nil
+		case *relayv1.HandoffRequest_End:
+			return nil, true, c.matches(v.End.GetLength(), v.End.GetSha256())
+		default:
+			return nil, false, status.Error(codes.InvalidArgument, "unexpected part")
 		}
-
-		_, _ = c.sum.Write(v.Chunk)
-		c.rest = v.Chunk
-	case *relayv1.HandoffRequest_End:
-		if v.End.GetLength() != uint64(c.n) || !bytes.Equal(v.End.GetSha256(), c.sum.Sum(nil)) || c.col != 0 || c.cr { //nolint:gosec // a length
-			c.err = fmt.Errorf("%w: length or checksum", errContent)
-
-			return
-		}
-
-		c.done = true
-	default:
-		c.err = status.Error(codes.InvalidArgument, "unexpected part")
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/croessner/switchpost/internal/luareg"
 	"github.com/croessner/switchpost/internal/yamlsrc"
 )
 
@@ -248,7 +247,6 @@ func TestInvalidConfigurations(t *testing.T) {
 		{"admin principal comma", "logging.format: json", "logging.format: json\nadmin.roles:\n  ops:\n    admin.permissions: [inspect]\n    admin.principals: [\"ops,deploy\"]", CodeInvalidValue, "admin.roles/ops/admin.principals/0", 0},
 		{"admin principal", "logging.format: json", "logging.format: json\nadmin.roles:\n  ops:\n    admin.permissions: [inspect]\n    admin.principals: [\"ops example\"]", CodeInvalidValue, "admin.roles/ops/admin.principals/0", 7},
 		{"admin no users", "logging.format: json", "logging.format: json\nadmin.roles:\n  ops:\n    admin.permissions: [inspect]", CodeRequired, "admin.roles/ops/admin.users", 6},
-		{"module not implemented", "logging.format: json", "logging.format: json\njmap.listeners: {}", CodeModuleNotImplemented, "jmap.listeners", 4},
 		{"unknown field", "logging.format: json", "logging.format: json\nlogging.colour: true", CodeUnknownField, "logging.colour", 4},
 		{"misspelled nested field", "    smtp.ehlo_name:", "    smtp:\n      ehlo_nmea: x\n    smtp.ehlo_name:", CodeUnknownField, "core.instances/mx.Kunde.example/smtp.ehlo_nmea", 38},
 		{"mixed spelling", "logging.format: json", "logging.format: json\nlogging:\n  level: info", CodeMixedSpelling, "logging", 4},
@@ -479,20 +477,14 @@ func TestDiagnosticsAreCapped(t *testing.T) {
 }
 
 // TestMasterExample compiles the reference document. It must not validate
-// in this build, every key must belong to a known module, and the number of
-// not implemented modules may only decrease.
+// in this build, and every key must belong to a known module.
 func TestMasterExample(t *testing.T) {
 	g, diags := Compile(Options{Getenv: noEnv, Path: filepath.Join("..", "..", "docs", "switchpost.full.yaml"), uncapped: true})
 	if g != nil {
-		t.Fatal("master example validated although most modules are not implemented")
+		t.Fatal("master example validated although it holds drafts")
 	}
 
-	count := map[Code]int{}
-	notImplemented := map[string]bool{}
-
 	for _, d := range diags {
-		count[d.Code]++
-
 		if len(d.Path) > 0 && loaderKeys[d.Path[0]] {
 			t.Errorf("loader section of the master example refused: %v", d)
 		}
@@ -500,19 +492,6 @@ func TestMasterExample(t *testing.T) {
 		if d.Code == CodeUnknownModule {
 			t.Errorf("unknown module: %v", d)
 		}
-
-		if d.Code == CodeModuleNotImplemented {
-			mod, _, _ := strings.Cut(d.Path[len(d.Path)-1], ".")
-			notImplemented[mod] = true
-		}
-	}
-
-	t.Logf("modules not implemented: %d", len(notImplemented))
-
-	// Ratchet: lower this number as modules are implemented.
-	const maxNotImplemented = 5
-	if len(notImplemented) > maxNotImplemented {
-		t.Errorf("%d modules not implemented, ratchet %d: %v", len(notImplemented), maxNotImplemented, notImplemented)
 	}
 }
 
@@ -533,7 +512,7 @@ func decodeTest(t *testing.T, src string, out any) *decoder {
 
 	v := reflect.ValueOf(out).Elem()
 	sp := buildSpec(v.Type())
-	d := &decoder{file: "s.yaml", implemented: map[string]bool{"tls": true}}
+	d := &decoder{file: "s.yaml"}
 	c := &canonicalizer{d: d, file: "s.yaml", loader: map[string]*yamlsrc.Node{}, keys: map[string]*yamlsrc.Node{}}
 	tree := c.node(sp, root, nil, true)
 	d.decodeStruct(sp, tree, v, nil, tree)
@@ -755,12 +734,14 @@ func TestPathRendering(t *testing.T) {
 }
 
 func TestSchemaIsComplete(t *testing.T) {
-	sp, impl := rootSpec()
+	sp, used := rootSpec(), map[string]bool{}
 
 	var walk func(*spec)
 
 	walk = func(s *spec) {
 		for _, f := range s.fields {
+			used[f.module] = true
+
 			if f.reload == "" || len(f.views) == 0 {
 				t.Errorf("%s: reload %q views %v", f.key, f.reload, f.views)
 			}
@@ -774,9 +755,9 @@ func TestSchemaIsComplete(t *testing.T) {
 	}
 	walk(sp)
 
-	for _, m := range []string{"core", "logging", "smtpd", "cleanup", "queue", "routing", "smtp"} {
-		if !impl[m] {
-			t.Errorf("module %s not implemented", m)
+	for m := range knownModules {
+		if !used[m] {
+			t.Errorf("module %s has no field", m)
 		}
 	}
 }
@@ -2085,32 +2066,6 @@ func TestHookRegistrations(t *testing.T) {
 	}
 }
 
-// refusesDisabledStages: every registry row without an execution is
-// refused, so no disabled stage can be bound by mistake (release gate
-// review, excluded paths). fx binds inbound.rcpt at bp.
-func refusesDisabledStages(t *testing.T, fx, bp string) {
-	t.Helper()
-
-	disabled := 0
-
-	for _, row := range luareg.Registry {
-		if row.Executed {
-			continue
-		}
-
-		disabled++
-
-		_, diags := compileString(strings.Replace(fx, "lua.stage: inbound.rcpt", "lua.stage: "+row.Stage, 1))
-		if !hasDiag(diags, CodeValueNotImplemented, bp+"lua.stage") {
-			t.Errorf("disabled stage %s: %v", row.Stage, diags)
-		}
-	}
-
-	if disabled == 0 {
-		t.Error("the registry names no disabled stage: drop this check")
-	}
-}
-
 // TestGRPCHandoff (M8.1): a grpc route and a relay listener load complete;
 // a missing or foreign part of either is refused, and no route keeps an SMTP
 // next hop beside its relay host.
@@ -2317,8 +2272,6 @@ func TestLuaBindings(t *testing.T) {
 	}
 
 	bp := in + "lua.bindings/gate_rcpt/"
-
-	refusesDisabledStages(t, fx, bp)
 
 	for name, tc := range map[string]struct {
 		old, new string

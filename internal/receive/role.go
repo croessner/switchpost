@@ -211,6 +211,14 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
+	stopSubmit, err := r.serveSubmit(&wg)
+	if err != nil {
+		stopRelay()
+		lns.drop()
+
+		return err
+	}
+
 	if o.Ready != nil {
 		o.Ready()
 	}
@@ -237,6 +245,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	}
 
 	stopRelay()
+	stopSubmit()
 
 	wg.Wait()
 	o.Log.Info("receive role stopped", "instance", o.Instance)

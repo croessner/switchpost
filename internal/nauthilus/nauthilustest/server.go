@@ -148,28 +148,53 @@ func (s *Server) Requests() []Request {
 
 // Authenticate implements the AuthService.
 func (s *Server) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*authv1.AuthResponse, error) {
+	if err := s.service(ctx, Request{Username: r.GetUsername(), Protocol: r.GetProtocol(), Method: r.GetMethod(), ClientIP: r.GetClientIp(), SSL: r.GetSsl()}); err != nil {
+		return nil, err
+	}
+
+	id, ok := s.users[r.GetUsername()]
+
+	return decision(id, ok && subtle.ConstantTimeCompare([]byte(id.Password), []byte(r.GetPassword())) == 1), nil
+}
+
+// LookupIdentity finds a user without a password.
+func (s *Server) LookupIdentity(ctx context.Context, r *authv1.LookupIdentityRequest) (*authv1.AuthResponse, error) {
+	if err := s.service(ctx, Request{Username: r.GetUsername(), Protocol: r.GetProtocol(), Method: r.GetMethod(), ClientIP: r.GetClientIp(), SSL: r.GetSsl()}); err != nil {
+		return nil, err
+	}
+
+	id, ok := s.users[r.GetUsername()]
+
+	return decision(id, ok), nil
+}
+
+// service records a call and checks the caller's own credential.
+func (s *Server) service(ctx context.Context, r Request) error {
 	md, _ := metadata.FromIncomingContext(ctx)
 	got := md.Get("authorization")
 
 	s.mu.Lock()
 	if s.record {
-		s.reqs = append(s.reqs, Request{Username: r.GetUsername(), Protocol: r.GetProtocol(), Method: r.GetMethod(), ClientIP: r.GetClientIp(), SSL: r.GetSsl()})
+		s.reqs = append(s.reqs, r)
 	}
 
 	down := s.down
 	s.mu.Unlock()
 
 	if down {
-		return nil, status.Error(codes.Unavailable, "synthetic outage")
+		return status.Error(codes.Unavailable, "synthetic outage")
 	}
 
 	if len(got) != 1 || !s.admits(got[0]) {
-		return nil, status.Error(codes.Unauthenticated, "service credential")
+		return status.Error(codes.Unauthenticated, "service credential")
 	}
 
-	id, ok := s.users[r.GetUsername()]
-	if !ok || subtle.ConstantTimeCompare([]byte(id.Password), []byte(r.GetPassword())) != 1 {
-		return &authv1.AuthResponse{Decision: authv1.AuthDecision_AUTH_DECISION_FAIL}, nil
+	return nil
+}
+
+func decision(id Identity, ok bool) *authv1.AuthResponse {
+	if !ok {
+		return &authv1.AuthResponse{Decision: authv1.AuthDecision_AUTH_DECISION_FAIL}
 	}
 
 	return &authv1.AuthResponse{
@@ -177,7 +202,7 @@ func (s *Server) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*auth
 		// either nauthilus.account_id_source finds the account.
 		Decision: authv1.AuthDecision_AUTH_DECISION_OK, Ok: true, AccountField: AccountField, UniqueUserIdField: AccountField,
 		Attributes: map[string]*commonv1.AttributeValues{AccountField: {Values: []string{id.Account}}},
-	}, nil
+	}
 }
 
 // admits accepts the Basic service credential and an issued token.

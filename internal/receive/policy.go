@@ -884,6 +884,10 @@ func (r *rules) requestFacts(f sessionFacts, req extRequest) extRequest {
 		req.facts.rcpts, req.facts.recipients = 0, nil
 	}
 
+	if n := req.native; n != nil {
+		req.facts.inMail, req.facts.sender, req.facts.effSender, req.facts.recipients = true, n.sender, "", n.rcpts
+	}
+
 	if req.authAccount != "" {
 		req.facts.account, req.facts.mech = req.authAccount, req.authMech
 	}

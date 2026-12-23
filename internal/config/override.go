@@ -19,7 +19,7 @@ type Override struct {
 
 // Overrides lists the permitted overrides in key order.
 func Overrides() []Override {
-	sp, _ := rootSpec()
+	sp := rootSpec()
 
 	var out []Override
 
@@ -106,7 +106,7 @@ func (l *loader) applyOverrides(root *cnode) *cnode {
 	for _, c := range changes {
 		n := overrideNode(c.sp, c.text, c.origin)
 
-		sub := &decoder{implemented: l.d.implemented, partial: true}
+		sub := &decoder{partial: true}
 		sub.decodeValue(c.sp, n, reflect.New(c.sp.goType).Elem(), Path{c.sp.key})
 
 		if sub.diags.HasErrors() {

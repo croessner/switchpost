@@ -178,7 +178,7 @@ Submission already owns this mail. The same responsibility boundary applies to i
 
 [Open SVG](uml/12-jmap.svg) · [PlantUML source](uml/12-jmap.puml) · [Architecture contract](../../ARCHITECTURE.md#migrating-shardpost-submission-from-postfix)
 
-ShardPost owns scheduling and cancellation while pending. Pin exactly one dispatch path. This target view uses the proposed native adapter. Until qualified, retain the current Postfix path. Never grant account authority from XCLIENT LOGIN. Store the complete authorized JMAP envelope separately from the visible message.
+ShardPost owns scheduling and cancellation while pending. Pin exactly one dispatch path. This target view uses the native submission service, whose receiving side exists (`jmap.submit`, off by default). ShardPost has no client for it yet, so SMTP stays its path. Never grant account authority from XCLIENT LOGIN. Store the complete authorized JMAP envelope separately from the visible message.
 
 **Acceptance scenario.** Cancel before dispatch, refuse one RCPT, lose a final reply and test a blind recipient. Preserve the ShardPost original. A scheduled submission must not create another scheduling owner.
 

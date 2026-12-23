@@ -34,11 +34,10 @@ type Leaf struct {
 // decoder turns the merged canonical tree into the typed model. It also
 // collects the diagnostics of the earlier loading stages.
 type decoder struct {
-	file        string // main file, for positions without a node
-	implemented map[string]bool
-	diags       Diagnostics
-	leaves      []Leaf
-	secrets     map[string]string // path text -> referenced file, never rendered
+	file    string // main file, for positions without a node
+	diags   Diagnostics
+	leaves  []Leaf
+	secrets map[string]string // path text -> referenced file, never rendered
 	// removed names values patches removed, by path text.
 	removed map[string]removal
 	// partial checks one file before merging: present values only, no

@@ -93,8 +93,8 @@ type spec struct {
 	flag     string           // overridable by --<flag>
 }
 
-// knownModules lists every module of the configuration format, implemented
-// or not. A key whose module is absent here is unknown.
+// knownModules lists every module of the configuration format. A key whose
+// module is absent here is unknown.
 var knownModules = map[string]bool{
 	"admin": true, "bcc": true, "canonical": true, "cleanup": true, "core": true,
 	"dkim2": true, "dns": true, "dsn": true, "forwarding": true, "grpc": true, "hooks": true,
@@ -392,25 +392,6 @@ func mustInt(key, s string) *int64 {
 	}
 
 	return &n
-}
-
-// implementedModules collects the modules that have at least one field
-// anywhere in the schema.
-func implementedModules(sp *spec, out map[string]bool) map[string]bool {
-	if out == nil {
-		out = map[string]bool{}
-	}
-
-	for _, f := range sp.fields {
-		out[f.module] = true
-		implementedModules(f, out)
-	}
-
-	if sp.elem != nil {
-		implementedModules(sp.elem, out)
-	}
-
-	return out
 }
 
 func (sp *spec) inView(role string) bool {

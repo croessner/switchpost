@@ -82,9 +82,64 @@ func (s *Service) ingest(c *ipc.Conn, m ipc.Message, b *batch) error {
 		st, qid, err := s.cfg.Store.Clarify(ctx, queue.AcceptanceID(req.Acceptance), req.SHA256)
 
 		return s.reply(c, queuewire.OpState, queuewire.State{State: string(st), QueueID: string(qid)}, err)
+	case queuewire.OpSubmission:
+		rec, err := s.submission(ctx, m)
+
+		return s.reply(c, queuewire.OpSubmissionRecord, rec, err)
 	default:
 		return s.reply(c, "", nil, ipc.ErrMalformed)
 	}
+}
+
+// submission answers for the record of a native submission (M17.1). Automatic
+// copies stay hidden, and an answer fits one frame.
+func (s *Service) submission(ctx context.Context, m ipc.Message) (queuewire.SubmissionRecord, error) {
+	var q queuewire.SubmissionQuery
+	if err := ipc.DecodeBody(m, &q); err != nil {
+		return queuewire.SubmissionRecord{}, err
+	}
+
+	if !q.Valid() {
+		return queuewire.SubmissionRecord{}, ipc.ErrMalformed
+	}
+
+	r, err := s.cfg.Store.Submission(ctx, q.ID, q.After, queuewire.MaxRecipients)
+	if err != nil {
+		return queuewire.SubmissionRecord{}, err
+	}
+
+	out := queuewire.SubmissionRecord{Binding: r.Binding, QueueID: r.QID, Seq: r.Seq}
+
+	for _, o := range r.Origins {
+		if len(o) > 0 {
+			out.Deliveries++
+		}
+	}
+
+	var list []queuewire.SubmissionStatus
+
+	for _, st := range r.Statuses {
+		if len(list) == q.Limit {
+			break
+		}
+
+		if o := r.Origins[st.Recipient]; len(o) > 0 {
+			list = append(list, queuewire.SubmissionStatus{Seq: st.Seq, Recipient: st.Recipient, Origins: o, State: string(st.State), Code: st.Code, Enhanced: st.Enhanced, At: st.At})
+		}
+	}
+
+	if len(list) == 0 {
+		return out, nil
+	}
+
+	pages, err := ipc.Batch(list, queuewire.MaxSubmissionStatuses)
+	if err != nil {
+		return out, err
+	}
+
+	out.Statuses = pages[0]
+
+	return out, nil
 }
 
 // content stores the content of a prepared acceptance. The queue counts
@@ -197,6 +252,10 @@ func envelope(e queuewire.Envelope) queue.Envelope {
 		out.Copy = &queue.Copy{ID: c.ID, Binding: c.Binding, Expires: time.Unix(c.Expires, 0).UTC()}
 	}
 
+	if c := e.Submission; c != nil {
+		out.Submission = &queue.Submission{ID: c.ID, Binding: c.Binding, FirstDispatch: c.FirstDispatch, Retain: c.Retain}
+	}
+
 	for i, r := range e.Recipients {
 		out.Recipients[i] = queue.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route}
 
@@ -296,7 +355,7 @@ func validForwarding(e queuewire.Envelope) bool {
 	}
 
 	return timing.ValidContext(e.Trace) && field(e.Service, 64, true) && e.ServiceBytes >= 0 && (e.ServiceBytes == 0 || e.Service != "") && queuewire.ValidForwarding(e.RedirectInput, e.RedirectMarker, e.RedirectRoute, e.Account, e.Prepared) &&
-		queuewire.ValidCopy(e.Copy, e.Prepared, len(e.Recipients))
+		queuewire.ValidCopy(e.Copy, e.Prepared, len(e.Recipients)) && queuewire.ValidSubmission(e.Submission, e.Account)
 }
 
 // validPaths checks the reverse-path and the canonical sender, which
@@ -415,10 +474,10 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	}
 
 	if errors.Is(err, queue.ErrReplayed) {
-		// The copy is queued since its first submission. The content of
+		// The message is queued since its first submission. The content of
 		// this one goes; if the abort is lost, the acceptance expires.
 		if aerr := s.cfg.Store.Abort(ctx, queue.AcceptanceID(req.Acceptance), s.cfg.Clock.Now().Add(time.Hour)); aerr != nil {
-			s.cfg.OnError("ingest", fmt.Errorf("abort of a repeated copy: %w", aerr))
+			s.cfg.OnError("ingest", fmt.Errorf("abort of a repeated submission: %w", aerr))
 		}
 
 		s.cfg.OnReplay(qid)

@@ -69,16 +69,14 @@ func (g *Generation) Files() []string { return append([]string(nil), g.files...)
 var (
 	schemaOnce sync.Once
 	schema     *spec
-	implMods   map[string]bool
 )
 
-func rootSpec() (*spec, map[string]bool) {
+func rootSpec() *spec {
 	schemaOnce.Do(func() {
 		schema = buildSpec(reflect.TypeFor[Config]())
-		implMods = implementedModules(schema, nil)
 	})
 
-	return schema, implMods
+	return schema
 }
 
 // Compile loads and validates the candidate. It returns a Generation only
@@ -94,8 +92,8 @@ func compileBytes(name string, data []byte, opts Options) (*Generation, Diagnost
 }
 
 func compileFrom(path string, data []byte, opts Options) (*Generation, Diagnostics) {
-	sp, impl := rootSpec()
-	d := &decoder{file: filepath.Base(path), implemented: impl}
+	sp := rootSpec()
+	d := &decoder{file: filepath.Base(path)}
 	l := &loader{d: d, sp: sp, opts: opts}
 
 	merged := l.load(path, data)
@@ -287,7 +285,7 @@ func (g *Generation) View(role string) Config {
 		panic("config: unknown role " + role)
 	}
 
-	sp, _ := rootSpec()
+	sp := rootSpec()
 
 	var out Config
 
@@ -511,7 +509,7 @@ type SchemaLeaf struct {
 // SchemaLeaves lists the implemented fields in role's view, so a role can
 // check that it classifies every value a reload may change.
 func SchemaLeaves(role string) []SchemaLeaf {
-	root, _ := rootSpec()
+	root := rootSpec()
 
 	var out []SchemaLeaf
 

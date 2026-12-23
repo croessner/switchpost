@@ -1822,16 +1822,24 @@ core.instances:
       - cleanup.lua_ref: check_final_envelope
       - cleanup.hook_ref: final_review
 
-    # Disabled future native adapter only. ShardPost owns scheduling and cancellation. Never submit via two paths.
-    jmap.submit:  # draft
+    # Native submission over gRPC (M17.1), off by default. ShardPost owns scheduling and cancellation and sends each
+    # submission over one path only. The service proves itself with a client certificate that carries
+    # jmap.authorized_san; the user it names is resolved with smtpd.authentication and must belong to
+    # jmap.account_domains. Rules name the service as the listener jmap, or as smtpd.ingress_in: [jmap]; an enforced
+    # smtpd.mail_from_rules entry must decide which sender addresses an account may use.
+    jmap.submit:
       jmap.enabled: false
-      jmap.service_id: shardpost
-      jmap.tls_profile_ref: jmap-server
-      jmap.replay_window: "168h"
-      jmap.timeout: "10s"
       jmap.listen: "127.0.0.1:9445"
+      jmap.tls_profile_ref: jmap-server
+      jmap.service_id: shardpost
       jmap.authorized_san: "shardpost.internal.example.org"
-      jmap.auth_profile_ref: mail-auth
+      jmap.account_domains: ["example.org"]
+      # How long a job stays known after its end, at least 168h. A job is taken for the first time only within 168h
+      # of its first dispatch.
+      jmap.replay_window: "168h"
+      # The longest wait for the next part of a message.
+      jmap.timeout: "10s"
+      jmap.max_active: 20
 
     # Single owner. Staging and durable spool use separate directories.
     queue.store:

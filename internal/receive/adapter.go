@@ -58,6 +58,14 @@ type extRequest struct {
 	// and its position in the message (M4.4 WP-3c).
 	chunk  []byte
 	offset int64
+	// native is the handoff a submission.handoff call decides.
+	native *nativeCall
+}
+
+// nativeCall is a handoff before its admission.
+type nativeCall struct {
+	service, sender, kind string
+	rcpts                 []string
 }
 
 // extResult is an adapter's decision. SwitchPost owns the reply code,

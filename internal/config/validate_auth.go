@@ -152,7 +152,7 @@ func validateAuth(in Instance, ip Path, c *Config, fail func(Code, Path, string,
 		fail(CodeUnknownReference, ap.Child("smtpd.auth_profile_ref"), "the name of a nauthilus.profiles entry")
 	}
 
-	needProfile := false
+	needProfile := in.JMAPSubmit.Enabled
 
 	for _, name := range sortedKeys(in.Listeners) {
 		lp := ip.Child("smtpd.listeners").Child(name)
@@ -179,7 +179,7 @@ func validateAuth(in Instance, ip Path, c *Config, fail func(Code, Path, string,
 		checkMechList(r.Allow, rp.Index(i).Child("smtpd.allow_mechanisms"), fail)
 
 		for j, ln := range r.When.Listeners {
-			if _, ok := in.Listeners[ln]; !ok && (ln != GRPCListener || in.GRPCRelay.Listen == "") {
+			if !in.hasListener(ln) {
 				fail(CodeUnknownReference, rp.Index(i).Child("smtpd.when").Child("smtpd.listener_in_ref").Index(j), "the name of a listener of this instance")
 			}
 		}

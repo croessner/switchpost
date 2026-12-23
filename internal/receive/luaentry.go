@@ -147,6 +147,10 @@ func (e *luaEntry) call(ctx context.Context, req extRequest) (extResult, error) 
 		return extResult{}, err
 	}
 
+	if row, _ := luareg.Lookup(e.b.Stage); row.Native {
+		return extResult{action: res.Action}, nil // without a reply key
+	}
+
 	switch res.Action {
 	case "reject", "defer":
 		action, _ := luareg.ReplyAction(e.b.Stage, res.Action, res.ReplyKey)
@@ -208,7 +212,7 @@ func (e *luaEntry) input(ctx context.Context, req extRequest) (map[string]any, [
 func luaField(k string, req extRequest) (any, []headerField, error) {
 	switch k {
 	case "recipient", "recipient_domain", "recipients", "message_bytes", "headers", "sender", "accepted_count", "auth",
-		"destination", "mail_options", "rcpt_options", "header_bytes", "header_count", "mechanisms", "reset_reason", "close_reason", "chunk", "offset":
+		"destination", "mail_options", "rcpt_options", "header_bytes", "header_count", "mechanisms", "reset_reason", "close_reason", "chunk", "offset", "service_id", "message_kind":
 		return luaTransactionField(k, req)
 	default:
 		return luaSessionField(k, req.facts), nil, nil
@@ -309,6 +313,10 @@ func luaTransactionField(k string, req extRequest) (any, []headerField, error) {
 	case "recipients", "mail_options", "rcpt_options":
 		return luaList(k, req), nil, nil
 	case "message_bytes":
+		if req.stage == "jmap" {
+			return f.size, nil, nil // as the service announced it
+		}
+
 		if req.content == nil {
 			return nil, nil, nil
 		}
@@ -338,6 +346,10 @@ func luaCallField(k string, req extRequest) any {
 		return luahost.UTF8(string(req.chunk))
 	case k == "offset" && req.stage == "body_chunk":
 		return req.offset
+	case k == "service_id" && req.native != nil:
+		return req.native.service
+	case k == "message_kind" && req.native != nil:
+		return req.native.kind
 	default:
 		return nil
 	}

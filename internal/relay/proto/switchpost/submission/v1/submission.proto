@@ -1,0 +1,156 @@
+// SwitchPost native submission contract (ARCHITECTURE "Migrating ShardPost
+// submission from Postfix", M17.1): a JMAP service hands a message of one of
+// its users to a submission instance under a job ID of its own and may repeat
+// that without a second message. Later changes of v1 are additive; a producer
+// names what the receiver must know in Begin.required.
+//
+// The service owns scheduling and cancellation: it submits a job only once it
+// can no longer be cancelled. Before the first call it persists the job ID, the
+// account, the envelope, the time of the first dispatch and a reference to the
+// unchangeable message, and every repetition carries the same values. After an
+// error without a SubmitResponse the outcome is open: the service repeats the
+// job, which tells it.
+syntax = "proto3";
+
+package switchpost.submission.v1;
+
+option go_package = "github.com/croessner/switchpost/internal/relay/submissionv1";
+
+service SubmissionService {
+  // Submit takes a message for all its recipients or for none. The client
+  // sends Begin and then the content in chunks, as many octets as
+  // Begin.length; an answer may come before all are sent.
+  rpc Submit(stream SubmitRequest) returns (SubmitResponse);
+  // Status returns the outcomes of an accepted job, NOT_FOUND for one without
+  // a record.
+  rpc Status(StatusRequest) returns (StatusResponse);
+}
+
+message SubmitRequest {
+  oneof part {
+    Begin begin = 1;
+    bytes chunk = 2;
+  }
+}
+
+message Job {
+  // The submission instance the service means.
+  string instance = 1;
+  // The user's login name at the service, always in the same spelling.
+  string account = 2;
+  // The service's ID of the submission, unique for the account.
+  string id = 3;
+}
+
+message Begin {
+  // Features of this contract the receiver must know; an unknown one ends the
+  // call with FAILED_PRECONDITION.
+  repeated string required = 1;
+  Job job = 2;
+  // When the service first dispatched the job, in milliseconds since the Unix
+  // epoch.
+  int64 first_dispatch_ms = 3;
+  // The complete authorized envelope with the blind recipients; the content's
+  // header fields add none.
+  string reverse_path = 4;
+  repeated Recipient recipients = 5;
+  // MAIL parameters.
+  string ret = 6;
+  string envid = 7;
+  bool eight_bit = 8;
+  bool smtputf8 = 9;
+  bool require_tls = 10;
+  // Length and SHA-256 of the content.
+  uint64 length = 11;
+  bytes sha256 = 12;
+}
+
+message Recipient {
+  string address = 1;
+  // RCPT parameters.
+  string notify = 2;
+  string orcpt = 3;
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  // The message is durably queued under queue_id, by this call or an earlier
+  // one (replayed).
+  OUTCOME_ACCEPTED = 1;
+  // Nothing was queued; reply says why and whether a repetition may help.
+  OUTCOME_REFUSED = 2;
+  // The job was accepted with another envelope, dispatch time or content.
+  OUTCOME_CONFLICT = 3;
+  // The job has no record, and its first dispatch is too long ago to tell
+  // whether it ever had one. Nothing was queued now.
+  OUTCOME_STALE = 4;
+}
+
+message SubmitResponse {
+  Outcome outcome = 1;
+  string queue_id = 2;
+  bool replayed = 3;
+  // Of a refusal: an SMTP reply, class 4 for a temporary one.
+  Reply reply = 4;
+  // The refused recipients, by their position in Begin.recipients.
+  repeated RefusedRecipient refused = 5;
+}
+
+message Reply {
+  uint32 code = 1;
+  // An enhanced status code (RFC 3463).
+  string enhanced = 2;
+  string text = 3;
+}
+
+message RefusedRecipient {
+  uint32 recipient = 1;
+  Reply reply = 2;
+}
+
+message StatusRequest {
+  Job job = 1;
+  // Only outcomes with a greater number.
+  int64 after = 2;
+  // At most this many; the receiver may return fewer.
+  uint32 limit = 3;
+}
+
+message StatusResponse {
+  string queue_id = 1;
+  // How many deliveries the job has. An alias can make more than the submitted
+  // recipients, equal targets fewer. An automatic copy is not shown.
+  uint32 deliveries = 2;
+  // The latest outcome of each delivery that has one, in the order of seq.
+  repeated Status statuses = 3;
+  // The number of the job's last outcome.
+  int64 last_seq = 4;
+}
+
+enum State {
+  STATE_UNSPECIFIED = 0;
+  // Tried without success; another attempt follows.
+  STATE_DEFERRED = 1;
+  // In the recipient's mailbox server.
+  STATE_DELIVERED = 2;
+  // Handed over to the next mail server.
+  STATE_RELAYED = 3;
+  STATE_FAILED = 4;
+  // The outcome of the last attempt is unknown.
+  STATE_UNCERTAIN = 5;
+}
+
+message Status {
+  // Grows within the job with every outcome; a later one of the same delivery
+  // replaces the former.
+  int64 seq = 1;
+  uint32 delivery = 2;
+  // The submitted recipients the delivery serves, by their position in
+  // Begin.recipients.
+  repeated uint32 recipients = 3;
+  State state = 4;
+  // The peer's last reply.
+  uint32 code = 5;
+  string enhanced = 6;
+  int64 at_ms = 7;
+}

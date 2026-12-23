@@ -65,10 +65,10 @@ var thirdParty = map[string][]string{
 	"internal/mailobj": {"golang.org/x/text/cases", "golang.org/x/text/encoding/htmlindex", "golang.org/x/text/unicode/norm"},
 	// Receive's DNS checks of the client (reverse names, DNS lists).
 	"internal/receive": {"golang.org/x/net/dns/dnsmessage", "golang.org/x/net/idna",
-		"google.golang.org/grpc", "google.golang.org/grpc/credentials", "google.golang.org/grpc/keepalive", "google.golang.org/grpc/peer"},
+		"google.golang.org/grpc", "google.golang.org/grpc/codes", "google.golang.org/grpc/credentials", "google.golang.org/grpc/keepalive", "google.golang.org/grpc/peer", "google.golang.org/grpc/status"},
 	// Destination budget maps compare domains as deliver counts them.
 	"internal/config":         {"golang.org/x/net/idna"},
-	"internal/e2e":            {"github.com/jackc/pgx/v5"},
+	"internal/e2e":            {"github.com/jackc/pgx/v5", "google.golang.org/grpc", "google.golang.org/grpc/codes", "google.golang.org/grpc/credentials", "google.golang.org/grpc/status"},
 	"internal/pgpool":         {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgxpool"},
 	"internal/tlsrpt/service": {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},
 	"internal/mtasts/pgsts":   {"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool"},

@@ -223,6 +223,8 @@ type session struct {
 	// service is the source service of a handoff, or of a login under one of
 	// its SMTP accounts (M8.1); empty otherwise.
 	service string
+	// submission identifies a native submission (M17.1), nil otherwise.
+	submission *queuewire.Submission
 	// opened is when the connection was accepted, until its greeting.
 	opened time.Time
 	// trace is the open transaction's sampled span, nil without one.
@@ -949,7 +951,7 @@ func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
 		QueueID: s.qid,
 		Trace:   s.trace.SpanContext().String(), Provenance: s.provenance(), HookData: s.hooks.kept(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), Submission: s.submission, RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
 
@@ -1424,7 +1426,10 @@ var contentRefusals = map[string]smtp.Reply{
 	"cleanup.over_limit":       replyOverLimit,
 	"cleanup.copy_conflict":    replyCopyConflict,
 	"cleanup.copy_expired":     replyGrantDenied,
-	"cleanup.staging_failed":   replyUnavailable,
+	// The service answers both from the submission's record.
+	"cleanup.submission_conflict": replyCopyConflict,
+	"cleanup.submission_stale":    replyGrantDenied,
+	"cleanup.staging_failed":      replyUnavailable,
 }
 
 // cancel ends a message before its end frame and waits for cleanup's

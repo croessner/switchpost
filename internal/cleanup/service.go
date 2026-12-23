@@ -281,7 +281,8 @@ func (s *Service) serve(ctx context.Context, c *ipc.Conn, uid uint32) error {
 		}
 
 		idle.Lock()
-		err = s.message(ctx, c, m, batch, system)
+
+		err = s.request(ctx, c, m, batch, system)
 		idle.Unlock()
 
 		batch = nil
@@ -293,6 +294,54 @@ func (s *Service) serve(ctx context.Context, c *ipc.Conn, uid uint32) error {
 		if more, err := idleAgain(ctx, c); !more {
 			return err
 		}
+	}
+}
+
+// request serves a question of receive or one message.
+func (s *Service) request(ctx context.Context, c *ipc.Conn, m ipc.Message, batch []cleanupwire.Recipient, system bool) error {
+	if m.Op == cleanupwire.OpSubmission && !system {
+		return s.submission(ctx, c, m)
+	}
+
+	return s.message(ctx, c, m, batch, system)
+}
+
+// submissionTime bounds the question for a native submission's record.
+const submissionTime = 10 * time.Second
+
+// submission passes receive's question for the record of a native submission
+// on to the queue manager (M17.1): receive has no way to it of its own.
+func (s *Service) submission(ctx context.Context, c *ipc.Conn, m ipc.Message) error {
+	var q queuewire.SubmissionQuery
+	if ipc.DecodeBody(m, &q) != nil || !q.Valid() {
+		return refuse(c, cleanupwire.CodeProtocol, "")
+	}
+
+	end := time.Now().Add(submissionTime)
+	if err := c.SetDeadline(end); err != nil {
+		return err
+	}
+
+	conn, err := s.dial(ctx)
+	if err != nil {
+		return refuse(c, cleanupwire.CodeUnavailable, "")
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetDeadline(end)
+
+	var rec queuewire.SubmissionRecord
+
+	op, code, err := call(conn, queuewire.OpSubmission, q, &rec)
+
+	switch {
+	case err == nil && op == queuewire.OpSubmissionRecord:
+		return reply(c, cleanupwire.OpSubmissionRecord, rec)
+	case err == nil && code == queuewire.CodeUnknown:
+		return refuse(c, cleanupwire.CodeUnknown, "")
+	default:
+		return refuse(c, cleanupwire.CodeUnavailable, "")
 	}
 }
 
@@ -763,7 +812,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 		err      = werr
 	)
 	if err == nil {
-		env := queuewire.Envelope{Hold: m.hold, Trace: m.b.Trace, Provenance: m.b.Provenance, HookData: m.b.HookData, Service: m.b.Service, ServiceBytes: m.received, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
+		env := queuewire.Envelope{Hold: m.hold, Trace: m.b.Trace, Provenance: m.b.Provenance, HookData: m.b.HookData, Service: m.b.Service, ServiceBytes: m.received, From: m.b.From, Sender: m.b.Sender, EightBit: m.b.EightBit, SMTPUTF8: m.b.SMTPUTF8, UTF8Header: m.utf8Header, RequireTLS: m.b.RequireTLS, TLSOptional: m.tlsOptional && !m.b.RequireTLS, RedirectInput: m.b.RedirectInput, RedirectMarker: m.b.RedirectMarker, RedirectRoute: m.b.RedirectRoute, ReturnRoutes: m.b.ReturnRoutes, ForwardRoutes: m.b.ForwardRoutes, ReturnBindings: m.b.ReturnBindings, Prepared: m.b.Prepared, Copy: m.b.Copy, Submission: m.b.Submission, DKIM2: m.dkim2, Ret: m.b.Ret, EnvID: m.b.EnvID, Account: m.b.Account, Client: quotaClient(m.b.ClientAddress), Report: m.b.Report}
 		op, code, err = call(m.q, queuewire.OpPublish, queuewire.Publish{Acceptance: m.acc, Envelope: env, RecipientCount: len(m.b.Recipients), Length: length, SHA256: sum}, &r)
 	}
 
@@ -794,6 +843,10 @@ var quotaRefusal = map[string]string{
 	// The branch was accepted with other bytes (M6.1).
 	queuewire.CodeCopyConflict: "cleanup.copy_conflict",
 	queuewire.CodeCopyExpired:  "cleanup.copy_expired",
+	// The native submission was accepted with other data, or is too old for
+	// a first acceptance (M17.1).
+	queuewire.CodeSubmissionConflict: "cleanup.submission_conflict",
+	queuewire.CodeSubmissionStale:    "cleanup.submission_stale",
 }
 
 // quotaClient is the canonical form of the client address, or empty.
@@ -1074,7 +1127,7 @@ func validProvenance(b cleanupwire.Begin) bool {
 }
 
 func sessionless(b cleanupwire.Begin) bool {
-	return cmp.Or(b.From, b.Sender, b.Helo, b.Protocol, b.ClientAddress, b.Ingress, b.Account, b.Service, b.Ret, b.EnvID, b.Provenance) == "" && b.TLS == nil && b.Prepend == nil && !b.Prepared && b.Copy == nil && !b.RedirectInput &&
+	return cmp.Or(b.From, b.Sender, b.Helo, b.Protocol, b.ClientAddress, b.Ingress, b.Account, b.Service, b.Ret, b.EnvID, b.Provenance) == "" && b.TLS == nil && b.Prepend == nil && !b.Prepared && b.Copy == nil && b.Submission == nil && !b.RedirectInput &&
 		len(b.Findings) == 0
 }
 
@@ -1131,7 +1184,7 @@ func hidden(r cleanupwire.Recipient) bool {
 // validSessionFacts checks the TLS and login facts: closed TLS names, no
 // TLS on LMTP, a login only after EHLO (RFC 4954 §4).
 func validSessionFacts(b cleanupwire.Begin) bool {
-	if !slices.Contains([]string{"", "smtp", "submission", "lmtp", "relay"}, b.Ingress) {
+	if !slices.Contains([]string{"", "smtp", "submission", "lmtp", "relay", cleanupwire.IngressJMAP}, b.Ingress) {
 		return false
 	}
 
@@ -1143,12 +1196,22 @@ func validSessionFacts(b cleanupwire.Begin) bool {
 		return false
 	}
 
-	return b.Account == "" || (b.Protocol == "ESMTP" && queuewire.ValidAccount(b.Account))
+	return b.Account == "" || ((b.Protocol == "ESMTP" || b.Ingress == cleanupwire.IngressJMAP) && queuewire.ValidAccount(b.Account))
 }
 
 // validService: a handoff names its service and came over TLS without a
-// login (M8.1); an SMTP submission names one beside its account.
+// login (M8.1); an SMTP submission names one beside its account. A native
+// submission is a user's own and came over TLS as well (M17.1).
 func validService(b cleanupwire.Begin) bool {
+	native := b.Ingress == cleanupwire.IngressJMAP
+	if native != (b.Submission != nil) || !queuewire.ValidSubmission(b.Submission, b.Account) {
+		return false
+	}
+
+	if native {
+		return b.Protocol == cleanupwire.ProtocolHandoff && b.TLS != nil && b.NoBcc
+	}
+
 	handoff := b.Protocol == cleanupwire.ProtocolHandoff
 	if handoff != (b.Ingress == "relay") || (b.Service != "" && !token(b.Service, 64)) {
 		return false

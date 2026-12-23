@@ -127,6 +127,18 @@ func tcpListens(c *Config) []tcpListen {
 	}
 
 	for _, name := range sortedKeys(c.Instances) {
+		in := c.Instances[name]
+
+		if a := in.GRPCRelay.Listen; a != "" {
+			list = append(list, listen{a, Path{"core.instances", name, "grpc.relay", "grpc.listen"}})
+		}
+
+		if j := in.JMAPSubmit; j.Enabled && j.Listen != "" {
+			list = append(list, listen{j.Listen, Path{"core.instances", name, "jmap.submit", "jmap.listen"}})
+		}
+	}
+
+	for _, name := range sortedKeys(c.Instances) {
 		pl := c.Instances[name].Prometheus
 
 		for _, r := range []struct{ key, addr string }{

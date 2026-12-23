@@ -52,7 +52,6 @@ const (
 	CodeFileUnreadable        Code = "file_unreadable"
 	CodeRootNotMapping        Code = "root_not_mapping"
 	CodeUnknownModule         Code = "unknown_module"
-	CodeModuleNotImplemented  Code = "module_not_implemented"
 	CodeUnknownField          Code = "unknown_field"
 	CodeFeatureNotImplemented Code = "feature_not_implemented"
 	CodeMixedSpelling         Code = "mixed_spelling"

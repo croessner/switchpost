@@ -247,8 +247,6 @@ func (c *canonicalizer) unknownKey(path Path, key string, k *yamlsrc.Node) {
 	switch {
 	case !knownModules[mod]:
 		c.report(CodeUnknownModule, p, k, "")
-	case !c.d.implemented[mod]:
-		c.report(CodeModuleNotImplemented, p, k, "")
 	default:
 		c.report(CodeUnknownField, p, k, "unknown or not implemented in this build")
 	}

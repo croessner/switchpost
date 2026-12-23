@@ -28,6 +28,8 @@ type Telemetry struct {
 	proxies     *metrics.Counter
 	handoffs    *metrics.Counter
 	handoffTime *metrics.Histogram
+	submits     *metrics.Counter
+	submitTime  *metrics.Histogram
 
 	mu   sync.Mutex
 	open map[string]int
@@ -60,6 +62,9 @@ func NewTelemetry(reg *metrics.Registry) *Telemetry {
 		handoffs:   reg.Counter("switchpost_relay_handoffs_total", "Internal handoffs received, by source service and result.", "service", "result"),
 		handoffTime: reg.Histogram("switchpost_relay_handoff_seconds", "Time of a received internal handoff, by source service and result.",
 			[]float64{0.01, 0.05, 0.25, 1, 5, 30, 120}, "service", "result"),
+		submits: reg.Counter("switchpost_jmap_submissions_total", "Native submissions of the JMAP service, by result.", "result"),
+		submitTime: reg.Histogram("switchpost_jmap_submission_seconds", "Time of a native submission, by result.",
+			[]float64{0.01, 0.05, 0.25, 1, 5, 30, 120}, "result"),
 		open: map[string]int{},
 	}
 }

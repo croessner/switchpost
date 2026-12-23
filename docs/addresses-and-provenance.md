@@ -70,7 +70,7 @@ During [migration from Postfix to SwitchPost](../ARCHITECTURE.md#migrating-shard
 
 The current SMTP adapter can send `XCLIENT LOGIN` and optionally `ADDR`. SwitchPost does not accept LOGIN through that mechanism as authentication. Postfix remains the sole path until either a dedicated internal listener with verified service identity and a Nauthilus-confirmed user or the native adapter passes acceptance tests. In the current ShardPost exchange, even one rejected RCPT stops the entire handoff before DATA. With `ErrInData` the outcome is uncertain. Never resubmit blindly.
 
-Only the planned native JMAP adapter persists the job ID, service and user bindings, authorized envelope and immutable content before the first call for repeatable submission. Changed data under the same ID causes a conflict. The general gRPC relay and SMTP offer no such guarantee across separate submissions.
+Only the [native submission service](configuration.md) (`jmap.submit`, off by default) recognizes a repeated job. Its producer persists the job ID, the user, the authorized envelope, the time of the first dispatch and a reference to the immutable content before the first call. Changed data under the same ID causes a conflict. The general gRPC relay and SMTP offer no such guarantee across separate submissions.
 
 ## Optional SMTP integrations
 

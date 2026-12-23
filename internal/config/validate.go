@@ -111,6 +111,7 @@ func validate(d *decoder, c *Config) {
 
 		validateRetryProfiles(in, ip, fail)
 		validateGRPCRelay(c, in, ip, fail)
+		validateJMAPSubmit(c, in, ip, fail)
 	}
 
 	validateTCPListens(c, ports, fail, at)

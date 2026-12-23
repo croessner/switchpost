@@ -1596,7 +1596,7 @@ func checkRoute(c *Config, r Ref, p Path, fail func(Code, Path, string, ...Sourc
 
 func checkListenerRefs(in Instance, refs []string, p Path, fail func(Code, Path, string, ...Source)) {
 	for j, ln := range refs {
-		if _, ok := in.Listeners[ln]; !ok && (ln != GRPCListener || in.GRPCRelay.Listen == "") {
+		if !in.hasListener(ln) {
 			fail(CodeUnknownReference, p.Index(j), "the name of a listener of this instance")
 		}
 	}

@@ -29,11 +29,11 @@ func TestRegistry(t *testing.T) {
 			t.Errorf("%s observe: %v", r.Stage, got)
 		}
 
-		// Executed Gate and Edit rows answer through reply keys; Notice and
-		// Narrow rows never refuse.
-		refuses := r.Type == TypeGate || r.Type == TypeEdit
-		if _, ok := ReplyKeys[r.Stage]; ok != (r.Executed && refuses) {
-			t.Errorf("%s: executed %v, reply catalog %v", r.Stage, r.Executed, ok)
+		// Gate and Edit rows answer through reply keys, a native one with a
+		// reason alone; Notice and Narrow rows never refuse.
+		refuses := (r.Type == TypeGate || r.Type == TypeEdit) && !r.Native
+		if _, ok := ReplyKeys[r.Stage]; ok != refuses {
+			t.Errorf("%s: reply catalog %v", r.Stage, ok)
 		}
 	}
 

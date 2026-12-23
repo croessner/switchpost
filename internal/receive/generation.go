@@ -30,6 +30,7 @@ type Candidate struct {
 // clients once its last user released it.
 type generation struct {
 	handoffAccess
+	submitAccess
 
 	id       uint64
 	revision string // of the settings (config.Generation.Revision)
@@ -154,6 +155,13 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 		return nil, err
 	}
 
+	submits, err := newSubmitAccess(o.Config, o.TLS)
+	if err != nil {
+		auth.close()
+
+		return nil, err
+	}
+
 	p, lk, err := rolePolicy(o)
 	if err != nil {
 		auth.close()
@@ -168,7 +176,7 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 	// Load binds a redirect input to an srsmail relay host (M6.1).
 	marker := o.Routes[string(o.Config.RoutingDefaults.RelayHost)].SRSMail.MarkerField
 
-	g := &generation{handoffAccess: handoffs, id: id, revision: manage.Revision(o.Gen), cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), keepOrigin: passesOrigin(o.Routes), grantKeys: keys}
+	g := &generation{handoffAccess: handoffs, submitAccess: submits, id: id, revision: manage.Revision(o.Gen), cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), keepOrigin: passesOrigin(o.Routes), grantKeys: keys}
 
 	if o.built != nil {
 		o.built(g)

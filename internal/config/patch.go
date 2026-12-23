@@ -178,7 +178,7 @@ func (l *loader) patchValue(f *loadedFile, sp *spec, value, key *yamlsrc.Node, t
 		n = &cnode{Kind: yamlsrc.Null, Src: f.c.src(key)}
 	}
 
-	sub := &decoder{file: f.name, implemented: l.d.implemented, partial: true}
+	sub := &decoder{file: f.name, partial: true}
 	sub.decodeValue(sp, n, reflect.New(sp.goType).Elem(), target)
 	l.d.diags = append(l.d.diags, sub.diags...)
 
