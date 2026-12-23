@@ -49,6 +49,8 @@ func (f *fakeAuth) Authenticate(ctx context.Context, r *authv1.AuthRequest) (*au
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
+			// An answer now could still reach a client that waits.
+			return nil, status.FromContextError(ctx.Err()).Err()
 		}
 	}
 
