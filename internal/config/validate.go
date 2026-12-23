@@ -77,6 +77,7 @@ func validate(d *decoder, c *Config) {
 	validateDKIM2(c, fail)
 	validateAdmin(c, fail)
 	validateAdminRemote(c, fail)
+	validateOutput(c, fail)
 	validatePrometheus(c, fail)
 
 	ports := map[int64][]binding{}

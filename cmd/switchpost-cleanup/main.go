@@ -33,12 +33,17 @@ func main() {
 			return err
 		}
 
+		out, err := cli.LogOutput(cmd, l.Config, "cleanup", l.Name)
+		if err != nil {
+			return err
+		}
+
 		// logging.level is next_session: a reload changes it in place.
 		level := new(slog.LevelVar)
 		level.Set(cli.Level(l.Config.LogLevel))
-		log := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, level).With("role", "cleanup")
+		log := cli.LoggerVar(out, l.Config.LogFormat, l.Config.TimingUnit, level).With("role", "cleanup")
 		// Management audit records pass every logging.level.
-		audit := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, new(slog.LevelVar)).With("role", "cleanup")
+		audit := cli.LoggerVar(out, l.Config.LogFormat, l.Config.TimingUnit, new(slog.LevelVar)).With("role", "cleanup")
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
@@ -62,7 +67,7 @@ func main() {
 		}
 
 		// Scrapes read the registry beside the role (M4.5 WP-4).
-		reg := scrape.NewRegistry("cleanup")
+		reg := scrape.NewRegistry("cleanup", l.Config)
 		scraped := scrape.Serve(ctx, log, l.Config.Prometheus, l.Gen.ScrapeProfiles(), l.Instance.Prometheus.Cleanup, reg)
 		log, finish := scrape.Observe(ctx, log, l.Config, l.Gen.OTelProfiles(), "cleanup", l.Name, reg)
 

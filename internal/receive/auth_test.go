@@ -274,15 +274,34 @@ func checkFactsAndLogs(t *testing.T, f *fakePaths, logs *bytes.Buffer) {
 	waitLog(t, logs, "authentication succeeded")
 
 	out := logs.String()
-	for _, bad := range []string{marker, "anna@example.test", "nobody@example.test", plain("anna@example.test", marker)} {
-		if strings.Contains(out, bad) {
-			t.Fatalf("log reveals %q:\n%s", bad, out)
+
+	logins := linesWith(out, "authentication")
+
+	for in, bad := range map[string]string{
+		marker: out, "anna@example.test": logins, "nobody@example.test": out, plain("anna@example.test", marker): out,
+	} {
+		if strings.Contains(bad, in) {
+			t.Fatalf("log reveals %q:\n%s", in, bad)
 		}
 	}
 
 	if !strings.Contains(out, "account=u-anna") || !strings.Contains(out, "cause=timeout") || !strings.Contains(out, "cause=refused") {
 		t.Fatalf("log lacks outcomes:\n%s", out)
 	}
+}
+
+// linesWith are the lines of a log that contain text. A login's own lines name no
+// user, whose address may still be the sender of a request.
+func linesWith(log, text string) string {
+	var out strings.Builder
+
+	for line := range strings.Lines(log) {
+		if strings.Contains(line, text) {
+			out.WriteString(line)
+		}
+	}
+
+	return out.String()
 }
 
 // logLocks holds the mutex that guards each pipeline's log buffer, so a

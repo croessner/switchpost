@@ -246,6 +246,13 @@ type session struct {
 	redirectRoute string
 	hooks         *hookSession // the session's MTA hook state
 	lua           *luaUse      // Lua calls and time of the current message
+	// began and stored are the connection's start and its messages that were
+	// taken, message the clock of the open transaction and finalLine its log line,
+	// written with the final reply.
+	began     time.Time
+	stored    int
+	message   clock
+	finalLine func(code int)
 	// journal notes what the session decides (M16.1); nil notes nothing.
 	journal *journal
 }
@@ -258,7 +265,7 @@ func newSession(p *Policy, client string, lmtp bool) *session {
 
 	addr, _ := netip.ParseAddr(client)
 
-	s := &session{p: p, client: client, clientAddr: addr, lmtp: lmtp, end: time.Now().Add(d), sid: newSessionID(), lua: &luaUse{}, dnsMemo: &dnsMemo{}, domainMemo: &domainMemo{}}
+	s := &session{p: p, client: client, clientAddr: addr, lmtp: lmtp, end: time.Now().Add(d), sid: newSessionID(), began: time.Now(), message: newClock(nil), lua: &luaUse{}, dnsMemo: &dnsMemo{}, domainMemo: &domainMemo{}}
 	s.milters = newDialogues(s)
 	s.hooks = &hookSession{conn: hookConn{started: time.Now()}}
 
@@ -316,8 +323,10 @@ func (s *session) account() string {
 
 // Hello decides a hello; soft bounce turns a refusal into 421.
 func (s *session) Hello(ctx context.Context, h smtp.Hello) smtp.Reply {
-	rp := s.finish(phaseHelo, s.hello(s.journal.with(ctx), h))
+	c := newClock(nil)
+	rp := s.finish(phaseHelo, s.hello(c.with(s.journal.with(ctx)), h))
 	s.journal.reply("helo", h.Name, rp)
+	s.refused("helo", rp, c, "name", h.Name)
 
 	return rp
 }
@@ -396,8 +405,11 @@ func (s *session) facts() sessionFacts {
 
 // Mail decides MAIL FROM under the instance's soft bounce.
 func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
-	rp := s.mailFrom(s.journal.with(ctx), from)
+	s.message = newClock(nil)
+	c := newClock(s.message.totals)
+	rp := s.mailFrom(c.with(s.journal.with(ctx)), from)
 	s.journal.reply("mail_from", from.Path.String(), rp)
+	s.refused("mail", rp, c, "from", from.Path.String())
 
 	return rp
 }
@@ -543,7 +555,8 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 // Rcpt decides an RCPT and records its outcome for MTA hooks (draft-03
 // §5.4: recipients appear with their status, rejected ones too).
 func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
-	ctx = s.journal.with(timing.With(ctx, s.trace))
+	c, before := newClock(s.message.totals), s.origins
+	ctx = c.with(s.journal.with(timing.With(ctx, s.trace)))
 
 	// The attempt was charged in Gate; an unauthenticated client's
 	// unknown and relay-denied recipients count towards the harvesting
@@ -574,6 +587,7 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 
 	s.hooks.recordRcpt(to, sent, dropped, s.expansion(sent.Code))
 	s.journal.reply("rcpt", to.Path.String(), rp)
+	s.rcptLine(to, rp, before, c)
 
 	return rp
 }
@@ -887,8 +901,10 @@ func domainOf(addr string) string {
 // DataStart opens the message at cleanup before 354, so that a capacity
 // refusal is a 452 before any content.
 func (s *session) DataStart(ctx context.Context) smtp.Reply {
-	rp := s.dataStarts(s.journal.with(timing.With(ctx, s.trace)))
+	c := newClock(s.message.totals)
+	rp := s.dataStarts(c.with(s.journal.with(timing.With(ctx, s.trace))))
 	s.journal.reply("data", "", rp)
+	s.refused("data", rp, c, "queue_id", s.qid, "from", s.from)
 
 	return rp
 }
@@ -1073,7 +1089,10 @@ func (s *session) Data(ctx context.Context, body io.Reader) smtp.DataResult {
 	s.dataStart, s.dataBytes, s.receiving = time.Now(), 0, true
 	defer func() { s.receiving = false }()
 
-	return s.data(s.journal.with(timing.With(ctx, s.trace)), body)
+	res := s.data(s.message.with(s.journal.with(timing.With(ctx, s.trace))), body)
+	s.contentDone(res)
+
+	return res
 }
 
 // replied sees every reply written to the client: the first final reply
@@ -1098,6 +1117,11 @@ func (s *session) replied(verb string, code int, took time.Duration) {
 	}
 
 	if final {
+		if s.finalLine != nil {
+			s.finalLine(code)
+			s.finalLine = nil
+		}
+
 		s.tel.data(s.listener, time.Since(s.dataStart), code, s.dataBytes)
 		s.dataStart = time.Time{}
 		s.trace.Set("switchpost.reply_class", replyClass(code))

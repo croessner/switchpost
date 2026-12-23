@@ -139,11 +139,13 @@ func (s *session) xclientView(x smtp.XClient) (netip.Addr, uint16, string) {
 
 // connected runs the connect list over the client the session has now.
 func (s *session) connected(ctx context.Context) smtp.Reply {
-	res := s.p.Rules.connect.decide(s.journal.with(ctx), s.p.Rules, s.stageFacts(), extRequest{})
+	c := newClock(nil)
+	res := s.p.Rules.connect.decide(c.with(s.journal.with(ctx)), s.p.Rules, s.stageFacts(), extRequest{})
 	s.noFooterFor(res)
 
 	rp := s.finish(phaseConnect, res.replyFor(replyConnectDenied, replyConnectDefer))
 	s.journal.reply("connect", s.client, rp)
+	s.refused("connect", rp, c)
 
 	return rp
 }

@@ -96,8 +96,8 @@ core.patch:
     core.path: ["logging.format"]
     core.value: json
 logging.level: info  # draft
-logging.output: stderr  # draft
-logging.timing_unit: us  # draft
+logging.output: stderr # stdout, or an absolute directory with one file per role
+logging.timing_unit: us
 
 # 02 | Listener chains and independent client trust profiles. Preserve SNI names as literal keys.
 # Rotate every locally valid key and chain atomically at the next handshake. Operators coordinate TLSA.
@@ -559,8 +559,9 @@ prometheus.scrape:
   prometheus.path: "/metrics"
   prometheus.scrape_timeout: "3s"
   # prometheus.tls_profile_ref: scrape-mtls
-metrics.series_budget: 10000  # draft
-metrics.buckets_seconds: [0.001, 0.01, 0.1, 1, 5, 30]  # draft
+metrics.series_budget: 10000
+metrics.buckets_seconds: [0.001, 0.01, 0.1, 1, 5, 30]
+metrics.queue_buckets_seconds: [1, 10, 60, 300, 1800, 7200, 86400, 432000]
 
 # OTLP export (M4.5 WP-4d). Each role pushes its own registry over OTLP/HTTP with Protobuf, beside
 # scraping. Do not also scrape the same series into the same store. A failed export is logged and

@@ -34,13 +34,18 @@ func main() {
 			return err
 		}
 
+		out, err := cli.LogOutput(cmd, l.Config, "queue", l.Name)
+		if err != nil {
+			return err
+		}
+
 		// logging.level is next_session: a reload changes it in place.
 		level := new(slog.LevelVar)
 		level.Set(cli.Level(l.Config.LogLevel))
-		log := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, level).With("role", "queue")
+		log := cli.LoggerVar(out, l.Config.LogFormat, l.Config.TimingUnit, level).With("role", "queue")
 		slog.SetDefault(log) // shared packages without a logger of their own
 		// Management audit records pass every logging.level.
-		audit := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, new(slog.LevelVar)).With("role", "queue")
+		audit := cli.LoggerVar(out, l.Config.LogFormat, l.Config.TimingUnit, new(slog.LevelVar)).With("role", "queue")
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
@@ -65,7 +70,7 @@ func main() {
 		}
 
 		// Scrapes read the registry beside the role (M4.5 WP-4).
-		reg := scrape.NewRegistry("queue")
+		reg := scrape.NewRegistry("queue", l.Config)
 		scraped := scrape.Serve(ctx, log, l.Config.Prometheus, l.Gen.ScrapeProfiles(), l.Instance.Prometheus.Queue, reg)
 		log, finish := scrape.Observe(ctx, log, l.Config, l.Gen.OTelProfiles(), "queue", l.Name, reg)
 

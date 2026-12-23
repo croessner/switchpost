@@ -63,6 +63,7 @@ func NewRoot(program, short string, run func(cmd *cobra.Command) error) *cobra.C
 	})
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	addReference(cmd)
+	addManpage(cmd)
 
 	return cmd
 }

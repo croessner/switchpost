@@ -30,7 +30,12 @@ func main() {
 			return err
 		}
 
-		log := cli.Logger(cmd.ErrOrStderr(), c.LogFormat, c.LogLevel).With("role", "lookup")
+		out, err := cli.LogOutput(cmd, c, "lookup", "")
+		if err != nil {
+			return err
+		}
+
+		log := cli.Logger(out, c.LogFormat, c.LogLevel, c.TimingUnit).With("role", "lookup")
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()

@@ -48,7 +48,9 @@ func (s *Service) attempt(hard context.Context, l queuewire.Lease, h *hand) erro
 	ctx, cancel := context.WithDeadline(hard, l.FixedEnd.Add(-resultReserve))
 	defer cancel()
 
-	ctx, span := attemptTrace(ctx, l)
+	a.totals = &timing.Totals{}
+
+	ctx, span := attemptTrace(timing.WithTotals(ctx, a.totals), l)
 	defer span.End(false)
 
 	// Renewals go on until the transaction has returned, also after ctx
@@ -70,6 +72,8 @@ func (s *Service) attempt(hard context.Context, l queuewire.Lease, h *hand) erro
 	<-renewDone
 
 	err = a.report(hard, results)
+	a.logAttempt(ctx, results, start, elapsed, err)
+
 	if err == nil {
 		s.cfg.Telemetry.attempt(l.Route, elapsed, results)
 
@@ -240,6 +244,10 @@ type run struct {
 	kept    queuewire.HookData
 	// proof is the evidence of the last session (M12.3).
 	proof string
+	// totals are what the attempt's operations took, said the peer's replies by
+	// position in the lease, both for the log.
+	totals *timing.Totals
+	said   map[int]string
 	// bindFailed records a failed source bind during an mx pass, tried its
 	// addresses, and reopens when the first paused exchanger opens again.
 	bindFailed bool
@@ -828,6 +836,7 @@ func (a *run) collect(ctx context.Context, res smtp.Result, route Route, sendIdx
 	progress := slices.ContainsFunc(res.Recipients, func(r smtp.RecipientResult) bool { return r.Outcome == smtp.OutcomeAccepted })
 
 	for i, rr := range res.Recipients {
+		a.noteReply(sendIdx[i], rr)
 		results[sendIdx[i]] = mapResult(results[sendIdx[i]].Recipient, soften(rr, route.Temporary), route.FinalDelivery)
 		// A next hop that offered DSN got the recipient's DSN parameters
 		// (dsn): a NOTIFY=SUCCESS the queue owes is its to answer now

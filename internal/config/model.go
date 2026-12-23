@@ -14,6 +14,19 @@ type Config struct {
 	LogFormat string `cfg:"logging.format,env,flag=log-format,enum=text|json,default=text,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
 	LogLevel  string `cfg:"logging.level,draft,env,flag=log-level,enum=debug|info|warn|error,default=info,reload=next_session,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
 
+	// LogOutput is where the operational log goes: stderr, stdout, or a
+	// directory with one file per role (M16.4).
+	LogOutput string `cfg:"logging.output,maxlen=1024,default=stderr,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
+	// TimingUnit is the unit of the times in it.
+	TimingUnit string `cfg:"logging.timing_unit,enum=us|ms|s,default=us,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
+
+	// SeriesBudget bounds the time series of a process; Buckets and
+	// QueueBuckets are the histogram boundaries of short operations and of the
+	// time in the queue, in seconds (M16.4).
+	SeriesBudget int64    `cfg:"metrics.series_budget,min=1000,max=1000000,default=10000,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	Buckets      []string `cfg:"metrics.buckets_seconds,format=seconds,maxlen=16,max=20,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	QueueBuckets []string `cfg:"metrics.queue_buckets_seconds,format=seconds,maxlen=16,max=20,reload=restart,view=queue"`
+
 	// ConditionSets are the shared lists rules may name; an instance's set
 	// of the same type and name replaces one of them (M10.2).
 	ConditionSets ConditionSets `cfg:"core.condition_sets,reload=next_session,view=receive"`

@@ -142,3 +142,36 @@ func TestReference(t *testing.T) {
 		t.Fatalf("not stable: %v\n%s\n----\n%s", err, ref, again.String())
 	}
 }
+
+// TestManpage (M16.4): the page names every command and option once, and text stays
+// text whatever it begins with.
+func TestManpage(t *testing.T) {
+	root := NewRoot("switchpost-test", "tests pages", func(*cobra.Command) error { return nil })
+
+	group := &cobra.Command{Use: "group", Short: "Group things"}
+	group.PersistentFlags().String("shared", "x", "shared by all")
+
+	leaf := &cobra.Command{Use: "leaf FILE", Short: "Do one-thing", Long: ".starts like a request\n'and this\n\nC:\\path", RunE: func(*cobra.Command, []string) error { return nil }}
+	leaf.Flags().IntP("num", "n", 3, "how many")
+	group.AddCommand(leaf, &cobra.Command{Use: "secret", Hidden: true, RunE: func(*cobra.Command, []string) error { return nil }})
+	root.AddCommand(group)
+
+	var b strings.Builder
+	if err := Manpage(&b, root); err != nil {
+		t.Fatal(err)
+	}
+
+	page := b.String()
+	for _, want := range []string{
+		".TH SWITCHPOST\\-TEST 8 ", "switchpost\\-test \\- tests pages\n", ".SS group leaf\n", "\n\\&.starts like a request\n\\&'and this\n", "C:\\epath", "\\fB\\-n\\fR, \\fB\\-\\-num\\fR \\fIint\\fR\nhow many (default 3)\n",
+		".SH EXIT STATUS",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %q:\n%s", want, page)
+		}
+	}
+
+	if strings.Count(page, "shared by all") != 1 || strings.Contains(page, "secret") || strings.Contains(page, "__") {
+		t.Errorf("repeated or hidden parts:\n%s", page)
+	}
+}

@@ -112,7 +112,7 @@ func TestOTLPQual(t *testing.T) {
 		OTelCredentials: config.SecretFile(tokFile),
 	}
 
-	reg := NewRegistry("deliver")
+	reg := NewRegistry("deliver", config.Config{})
 	reg.Counter("switchpost_delivery_attempts_total", "Delivery attempts.", "route").Add(7, "relay")
 	h := reg.Histogram("switchpost_qual_seconds", "A synthetic histogram.", []float64{0.1, 1})
 	h.Observe(0.05)
@@ -124,12 +124,12 @@ func TestOTLPQual(t *testing.T) {
 	done := Export(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), c, profiles, "deliver", "mx1", reg)
 	// A second process of the same configuration exports beside it; its
 	// own service.instance.id keeps the series apart.
-	done2 := Export(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), c, profiles, "queue", "mx1", NewRegistry("queue"))
+	done2 := Export(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), c, profiles, "queue", "mx1", NewRegistry("queue", config.Config{}))
 
 	// A third process with the wrong token is refused by the proxy.
 	wrong := c
 	wrong.OTelCredentials = config.SecretFile(wrongTok)
-	done3 := Export(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), wrong, profiles, "cleanup", "mx1", NewRegistry("cleanup"))
+	done3 := Export(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), wrong, profiles, "cleanup", "mx1", NewRegistry("cleanup", config.Config{}))
 
 	defer func() { cancel(); <-done; <-done2; <-done3 }()
 

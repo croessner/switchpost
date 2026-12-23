@@ -597,9 +597,11 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	err := worker.Protect("receive", "session", func() error { return cfg.Serve(ctx, c, sess) })
 	_ = worker.Protect("receive", "disconnect", func() error { sess.disconnected(err); return nil })
 
-	if err != nil && !errors.Is(err, smtp.ErrShutdown) {
-		r.o.Log.Info("session ended", "listener", l.name, "reason", err)
+	if errors.Is(err, smtp.ErrShutdown) {
+		err = nil
 	}
+
+	sess.ended(err)
 }
 
 // remoteIP is the connection's client address, empty when it has none.

@@ -86,7 +86,7 @@ func newTelemetry(log *slog.Logger, reg *metrics.Registry) *telemetry {
 		replays:    reg.Counter("switchpost_queue_copy_replays_total", "Prepared copies submitted again and answered with their first queue ID."),
 		recipients: reg.Counter("switchpost_queue_published_recipients_total", "Recipients of messages released durably."),
 		outcomes:   reg.Counter("switchpost_queue_recipient_outcomes_total", "Reported recipient outcomes by route.", "route", "outcome"),
-		age:        reg.Histogram("switchpost_queue_recipient_age_seconds", "Time from acceptance to a final recipient state.", queueBuckets, "route", "state"),
+		age:        reg.Histogram("switchpost_queue_recipient_age_seconds", "Time from acceptance to a final recipient state.", metrics.Profile(queueBuckets, reg.Long), "route", "state"),
 		// Route labels are the configured route names, a bounded set.
 		pauses: reg.Counter("switchpost_queue_target_pauses_total", "Endpoints paused after consecutive connection or handshake failures.", "route"),
 		probes: reg.Counter("switchpost_queue_target_probes_total", "Probe deliveries after a pause by result.", "route", "result"),

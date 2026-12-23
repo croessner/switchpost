@@ -22,13 +22,13 @@ func TestServeWithoutListener(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 
 	select {
-	case <-Serve(t.Context(), log, config.Prometheus{}, nil, "", NewRegistry("queue")):
+	case <-Serve(t.Context(), log, config.Prometheus{}, nil, "", NewRegistry("queue", config.Config{})):
 	case <-time.After(time.Second):
 		t.Fatal("no listener, but not done")
 	}
 
 	select {
-	case <-Serve(t.Context(), log, config.Prometheus{TLSProfile: "scrape"}, nil, "127.0.0.1:0", NewRegistry("queue")):
+	case <-Serve(t.Context(), log, config.Prometheus{TLSProfile: "scrape"}, nil, "127.0.0.1:0", NewRegistry("queue", config.Config{})):
 	case <-time.After(5 * time.Second):
 		t.Fatal("a listener without its TLS profile started")
 	}
@@ -41,7 +41,7 @@ func TestServeWithoutListener(t *testing.T) {
 // TestRegistryBuildInfo: every role registry carries its build series.
 func TestRegistryBuildInfo(t *testing.T) {
 	var b bytes.Buffer
-	if err := NewRegistry("deliver").WriteText(&b); err != nil {
+	if err := NewRegistry("deliver", config.Config{}).WriteText(&b); err != nil {
 		t.Fatal(err)
 	}
 

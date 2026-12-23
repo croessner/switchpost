@@ -27,8 +27,9 @@ import (
 // information series (M4.5 WP-4): the role and version are fixed per
 // process, so the series count stays one. The start time lets an alert
 // see a role that restarts faster than it is scraped.
-func NewRegistry(role string) *metrics.Registry {
-	reg := metrics.New(0)
+func NewRegistry(role string, c config.Config) *metrics.Registry {
+	reg := metrics.New(int(c.SeriesBudget))
+	reg.Short, reg.Long = config.Seconds(c.Buckets), config.Seconds(c.QueueBuckets)
 	reg.Gauge("switchpost_build_info", "Build of the running role process.", "role", "version").Set(1, role, metrics.Value(buildinfo.Effective()))
 	reg.Gauge("switchpost_process_start_time_seconds", "Unix time the role process started.", "role").Set(float64(time.Now().Unix()), role)
 

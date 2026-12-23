@@ -33,10 +33,15 @@ func main() {
 			return err
 		}
 
+		out, err := cli.LogOutput(cmd, c, "tlsrpt", "")
+		if err != nil {
+			return err
+		}
+
 		// logging.level is next_session: a reload changes it in place.
 		level := new(slog.LevelVar)
 		level.Set(cli.Level(c.LogLevel))
-		log := cli.LoggerVar(cmd.ErrOrStderr(), c.LogFormat, level).With("role", "tlsrpt")
+		log := cli.LoggerVar(out, c.LogFormat, c.TimingUnit, level).With("role", "tlsrpt")
 		slog.SetDefault(log) // shared packages without a logger of their own
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
@@ -48,7 +53,7 @@ func main() {
 		defer stopReload()
 
 		// Scrapes read the registry beside the role (M4.5 WP-4).
-		reg := scrape.NewRegistry("tlsrpt")
+		reg := scrape.NewRegistry("tlsrpt", c)
 		scraped := scrape.Serve(ctx, log, c.Prometheus, gen.ScrapeProfiles(), c.TLSRPTService.MetricsListen, reg)
 		log, finish := scrape.Observe(ctx, log, c, gen.OTelProfiles(), "tlsrpt", "", reg)
 

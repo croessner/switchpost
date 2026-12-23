@@ -349,7 +349,9 @@ func (d *decoder) decodeSecret(sp *spec, n *cnode, v reflect.Value, path Path) {
 func (d *decoder) decodeText(sp *spec, n *cnode, v reflect.Value, path Path) {
 	s := n.Value
 
-	if n.Plain && n.Tag != "!!str" {
+	number := sp.format == "seconds" && (n.Tag == "!!int" || n.Tag == "!!float")
+
+	if n.Plain && n.Tag != "!!str" && !number {
 		d.report(CodeQuoteValue, path, n, kindName(sp)+" in quotes")
 
 		return
@@ -575,6 +577,10 @@ func checkValueFormat(format, s string) (string, bool) {
 		v, err := strconv.ParseFloat(s, 64)
 
 		return "a decimal number from 0 to 1", err == nil && v >= 0 && v <= 1 && strings.Trim(s, "0123456789.") == ""
+	case "seconds":
+		v, err := strconv.ParseFloat(s, 64)
+
+		return "a positive decimal number of seconds", err == nil && v > 0 && strings.Trim(s, "0123456789.") == ""
 	case "sha256":
 		return "a SHA-256 fingerprint: 64 hex digits, optionally in colon-separated pairs", validSHA256(s)
 	case "cidr":

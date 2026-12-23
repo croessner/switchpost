@@ -305,7 +305,16 @@ func checkNotices(t *testing.T, logs *syncBuffer) {
 		}
 	}
 
-	if strings.Contains(out, "stage entry failed") || strings.Contains(out, "remote.test") {
+	// The scripts' own lines name nobody.
+	var scripts strings.Builder
+
+	for line := range strings.Lines(out) {
+		if !strings.Contains(line, `msg="delivery attempt"`) {
+			scripts.WriteString(line)
+		}
+	}
+
+	if strings.Contains(out, "stage entry failed") || strings.Contains(scripts.String(), "remote.test") {
 		t.Errorf("unexpected log:\n%s", out)
 	}
 }

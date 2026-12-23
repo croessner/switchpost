@@ -62,6 +62,7 @@ type family struct {
 	name, help string
 	labels     []string
 	buckets    []float64
+	fixed      bool // the operator's boundaries for short operations do not apply
 }
 
 var (
@@ -70,19 +71,19 @@ var (
 )
 
 var families = [kinds]family{
-	SMTPCommand: {"smtp_command_seconds", "Time from an inbound command to its written reply.", []string{"listener", "command", "class"}, short},
-	Setup:       {"connection_setup_seconds", "Time from an accepted connection to its greeting, PROXY header and implicit TLS included.", []string{"listener", "class"}, short},
-	Transport:   {"transport_command_seconds", "Time from an outbound command to its reply.", []string{"protocol", "command", "class"}, long},
-	DNS:         {"dns_lookup_seconds", "Time of a DNS lookup with its retries.", []string{"type", "result"}, short},
-	Connect:     {"tcp_connect_seconds", "Time of an outbound connection attempt.", []string{"network", "result"}, short},
-	Handshake:   {"tls_handshake_seconds", "Time of a TLS handshake.", []string{"direction", "result"}, short},
-	Lookup:      {"map_lookup_seconds", "Time of a map lookup.", []string{"map", "result"}, short},
-	Policy:      {"policy_seconds", "Time of an entry of a rule stage that asks a service or script.", []string{"stage", "kind", "result"}, short},
-	Lua:         {"lua_stage_seconds", "Time a Lua worker spent on a call.", []string{"stage", "mode", "result"}, short},
-	LuaWait:     {"lua_worker_queue_seconds", "Time a call waited for a free Lua worker.", []string{"mode", "result"}, short},
-	Hook:        {"hook_invocation_seconds", "Time of an MTA hook invocation with its retries.", []string{"registration", "stage", "result"}, short},
-	HookRequest: {"hook_request_seconds", "Time of one HTTP request to an MTA hook.", []string{"registration", "result"}, short},
-	API:         {"api_request_seconds", "Time of a management API request.", []string{"operation", "class"}, short},
+	SMTPCommand: {"smtp_command_seconds", "Time from an inbound command to its written reply.", []string{"listener", "command", "class"}, short, false},
+	Setup:       {"connection_setup_seconds", "Time from an accepted connection to its greeting, PROXY header and implicit TLS included.", []string{"listener", "class"}, short, false},
+	Transport:   {"transport_command_seconds", "Time from an outbound command to its reply.", []string{"protocol", "command", "class"}, long, true},
+	DNS:         {"dns_lookup_seconds", "Time of a DNS lookup with its retries.", []string{"type", "result"}, short, false},
+	Connect:     {"tcp_connect_seconds", "Time of an outbound connection attempt.", []string{"network", "result"}, short, false},
+	Handshake:   {"tls_handshake_seconds", "Time of a TLS handshake.", []string{"direction", "result"}, short, false},
+	Lookup:      {"map_lookup_seconds", "Time of a map lookup.", []string{"map", "result"}, short, false},
+	Policy:      {"policy_seconds", "Time of an entry of a rule stage that asks a service or script.", []string{"stage", "kind", "result"}, short, false},
+	Lua:         {"lua_stage_seconds", "Time a Lua worker spent on a call.", []string{"stage", "mode", "result"}, short, false},
+	LuaWait:     {"lua_worker_queue_seconds", "Time a call waited for a free Lua worker.", []string{"mode", "result"}, short, false},
+	Hook:        {"hook_invocation_seconds", "Time of an MTA hook invocation with its retries.", []string{"registration", "stage", "result"}, short, false},
+	HookRequest: {"hook_request_seconds", "Time of one HTTP request to an MTA hook.", []string{"registration", "result"}, short, false},
+	API:         {"api_request_seconds", "Time of a management API request.", []string{"operation", "class"}, short, false},
 }
 
 // Recorder is one process's sink.
@@ -102,7 +103,13 @@ func New(reg *metrics.Registry, tracer *Tracer, list ...Kind) *Recorder {
 
 	for _, k := range list {
 		f := families[k]
-		r.hist[k] = reg.Histogram("switchpost_"+f.name, f.help, f.buckets, f.labels...)
+
+		buckets := f.buckets
+		if !f.fixed {
+			buckets = metrics.Profile(buckets, reg.Short)
+		}
+
+		r.hist[k] = reg.Histogram("switchpost_"+f.name, f.help, buckets, f.labels...)
 	}
 
 	return r
@@ -125,12 +132,13 @@ type Op struct {
 	start  time.Time
 	took   *time.Duration
 	span   *Span
+	totals *Totals
 }
 
 // Start begins an operation with its label values but the result. In a
 // sampled trace the returned context carries the operation's span.
 func Start(ctx context.Context, k Kind, labels ...string) (context.Context, Op) {
-	op := Op{kind: k, labels: labels, start: time.Now()}
+	op := Op{kind: k, labels: labels, start: time.Now(), totals: totalsOf(ctx)}
 
 	if r := current.Load(); r != nil && r.tracer != nil {
 		ctx, op.span = r.tracer.child(ctx, spanName(k, labels), op.start)
@@ -153,6 +161,7 @@ func (o Op) End(result string) {
 		took = *o.took
 	}
 
+	o.totals.add(o.kind, took)
 	Observe(o.kind, took, append(slices.Clip(o.labels), result)...)
 
 	if o.span != nil {
@@ -179,6 +188,7 @@ func Observe(k Kind, took time.Duration, labels ...string) {
 // Record is Observe for an operation of the span ctx carries, which gets a
 // child span that ends now.
 func Record(ctx context.Context, k Kind, took time.Duration, labels ...string) {
+	totalsOf(ctx).add(k, took)
 	Observe(k, took, labels...)
 
 	if r := current.Load(); r != nil && r.tracer != nil {

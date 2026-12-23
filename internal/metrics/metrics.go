@@ -34,6 +34,10 @@ const (
 
 // Registry owns the families of one process.
 type Registry struct {
+	// Short and Long replace the boundaries of the histograms of short
+	// operations and of the time in the queue (Profile); nil keeps them.
+	Short, Long []float64
+
 	mu       sync.Mutex
 	budget   int
 	used     int
@@ -120,6 +124,16 @@ func (g *Gauge) Set(v float64, values ...string) {
 // series.
 func (r *Registry) Counter(name, help string, labels ...string) *Counter {
 	return &Counter{r: r, f: r.register(name, help, counter, nil, labels)}
+}
+
+// Profile is the operator's boundaries where there are some, else own. A registry
+// that is nil has none.
+func Profile(own, set []float64) []float64 {
+	if len(set) > 0 {
+		return set
+	}
+
+	return own
 }
 
 // Histogram registers a histogram family with ascending finite buckets.
