@@ -112,7 +112,7 @@ func checkAdviceLogged(t *testing.T, e *env) {
 		}
 	}
 
-	if l := e.logLines("queue", "rate reduction accepted"); len(l) != 1 || l[0]["duration"] != float64(30*time.Minute) {
+	if l := e.logLines("queue", "rate reduction accepted"); len(l) != 1 || l[0]["duration_us"] != float64((30*time.Minute).Microseconds()) {
 		t.Fatalf("the suggested duration is not capped: %v", l)
 	}
 

@@ -90,7 +90,7 @@ func TestSharedNamespace(t *testing.T) {
 
 	// Both lose their locks as a frozen process does; only one is told.
 	_ = s[1].Close()
-	_ = s[0].lock.Close(context.Background())
+	execSQL(t, alone, "SELECT pg_terminate_backend($1, 5000)", int64(s[0].lock.PgConn().PID()))
 
 	next := open(t, alone)
 	if next.epoch != s[0].epoch+1 {

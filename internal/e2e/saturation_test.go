@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"net"
@@ -95,10 +96,7 @@ func TestDiskFull(t *testing.T) {
 	refuse.Store(false)
 
 	eventually(t, "tenant A accepts again", func() bool {
-		c := a.dial()
-		defer c.write("QUIT")
-
-		return strings.HasPrefix(trySend(c, "Subject: after\r\n\r\nsynthetic body\r\n"), "250 ")
+		return a.accepts("Subject: after\r\n\r\nsynthetic body\r\n")
 	})
 
 	got := a.relay.waitFor(t, 2, time.Minute)
@@ -151,6 +149,28 @@ func trySend(c *client, content string) string {
 	}
 
 	return c.cmd(content + ".")
+}
+
+// accepts reports whether the instance greets and takes a message: while its
+// resources come back, a connection may still end without a greeting.
+func (e *env) accepts(content string) bool {
+	probe, err := net.DialTimeout("tcp", e.smtp, 2*time.Second)
+	if err != nil {
+		return false
+	}
+
+	_ = probe.SetDeadline(time.Now().Add(5 * time.Second))
+	line, _ := bufio.NewReader(probe).ReadString('\n')
+	_ = probe.Close()
+
+	if !strings.HasPrefix(line, "220 ") {
+		return false
+	}
+
+	c := e.dial()
+	defer c.write("QUIT")
+
+	return strings.HasPrefix(trySend(c, content), "250 ")
 }
 
 // TestFDExhaustion (release gate 6): tenant A's receive runs out of file
@@ -232,10 +252,7 @@ func TestFDExhaustion(t *testing.T) {
 	flood = nil
 
 	eventually(t, "tenant A accepts again", func() bool {
-		c := a.dial()
-		defer c.write("QUIT")
-
-		return strings.HasPrefix(trySend(c, "Subject: after\r\n\r\nsynthetic body\r\n"), "250 ")
+		return a.accepts("Subject: after\r\n\r\nsynthetic body\r\n")
 	})
 
 	if got := a.relay.waitFor(t, 2, time.Minute); len(got) != 2 {

@@ -166,7 +166,7 @@ func TestRollout(t *testing.T) {
 	s.sign("2")
 
 	said, err := s.interrupted("mx1@"+aAddr+" receive publish", func() { b.kill("cleanup") })
-	if err == nil || strings.Contains(said, "not taken back") || !strings.Contains(said, "receive rollback") {
+	if err == nil || !strings.Contains(said, "rollback at cleanup of") || strings.Count(said, "rollback at ") != 1 || !strings.Contains(said, "receive rollback") {
 		t.Errorf("a node without cleanup: %v\n%s", err, said)
 	}
 
