@@ -2324,8 +2324,9 @@ type LookupMTLS struct {
 	PrivateKey Secret `cfg:"lookup.private_key,reload=next_transaction"`
 }
 
-// LuaPlatform holds the engine bounds of the Lua 5.1 interpreter
-// profile. JIT is not offered.
+// LuaPlatform holds the engine bounds of the Lua 5.1 profile. JIT compiles hot
+// loops to native code; the workers refuse it where the platform is not
+// qualified (internal/luavm).
 type LuaPlatform struct {
 	JIT             bool     `cfg:"lua.jit,default=false,reload=next_transaction"`
 	WorkerGrace     Duration `cfg:"lua.worker_grace,min=1ms,max=5s,default=50ms,reload=next_transaction"`

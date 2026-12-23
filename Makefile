@@ -49,7 +49,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual postfix-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual image image-smoke image-rehearsal image-hostrun \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual postfix-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual lua-jit-qual image image-smoke image-rehearsal image-hostrun \
 	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli man check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
@@ -169,6 +169,12 @@ pfxhttp-qual:
 milter-qual:
 	@[ -x contrib/milter-qual/run.sh ] || { echo "milter-qual: FAIL: contrib/milter-qual/run.sh is missing or not executable"; exit 1; }
 	contrib/milter-qual/run.sh
+
+## lua-jit-qual: M17.3, every Lua test with native code (lua.jit) in a Linux
+## container without network, for PLATFORM (default: this machine's).
+lua-jit-qual:
+	@[ -x contrib/lua-jit-qual/run.sh ] || { echo "lua-jit-qual: FAIL: contrib/lua-jit-qual/run.sh is missing or not executable"; exit 1; }
+	contrib/lua-jit-qual/run.sh
 
 ## skew-qual: release gate 10, the management program and the roles of
 ## this checkout against those of SKEW_REV. On demand, not part of

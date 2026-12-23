@@ -41,10 +41,6 @@ func validateLua(c *Config, in Instance, ip Path, fail func(Code, Path, string, 
 		fail(CodeRequired, ip.Child("lua.root"), "the administrator-controlled script root of the instance")
 	}
 
-	if in.LuaPlatform.JIT {
-		fail(CodeValueNotImplemented, ip.Child("lua.platform").Child("lua.jit"), "false: native execution needs an approved platform profile")
-	}
-
 	for name, b := range in.LuaBindings {
 		validateLuaBinding(c, in, b, ip.Child("lua.bindings").Child(name), fail)
 	}

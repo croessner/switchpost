@@ -147,7 +147,7 @@ func newPool(ic config.Instance, program, instance string, generation uint64, so
 		MaxIPC: int(pf.MaxIPCBytes), MaxSource: int(w.MaxSourceBytes), MaxCode: int(pf.MaxCodeBytes),
 		CompileTimeout: time.Duration(w.CompileTimeout), Grace: time.Duration(pf.WorkerGrace),
 		MaxRestarts: int(w.MaxRestarts), RestartWindow: time.Duration(w.RestartWindow),
-		CallStack: int(pf.StackFrames), Registry: int(pf.Registers),
+		CallStack: int(pf.StackFrames), Registry: int(pf.Registers), JIT: pf.JIT,
 	})
 }
 

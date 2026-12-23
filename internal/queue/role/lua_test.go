@@ -108,6 +108,7 @@ func adviceInstance(t *testing.T, calls ...config.LuaCall) config.Instance {
 	return config.Instance{
 		LuaRoot: root,
 		LuaPlatform: config.LuaPlatform{
+			JIT:         os.Getenv("SWITCHPOST_LUA_JIT") != "",
 			WorkerGrace: config.Duration(50 * time.Millisecond), StackFrames: 128, Registers: 4096, MaxIPCBytes: 131072, MaxCodeBytes: 1 << 20,
 			MaxMessageCalls: 64, CPUTimeout: config.Duration(time.Second), MaxMessageCPU: config.Duration(5 * time.Second),
 		},

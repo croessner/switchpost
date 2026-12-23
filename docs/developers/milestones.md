@@ -200,7 +200,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 - [x] **M17.1** Native JMAP submission adapter with its Lua rows and replay window. ShardPost keeps ownership of JMAP and of delayed submission.
 - [x] **M17.2** CDB maps and RecipientService.
-- [ ] **M17.3** Lua JIT per qualified platform, with the interpreter as default.
+- [x] **M17.3** Lua JIT per qualified platform, with the interpreter as default.
 - [ ] **M17.4** Trusted SPF, DKIM and DMARC findings as rule input, ARC and classic DKIM signing (`smtp.signing`). These are drafts in the architecture: settle the contract there first. Evaluation of SPF, DKIM and DMARC stays with external services.
 
 **Deliberately deferred (2026-12-22):** etcd and the Kafka event bus as [optional infrastructure](../../ARCHITECTURE.md#infrastructure-by-operational-need). They may be taken up later as a separate decision. They have no checkpoint, and M18 does not count them as a gap.

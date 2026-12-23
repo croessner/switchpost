@@ -2,6 +2,8 @@ package luavm
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,8 @@ end
 return policy
 `
 
+// run calls the script by the interpreter and, where the platform is qualified,
+// with native code as well: both must say the same.
 func run(t *testing.T, src, stage string, in map[string]any, lk Lookup) (any, error) {
 	t.Helper()
 
@@ -33,10 +37,25 @@ func run(t *testing.T, src, stage string, in map[string]any, lk Lookup) (any, er
 		t.Fatalf("prepare: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+	call := func(jit bool) (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
 
-	return Call(ctx, p, stage, in, map[string]any{"domain": "partner.example"}, lk, lim)
+		l := lim
+		l.JIT = jit
+
+		return Call(ctx, p, stage, in, map[string]any{"domain": "partner.example"}, lk, l)
+	}
+
+	got, err := call(false)
+
+	if JITReady() == nil {
+		if native, nerr := call(true); !reflect.DeepEqual(native, got) || fmt.Sprint(nerr) != fmt.Sprint(err) {
+			t.Errorf("native code gives %v %v, the interpreter %v %v", native, nerr, got, err)
+		}
+	}
+
+	return got, err
 }
 
 func TestCallExample(t *testing.T) {

@@ -1,6 +1,6 @@
 // Package luavm runs SwitchPost Lua policy scripts with the Gopher Lua
-// JIT fork in its Lua 5.1 interpreter profile (ARCHITECTURE "Isolation
-// and failure contract"). Only cmd/switchpost-lua imports it: a mail
+// JIT fork in its Lua 5.1 profile, by its interpreter unless Limits.JIT asks for
+// native code (ARCHITECTURE "Isolation and failure contract"). Only cmd/switchpost-lua imports it: a mail
 // role never runs a script in its own process.
 package luavm
 
@@ -27,6 +27,8 @@ type Limits struct {
 	CallStack   int
 	Registry    int
 	MaxStrBytes int // a string the helpers accept or return
+	// JIT compiles hot loops to native code (JITReady).
+	JIT bool
 }
 
 // Prepare parses and compiles a source in the Lua 5.1 profile. Supplied
@@ -180,7 +182,7 @@ func conservative(res any) bool {
 
 func newState(ctx context.Context, lim Limits) *lua.LState {
 	L := lua.NewState(lua.Options{
-		SkipOpenLibs: true, CallStackSize: lim.CallStack, RegistrySize: lim.Registry, RegistryMaxSize: lim.Registry,
+		SkipOpenLibs: true, CallStackSize: lim.CallStack, RegistrySize: lim.Registry, RegistryMaxSize: lim.Registry, JIT: jitOptions(lim.JIT),
 	})
 	L.SetContext(ctx)
 	openBase(L, lim.MaxStrBytes)

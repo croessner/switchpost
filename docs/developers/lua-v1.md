@@ -58,7 +58,7 @@ The registry holds every row with its result type, owning role, readable fields,
 
 | Rule | Status | Evidence |
 |---|---|---|
-| Lua 5.1 profile, no JIT (`lua.jit: false`); `lua.jit: true` refused | Done | `TestLuaBindings` (`jit`); the worker compiles with the Lua 5.1 options of the fork |
+| Lua 5.1 profile, by the interpreter unless `lua.jit: true` | Done | The worker compiles with the Lua 5.1 options of the fork. With `lua.jit` it compiles hot loops to native code (M17.3) and refuses every source with `jit_unavailable` where the platform is not qualified or the system grants no executable memory, so the generation is refused and nothing falls back silently. Same results and refusals in both modes over fixed and 400 random scripts, deadline inside a native loop, no code left after a call: `TestNativeParity`, `TestNativeParityRandom`, `TestNativeLoopEnds`, `TestNativeCompiles`; every Lua test of the roles with native code: `make lua-jit-qual` |
 | No host libraries: only `type`, `ipairs`, `tonumber`, `string.len`, `string.sub` and `lookup.get` | Done | `TestCallRefusals`, `TestHelpers` |
 | Source text only, UTF-8, no bytecode; one module table per file; configured exports checked at preparation | Done | `TestPrepareRefusals`, `TestOpenLuaRefusals` (`missing export`) |
 | Script below `lua.root` without `..` or a symbolic link leaving it, regular file not writable by group or others, within `lua.max_source_bytes`, optional `lua.sha256` | Done | `TestLuaBindings`, `TestOpenLuaRefusals` |

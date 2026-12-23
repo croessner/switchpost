@@ -18,6 +18,9 @@ import (
 // workerProgram builds cmd/switchpost-lua once per test binary.
 var workerProgram string
 
+// nativeCode runs the pool tests with lua.jit (make lua-jit-qual).
+var nativeCode = os.Getenv("SWITCHPOST_LUA_JIT") != ""
+
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "luaapi")
 	if err != nil {
@@ -64,7 +67,7 @@ func testPool(t *testing.T, src string, processes int) (*Pool, Binding) {
 		Program: workerProgram, Instance: "mx", Generation: 1, Sources: []Source{s},
 		Processes: processes, MaxWaiting: 1, Memory: 64 << 20, MaxIPC: 128 << 10, MaxSource: 256 << 10,
 		CompileTimeout: 2 * time.Second, Grace: 100 * time.Millisecond, MaxRestarts: 3, RestartWindow: time.Minute,
-		CallStack: 64, Registry: 4096,
+		CallStack: 64, Registry: 4096, JIT: nativeCode,
 	})
 	if err != nil {
 		t.Fatalf("pool: %v", err)

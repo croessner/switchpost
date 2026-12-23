@@ -37,6 +37,9 @@ type PoolConfig struct {
 	MaxRestarts           int
 	RestartWindow         time.Duration
 
+	// JIT lets the workers compile hot loops to native code (lua.jit).
+	JIT bool
+
 	// Limits apply to every call; a binding may only lower them.
 	CallStack, Registry int
 }
@@ -114,10 +117,16 @@ func (p *Pool) start(ctx context.Context) (*proc, error) {
 		return nil, err
 	}
 
-	//nolint:gosec // G204: the program is the configured worker path, the arguments are numbers.
-	cmd := exec.Command(p.c.Program,
+	args := []string{
 		"-memory", strconv.FormatInt(p.c.Memory, 10), "-max-ipc", strconv.Itoa(p.c.MaxIPC), "-max-source", strconv.Itoa(p.c.MaxSource),
-		"-max-code", strconv.Itoa(cmp.Or(p.c.MaxCode, 1<<20)))
+		"-max-code", strconv.Itoa(cmp.Or(p.c.MaxCode, 1<<20)),
+	}
+	if p.c.JIT {
+		args = append(args, "-jit")
+	}
+
+	//nolint:gosec // G204: the program is the configured worker path, the arguments are numbers.
+	cmd := exec.Command(p.c.Program, args...)
 	cmd.Env = []string{}
 	cmd.Dir = "/"
 	cmd.SysProcAttr = workerAttr()

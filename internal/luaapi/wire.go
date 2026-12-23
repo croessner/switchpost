@@ -72,6 +72,7 @@ const (
 const (
 	FailPrepare  = "prepare"
 	FailExport   = "export"
+	FailJIT      = "jit_unavailable" // lua.jit on a platform without qualified native code
 	FailScript   = "script"
 	FailTimeout  = "timeout"
 	FailInput    = "input"

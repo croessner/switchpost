@@ -1079,6 +1079,7 @@ core.instances:
                 hooks.values: [company-hub]
     lua.root: "/etc/switchpost/ingress/lua"
     lua.platform:
+      # Native code for hot loops, on qualified platforms only (M17.3); elsewhere the generation is refused.
       lua.jit: false
       lua.worker_grace: "50ms"
       # Relay and RCPT calls share one bucket: with both bound, 256 calls cover about 128 recipients.

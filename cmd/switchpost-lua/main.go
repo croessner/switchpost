@@ -33,6 +33,7 @@ func main() {
 	maxIPC := flag.Int("max-ipc", 128<<10, "largest frame in octets")
 	maxSource := flag.Int("max-source", 256<<10, "largest source in octets")
 	maxCode := flag.Int("max-code", 1<<20, "largest compiled chunk in octets")
+	jit := flag.Bool("jit", false, "compile hot loops to native code; refuse every source where the platform is not qualified for it")
 	version := flag.Bool("version", false, "print the version and exit")
 
 	flag.Parse()
@@ -50,7 +51,11 @@ func main() {
 
 	debug.SetMemoryLimit(*memory)
 
-	w := &worker{in: bufio.NewReader(os.Stdin), out: os.Stdout, maxIPC: *maxIPC, maxSource: *maxSource, maxCode: *maxCode, protos: map[string]*lua.FunctionProto{}}
+	w := &worker{in: bufio.NewReader(os.Stdin), out: os.Stdout, maxIPC: *maxIPC, maxSource: *maxSource, maxCode: *maxCode, protos: map[string]*lua.FunctionProto{}, jit: *jit}
+	if *jit {
+		w.noJIT = luavm.JITReady() != nil
+	}
+
 	if err := w.serve(); err != nil && !errors.Is(err, errEOF) {
 		fmt.Fprintln(os.Stderr, "switchpost-lua:", err)
 		os.Exit(1)
@@ -65,6 +70,9 @@ type worker struct {
 	maxIPC    int
 	maxSource int
 	maxCode   int
+
+	// jit runs calls with native code; noJIT says that this process cannot.
+	jit, noJIT bool
 
 	instance   string
 	generation uint64
@@ -114,6 +122,13 @@ func (w *worker) prepare(f *luaapi.Frame) *luaapi.Frame {
 		return reply
 	}
 
+	// Never the interpreter in its place: the operator chose otherwise.
+	if w.noJIT {
+		reply.Error = luaapi.FailJIT
+
+		return reply
+	}
+
 	proto, err := luavm.Prepare(f.Name, []byte(f.Source))
 	if err != nil || luavm.CodeBytes(proto) > w.maxCode {
 		reply.Error = luaapi.FailPrepare
@@ -153,7 +168,7 @@ func (w *worker) call(f *luaapi.Frame) *luaapi.Frame {
 
 	lim := luavm.Limits{
 		MaxDepth: f.Limits.MaxDepth, MaxOutput: f.Limits.MaxOutput, MaxLookups: f.Limits.MaxLookups,
-		CallStack: f.Limits.CallStack, Registry: f.Limits.Registry, MaxStrBytes: w.maxIPC,
+		CallStack: f.Limits.CallStack, Registry: f.Limits.Registry, MaxStrBytes: w.maxIPC, JIT: w.jit,
 	}
 
 	var lookupFail bool

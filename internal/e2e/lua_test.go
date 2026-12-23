@@ -86,6 +86,7 @@ func TestLuaPolicy(t *testing.T) {
           "blocked@example.test": ["1"]
     lua.root: %q
     lua.platform:
+      lua.jit: %t
       lua.cpu_timeout: "200ms"
     lua.worker:
       lua.processes: 1
@@ -179,7 +180,7 @@ func TestLuaPolicy(t *testing.T) {
       - smtpd.lua_ref: headers
     smtpd.end_of_message_rules:
       - smtpd.lua_ref: tag
-    smtpd.limits:`, root)
+    smtpd.limits:`, root, os.Getenv("SWITCHPOST_LUA_JIT") != "")
 
 		return strings.Replace(cfg, "    smtpd.limits:", block, 1)
 	})

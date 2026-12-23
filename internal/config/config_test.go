@@ -2297,7 +2297,6 @@ func TestLuaBindings(t *testing.T) {
 		"no header names":   {"        lua.header_names: [X-Policy]\n", "", CodeRequired, in + "lua.bindings/tag/lua.header_names"},
 		"envelope op":       {"lua.stage: inbound.end_of_message\n        lua.mode: observe\n        lua.on_error: continue\n        lua.actions: [edit]\n        lua.operations: [add_header]", "lua.stage: cleanup.before_queue\n        lua.mode: observe\n        lua.on_error: continue\n        lua.actions: [edit]\n        lua.operations: [add_header, add_recipient]", CodeValueNotImplemented, in + "lua.bindings/tag/lua.operations/1"},
 		"ops without edit":  {"lua.actions: [reject, defer]", "lua.actions: [reject, defer]\n        lua.operations: [add_header]", CodeConflict, bp + "lua.operations"},
-		"jit":               {"    lua.budget:\n      lua.timeout: \"25ms\"\n", "    lua.platform:\n      lua.jit: true\n", CodeValueNotImplemented, in + "lua.platform/lua.jit"},
 		"no root":           {"    lua.root: \"/etc/switchpost/lua\"\n", "", CodeRequired, in + "lua.root"},
 		"unknown ref":       {"      - smtpd.lua_ref: gate_rcpt", "      - smtpd.lua_ref: nope", CodeUnknownReference, in + "smtpd.rcpt_rules/0/smtpd.lua_ref"},
 		"wrong list":        {"      - smtpd.lua_ref: tag\n", "      - smtpd.lua_ref: gate_rcpt\n", CodeConflict, in + "smtpd.end_of_message_rules/0/smtpd.lua_ref"},
