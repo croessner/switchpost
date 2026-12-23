@@ -1,0 +1,358 @@
+//go:build pgtest
+
+package pgstore
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/croessner/switchpost/internal/clock"
+	"github.com/croessner/switchpost/internal/queue"
+)
+
+// managers opens n stores that share one namespace.
+func managers(t *testing.T, n int, edit func(*Config)) []*Store {
+	t.Helper()
+
+	cfg := baseConfig(t)
+	cfg.Shared = true
+
+	if edit != nil {
+		edit(&cfg)
+	}
+
+	out := make([]*Store, n)
+	for i := range out {
+		out[i] = open(t, cfg)
+	}
+
+	return out
+}
+
+func publishOne(t *testing.T, s *Store, route string, rcpts int) queue.QueueID {
+	t.Helper()
+
+	ctx, body := context.Background(), []byte("Subject: t\r\n\r\nbody\r\n")
+	acc := queue.NewAcceptanceID()
+	h := sha256.Sum256(body)
+
+	env := queue.Envelope{From: "a@example.org"}
+
+	for i := range rcpts {
+		a := fmt.Sprintf("r%d@example.test", i)
+		env.Recipients = append(env.Recipients, queue.Recipient{Original: a, Effective: a, Route: route})
+	}
+
+	if _, err := s.Prepare(ctx, acc, s.now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := s.WriteContent(ctx, acc, bytes.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+
+	qid, err := s.Publish(ctx, acc, env, int64(len(body)), hex.EncodeToString(h[:]), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return qid
+}
+
+// TestSharedNamespace (M15.2): managers that share a namespace join its epoch;
+// one that does not share it and they exclude each other, both ways; the first
+// after all are gone starts a new epoch, which fences what is left of them.
+func TestSharedNamespace(t *testing.T) {
+	s := managers(t, 2, nil)
+	if s[0].epoch != s[1].epoch {
+		t.Errorf("epochs %d and %d", s[0].epoch, s[1].epoch)
+	}
+
+	alone := s[0].cfg
+	alone.Shared = false
+
+	if _, err := Open(context.Background(), alone); !errors.Is(err, queue.ErrLocked) {
+		t.Errorf("an owner of its own beside managers: %v", err)
+	}
+
+	qid := publishOne(t, s[0], "a", 1)
+	if _, ok, err := s[1].Job(t.Context(), qid); !ok || err != nil {
+		t.Errorf("the other manager does not see the job: %t %v", ok, err)
+	}
+
+	// Both lose their locks as a frozen process does; only one is told.
+	_ = s[1].Close()
+	_ = s[0].lock.Close(context.Background())
+
+	next := open(t, alone)
+	if next.epoch != s[0].epoch+1 {
+		t.Errorf("epoch %d after %d", next.epoch, s[0].epoch)
+	}
+
+	if _, err := s[0].Prepare(t.Context(), queue.NewAcceptanceID(), time.Now().Add(time.Hour)); !errors.Is(err, queue.ErrFailed) {
+		t.Errorf("a fenced manager writes: %v", err)
+	}
+
+	shared := alone
+	shared.Shared = true
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	if _, err := Open(ctx, shared); err == nil {
+		t.Error("a manager joined an owner that does not share")
+	}
+}
+
+// TestSharedLead (M15.2): one manager leads; it keeps the lead while it asks, and
+// loses it to another when it hangs.
+func TestSharedLead(t *testing.T) {
+	clk := clock.NewManual(time.Unix(1_800_000_000, 0))
+	s := managers(t, 2, func(c *Config) { c.Clock = clk })
+
+	lead := func(i int) bool {
+		t.Helper()
+
+		ok, err := s[i].Lead(t.Context(), 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return ok
+	}
+
+	if !lead(0) || lead(1) {
+		t.Fatal("not exactly one leads")
+	}
+
+	clk.Advance(9 * time.Second)
+
+	if !lead(0) || lead(1) {
+		t.Error("the leader did not keep the lead")
+	}
+
+	clk.Advance(10 * time.Second)
+
+	if !lead(1) || lead(0) {
+		t.Error("a hanging leader keeps the lead")
+	}
+}
+
+// TestSharedTurns (M15.2): a lease judged before another manager's is refused
+// without a trace, and a route's spacing holds across managers.
+func TestSharedTurns(t *testing.T) {
+	clk := clock.NewManual(time.Unix(1_800_000_000, 0))
+	s := managers(t, 2, func(c *Config) { c.Clock = clk })
+
+	a, b, c := publishOne(t, s[0], "r", 1), publishOne(t, s[0], "r", 1), publishOne(t, s[1], "r", 1)
+
+	cursor, err := s[0].Cursor(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	take := func(i int, qid queue.QueueID, judged int64) error {
+		_, err := s[i].Lease(t.Context(), queue.Candidate{QID: qid, Route: "r", Rcpts: []int{0}, Judged: judged, Spacing: 5 * time.Second})
+
+		return err
+	}
+
+	if err := take(0, a, cursor+1); err != nil {
+		t.Fatal(err)
+	}
+
+	clk.Advance(5 * time.Second)
+
+	if err := take(1, b, cursor+1); !errors.Is(err, queue.ErrRaced) {
+		t.Errorf("limits judged before another lease: %v", err)
+	}
+
+	// The refused turn took nothing: the route is still free.
+	if err := take(1, b, cursor+2); err != nil {
+		t.Errorf("judged again: %v", err)
+	}
+
+	clk.Advance(4 * time.Second)
+
+	if err := take(0, c, 0); !errors.Is(err, queue.ErrPaced) {
+		t.Errorf("within the spacing: %v", err)
+	}
+
+	clk.Advance(time.Second)
+
+	if err := take(0, c, 0); err != nil {
+		t.Errorf("after the spacing: %v", err)
+	}
+}
+
+// TestSharedClock (M15.2): managers go by the database's clock, whatever their
+// hosts' clocks say, and give their own workers times of their own host.
+func TestSharedClock(t *testing.T) {
+	s := managers(t, 2, func(c *Config) { c.Clock = clock.System{} })
+
+	if d := time.Duration(s[0].offset.Load()).Abs(); d == 0 || d > time.Second {
+		t.Errorf("offset %v on one host", d)
+	}
+
+	// This host is an hour behind.
+	s[1].offset.Store(int64(time.Hour))
+
+	qid := publishOne(t, s[1], "r", 1)
+
+	l, err := s[1].Lease(t.Context(), queue.Candidate{QID: qid, Route: "r", Rcpts: []int{0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if d := time.Until(l.Deadline); d > queue.LeaseDuration || d < queue.LeaseDuration-10*time.Second {
+		t.Errorf("a worker on the slow host has %v", d)
+	}
+
+	if s[0].now().After(s[1].now()) {
+		t.Error("the offset has no effect")
+	}
+}
+
+// TestSharedManagersRace (M15.2): managers that select, lease, report, publish and
+// do the upkeep at once give every recipient exactly one successful attempt, and
+// never two leases more than the limit they judge.
+func TestSharedManagersRace(t *testing.T) {
+	const (
+		jobs, rcpts = 60, 3
+		limit       = 4
+	)
+
+	s := managers(t, 3, func(c *Config) { c.Clock = clock.System{} })
+
+	for i := range jobs {
+		publishOne(t, s[i%len(s)], "r", rcpts)
+	}
+
+	r := &race{t: t, count: map[string]int{}, want: jobs * rcpts, limit: limit, end: time.Now().Add(time.Minute)}
+
+	var wg sync.WaitGroup
+
+	for i := range s {
+		for range 3 {
+			wg.Go(func() { r.work(s[i]) })
+		}
+
+		wg.Go(func() { r.upkeep(s[i]) })
+	}
+
+	wg.Wait()
+
+	for k, n := range r.count {
+		if n != 1 {
+			t.Errorf("%s was sent %d times", k, n)
+		}
+	}
+
+	if len(r.count) != jobs*rcpts || r.most > limit {
+		t.Errorf("%d recipients of %d done, at most %d leases at once", len(r.count), jobs*rcpts, r.most)
+	}
+}
+
+// race counts what the managers of one namespace do at once.
+type race struct {
+	t           *testing.T
+	mu          sync.Mutex
+	count       map[string]int
+	want, limit int
+	most        int
+	end         time.Time
+}
+
+func (r *race) running() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return len(r.count) < r.want && time.Now().Before(r.end)
+}
+
+func (r *race) seen(active int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.most = max(r.most, active)
+}
+
+func (r *race) work(s *Store) {
+	for r.running() {
+		l, ok := raceTurn(r.t, s, r.limit, r.seen)
+		if !ok {
+			continue
+		}
+
+		var res []queue.Result
+		for _, i := range l.Rcpts {
+			res = append(res, queue.Result{Recipient: i, Outcome: queue.OutcomeRelayed, Code: 250})
+		}
+
+		if err := s.Report(context.Background(), queue.Token(l.Token), res); err != nil {
+			r.t.Errorf("report: %v", err)
+		}
+
+		r.mu.Lock()
+		for _, i := range l.Rcpts {
+			r.count[fmt.Sprint(l.QID, i)]++
+		}
+		r.mu.Unlock()
+	}
+}
+
+func (r *race) upkeep(s *Store) {
+	for r.running() {
+		for _, step := range []func(context.Context) (bool, error){s.Expire, s.Sweep, s.Reclaim} {
+			if _, err := step(context.Background()); err != nil {
+				r.t.Errorf("upkeep: %v", err)
+			}
+		}
+	}
+}
+
+// raceTurn is one reservation as the service makes it.
+func raceTurn(t *testing.T, s *Store, limit int, seen func(int)) (queue.Lease, bool) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	cursor, err := s.Cursor(ctx)
+	if err != nil {
+		t.Error(err)
+
+		return queue.Lease{}, false
+	}
+
+	active, err := s.Active(ctx)
+	if err != nil {
+		t.Error(err)
+
+		return queue.Lease{}, false
+	}
+
+	seen(len(active))
+
+	if len(active) >= limit {
+		return queue.Lease{}, false
+	}
+
+	cands, err := s.Select(ctx, 1, func(c *queue.Candidate) bool { c.Judged = cursor + 1; return true })
+	if err != nil || len(cands) == 0 {
+		return queue.Lease{}, false
+	}
+
+	l, err := s.Lease(ctx, cands[0])
+	if err != nil && !errors.Is(err, queue.ErrRaced) && !errors.Is(err, queue.ErrNotDue) {
+		t.Errorf("lease: %v", err)
+	}
+
+	return l, err == nil
+}

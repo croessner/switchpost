@@ -193,7 +193,7 @@ func Run(ctx context.Context, o Options) error {
 
 	svc := service.New(service.Config{
 		Reports: reports,
-		Advice:  lua, Classes: classLimits(ic), Overload: overload(ic, tel.onAdmission), ReclaimEvery: ic.Store.ReclaimInterval.Std(),
+		Advice:  lua, Classes: classLimits(ic), Overload: overload(ic, tel.onAdmission), ReclaimEvery: ic.Store.ReclaimInterval.Std(), Shared: ic.Store.Shared,
 		OnPublish: tel.onPublish, OnReplay: tel.onReplay, OnReport: tel.onReport, OnCopyFailure: tel.copyFailed, OneDomain: mx, SignSubmitted: ic.DKIM2.Enabled && ic.DKIM2.Sign, SignNullSender: ic.DKIM2.NullSenderAccounts, ForwardReturn: forwardReturn(ic.DKIM2), AliasReturn: ic.AliasForwardReturn, ForwardBatch: forwardBatch(ic.DKIM2), FinalRoutes: finalRoutes(o.Routes), SRSModes: srsModes(o.Routes), SRSMarkers: srsMarkers(o.Routes), OneRecipient: perRecipient(o.Routes), RecipientCaps: recipientCaps(o.Routes), Bindings: bindings, OnBindingWait: tel.onBindingWait,
 		OnHookData: func(qid string, err error) { o.Log.Warn("hook data not kept", "queue_id", qid, "error", err) },
 		Store:      st, Retry: policy, SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Instance: o.Instance, Generation: o.Generation, Drain: ShutdownBudget,
@@ -297,7 +297,7 @@ func holdLimits(ic config.Instance) queue.HoldLimits {
 
 // newHoldWatch watches the instance's hold area.
 func newHoldWatch(o Options, st queue.Store, svc *service.Service) *holdWatch {
-	h := &holdWatch{cfg: o.Config.Hold, instance: o.Instance, inventory: st.Inventory, log: o.Log, now: time.Now}
+	h := &holdWatch{cfg: o.Config.Hold, instance: o.Instance, inventory: st.Inventory, log: o.Log, now: time.Now, leading: svc.Leading}
 	if o.Config.HoldNotifyByMail {
 		h.mail = svc.HoldDigest
 	}
@@ -329,7 +329,7 @@ func openStore(ctx context.Context, o Options, policy queue.RetryPolicy, copyEnd
 		}
 
 		return pgstore.Open(ctx, pgstore.Config{
-			Conn: conn, Namespace: sc.Namespace,
+			Conn: conn, Namespace: sc.Namespace, Shared: sc.Shared,
 			Clock: clock.System{}, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Tuning: tuning(o.Config), Hold: holdLimits(o.Config), Quotas: quotas(o),
 			CopyEnded: copyEnded,
 		})

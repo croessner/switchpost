@@ -153,6 +153,9 @@ type Config struct {
 	// spaces the deletion of released content; zero does it every tick (M15.1).
 	Overload     Overload
 	ReclaimEvery time.Duration
+	// Shared says that other managers serve the same queue (M15.2): a stop
+	// waits for this one's leases only.
+	Shared bool
 	// Reports enables the generated failure reports; nil leaves the
 	// obligations pending (M3.5 WP-2).
 	Reports *Reports
@@ -206,6 +209,10 @@ type Service struct {
 	bindWarned map[string]bool
 	// admission is the Admission state (M15.1).
 	admission atomic.Int32
+	// leading: this manager does the queue's upkeep; granted are the leases it
+	// gave, until they are gone (M15.2, upkeep.go).
+	leading atomic.Bool
+	granted grants
 	// cur holds the values a reload may change (M4.5 WP-1).
 	cur atomic.Pointer[Live]
 }
@@ -286,6 +293,7 @@ func New(cfg Config) *Service {
 		s.nextStart[route] = cfg.Clock.Now().Add(d)
 	}
 
+	s.leading.Store(!cfg.Shared)
 	s.Reload(Live{SoftBounce: cfg.SoftBounce, DSNMaxAge: cfg.DSNMaxAge, Reports: cfg.Reports, Classes: cfg.Classes, Overload: cfg.Overload})
 
 	return s
@@ -349,7 +357,7 @@ func (s *Service) drain() {
 
 		cancel()
 
-		if err == nil && len(active) == 0 {
+		if err == nil && !s.busy(active) {
 			return
 		}
 
@@ -475,6 +483,7 @@ func (s *Service) maintain(ctx context.Context) {
 	var reclaimed time.Time
 
 	s.watchLoad()
+	s.lead()
 
 	for {
 		t := s.cfg.Clock.NewTimer(s.cfg.Tick)
@@ -487,6 +496,12 @@ func (s *Service) maintain(ctx context.Context) {
 		case <-t.C():
 		}
 
+		s.watchLoad()
+
+		if !s.lead() {
+			continue
+		}
+
 		s.maintainStep(s.cfg.Store.Expire)
 		s.escalateCopies()
 
@@ -497,7 +512,6 @@ func (s *Service) maintain(ctx context.Context) {
 		}
 
 		s.maintainStep(s.cfg.Store.Sweep)
-		s.watchLoad()
 	}
 }
 

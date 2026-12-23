@@ -174,7 +174,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 **Walkthrough:** [Horizontal scaling](../../ARCHITECTURE.md#horizontal-scaling) · [Overload control](../../ARCHITECTURE.md#delivery-slots-and-overload-control) · [PostgreSQL store](../../ARCHITECTURE.md#postgresqlqueuestore-for-shared-queues)
 
 - [x] **M15.1** Overload control: throttle and refuse new transactions at occupancy thresholds with a lower release threshold, and the configurable lease, chunk, reclaim and reserve settings.
-- [ ] **M15.2** Several active queue managers on one logical queue. One owner holds an advisory lock today.
+- [x] **M15.2** Several active queue managers on one logical queue (`queue.shared`).
 - [ ] **M15.3** PostgreSQL over TCP with TLS and password, and `reserved_dispatch_connections`.
 - [ ] **M15.4** PostgreSQL high availability, client side only (scope decided on 2026-12-22): the durability settings `remote_write` and `remote_apply` request that commit level from PostgreSQL, a check at load and at runtime verifies that synchronous replication is active and refuses or reports its absence, and after an external switch of the primary the queue manager reconnects, fences the old owner, resolves uncertain commits and continues. Replication belongs to PostgreSQL, and failover to tools such as Patroni or Pgpool. SwitchPost never writes to several servers and never promotes one. M18 measures this item by that scope.
 - [ ] **M15.5** Tested migration between the file and PostgreSQL queue stores.

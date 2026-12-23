@@ -279,10 +279,28 @@ func (s *Service) fetch(c *ipc.Conn, token queue.Token) error {
 // reserve leases one bundle of due work within the limits. New work and
 // retries alternate 3:1 by the durable cursor; when the preferred class
 // has nothing that fits, the other class is used.
+//
+// Another manager of the queue that leases meanwhile makes the limits' count
+// stale: the turn starts again.
 func (s *Service) reserve() (queuewire.Lease, bool, error) {
 	s.pick.Lock()
 	defer s.pick.Unlock()
 
+	for range raceTries {
+		l, ok, err := s.reserveOnce()
+		if !errors.Is(err, queue.ErrRaced) {
+			return l, ok, err
+		}
+	}
+
+	// Others are busy leasing; this worker asks again after its idle delay.
+	return queuewire.Lease{}, false, nil
+}
+
+// raceTries bounds the turns one request starts over.
+const raceTries = 8
+
+func (s *Service) reserveOnce() (queuewire.Lease, bool, error) {
 	if s.draining.Load() {
 		return queuewire.Lease{}, false, nil
 	}
@@ -293,10 +311,19 @@ func (s *Service) reserve() (queuewire.Lease, bool, error) {
 	ctx, cancel := s.decide()
 	defer cancel()
 
+	// Read before the leases, so that one granted in between only starts the
+	// turn again.
+	cursor, err := st.Cursor(ctx)
+	if err != nil {
+		return queuewire.Lease{}, false, err
+	}
+
 	active, err := st.Active(ctx)
 	if err != nil {
 		return queuewire.Lease{}, false, err
 	}
+
+	s.granted.keep(active)
 
 	if lim.MaxActive > 0 && len(active) >= lim.MaxActive {
 		return queuewire.Lease{}, false, nil
@@ -313,17 +340,14 @@ func (s *Service) reserve() (queuewire.Lease, bool, error) {
 
 	// The cursor's class goes first; the other class runs when the first
 	// has nothing executable, so neither starves (ARCHITECTURE §5).
-	cursor, err := st.Cursor(ctx)
-	if err != nil {
-		return queuewire.Lease{}, false, err
-	}
-
 	wantRetry := retryTurn(cursor)
 
 	for _, retry := range []bool{wantRetry, !wantRetry} {
 		keep := func(c *queue.Candidate) bool {
 			// A paused endpoint is skipped here, before Lease, so it costs
 			// no attempt and no cursor step.
+			c.Judged, c.Spacing = cursor+1, lim.Interval[c.Route]
+
 			if c.Retry != retry || lim.full(c, perRoute, fullClass) || !s.out.allow(c.Route, now) || now.Before(s.nextStart[c.Route]) {
 				return false
 			}
@@ -391,7 +415,14 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		back := s.aliasReturn(j, &c)
 
 		l, err := st.Lease(ctx, c)
-		if errors.Is(err, queue.ErrNotDue) {
+
+		switch {
+		case errors.Is(err, queue.ErrPaced):
+			// Another manager took the route's turn: look past it for a while.
+			s.nextStart[c.Route] = now.Add(min(c.Spacing, time.Second))
+
+			continue
+		case errors.Is(err, queue.ErrNotDue):
 			continue
 		}
 
@@ -399,6 +430,7 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 			return queuewire.Lease{}, false, err
 		}
 
+		s.granted.add(l.Attempt)
 		s.out.granted(c.Route, queue.Token(l.Token), now)
 
 		if d := s.cfg.Limits.Interval[c.Route]; d > 0 {

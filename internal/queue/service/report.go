@@ -154,7 +154,11 @@ func (s *Service) reportLoop(ctx context.Context) {
 		case <-t.C():
 		}
 
-		s.reportRound(ctx, rp)
+		// Two managers would only discharge an obligation once, but both
+		// write the report (M15.2).
+		if s.Leading() {
+			s.reportRound(ctx, rp)
+		}
 	}
 }
 

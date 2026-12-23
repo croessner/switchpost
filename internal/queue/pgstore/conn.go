@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,9 @@ type Config struct {
 	// hold content.
 	MaxMessages int64
 	MaxBytes    int64
+	// Shared lets several processes own the namespace at once (M15.2); without
+	// it a second one is refused.
+	Shared bool
 	// Tuning are the settings of queue.store and queue.lease (M15.1).
 	Tuning queue.Tuning
 	// PingInterval checks the lock connection and the server's durability
@@ -78,6 +82,11 @@ type Store struct {
 	pool  *pgxpool.Pool
 	lock  *pgx.Conn
 	epoch int64
+	// me names this process among the managers; offset is how far the
+	// database's clock is ahead of this host's, which only managers that share
+	// a namespace need (shared.go).
+	me     string
+	offset atomic.Int64
 
 	mu     sync.Mutex
 	failed error
@@ -156,7 +165,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, fmt.Errorf("%w: connect: %s", queue.ErrUnavailable, sqlState(err))
 	}
 
-	s := &Store{cfg: cfg, lock: lock, writing: map[string]*write{}, stop: make(chan struct{}), done: make(chan struct{})}
+	s := &Store{cfg: cfg, lock: lock, me: string(queue.NewAcceptanceID()), writing: map[string]*write{}, stop: make(chan struct{}), done: make(chan struct{})}
 
 	if err := s.claim(ctx); err != nil {
 		_ = lock.Close(context.Background())
@@ -191,10 +200,24 @@ func (s *Store) claim(ctx context.Context) error {
 		return fmt.Errorf("%w: namespace lock: %s", queue.ErrUnavailable, sqlState(err))
 	}
 
+	if !got && s.cfg.Shared {
+		return s.join(ctx)
+	}
+
 	if !got {
 		return fmt.Errorf("%w: namespace %q", queue.ErrLocked, s.cfg.Namespace)
 	}
 
+	if err := s.found(ctx); err != nil {
+		return err
+	}
+
+	return s.share(ctx)
+}
+
+// found prepares the namespace as its only owner: schema, repairs and a new
+// epoch, which fences every earlier owner.
+func (s *Store) found(ctx context.Context) error {
 	return pgx.BeginFunc(ctx, s.lock, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, 0)", migrationClass); err != nil {
 			return err
@@ -212,8 +235,8 @@ func (s *Store) claim(ctx context.Context) error {
 			return err
 		}
 
-		if err := tx.QueryRow(ctx, `INSERT INTO sp_owner (namespace, epoch) VALUES ($1, 1)
-			ON CONFLICT (namespace) DO UPDATE SET epoch = sp_owner.epoch + 1 RETURNING epoch`, s.cfg.Namespace).Scan(&s.epoch); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO sp_owner (namespace, epoch, shared) VALUES ($1, 1, $2)
+			ON CONFLICT (namespace) DO UPDATE SET epoch = sp_owner.epoch + 1, shared = $2, leader = '', leader_until = 0 RETURNING epoch`, s.cfg.Namespace, s.cfg.Shared).Scan(&s.epoch); err != nil {
 			return err
 		}
 
@@ -259,7 +282,11 @@ func (s *Store) watch() {
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Conn.StatementTimeout)
+
 		err := durable(ctx, s.lock)
+		if err == nil {
+			err = s.syncClock(ctx)
+		}
 
 		cancel()
 
@@ -393,7 +420,7 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(pgx.Tx) error) erro
 func sentinel(err error) bool {
 	for _, e := range []error{
 		queue.ErrUnknownAcceptance, queue.ErrAborted, queue.ErrReleased, queue.ErrConflict, queue.ErrFull, queue.ErrRateLimited, queue.ErrRateLimitExceeded, queue.ErrCopyConflict, queue.ErrCopyExpired,
-		queue.ErrStaleToken, queue.ErrNotDue, queue.ErrFailed, queue.ErrHeld, queue.ErrNoJob, queue.ErrInvalid, queue.ErrStale, queue.ErrNoReport, errNoRow,
+		queue.ErrStaleToken, queue.ErrNotDue, queue.ErrRaced, queue.ErrPaced, queue.ErrFailed, queue.ErrHeld, queue.ErrNoJob, queue.ErrInvalid, queue.ErrStale, queue.ErrNoReport, errNoRow,
 	} {
 		if errors.Is(err, e) {
 			return true

@@ -28,6 +28,9 @@ type holdWatch struct {
 	level   holdLevel
 	warned  time.Time
 	mailed  time.Time
+	// leading reports whether this manager watches the area of a shared queue;
+	// nil always does.
+	leading func() bool
 }
 
 type holdLevel int
@@ -48,7 +51,9 @@ func (h *holdWatch) run(ctx context.Context) {
 	defer t.Stop()
 
 	for {
-		h.look(ctx)
+		if h.leading == nil || h.leading() {
+			h.look(ctx)
+		}
 
 		select {
 		case <-ctx.Done():

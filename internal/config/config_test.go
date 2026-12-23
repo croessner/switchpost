@@ -3462,3 +3462,11 @@ func TestQueueLoadSettings(t *testing.T) {
 		t.Errorf("a chunk size for the file store: %v", d)
 	}
 }
+
+// TestSharedQueue (M15.2): only a PostgreSQL queue can be shared.
+func TestSharedQueue(t *testing.T) {
+	fx := strings.Replace(submissionConfig(t, t.TempDir()), "      queue.type: file\n", "      queue.type: file\n      queue.shared: true\n", 1)
+	if _, d := compileString(fx); !hasDiag(d, CodeConflict, "core.instances/mx.Kunde.example/queue.store/queue.shared") {
+		t.Errorf("a shared file store: %v", d)
+	}
+}

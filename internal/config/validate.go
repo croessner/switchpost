@@ -326,7 +326,7 @@ func validateStore(in Instance, ip Path, c *Config, dirs map[string]Path, fail f
 			key string
 		}{
 			{in.Store.ProfileRef != "", "queue.profile_ref"}, {in.Store.Namespace != "", "queue.namespace"}, {in.Store.ChunkBytes != 0, "queue.chunk_bytes"},
-			{in.Store.ReclaimBatchBytes != 0, "queue.reclaim_batch_bytes"}, {in.Store.ReclaimInterval != 0, "queue.reclaim_interval"},
+			{in.Store.ReclaimBatchBytes != 0, "queue.reclaim_batch_bytes"}, {in.Store.ReclaimInterval != 0, "queue.reclaim_interval"}, {in.Store.Shared, "queue.shared"},
 		} {
 			if f.set {
 				fail(CodeConflict, sp.Child(f.key), "no PostgreSQL field with queue.type file")

@@ -1338,6 +1338,9 @@ type QueueStore struct {
 	Namespace   string `cfg:"queue.namespace,maxlen=63,reload=restart"`
 	MaxBytes    int64  `cfg:"queue.max_bytes,min=1048576,max=1125899906842624,default=107374182400,reload=restart"`
 	MaxMessages int64  `cfg:"queue.max_messages,min=1,max=100000000,default=100000,reload=restart"`
+	// Shared lets several queue processes serve one PostgreSQL namespace at
+	// once (M15.2); each needs the same setting.
+	Shared bool `cfg:"queue.shared,default=false,reload=restart"`
 	// MaxStagedBytes bounds the content of messages that are not published
 	// yet, a part of MaxBytes; 0 sets no bound of its own (M15.1).
 	MaxStagedBytes int64 `cfg:"queue.max_staged_bytes,min=0,max=1125899906842624,default=10737418240,reload=restart"`

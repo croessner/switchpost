@@ -243,9 +243,19 @@ func (s *Store) Lease(ctx context.Context, c queue.Candidate) (queue.Lease, erro
 			return err
 		}
 
+		if err := s.paced(ctx, tx, c, now); err != nil {
+			return err
+		}
+
 		var attempt int64
-		if err := tx.QueryRow(ctx, "UPDATE sp_counter SET attempt = attempt + 1, cursor = cursor + 1 WHERE namespace = $1 RETURNING attempt",
-			s.cfg.Namespace).Scan(&attempt); err != nil {
+
+		err = tx.QueryRow(ctx, "UPDATE sp_counter SET attempt = attempt + 1, cursor = cursor + 1 WHERE namespace = $1 AND ($2 = 0 OR cursor + 1 = $2) RETURNING attempt",
+			s.cfg.Namespace, c.Judged).Scan(&attempt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return queue.ErrRaced
+		}
+
+		if err != nil {
 			return err
 		}
 
@@ -271,6 +281,8 @@ func (s *Store) Lease(ctx context.Context, c queue.Candidate) (queue.Lease, erro
 	if err != nil {
 		return queue.Lease{}, err
 	}
+
+	l.Deadline, l.FixedEnd = s.local(l.Deadline), s.local(l.FixedEnd)
 
 	return l, nil
 }
@@ -401,7 +413,7 @@ func (s *Store) Renew(ctx context.Context, token queue.Token) (time.Time, error)
 		return time.Time{}, err
 	}
 
-	return d, nil
+	return s.local(d), nil
 }
 
 // leased returns the recipients that still belong to the lease.

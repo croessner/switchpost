@@ -1245,6 +1245,8 @@ core.instances:
       queue.type: postgresql
       queue.profile_ref: mail-primary
       queue.namespace: ingress-prod
+      # M15.2: with true several queue processes serve this namespace at once, each with its own roles.
+      queue.shared: false
       queue.chunk_bytes: 1048576
       # Generated reports and alerts may exceed max_bytes and max_messages by a twentieth.
       queue.max_bytes: 107374182400

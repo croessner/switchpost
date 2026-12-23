@@ -29,8 +29,6 @@ const (
 	batch = 64
 )
 
-func (s *Store) now() time.Time { return s.cfg.Clock.Now().Truncate(time.Microsecond) }
-
 func micro(t time.Time) int64 { return t.UnixMicro() }
 
 func fromMicro(v int64) time.Time { return time.UnixMicro(v).UTC() }

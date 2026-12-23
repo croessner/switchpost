@@ -170,6 +170,10 @@ func (s *Store) Lease(c Candidate) (Lease, error) {
 		return Lease{}, queue.ErrFailed
 	}
 
+	if c.Judged > 0 && c.Judged != s.st.Cursor+1 {
+		return Lease{}, queue.ErrRaced
+	}
+
 	now := s.now()
 
 	j := s.st.Jobs[string(c.QID)]

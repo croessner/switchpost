@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 43
+const schemaVersion = 44
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -344,6 +344,17 @@ var schema = []string{
 	// Version 43 (M14.3): properties a recipient is bound to beside its route
 	// (queue.RecipientInfo.Override).
 	`ALTER TABLE sp_recipient ADD COLUMN IF NOT EXISTS override text NOT NULL DEFAULT ''`,
+
+	// Version 44 (M15.2): several managers of one namespace: whether its
+	// owners share it, which one does the upkeep until when, and when a route
+	// may lease again.
+	`ALTER TABLE sp_owner ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false,
+		ADD COLUMN IF NOT EXISTS leader text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS leader_until bigint NOT NULL DEFAULT 0`,
+	`CREATE TABLE IF NOT EXISTS sp_pace (
+		namespace text NOT NULL,
+		route text NOT NULL,
+		next bigint NOT NULL,
+		PRIMARY KEY (namespace, route))`,
 }
 
 // migrate creates or checks the schema under the migration lock.

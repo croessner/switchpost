@@ -19,7 +19,7 @@ func TestTransactionsOnlyInInTx(t *testing.T) {
 		"inTx":  {"pool.Begin": true},
 		"Open":  {},
 		"Close": {"pool.Close": true},
-		"claim": {"BeginFunc": true},
+		"found": {"BeginFunc": true},
 	}
 
 	files, err := filepath.Glob("*.go")

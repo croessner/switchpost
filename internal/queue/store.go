@@ -23,6 +23,11 @@ var (
 	// lease operations by treating the lease as lost (Expire then applies
 	// the risk rules), never by a blind retry under a new identity.
 	ErrUnknownOutcome = errors.New("queue: outcome of the write unknown")
+
+	// ErrRaced: another manager of the queue leased since the limits were
+	// judged; ErrPaced: the route's spacing has not passed (M15.2).
+	ErrRaced = errors.New("queue: another manager leased meanwhile")
+	ErrPaced = errors.New("queue: the route's spacing has not passed")
 )
 
 // Store is the lifecycle contract of one logical queue.
@@ -132,6 +137,10 @@ type Store interface {
 	// none). A job stays until its mark is gone (M2.5).
 	Reclaim(ctx context.Context) (bool, error)
 	Deletion(ctx context.Context) (int64, time.Time, error)
+	// Lead reports whether this process does the queue's upkeep for the next
+	// ttl: one of several managers at a time, always the only one of a queue
+	// that is not shared (M15.2).
+	Lead(ctx context.Context, ttl time.Duration) (bool, error)
 	// Occupancy is what counts against the capacity limits now (M15.1).
 	Occupancy(ctx context.Context) (Occupancy, error)
 	// Inventory counts the open work as of now for the queue gauges
@@ -188,6 +197,13 @@ type Candidate struct {
 	// recipient bound to another identity than the route's, so it waits
 	// without a lease.
 	Bound []string
+	// Judged is the cursor the concurrency limits were judged at, plus one
+	// (M15.2): Lease answers ErrRaced when another manager leased since. 0
+	// checks nothing.
+	Judged int64
+	// Spacing is the route's shortest time between two leases, which managers
+	// of one queue share; ErrPaced says it has not passed.
+	Spacing time.Duration
 }
 
 // ActiveLease describes a lease for concurrency limits.
