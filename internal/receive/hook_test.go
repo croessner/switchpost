@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/receive/milter"
 	"github.com/croessner/switchpost/internal/receive/milter/miltertest"
 )
@@ -101,6 +103,7 @@ func hookRegistration(t *testing.T, s *hookScanner, subs ...config.HookSub) conf
 		Label: "scan", RegistrationURL: s.srv.URL + "/registrations", LoopbackPlaintext: true, Bearer: config.SecretFile(token),
 		Timeout: config.Duration(2 * time.Second), TTL: config.Duration(time.Hour), RenewBefore: config.Duration(time.Minute),
 		MaxReplyBytes: 65536, MaxRetries: 1, RetryInterval: config.Duration(20 * time.Millisecond), Subscriptions: subs,
+		MaxMessageBytes: 1 << 20, WorkingSetBytes: 1 << 26,
 	}
 }
 
@@ -156,7 +159,7 @@ func TestHookStages(t *testing.T) {
 	})
 
 	reg := hookRegistration(t, s,
-		config.HookSub{Stages: []string{"connect", "ehlo"}, Filter: config.HookFilter{ClientIP: "127.0.0.0/8"}, Grants: append(grants("/ext", "/action", "/response"), config.HookGrant{Path: "/response/delayMs", Max: 0}), OnFailure: "tempfail"},
+		config.HookSub{Stages: []string{"connect", "ehlo"}, Filter: config.HookFilter{HookCondition: config.HookCondition{ClientIP: "127.0.0.0/8"}}, Grants: append(grants("/ext", "/action", "/response"), config.HookGrant{Path: "/response/delayMs", Max: 0}), OnFailure: "tempfail"},
 		config.HookSub{Stages: []string{"rcpt"}, Properties: []string{"/envelope", "/ext", "/session"}, Grants: append(grants("/action", "/response"), config.HookGrant{Path: "/response/delayMs", Max: 0}), OnFailure: "tempfail"},
 		config.HookSub{Stages: []string{"data"}, Properties: []string{"/message/headers"}, Grants: grants("/message/headers"), OnFailure: "tempfail"},
 	)
@@ -458,7 +461,7 @@ func TestHookMailStage(t *testing.T) {
 	})
 
 	reg := hookRegistration(t, s,
-		config.HookSub{Stages: []string{"mail"}, Filter: config.HookFilter{EnvelopeFrom: "*@example.org"}, Properties: []string{"/envelope"}, Grants: grants("/action", "/response", "/ext"), OnFailure: "tempfail"},
+		config.HookSub{Stages: []string{"mail"}, Filter: config.HookFilter{HookCondition: config.HookCondition{EnvelopeFrom: "*@example.org"}}, Properties: []string{"/envelope"}, Grants: grants("/action", "/response", "/ext"), OnFailure: "tempfail"},
 		config.HookSub{Stages: []string{"rcpt"}, Properties: []string{"/ext"}, OnFailure: "continue"},
 	)
 
@@ -556,4 +559,163 @@ func TestHookMailExtPerTransaction(t *testing.T) {
 			t.Errorf("mail request %d carries extension data of a refused MAIL: %v", i+2, ext)
 		}
 	}
+}
+
+// TestHookContent (M14.2, draft-03 §5.5): a data scanner that reads the message
+// gets it as the entries before it left it and changes a text, a part or the
+// whole message; what it leaves alone keeps its octets. A change that is no
+// message, one above the size limit and a message above the scanner's limit
+// take the failure policy.
+func TestHookContent(t *testing.T) {
+	const content = "Subject: t\r\nX-Odd :  kept \r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nold\r\n--b\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n--b--\r\n"
+
+	var (
+		mu    sync.Mutex
+		patch string
+		seen  map[string]any
+	)
+
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		seen, _ = body["message"].(map[string]any)
+
+		return 200, patch
+	})
+
+	// The filter behind the scanner reads the changed body.
+	var footer atomic.Bool
+
+	f := miltertest.Start(t, miltertest.Options{
+		Actions: milter.ActAddHeaders | milter.ActChgBody,
+		Answer: func(e miltertest.Event) []miltertest.Packet {
+			if e.Cmd == 'B' {
+				footer.Store(strings.Contains(string(e.Raw), "footer"))
+			}
+
+			if e.Cmd == 'E' && footer.Load() {
+				return []miltertest.Packet{miltertest.AddHeader("X-Footer", "seen"), miltertest.Continue}
+			}
+
+			return []miltertest.Packet{miltertest.Continue}
+		},
+	})
+
+	run := func(max int64, onFailure string) (string, *filestore.Store) {
+		reg := hookRegistration(t, s, config.HookSub{Stages: []string{"data"}, OnFailure: onFailure,
+			Filter:     config.HookFilter{Operator: "not", Conditions: []config.HookFilterGroup{{HookCondition: config.HookCondition{Subject: "other"}}}},
+			Properties: []string{"/message/bodyValues", "/message/bodyStructure"}, Grants: grants("/message", "/rawMessage")})
+		reg.MaxMessageBytes = max
+
+		addrs, st := pipelineWith(t, func(ic *config.Instance) {
+			ic.Limits.MaxMessageBytes = 4096
+			ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+			m := milterConfig(f)
+			m.Permissions = config.MilterPermissions{AddHeaders: true}
+			ic.MilterFilters = map[string]config.MilterFilter{"m": m}
+			ic.EndOfMessageRules = []config.StageRule{
+				{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"},
+				{ID: "milter", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, MilterRef: "m"},
+			}
+		}, nil)
+
+		return addrs["mx"], st
+	}
+
+	addr, st := run(1<<20, "tempfail")
+
+	send := func(addr, p string) string {
+		t.Helper()
+
+		mu.Lock()
+		patch = p
+		mu.Unlock()
+
+		c := dial(t, addr)
+		defer func() { _ = c.c.Close() }()
+
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+
+		return sendMessage(t, c, content)
+	}
+
+	queued := func(got string) string {
+		t.Helper()
+		expect(t, got, "250 2.0.0 Queued as ")
+
+		return queuedContent(t, st, queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+	}
+
+	if got := queued(send(addr, "[]")); !strings.HasSuffix(got, content) {
+		t.Errorf("an unchanged message: %q", got)
+	}
+
+	values, _ := seen["bodyValues"].(map[string]any)
+
+	text, _ := values["1"].(map[string]any)
+	if text["value"] != "old" || seen["attachments"] != nil {
+		t.Errorf("shown %v", seen)
+	}
+
+	got := queued(send(addr, `[{"op":"replace","path":"/message/bodyValues/1/value","value":"new\nfooter"},{"op":"add","path":"/message/headers/0","value":{"name":"X-First","value":" 1"}}]`))
+	want := strings.Replace(strings.Replace(content, "Content-Type: text/plain\r\n\r\nold", "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nnew\r\nfooter", 1), "\r\n\r\n--b", "\r\nX-Footer: seen\r\n\r\n--b", 1)
+
+	if !strings.HasSuffix(got, "X-First: 1\r\n"+want) {
+		t.Errorf("a changed text: %q\nwant %q", got, want)
+	}
+
+	if got := queued(send(addr, `[{"op":"remove","path":"/message/bodyStructure/subParts/1"}]`)); strings.Contains(got, "image/png") || !strings.HasSuffix(got, "\r\n\r\nold\r\n--b--\r\n") {
+		t.Errorf("a removed part: %q", got)
+	}
+
+	if got := queued(send(addr, `[{"op":"replace","path":"/rawMessage","value":"QTogYg0KDQpjDQo="}]`)); !strings.HasSuffix(got, "A: b\r\n\r\nc\r\n") {
+		t.Errorf("a new message: %q", got)
+	}
+
+	for name, p := range map[string]string{
+		"no message": `[{"op":"replace","path":"/rawMessage","value":"QUFB"}]`,
+		"derived":    `[{"op":"add","path":"/message/subject","value":"x"}]`,
+		"too large":  `[{"op":"replace","path":"/message/bodyValues/1/value","value":"` + strings.Repeat("x", 5000) + `"}]`,
+	} {
+		if got := send(addr, p); !strings.HasPrefix(got, "451 ") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+
+	for policy, want := range map[string]string{"tempfail": "451 ", "continue": "250 "} {
+		small, _ := run(1024/8, policy)
+		expect(t, send(small, "[]"), want)
+	}
+}
+
+// queuedContent leases a queued message and reads it.
+func queuedContent(t *testing.T, st *filestore.Store, qid queue.QueueID) string {
+	t.Helper()
+
+	list := st.Select(100, func(c *filestore.Candidate) bool { return c.QID == qid })
+	if len(list) == 0 {
+		t.Fatalf("%s is not in the queue", qid)
+	}
+
+	l, err := st.Lease(list[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rc, _, _, err := st.OpenContent(queue.Token(l.Token))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = rc.Close() }()
+
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(b)
 }

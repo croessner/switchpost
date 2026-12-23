@@ -16,6 +16,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/hooks"
+	"github.com/croessner/switchpost/internal/mailobj"
 )
 
 // hookReg is a compiled inbound registration of a generation.
@@ -230,23 +231,23 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 
 	facts := h.facts(stage, req, hs)
 
-	// §4.1: the first subscription for the stage whose filter matches.
-	// Confirmed subscriptions keep the stages and filters requested.
-	idx := -1
-
-	for i, s := range h.r.Subs {
-		if containsStage(s.Stages, stage) && s.Filter.Match(facts) {
-			idx = i
-
-			break
-		}
+	m, release, err := h.message(ctx, stage, req)
+	if release != nil {
+		defer release()
 	}
 
-	if idx < 0 {
+	facts.Message = m
+
+	idx, err := h.subscription(stage, facts, err)
+
+	switch {
+	case idx < 0:
 		return extResult{action: "continue"}, nil
+	case err != nil:
+		return h.failed(idx, "content", err)
 	}
 
-	state, orig, err := h.state(stage, req, hs)
+	state, orig, err := h.state(stage, req, hs, &h.r.Subs[idx], m)
 	if errors.Is(err, errHeaderTooLarge) {
 		// The client chose the size: refusing it keeps a sender from
 		// skipping a continue scanner.
@@ -257,12 +258,14 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 
 	id := rand.Text()
 
-	patch, sub, err := h.r.Client.Invoke(ctx, hooks.Invocation{Sub: idx, State: state, Context: req.facts.sid, RequestID: id})
+	patch, sub, err := h.r.Client.Invoke(ctx, hooks.Invocation{Sub: idx, State: state, Size: messageSize(stage, req), Context: req.facts.sid, RequestID: id})
 	if err != nil {
 		return h.failed(idx, "", err)
 	}
 
 	res, err := sub.Check(stage, orig, patch, hookLimits(sub))
+	h.r.Client.Checked(err)
+
 	if err != nil {
 		// §6.2: an invalid patch is logged with its request identifier.
 		return h.failed(idx, hooks.CauseInvalidPatch+" (request "+id+")", err)
@@ -274,7 +277,7 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 	action, _ := root["action"].(string)
 
 	if !req.observe {
-		if err := h.apply(ctx, sub, stage, req, hs, orig, root); err != nil {
+		if err := h.apply(ctx, sub, stage, req, hs, m, orig, root); err != nil {
 			return h.failed(idx, hooks.CauseInvalidPatch, err)
 		}
 
@@ -282,6 +285,29 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 	}
 
 	return extResult{action: hookAction(stage, action, root["response"])}, nil
+}
+
+// subscription is the first one for the stage whose filter matches (§4.1), or
+// -1. Confirmed subscriptions keep the stages and filters requested. unread is
+// why the message could not be read: it fails a subscription that needs it, and
+// one whose filter looks into it, since whether that applies is unknown. A
+// message too large to look into never slips past a scanner that must see it.
+func (h *hookEntry) subscription(stage string, facts hooks.Facts, unread error) (int, error) {
+	for i := range h.r.Subs {
+		s := &h.r.Subs[i]
+
+		switch {
+		case !containsStage(s.Stages, stage):
+		case unread != nil && s.Filter.NeedsMessage():
+			return i, unread
+		case s.Filter.Match(facts) && s.NeedsContent():
+			return i, unread
+		case s.Filter.Match(facts):
+			return i, nil
+		}
+	}
+
+	return -1, nil
 }
 
 // wholeMessage records a quarantine or discard. At rcpt they wait for the
@@ -341,11 +367,11 @@ func hookAction(stage, action string, response any) string {
 
 // apply carries out the effects of a valid result: extension data, the
 // decider of an RCPT, header changes at data, and the reply delay.
-func (h *hookEntry) apply(ctx context.Context, sub hooks.Subscription, stage string, req extRequest, hs *hookSession, orig any, root map[string]any) error {
+func (h *hookEntry) apply(ctx context.Context, sub hooks.Subscription, stage string, req extRequest, hs *hookSession, m *mailobj.Message, orig any, root map[string]any) error {
 	// The data changes are checked first: an invalid result leaves no
 	// extension data behind.
 	if stage == hooks.StageData {
-		if err := h.applyData(req, orig, root, mayDiscard(sub)); err != nil {
+		if err := h.applyData(req, m, orig, root, mayDiscard(sub)); err != nil {
 			return err
 		}
 	}
@@ -376,7 +402,7 @@ func (h *hookEntry) apply(ctx context.Context, sub hooks.Subscription, stage str
 
 // applyData stages the header and envelope changes of a valid data
 // result; an envelope it cannot carry out makes the result invalid.
-func (h *hookEntry) applyData(req extRequest, orig any, root map[string]any, discard bool) error {
+func (h *hookEntry) applyData(req extRequest, m *mailobj.Message, orig any, root map[string]any, discard bool) error {
 	v := envelopeView(req.facts)
 	to, _ := hooks.Get2(hooks.Get2(orig, "envelope"), "to").([]any)
 
@@ -395,7 +421,11 @@ func (h *hookEntry) applyData(req extRequest, orig any, root map[string]any, dis
 		}
 	}
 
-	if msg, ok := root["message"].(map[string]any); ok && !hooks.Equal(hooks.Get2(orig, "message"), msg) {
+	if msg, ok := root["message"].(map[string]any); m != nil {
+		if err := h.editMessage(req, m, orig, root); err != nil {
+			return err
+		}
+	} else if ok && !hooks.Equal(hooks.Get2(orig, "message"), msg) {
 		if err := h.editHeaders(req, msg); err != nil {
 			return err
 		}
@@ -470,7 +500,7 @@ func defaultResponse(stage, hostname string) map[string]any {
 // state builds the hook state of a stage (§5.2): every property
 // SwitchPost provides; the client sends only what the subscription
 // covers. orig is a copy to validate the patch against.
-func (h *hookEntry) state(stage string, req extRequest, hs *hookSession) (map[string]any, any, error) {
+func (h *hookEntry) state(stage string, req extRequest, hs *hookSession, sub *hooks.Subscription, m *mailobj.Message) (map[string]any, any, error) {
 	f := req.facts
 
 	st := map[string]any{
@@ -509,7 +539,9 @@ func (h *hookEntry) state(stage string, req extRequest, hs *hookSession) (map[st
 		st["envelope"] = map[string]any{"from": map[string]any{"address": from, "parameters": map[string]any{}}, "to": to}
 	}
 
-	if stage == hooks.StageData && req.content != nil {
+	if m != nil {
+		sub.PutMessage(st, m)
+	} else if stage == hooks.StageData && req.content != nil {
 		fields, _, err := currentFields(req.content, req.size, f.edits())
 		if err != nil {
 			return nil, nil, err
@@ -556,6 +588,71 @@ func (h *hookEntry) session(f stageFacts, hs *hookSession) map[string]any {
 	}
 
 	return s
+}
+
+// messageSize is the size of the message a stage describes, else 0.
+func messageSize(stage string, req extRequest) int64 {
+	if stage != hooks.StageData {
+		return 0
+	}
+
+	return req.size
+}
+
+// message reads the message with the changes of earlier entries, where a
+// subscription for the stage looks into its content. release frees its memory.
+func (h *hookEntry) message(ctx context.Context, stage string, req extRequest) (*mailobj.Message, func(), error) {
+	if stage != hooks.StageData || req.content == nil || !slices.ContainsFunc(h.r.Subs, func(s hooks.Subscription) bool {
+		return containsStage(s.Stages, stage) && s.NeedsContent()
+	}) {
+		return nil, nil, nil
+	}
+
+	release, err := h.r.Reserve(ctx, req.size)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	raw, err := pendingMessage(req.content, req.size, req.facts.edits())
+	if err != nil {
+		release()
+
+		return nil, nil, err
+	}
+
+	return mailobj.Parse(raw), release, nil
+}
+
+// editMessage records a changed message as an edit; what the scanner left
+// alone keeps its octets (§5.5).
+func (h *hookEntry) editMessage(req extRequest, m *mailobj.Message, orig any, root map[string]any) error {
+	raw, err := hooks.Changed(m, orig, root)
+	if err != nil || bytes.Equal(raw, m.Raw()) {
+		return err
+	}
+
+	d := req.facts.milters
+	if d == nil {
+		return errors.New("no session")
+	}
+
+	if limit := d.s.maxMessage; limit > 0 && int64(len(raw)) > limit {
+		return errors.New("changed message above the size limit")
+	}
+
+	fields, bodyAt, err := parseHeader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return err
+	}
+
+	e := milterEdits{filter: "hook " + h.r.Name, header: fields, replace: true}
+	if _, old, _ := parseHeader(bytes.NewReader(m.Raw()), m.Size()); !bytes.Equal(raw[bodyAt:], m.Raw()[old:]) {
+		e.body = raw[bodyAt:]
+	}
+
+	d.edits = append(d.edits, e)
+
+	return nil
 }
 
 // editHeaders records the resulting header section as an edit; the

@@ -456,7 +456,7 @@ func TestHookEnvelopeFollowUp(t *testing.T) {
 		Grants: grants("/envelope/to/*", "/ext"), OnFailure: "continue"})
 
 	second := startHookScanner(t, func(map[string]any) (int, string) { return 200, `[]` })
-	r2 := hookRegistration(t, second, config.HookSub{Stages: []string{"data"}, Filter: config.HookFilter{EnvelopeTo: "extra@example.test"},
+	r2 := hookRegistration(t, second, config.HookSub{Stages: []string{"data"}, Filter: config.HookFilter{HookCondition: config.HookCondition{EnvelopeTo: "extra@example.test"}},
 		Properties: []string{"/envelope"}, OnFailure: "tempfail"})
 	r2.Label = "second"
 

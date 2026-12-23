@@ -524,7 +524,7 @@ func TestOutboundHookDSN(t *testing.T) {
 			other := startScanner(t, func(map[string]any) (int, string) { return http.StatusNoContent, "" })
 			// The filter matches the report as a whole (§4.1): b is in
 			// the request through a.
-			reg := s.reg(t, config.HookSub{Stages: []string{"dsn"}, Filter: config.HookFilter{EnvelopeTo: "a@example.test"}, Properties: []string{"/queue", "/envelope"},
+			reg := s.reg(t, config.HookSub{Stages: []string{"dsn"}, Filter: config.HookFilter{HookCondition: config.HookCondition{EnvelopeTo: "a@example.test"}}, Properties: []string{"/queue", "/envelope"},
 				Grants: []config.HookGrant{{Path: "/envelope/to/*/status", Values: []string{"discarded"}, Max: -1}}, OnFailure: "tempfail"})
 			regOther := other.regAs(t, "other", config.HookSub{Stages: []string{"route", "transmit", "delivery"}, Properties: []string{"/queue", "/envelope"}})
 

@@ -274,7 +274,7 @@ func copyView(sp *spec, src, dst reflect.Value, role string) {
 	case kStruct:
 		for _, f := range sp.fields {
 			if f.kind == kStruct || f.kind == kList || f.kind == kMap || f.inView(role) {
-				copyView(f, src.Field(f.index), dst.Field(f.index), role)
+				copyView(f, src.FieldByIndex(f.index), dst.FieldByIndex(f.index), role)
 			}
 		}
 	case kList:

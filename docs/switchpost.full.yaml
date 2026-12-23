@@ -1008,12 +1008,25 @@ core.instances:
         hooks.max_reply_bytes: 65536
         hooks.max_retries: 1
         hooks.retry_interval: "200ms"
+        # M14.1: json, cbor, or auto with hooks.discovery_url; HTTP/3 only with hooks.http3: true.
+        hooks.serialization: json
+        hooks.http3: false
+        # Five failures in a row pause the scanner; hooks.on_failure applies meanwhile. 0 never pauses it.
+        hooks.max_failures: 5
+        hooks.failure_pause: "30s"
+        # Limits of scanners that read more than header fields and the size (/message, /rawMessage).
+        hooks.max_message_bytes: 26214400
+        hooks.working_set_bytes: 536870912
         hooks.bearer: "${file:/run/secrets/hooks-content}"
         hooks.subscriptions:
           - hooks.stages: [data]
             hooks.on_failure: tempfail
             hooks.filter:
               hooks.envelope_to: "*@example.org"
+              # Or an operator over conditions, up to three deep, message conditions included:
+              # hooks.operator: not
+              # hooks.conditions:
+              #   - {hooks.max_size: 1048576, hooks.has_attachment: absent}
             hooks.properties: [/envelope, /message/headers, /message/size, /ext/org.example.reputation]
             hooks.grants:
               - hooks.path: /action

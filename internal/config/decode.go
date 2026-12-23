@@ -86,7 +86,7 @@ func (d *decoder) decodeStruct(sp *spec, n *cnode, v reflect.Value, path Path, o
 
 	for _, f := range sp.fields {
 		fp := path.Child(f.key)
-		fv := v.Field(f.index)
+		fv := v.FieldByIndex(f.index)
 
 		if e, ok := entries[f.key]; ok {
 			d.decodeValue(f, e, fv, fp)

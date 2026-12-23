@@ -131,6 +131,8 @@ type milterEdits struct {
 	mods    []milter.Modification
 	header  []headerField
 	replace bool
+	// body replaces the message's, octet for octet; nil keeps it.
+	body []byte
 	// envelope are a result's envelope operations against the view the
 	// entry saw (M3.4 WP-9b, WP-9c).
 	envelope []luaapi.Change
@@ -529,7 +531,7 @@ func (d *dialogues) content(ctx context.Context, f *milterFilter, dl *dialogue, 
 		return action, nil, nil
 	}
 
-	if action, done, err := d.body(ctx, dl, io.NewSectionReader(req.content, bodyAt, req.size-bodyAt)); err != nil || done {
+	if action, done, err := d.body(ctx, dl, pendingBody(req.content, req.size, bodyAt, req.facts.edits())); err != nil || done {
 		return action, nil, err
 	}
 

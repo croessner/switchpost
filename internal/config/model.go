@@ -1809,14 +1809,28 @@ type HookRegistration struct {
 	TLSProfile      Ref      `cfg:"hooks.tls_profile_ref,ref=tls_profiles,reload=next_transaction"`
 	Bearer          Secret   `cfg:"hooks.bearer,reload=next_transaction"`
 	// LoopbackPlaintext permits http:// to a loopback address (§7.1).
-	LoopbackPlaintext bool      `cfg:"hooks.loopback_plaintext,default=false,reload=next_transaction"`
-	Timeout           Duration  `cfg:"hooks.timeout,min=100ms,max=30s,default=3s,reload=next_transaction"`
-	TTL               Duration  `cfg:"hooks.registration_ttl,min=1m,max=720h,default=1h,reload=next_transaction"`
-	RenewBefore       Duration  `cfg:"hooks.renew_before,min=1s,max=24h,default=5m,reload=next_transaction"`
-	MaxReplyBytes     int64     `cfg:"hooks.max_reply_bytes,min=1024,max=16777216,default=65536,reload=next_transaction"`
-	MaxRetries        int64     `cfg:"hooks.max_retries,min=0,max=5,default=1,reload=next_transaction"`
-	RetryInterval     Duration  `cfg:"hooks.retry_interval,min=10ms,max=10s,default=200ms,reload=next_transaction"`
-	Subscriptions     []HookSub `cfg:"hooks.subscriptions,required,max=16,reload=next_transaction"`
+	LoopbackPlaintext bool     `cfg:"hooks.loopback_plaintext,default=false,reload=next_transaction"`
+	Timeout           Duration `cfg:"hooks.timeout,min=100ms,max=30s,default=3s,reload=next_transaction"`
+	TTL               Duration `cfg:"hooks.registration_ttl,min=1m,max=720h,default=1h,reload=next_transaction"`
+	RenewBefore       Duration `cfg:"hooks.renew_before,min=1s,max=24h,default=5m,reload=next_transaction"`
+	MaxReplyBytes     int64    `cfg:"hooks.max_reply_bytes,min=1024,max=16777216,default=65536,reload=next_transaction"`
+	MaxRetries        int64    `cfg:"hooks.max_retries,min=0,max=5,default=1,reload=next_transaction"`
+	RetryInterval     Duration `cfg:"hooks.retry_interval,min=10ms,max=10s,default=200ms,reload=next_transaction"`
+	// Serialization of hook requests and replies (§2.2); auto takes CBOR
+	// where the discovery document offers it.
+	Serialization string `cfg:"hooks.serialization,enum=json|cbor|auto,default=json,reload=next_transaction"`
+	// HTTP3 speaks HTTP/3 only (§7.1); otherwise HTTP/2 or HTTP/1.1.
+	HTTP3 bool `cfg:"hooks.http3,default=false,reload=next_transaction"`
+	// MaxMessageBytes is the largest message whose content a scanner gets; a
+	// larger one is a failure of the scanner. WorkingSetBytes bounds the
+	// memory of all such requests, six times their messages.
+	MaxMessageBytes int64 `cfg:"hooks.max_message_bytes,min=1024,max=1073741824,default=26214400,reload=next_transaction"`
+	WorkingSetBytes int64 `cfg:"hooks.working_set_bytes,min=1048576,max=1099511627776,default=536870912,reload=next_transaction"`
+	// MaxFailures consecutive failed invocations pause the scanner for
+	// PauseAfter (§7.3); 0 never pauses it.
+	MaxFailures   int64     `cfg:"hooks.max_failures,min=0,max=1000,default=5,reload=next_transaction"`
+	PauseAfter    Duration  `cfg:"hooks.failure_pause,min=1s,max=1h,default=30s,reload=next_transaction"`
+	Subscriptions []HookSub `cfg:"hooks.subscriptions,required,max=16,reload=next_transaction"`
 }
 
 // RouteChoice is one smtp.route_selection entry: a static transport map,
@@ -1859,9 +1873,10 @@ type HookSub struct {
 	OnFailure  string      `cfg:"hooks.on_failure,enum=continue|tempfail,default=tempfail,reload=next_transaction"`
 }
 
-// HookFilter is one FilterCondition (§4.1.1); every field set must
-// match. Operators and the Email conditions of RFC 8621 are not offered.
-type HookFilter struct {
+// HookCondition is one FilterCondition (§4.1.1); every field set must match,
+// and none matches everything. The Email conditions of RFC 8621 §4.4.1 need
+// the message, so they are false before the end of DATA.
+type HookCondition struct {
 	EnvelopeFrom  string `cfg:"hooks.envelope_from,maxlen=255,reload=next_transaction"`
 	EnvelopeTo    string `cfg:"hooks.envelope_to,maxlen=255,reload=next_transaction"`
 	ClientIP      string `cfg:"hooks.client_ip,format=cidr,reload=next_transaction"`
@@ -1869,6 +1884,43 @@ type HookFilter struct {
 	TLS           string `cfg:"hooks.tls,enum=required|absent,reload=next_transaction"`
 	Authenticated string `cfg:"hooks.authenticated,enum=required|absent,reload=next_transaction"`
 	AuthLogin     string `cfg:"hooks.auth_login,maxlen=255,reload=next_transaction"`
+	MinSize       int64  `cfg:"hooks.min_size,min=0,max=1073741824,default=0,reload=next_transaction"`
+	MaxSize       int64  `cfg:"hooks.max_size,min=0,max=1073741824,default=0,reload=next_transaction"`
+	HasAttachment string `cfg:"hooks.has_attachment,enum=required|absent,reload=next_transaction"`
+	Text          string `cfg:"hooks.text,maxlen=255,reload=next_transaction"`
+	From          string `cfg:"hooks.from,maxlen=255,reload=next_transaction"`
+	To            string `cfg:"hooks.to,maxlen=255,reload=next_transaction"`
+	Cc            string `cfg:"hooks.cc,maxlen=255,reload=next_transaction"`
+	Bcc           string `cfg:"hooks.bcc,maxlen=255,reload=next_transaction"`
+	Subject       string `cfg:"hooks.subject,maxlen=255,reload=next_transaction"`
+	Body          string `cfg:"hooks.body,maxlen=255,reload=next_transaction"`
+	// Header is a field name and, optionally, text its value contains.
+	Header []string `cfg:"hooks.header,maxlen=255,max=2,reload=next_transaction"`
+}
+
+// HookFilter is a condition, or an operator over filters (RFC 8620 §5.5). The
+// nesting is bounded: three operators express every combination.
+type HookFilter struct {
+	HookCondition
+
+	Operator   string            `cfg:"hooks.operator,enum=and|or|not,reload=next_transaction"`
+	Conditions []HookFilterGroup `cfg:"hooks.conditions,max=32,reload=next_transaction"`
+}
+
+// HookFilterGroup is a filter below one operator.
+type HookFilterGroup struct {
+	HookCondition
+
+	Operator   string            `cfg:"hooks.operator,enum=and|or|not,reload=next_transaction"`
+	Conditions []HookFilterInner `cfg:"hooks.conditions,max=32,reload=next_transaction"`
+}
+
+// HookFilterInner is a filter below two operators.
+type HookFilterInner struct {
+	HookCondition
+
+	Operator   string          `cfg:"hooks.operator,enum=and|or|not,reload=next_transaction"`
+	Conditions []HookCondition `cfg:"hooks.conditions,max=32,reload=next_transaction"`
 }
 
 // HookGrant is one requested grant (§4.1.2); Max -1 sets no maximum.

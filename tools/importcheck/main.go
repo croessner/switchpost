@@ -58,6 +58,10 @@ var thirdParty = map[string][]string{
 	// Only the PostgreSQL store talks to the database driver.
 	"internal/dnsres":  {"golang.org/x/net/dns/dnsmessage"},
 	"internal/deliver": {"golang.org/x/net/idna"},
+	// HTTP/3 to scanners (draft-degennaro-mta-hooks-03 §7.1), and charsets and
+	// text comparison of the messages they see.
+	"internal/hooks":   {"github.com/quic-go/quic-go", "github.com/quic-go/quic-go/http3"},
+	"internal/mailobj": {"golang.org/x/text/cases", "golang.org/x/text/encoding/htmlindex", "golang.org/x/text/unicode/norm"},
 	// Receive's DNS checks of the client (reverse names, DNS lists).
 	"internal/receive": {"golang.org/x/net/dns/dnsmessage", "golang.org/x/net/idna",
 		"google.golang.org/grpc", "google.golang.org/grpc/credentials", "google.golang.org/grpc/keepalive", "google.golang.org/grpc/peer"},
@@ -105,11 +109,11 @@ var testOnly = []string{"internal/queue/storetest", "internal/testpki", "interna
 // import (prefixes, relative to the module). Roles absent from the
 // repository are reported as not applicable.
 var allowed = map[string][]string{
-	"receive": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
+	"receive": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/mailobj", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
 	// A Lua host resolves the scripts' map lookups (internal/lookup).
 	"cleanup": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
 	"queue":   {"internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
-	"deliver": {"internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
+	"deliver": {"internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/mailobj", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
 	"lua":     {"internal/luaapi", "internal/luavm"},
 	"tlsrpt":  {"internal/pgpool", "internal/dkimsign", "internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnssec", "internal/dnsprofile"},
 	"lookup":  {"internal/pgpool", "internal/lookuphelper", "internal/credfile", "internal/ipc"},

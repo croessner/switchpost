@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -20,6 +21,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 
 	"github.com/croessner/switchpost/internal/timing"
 )
@@ -50,11 +54,27 @@ type Config struct {
 	// Retries and RetryBase bound retries after a network error or 5xx.
 	Retries   int
 	RetryBase time.Duration
+	// Serialization is JSON, CBOR or Auto (§2.2).
+	Serialization string
+	// HTTP3 speaks HTTP/3 only (§7.1).
+	HTTP3 bool
+	// MaxFailures consecutive failures pause the scanner for FailurePause
+	// (§7.3); 0 never pauses it.
+	MaxFailures  int
+	FailurePause time.Duration
 	// Subscriptions are the requested subscriptions, in order.
 	Subscriptions []Subscription
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
+
+// Serializations (§2.2). Auto takes CBOR where the discovery document offers
+// it, JSON otherwise.
+const (
+	JSON = "application/json"
+	CBOR = "application/cbor"
+	Auto = "auto"
+)
 
 // Failure causes, fixed words for logs and metrics (never remote text).
 const (
@@ -66,6 +86,7 @@ const (
 	CauseRefused      = "refused"
 	CauseInvalidPatch = "invalid_patch"
 	CauseTooLarge     = "too_large"
+	CausePaused       = "paused"
 )
 
 // Error is a failure of the scanner (§7.3) with a fixed cause.
@@ -85,14 +106,18 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.err }
 
+// TooLarge is the failure for a message the scanner is not sent.
+func TooLarge() error { return fail(CauseTooLarge, 0, errors.New("message above the scanner's limit")) }
+
 func fail(cause string, status int, err error) *Error {
 	return &Error{Cause: cause, Status: status, err: err}
 }
 
 // Client holds one registration and sends its hook requests.
 type Client struct {
-	c    Config
-	http *http.Client
+	c       Config
+	http    *http.Client
+	release func() // closes the transport
 
 	regSem    chan struct{} // holds one token: serializes registrations
 	mu        sync.Mutex
@@ -102,6 +127,9 @@ type Client struct {
 	failUntil time.Time     // no foreground registration before this
 	failDelay time.Duration // the next back-off after a failed registration
 	paused    time.Time     // no requests before this (429)
+	failures  int           // consecutive failed invocations
+	broken    time.Time     // no requests before this (too many failures)
+	maxSize   int64         // maxMessageSize of the discovery document, 0 none
 	closed    bool
 	regTarget *url.URL
 }
@@ -109,6 +137,7 @@ type Client struct {
 type registration struct {
 	id, url   string
 	endpoint  *url.URL
+	cbor      bool
 	expiresAt time.Time // zero: none
 	renewAt   time.Time // when renewal starts; zero: never
 	subs      []Subscription
@@ -138,19 +167,40 @@ func New(c Config) (*Client, error) {
 		return nil, errors.New("hooks: the scanner URL must use https, or http to a permitted loopback address")
 	}
 
-	tr := &http.Transport{
-		Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second,
-		TLSClientConfig: tlsConfig(c.TLS),
+	if c.HTTP3 && u.Scheme != "https" {
+		return nil, errors.New("hooks: HTTP/3 needs an https URL")
 	}
 
+	if c.Serialization == Auto && c.Discovery == "" {
+		return nil, errors.New("hooks: only a discovery document names the serializations to choose from")
+	}
+
+	tr, release := transport(c)
+
 	return &Client{
-		c: c, regTarget: u, regSem: make(chan struct{}, 1),
+		c: c, regTarget: u, regSem: make(chan struct{}, 1), release: release,
 		http: &http.Client{
 			Transport: tr,
 			// §4.2: a 3xx status is a failure.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
+}
+
+// transport is the HTTP client's transport and what closes it.
+func transport(c Config) (http.RoundTripper, func()) {
+	if c.HTTP3 {
+		tr := &http3.Transport{TLSClientConfig: tlsConfig(c.TLS), QUICConfig: &quic.Config{MaxIdleTimeout: 90 * time.Second, HandshakeIdleTimeout: c.Timeout}}
+
+		return tr, func() { _ = tr.Close() }
+	}
+
+	tr := &http.Transport{
+		Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second,
+		TLSClientConfig: tlsConfig(c.TLS),
+	}
+
+	return tr, tr.CloseIdleConnections
 }
 
 func tlsConfig(t *tls.Config) *tls.Config {
@@ -237,7 +287,7 @@ func (c *Client) Close(ctx context.Context) {
 		c.deregister(ctx, reg)
 	}
 
-	c.http.CloseIdleConnections()
+	c.release()
 }
 
 // Subscriptions returns the confirmed subscriptions, registering first
@@ -436,15 +486,15 @@ func toWire(s Subscription) wireSubscription {
 
 // register discovers the endpoint if configured and registers (§§3–4).
 func (c *Client) register(ctx context.Context) (*registration, error) {
-	regURL := c.regTarget
+	regURL, media := c.regTarget, cmp.Or(c.c.Serialization, JSON)
 
 	if c.c.Discovery != "" {
-		u, err := c.discover(ctx)
+		u, m, err := c.discover(ctx)
 		if err != nil {
 			return nil, err
 		}
 
-		regURL = u
+		regURL, media = u, m
 	}
 
 	subs := make([]wireSubscription, len(c.c.Subscriptions))
@@ -454,7 +504,7 @@ func (c *Client) register(ctx context.Context) (*registration, error) {
 
 	body := map[string]any{
 		"name": c.c.Name, "label": c.c.Label, "timeoutMs": c.c.Timeout.Milliseconds(),
-		"serialization": "application/json", "subscriptions": subs,
+		"serialization": media, "subscriptions": subs,
 	}
 
 	if c.c.SoftwareVersion != "" {
@@ -493,11 +543,11 @@ func (c *Client) register(ctx context.Context) (*registration, error) {
 		return nil, fail(CauseContract, resp.StatusCode, errors.New("registration URL missing or of another origin"))
 	}
 
-	return c.confirm(raw, loc)
+	return c.confirm(raw, loc, media)
 }
 
 // confirm checks the scanner's Registration object (§4.2).
-func (c *Client) confirm(raw []byte, loc *url.URL) (*registration, error) {
+func (c *Client) confirm(raw []byte, loc *url.URL, media string) (*registration, error) {
 	var r struct {
 		ID            string         `json:"id"`
 		ExpiresAt     *string        `json:"expiresAt"`
@@ -518,7 +568,7 @@ func (c *Client) confirm(raw []byte, loc *url.URL) (*registration, error) {
 		return bad("registration identifier invalid")
 	}
 
-	if r.Serialization != "application/json" {
+	if r.Serialization != media {
 		return bad("serialization not confirmed")
 	}
 
@@ -527,7 +577,7 @@ func (c *Client) confirm(raw []byte, loc *url.URL) (*registration, error) {
 		return bad("hook endpoint missing or of another origin")
 	}
 
-	reg := &registration{id: r.ID, url: loc.String(), endpoint: ep}
+	reg := &registration{id: r.ID, url: loc.String(), endpoint: ep, cbor: media == CBOR}
 
 	if r.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339, *r.ExpiresAt)
@@ -557,6 +607,7 @@ func (c *Client) confirm(raw []byte, loc *url.URL) (*registration, error) {
 			return bad("subscription " + strconv.Itoa(i) + " widened or changed")
 		}
 
+		s.cbor = reg.cbor
 		reg.subs = append(reg.subs, s)
 	}
 
@@ -635,47 +686,75 @@ func sameGrant(h, g wireGrant) bool {
 	return h.Path == g.Path && slices.Equal(h.Values, g.Values) && h.Relax == g.Relax && sameMax
 }
 
-// discover reads the discovery document (§3).
-func (c *Client) discover(ctx context.Context) (*url.URL, error) {
+// discover reads the discovery document (§3): the registration endpoint, the
+// serialization to ask for and the largest message the scanner takes.
+func (c *Client) discover(ctx context.Context) (*url.URL, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.c.Timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.regTarget.String(), nil)
 	if err != nil {
-		return nil, fail(CauseContract, 0, err)
+		return nil, "", fail(CauseContract, 0, err)
 	}
 
 	req.Header.Set("Accept", "application/json")
 
 	resp, raw, err := c.do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, statusError(resp.StatusCode)
+		return nil, "", statusError(resp.StatusCode)
 	}
 
 	var d struct {
 		Version       string   `json:"version"`
 		Registration  string   `json:"registration"`
 		Serialization []string `json:"serialization"`
+		// 0 and null: no limit named.
+		MaxMessageSize int64 `json:"maxMessageSize"`
 	}
 
-	if err := json.Unmarshal(raw, &d); err != nil || d.Version != "1.0" {
-		return nil, fail(CauseContract, resp.StatusCode, errors.New("discovery document invalid or of another version"))
+	if err := json.Unmarshal(raw, &d); err != nil || d.Version != "1.0" || d.MaxMessageSize < 0 {
+		return nil, "", fail(CauseContract, resp.StatusCode, errors.New("discovery document invalid or of another version"))
 	}
 
-	if d.Serialization != nil && !slices.Contains(d.Serialization, "application/json") {
-		return nil, fail(CauseContract, resp.StatusCode, errors.New("scanner offers no JSON"))
+	media, ok := c.serialization(d.Serialization)
+	if !ok {
+		return nil, "", fail(CauseContract, resp.StatusCode, errors.New("scanner does not offer the serialization"))
 	}
 
 	u, err := c.regTarget.Parse(d.Registration)
 	if err != nil || d.Registration == "" || !c.sameOrigin(c.regTarget, u) {
-		return nil, fail(CauseContract, resp.StatusCode, errors.New("registration endpoint missing or of another origin"))
+		return nil, "", fail(CauseContract, resp.StatusCode, errors.New("registration endpoint missing or of another origin"))
 	}
 
-	return u, nil
+	c.mu.Lock()
+	c.maxSize = d.MaxMessageSize
+	c.mu.Unlock()
+
+	return u, media, nil
+}
+
+// serialization picks the media type of hook requests from what a discovery
+// document offers; without a list, only JSON is certain (§2.2).
+func (c *Client) serialization(offered []string) (string, bool) {
+	if offered == nil {
+		offered = []string{JSON}
+	}
+
+	if c.c.Serialization == Auto {
+		if slices.Contains(offered, CBOR) {
+			return CBOR, true
+		}
+
+		return JSON, slices.Contains(offered, JSON)
+	}
+
+	want := cmp.Or(c.c.Serialization, JSON)
+
+	return want, slices.Contains(offered, want)
 }
 
 func (c *Client) deregister(ctx context.Context, reg *registration) {
@@ -766,6 +845,9 @@ func statusError(code int) *Error {
 type Invocation struct {
 	// Sub is the index of the confirmed subscription that matched.
 	Sub int
+	// Size is the message's size where the state describes one: a scanner is
+	// never sent a larger message than its discovery document takes (§3).
+	Size int64
 	// State is the hook state as held by the MTA; Invoke sends only what
 	// the subscription's properties cover, plus what is always sent.
 	State map[string]any
@@ -802,7 +884,58 @@ func (c *Client) Invoke(ctx context.Context, inv Invocation) (Patch, Subscriptio
 	p, sub, err := c.invoke(ctx, inv)
 	op.End(causeOf(err))
 
+	if err != nil {
+		c.count(err)
+	}
+
 	return p, sub, err
+}
+
+// callable refuses an invocation the scanner is not asked for: after a 429,
+// after repeated failures (§7.3), or for a message above its limit.
+func (c *Client) callable(size int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	switch now := c.c.Now(); {
+	case now.Before(c.paused):
+		return fail(CauseRateLimited, 0, errors.New("paused after 429"))
+	case now.Before(c.broken):
+		return fail(CausePaused, 0, errors.New("paused after repeated failures"))
+	case c.maxSize > 0 && size > c.maxSize:
+		return fail(CauseTooLarge, 0, errors.New("message above the scanner's maxMessageSize"))
+	}
+
+	return nil
+}
+
+// Checked reports what the caller made of an answer: an invalid patch is a
+// failure of the scanner like any other (§6.2), a valid one ends a row of them.
+func (c *Client) Checked(err error) {
+	if err != nil {
+		err = fail(CauseInvalidPatch, 0, err)
+	}
+
+	c.count(err)
+}
+
+// count follows the invocations: MaxFailures failures in a row pause the
+// scanner. A message above its limit and a pause say nothing about it, and
+// neither does a call that already waited for the pause to end.
+func (c *Client) count(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	switch cause := causeOf(err); {
+	case cause == "ok":
+		c.failures = 0
+	case cause == CauseTooLarge || cause == CausePaused || cause == CauseRateLimited || c.c.MaxFailures == 0:
+	default:
+		if c.failures++; c.failures >= c.c.MaxFailures {
+			// One more failure after the pause is enough for the next.
+			c.failures, c.broken = c.c.MaxFailures-1, c.c.Now().Add(c.c.FailurePause)
+		}
+	}
 }
 
 // causeOf is a failure's fixed word, "ok" without one.
@@ -825,12 +958,8 @@ func (c *Client) invoke(ctx context.Context, inv Invocation) (Patch, Subscriptio
 		return nil, Subscription{}, err
 	}
 
-	c.mu.Lock()
-	paused := c.c.Now().Before(c.paused)
-	c.mu.Unlock()
-
-	if paused {
-		return nil, Subscription{}, fail(CauseRateLimited, 0, errors.New("paused after 429"))
+	if err := c.callable(inv.Size); err != nil {
+		return nil, Subscription{}, err
 	}
 
 	if inv.Sub < 0 || inv.Sub >= len(reg.subs) {
@@ -915,7 +1044,12 @@ func (c *Client) send(ctx context.Context, reg *registration, inv Invocation, id
 		body["timeoutMs"] = json.Number(strconv.FormatInt(ms, 10))
 	}
 
-	b, err := json.Marshal(body)
+	media, accept, marshal := JSON, "application/json-patch+json, application/json", json.Marshal
+	if reg.cbor {
+		media, accept, marshal = CBOR, CBOR, marshalCBOR
+	}
+
+	b, err := marshal(body)
 	if err != nil {
 		return nil, fail(CauseContract, 0, err)
 	}
@@ -925,8 +1059,8 @@ func (c *Client) send(ctx context.Context, reg *registration, inv Invocation, id
 		return nil, fail(CauseContract, 0, err)
 	}
 
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json-patch+json, application/json")
+	req.Header.Set("Content-Type", media)
+	req.Header.Set("Accept", accept)
 	req.Header.Set("MTA-Hooks-Registration", reg.id)
 	req.Header.Set("MTA-Hooks-Request-Id", id)
 
@@ -941,11 +1075,11 @@ func (c *Client) send(ctx context.Context, reg *registration, inv Invocation, id
 		return nil, err
 	}
 
-	return c.patch(resp, raw)
+	return c.patch(resp, raw, reg.cbor)
 }
 
 // patch reads a hook response (§6.1).
-func (c *Client) patch(resp reply, raw []byte) (Patch, error) {
+func (c *Client) patch(resp reply, raw []byte, cbor bool) (Patch, error) {
 	switch resp.StatusCode {
 	case http.StatusNoContent:
 		return nil, nil
@@ -958,15 +1092,22 @@ func (c *Client) patch(resp reply, raw []byte) (Patch, error) {
 		return nil, statusError(resp.StatusCode)
 	}
 
-	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); len(raw) > 0 && (err != nil || (mt != "application/json-patch+json" && mt != "application/json")) {
-		return nil, fail(CauseContract, resp.StatusCode, errors.New("patch media type"))
+	media, parse := []string{"application/json-patch+json", JSON}, ParsePatch
+	if cbor {
+		media, parse = []string{CBOR}, parseCBORPatch
+	} else {
+		raw = bytes.TrimSpace(raw)
 	}
 
-	if len(bytes.TrimSpace(raw)) == 0 {
+	if len(raw) == 0 {
 		return nil, nil
 	}
 
-	p, err := ParsePatch(raw)
+	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || !slices.Contains(media, mt) {
+		return nil, fail(CauseContract, resp.StatusCode, errors.New("patch media type"))
+	}
+
+	p, err := parse(raw)
 	if err != nil {
 		return nil, fail(CauseInvalidPatch, resp.StatusCode, err)
 	}
@@ -1019,16 +1160,16 @@ func Project(state map[string]any, props []Pointer) map[string]any {
 			continue
 		}
 
-		put(out, state, p, Clone(v))
+		place(out, state, p, Clone(v))
 	}
 
 	return out
 }
 
-// put places v at p in out, creating the containers on the way as
+// place puts v at p in out, creating the containers on the way as
 // copies of their structure in state (objects as objects, arrays with
 // placeholders), so that a deep property keeps its position.
-func put(out map[string]any, state any, p Pointer, v any) {
+func place(out map[string]any, state any, p Pointer, v any) {
 	var cur any = out
 
 	src := state

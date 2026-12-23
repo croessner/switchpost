@@ -64,7 +64,7 @@ var (
 type spec struct {
 	key      string // canonical key; empty for list and map elements
 	module   string
-	index    int // struct field index
+	index    []int // struct field index, through an embedded struct
 	kind     kind
 	required bool
 	nullable bool
@@ -169,8 +169,21 @@ func fillStruct(sp *spec, t reflect.Type, inherited []string) {
 	sp.refKey = map[string]*spec{}
 	sp.modules = map[string]bool{}
 
+	fillFields(sp, t, inherited, nil)
+}
+
+// fillFields adds the fields of t; those of an embedded struct count as its
+// own.
+func fillFields(sp *spec, t reflect.Type, inherited []string, at []int) {
 	for i := range t.NumField() {
 		f := t.Field(i)
+		index := append(slices.Clone(at), i)
+
+		if f.Anonymous {
+			fillFields(sp, f.Type, inherited, index)
+
+			continue
+		}
 
 		tag, ok := f.Tag.Lookup("cfg")
 		if !ok {
@@ -182,7 +195,7 @@ func fillStruct(sp *spec, t reflect.Type, inherited []string) {
 		}
 
 		fs := parseTag(tag, inherited)
-		fs.index = i
+		fs.index = index
 
 		if fs.reload == "parent" {
 			fs.reload = sp.reload

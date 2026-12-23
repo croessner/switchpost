@@ -76,7 +76,7 @@ func TestCheck(t *testing.T) {
 		"header injection":       {grants: []Grant{grant("/message/headers", nil, nil, false)}, patch: `[{"op":"add","path":"/message/headers/0","value":{"name":"X-Scan","value":" a\r\nBcc: x"}}]`},
 		"header bad name":        {grants: []Grant{grant("/message/headers", nil, nil, false)}, patch: `[{"op":"add","path":"/message/headers/0","value":{"name":"X Scan","value":" a"}}]`},
 		"subject derived":        {grants: []Grant{grant("/message/headers", nil, nil, false)}, patch: `[{"op":"add","path":"/message/subject","value":"x"}]`},
-		"message and raw":        {grants: []Grant{grant("/message", nil, nil, false), grant("/rawMessage", nil, nil, false)}, patch: `[{"op":"add","path":"/message/headers/0","value":{"name":"X","value":" a"}},{"op":"replace","path":"/rawMessage","value":"x"}]`},
+		"message and raw":        {grants: []Grant{grant("/message", nil, nil, false), grant("/rawMessage", nil, nil, false)}, patch: `[{"op":"add","path":"/message/headers/0","value":{"name":"X","value":" a"}},{"op":"replace","path":"/rawMessage","value":"eA=="}]`},
 		"capability removed":     {stage: "ehlo", grants: []Grant{grant("/capabilities", nil, nil, false)}, patch: `[{"op":"remove","path":"/capabilities/PIPELINING"},{"op":"replace","path":"/capabilities/AUTH","value":"PLAIN"},{"op":"replace","path":"/capabilities/SIZE","value":"500"}]`, ok: true},
 		"capability added":       {stage: "ehlo", grants: []Grant{grant("/capabilities", nil, nil, false)}, patch: `[{"op":"add","path":"/capabilities/CHUNKING","value":null}]`},
 		"capability raised":      {stage: "ehlo", grants: []Grant{grant("/capabilities", nil, nil, false)}, patch: `[{"op":"replace","path":"/capabilities/SIZE","value":"2000"}]`},

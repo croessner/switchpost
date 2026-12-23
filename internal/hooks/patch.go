@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,12 +28,11 @@ var errPatch = errors.New("hooks: invalid JSON patch")
 // ParsePatch decodes a JSON Patch array. Members other than op, path,
 // from and value are ignored (RFC 6902 §4).
 func ParsePatch(b []byte) (Patch, error) {
-	var raw []map[string]json.RawMessage
-
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 
-	if err := dec.Decode(&raw); err != nil {
+	var v any
+	if err := dec.Decode(&v); err != nil {
 		return nil, fmt.Errorf("%w: %w", errPatch, err)
 	}
 
@@ -40,9 +40,30 @@ func ParsePatch(b []byte) (Patch, error) {
 		return nil, fmt.Errorf("%w: trailing data", errPatch)
 	}
 
-	p := make(Patch, 0, len(raw))
+	return patchOf(v)
+}
 
-	for i, m := range raw {
+// parseCBORPatch decodes the same array in CBOR (§6.1).
+func parseCBORPatch(b []byte) (Patch, error) {
+	v, err := unmarshalCBOR(b)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errPatch, err)
+	}
+
+	return patchOf(v)
+}
+
+func patchOf(v any) (Patch, error) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: not an array", errPatch)
+	}
+
+	p := make(Patch, 0, len(list))
+
+	for i, e := range list {
+		m, _ := e.(map[string]any)
+
 		op, err := parseOp(m)
 		if err != nil {
 			return nil, fmt.Errorf("%w: operation %d: %w", errPatch, i, err)
@@ -54,18 +75,13 @@ func ParsePatch(b []byte) (Patch, error) {
 	return p, nil
 }
 
-func parseOp(m map[string]json.RawMessage) (Op, error) {
+func parseOp(m map[string]any) (Op, error) {
 	var o Op
 
 	str := func(name string) (string, error) {
-		r, ok := m[name]
+		s, ok := m[name].(string)
 		if !ok {
-			return "", fmt.Errorf("no %s", name)
-		}
-
-		var s string
-		if err := json.Unmarshal(r, &s); err != nil {
-			return "", fmt.Errorf("%s is not a string", name)
+			return "", fmt.Errorf("no string %s", name)
 		}
 
 		return s, nil
@@ -87,14 +103,12 @@ func parseOp(m map[string]json.RawMessage) (Op, error) {
 
 	switch o.Op {
 	case "add", "replace", "test":
-		r, ok := m["value"]
+		v, ok := m["value"]
 		if !ok {
 			return o, errors.New("no value")
 		}
 
-		if o.Value, err = decodeValue(r); err != nil {
-			return o, err
-		}
+		o.Value = v
 	case "move", "copy":
 		from, err := str("from")
 		if err != nil {
@@ -368,9 +382,30 @@ func Equal(a, b any) bool {
 		y, ok := b.(json.Number)
 
 		return ok && equalNumbers(x, y)
+	case []byte:
+		return equalBytes(x, b)
 	default:
+		if y, ok := b.([]byte); ok {
+			return equalBytes(y, a)
+		}
+
 		return a == b
 	}
+}
+
+// equalBytes compares a Bytes value with another one, or with the base64
+// string that stands for it in JSON (§1.3).
+func equalBytes(x []byte, v any) bool {
+	switch y := v.(type) {
+	case []byte:
+		return bytes.Equal(x, y)
+	case string:
+		d, err := base64.StdEncoding.Strict().DecodeString(y)
+
+		return err == nil && bytes.Equal(x, d)
+	}
+
+	return false
 }
 
 func equalObjects(x, y map[string]any) bool {

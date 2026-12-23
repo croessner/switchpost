@@ -2,10 +2,12 @@ package hooks
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,12 +17,17 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go/http3"
+
+	"github.com/croessner/switchpost/internal/mailobj"
 )
 
 // scanner is a test scanner: discovery, registration and hook endpoint.
 type scanner struct {
 	t   *testing.T
 	srv *httptest.Server
+	mux *http.ServeMux
 
 	mu       sync.Mutex
 	regs     int
@@ -32,14 +39,19 @@ type scanner struct {
 	hook    func(w http.ResponseWriter, n int)
 	expires string
 	version string
+	// offered are the serializations of the discovery document, maxSize its
+	// maxMessageSize; h3 serves HTTP/3 instead.
+	offered []string
+	maxSize any
+	proto   []string
 }
 
 func newScanner(t *testing.T) *scanner {
-	s := &scanner{t: t, version: "1.0"}
+	s := &scanner{t: t, version: "1.0", offered: []string{"application/json"}}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /.well-known/mta-hooks", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"version": s.version, "registration": "/v1/registrations", "serialization": []string{"application/json"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": s.version, "registration": "/v1/registrations", "serialization": s.offered, "maxMessageSize": s.maxSize})
 	})
 	mux.HandleFunc("POST /v1/registrations", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer synthetic-token" {
@@ -57,7 +69,7 @@ func newScanner(t *testing.T) *scanner {
 		id := fmt.Sprintf("reg-%d", s.regs)
 		s.mu.Unlock()
 
-		resp := map[string]any{"id": id, "hookEndpoint": "/v1/hooks/" + id, "serialization": "application/json", "subscriptions": req["subscriptions"]}
+		resp := map[string]any{"id": id, "hookEndpoint": "/v1/hooks/" + id, "serialization": req["serialization"], "subscriptions": req["subscriptions"]}
 		if s.expires != "" {
 			resp["expiresAt"] = s.expires
 		}
@@ -79,9 +91,19 @@ func newScanner(t *testing.T) *scanner {
 	mux.HandleFunc("POST /v1/hooks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		if raw, _ := io.ReadAll(r.Body); r.Header.Get("Content-Type") == CBOR {
+			v, err := unmarshalCBOR(raw)
+			if err != nil {
+				t.Error(err)
+			}
+
+			body, _ = v.(map[string]any)
+		} else {
+			_ = json.Unmarshal(raw, &body)
+		}
 
 		s.mu.Lock()
+		s.proto = append(s.proto, r.Proto)
 		s.requests = append(s.requests, r)
 		s.bodies = append(s.bodies, body)
 		n := len(s.requests)
@@ -97,6 +119,7 @@ func newScanner(t *testing.T) *scanner {
 	})
 
 	s.srv = httptest.NewTLSServer(mux)
+	s.mux = mux
 	t.Cleanup(s.srv.Close)
 
 	return s
@@ -548,4 +571,234 @@ func ptrStr(s string) *string { return &s }
 
 func sub(r map[string]any) map[string]any {
 	return r["subscriptions"].([]any)[0].(map[string]any)
+}
+
+// TestClientCBOR: requests and patches in CBOR, asked for or taken from the
+// discovery document, with byte strings for Bytes values (§2.2, §6.1).
+func TestClientCBOR(t *testing.T) {
+	for _, tc := range []struct {
+		want    string
+		offered []string
+		media   string
+	}{
+		{CBOR, []string{JSON, CBOR}, CBOR}, {Auto, []string{JSON, CBOR}, CBOR}, {Auto, []string{JSON}, JSON}, {Auto, nil, JSON}, {CBOR, []string{JSON}, ""},
+	} {
+		s := newScanner(t)
+		s.offered = tc.offered
+		s.hook = func(w http.ResponseWriter, _ int) {
+			patch := []any{map[string]any{"op": "replace", "path": "/rawMessage", "value": []byte("A: b\r\n\r\nnew\r\n")}}
+
+			var b []byte
+			if tc.media == CBOR {
+				b, _ = marshalCBOR(patch)
+			} else {
+				b, _ = json.Marshal(patch)
+			}
+
+			w.Header().Set("Content-Type", tc.media)
+			_, _ = w.Write(b)
+		}
+
+		c := s.client(t, func(c *Config) {
+			c.Serialization = tc.want
+			c.Subscriptions[0].Properties = ptrs("/rawMessage")
+			c.Subscriptions[0].Grants = []Grant{grant("/rawMessage", nil, nil, false)}
+		})
+
+		st := state()
+		st["rawMessage"] = []byte("A: b\r\n\r\nold\r\n")
+
+		p, sub, err := c.Invoke(context.Background(), Invocation{State: st})
+		if tc.media == "" {
+			if cause(err) != CauseContract {
+				t.Errorf("not offered: %v", err)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Fatal(tc, err)
+		}
+
+		var got = s.bodies[0]["rawMessage"]
+		if !Equal(st["rawMessage"], got) || s.requests[0].Header.Get("Content-Type") != tc.media {
+			t.Errorf("%s: sent %v as %s", tc.media, got, s.requests[0].Header.Get("Content-Type"))
+		}
+
+		res, err := sub.Check(StageData, st, p, Limits{Actions: map[string]bool{"accept": true}})
+		if err != nil {
+			t.Fatal(tc, err)
+		}
+
+		if b, _ := res.(map[string]any)["rawMessage"].([]byte); string(b) != "A: b\r\n\r\nnew\r\n" {
+			t.Errorf("%s: %v", tc.media, res)
+		}
+	}
+}
+
+// TestBytesValues: a Bytes value is base64 in JSON and a byte string in CBOR,
+// never the other form, and test compares octets (§1.3, §2.2).
+func TestBytesValues(t *testing.T) {
+	st := state()
+	st["message"] = map[string]any{"headers": []any{}, "bodyStructure": map[string]any{"partId": "1", "blob": []byte("abc"), "subParts": nil}}
+
+	at := ptrs("/message/bodyStructure/blob")[0]
+	sub := Subscription{Properties: ptrs("/message"), Grants: []Grant{grant("/message", nil, nil, false)}}
+	lim := Limits{Actions: map[string]bool{"accept": true}}
+
+	for _, tc := range []struct {
+		cbor bool
+		op   Op
+		ok   bool
+	}{
+		{false, Op{Op: "replace", Path: at, Value: "eHl6"}, true}, {false, Op{Op: "test", Path: at, Value: "YWJj"}, true}, {false, Op{Op: "test", Path: at, Value: "YWJk"}, false},
+		{false, Op{Op: "replace", Path: at, Value: "no base64"}, false}, {false, Op{Op: "replace", Path: at, Value: json.Number("1")}, false},
+		{true, Op{Op: "replace", Path: at, Value: []byte("xyz")}, true}, {true, Op{Op: "test", Path: at, Value: []byte("abc")}, true}, {true, Op{Op: "replace", Path: at, Value: "eHl6"}, false},
+	} {
+		sub.cbor = tc.cbor
+
+		if _, err := sub.Check(StageData, st, Patch{tc.op}, lim); (err == nil) != tc.ok {
+			t.Errorf("cbor %t %s %v: %v", tc.cbor, tc.op.Op, tc.op.Value, err)
+		}
+	}
+}
+
+// TestClientHTTP3: with HTTP/3 every request takes it, discovery included, and
+// a scanner without it is unavailable (§7.1).
+func TestClientHTTP3(t *testing.T) {
+	s := newScanner(t)
+
+	c := s.client(t, func(c *Config) { c.HTTP3, c.Timeout, c.Retries = true, 500*time.Millisecond, 0 })
+	if _, err := invoke(c); err == nil {
+		t.Fatal("a scanner without HTTP/3 answered")
+	}
+
+	pc, err := net.ListenPacket("udp", s.srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h3 := &http3.Server{Handler: s.mux, TLSConfig: http3.ConfigureTLSConfig(&tls.Config{Certificates: s.srv.TLS.Certificates, MinVersion: tls.VersionTLS13})}
+
+	go func() { _ = h3.Serve(pc) }()
+
+	t.Cleanup(func() { _ = h3.Close(); _ = pc.Close() })
+
+	c = s.client(t, func(c *Config) { c.HTTP3 = true })
+	if _, err := invoke(c); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Join(s.proto, ",") != "HTTP/3.0" {
+		t.Errorf("protocols %v", s.proto)
+	}
+}
+
+// TestClientLimitAndPause: a message above the scanner's maxMessageSize is not
+// sent (§3), and repeated failures, invalid patches included, pause it (§7.3).
+func TestClientLimitAndPause(t *testing.T) {
+	s := newScanner(t)
+	s.maxSize = 100
+
+	fails := true
+	s.hook = func(w http.ResponseWriter, _ int) {
+		if fails {
+			w.WriteHeader(http.StatusBadRequest)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}
+
+	now := time.Now()
+	c := s.client(t, func(c *Config) {
+		c.Now = func() time.Time { return now }
+		c.MaxFailures, c.FailurePause = 3, time.Minute
+	})
+
+	call := func(size int64) string {
+		_, _, err := c.Invoke(context.Background(), Invocation{State: state(), Size: size})
+
+		return cause(err)
+	}
+
+	// Registers with the first call, which learns the limit.
+	if got := call(100); got != CauseRefused {
+		t.Fatal(got)
+	}
+
+	for range 5 {
+		if got := call(101); got != CauseTooLarge {
+			t.Fatal(got)
+		}
+	}
+
+	if got := call(1); got != CauseRefused {
+		t.Fatal(got)
+	}
+
+	fails = false
+
+	if got := call(1); got != "<nil>" {
+		t.Fatal(got)
+	}
+
+	c.Checked(errors.New("invalid patch")) // the third failure in a row
+
+	if got := call(1); got != CausePaused || len(s.requests) != 3 {
+		t.Fatalf("%s after %d requests", got, len(s.requests))
+	}
+
+	now = now.Add(61 * time.Second)
+
+	if got := call(1); got != "<nil>" {
+		t.Fatal(got)
+	}
+
+	c.Checked(nil)
+
+	for range 2 {
+		c.Checked(errors.New("invalid patch"))
+	}
+
+	if got := call(1); got != "<nil>" {
+		t.Fatalf("paused after two failures: %s", got)
+	}
+}
+
+// TestMessageFilter: the Email conditions look into the message, are false
+// without one, and stand in the registration by the names of RFC 8621.
+func TestMessageFilter(t *testing.T) {
+	m := mailobj.Parse([]byte("From: =?utf-8?q?J=C3=B6rg?= <j@example.org>\r\nSubject: Rechnung 42\r\nX-Tag: Blue Moon\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/html\r\n\r\n<b>Bitte</b>\r\nzahlen\r\n--b\r\nContent-Type: application/zip\r\nContent-Disposition: attachment\r\n\r\nPK\r\n--b--\r\n"))
+	yes, size := true, uint64(m.Size())
+	bigger := size + 1
+
+	for i, tc := range []struct {
+		c    Condition
+		want bool
+		json string
+	}{
+		{Condition{Subject: ptrStr("rechnung")}, true, `{"subject":"rechnung"}`},
+		{Condition{From: ptrStr("JÖRG")}, true, `{"from":"JÖRG"}`},
+		{Condition{To: ptrStr("j@example.org")}, false, `{"to":"j@example.org"}`},
+		{Condition{Body: ptrStr("bitte zahlen")}, true, `{"body":"bitte zahlen"}`},
+		{Condition{Text: ptrStr("jörg")}, true, `{"text":"jörg"}`},
+		{Condition{Text: ptrStr("blue")}, false, `{"text":"blue"}`},
+		{Condition{HasAttachment: &yes}, true, `{"hasAttachment":true}`},
+		{Condition{Header: []string{"x-tag"}}, true, `{"header":["x-tag"]}`},
+		{Condition{Header: []string{"X-Tag", "moon"}}, true, `{"header":["X-Tag","moon"]}`},
+		{Condition{Header: []string{"X-Other"}}, false, `{"header":["X-Other"]}`},
+		{Condition{MinSize: &size, MaxSize: &bigger}, true, ""},
+		{Condition{MaxSize: &size}, false, ""},
+	} {
+		f := Filter{Cond: &tc.c}
+		if f.Match(Facts{Message: m}) != tc.want || f.Match(Facts{}) || !f.NeedsMessage() || !(Filter{Operator: "NOT", Conditions: []Filter{f}}).NeedsMessage() {
+			t.Errorf("condition %d", i)
+		}
+
+		if b, _ := json.Marshal(f); tc.json != "" && string(b) != tc.json {
+			t.Errorf("condition %d is %s", i, b)
+		}
+	}
 }

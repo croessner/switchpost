@@ -3,14 +3,15 @@ package hooks
 import (
 	"encoding/json"
 	"net/netip"
+	"slices"
 	"strings"
+
+	"github.com/croessner/switchpost/internal/mailobj"
 )
 
 // Filter is a subscription filter (§4.1.1): a FilterOperator with
 // nested filters, or one FilterCondition. The zero Filter matches
-// everything (null in the registration). Only the conditions the draft
-// adds are implemented; the Email conditions of RFC 8621 are refused by
-// the configuration.
+// everything (null in the registration).
 type Filter struct {
 	// Operator is AND, OR or NOT; empty for a condition or no filter.
 	Operator   string
@@ -27,6 +28,12 @@ type Condition struct {
 	TLS           *bool
 	Authenticated *bool
 	AuthLogin     *string
+	// The Email conditions (RFC 8621 §4.4.1); Header is a field name and
+	// perhaps the text it contains.
+	MinSize, MaxSize                       *uint64
+	HasAttachment                          *bool
+	Text, From, To, Cc, Bcc, Subject, Body *string
+	Header                                 []string
 }
 
 // Facts are what a filter is evaluated against; a fact that is not
@@ -40,6 +47,8 @@ type Facts struct {
 	TLS           bool
 	Authenticated bool
 	AuthLogin     string
+	// Message is the message where the stage has one, else nil.
+	Message *mailobj.Message
 }
 
 // IsZero reports whether the filter matches everything.
@@ -83,7 +92,7 @@ func (f Filter) Match(x Facts) bool {
 }
 
 func (c *Condition) match(x Facts) bool {
-	return c.matchEnvelope(x) && c.matchSession(x)
+	return c.matchEnvelope(x) && c.matchSession(x) && c.matchMessage(x.Message)
 }
 
 func (c *Condition) matchEnvelope(x Facts) bool {
@@ -134,6 +143,58 @@ func (c *Condition) matchSession(x Facts) bool {
 	return true
 }
 
+// NeedsMessage reports a condition that looks into the message.
+func (f Filter) NeedsMessage() bool {
+	return slices.ContainsFunc(f.Conditions, Filter.NeedsMessage) || f.Cond != nil && f.Cond.needsMessage()
+}
+
+func (c *Condition) needsMessage() bool {
+	return c.MinSize != nil || c.MaxSize != nil || c.HasAttachment != nil || c.Header != nil || slices.ContainsFunc(c.texts(), func(t textCond) bool { return t.want != nil })
+}
+
+// textCond is a condition that searches text.
+type textCond struct {
+	name string
+	want *string
+	has  func(m *mailobj.Message, s string) bool
+}
+
+func (c *Condition) texts() []textCond {
+	field := func(n string) func(*mailobj.Message, string) bool {
+		return func(m *mailobj.Message, s string) bool { return m.FieldHas(n, s) }
+	}
+
+	return []textCond{
+		{"text", c.Text, (*mailobj.Message).TextHas}, {"from", c.From, field("From")}, {"to", c.To, field("To")}, {"cc", c.Cc, field("Cc")},
+		{"bcc", c.Bcc, field("Bcc")}, {"subject", c.Subject, field("Subject")}, {"body", c.Body, (*mailobj.Message).BodyHas},
+	}
+}
+
+func (c *Condition) matchMessage(m *mailobj.Message) bool {
+	if !c.needsMessage() {
+		return true
+	}
+
+	if m == nil {
+		return false
+	}
+
+	size := uint64(m.Size()) //nolint:gosec // a length
+	if c.MinSize != nil && size < *c.MinSize || c.MaxSize != nil && size >= *c.MaxSize {
+		return false
+	}
+
+	if c.HasAttachment != nil && *c.HasAttachment != m.HasAttachment() {
+		return false
+	}
+
+	if len(c.Header) > 0 && !m.FieldHas(c.Header[0], strings.Join(c.Header[1:], "")) {
+		return false
+	}
+
+	return !slices.ContainsFunc(c.texts(), func(t textCond) bool { return t.want != nil && !t.has(m, *t.want) })
+}
+
 // addressMatch compares an address with a pattern: the domain
 // case-insensitively, the local part exactly (§4.1.1).
 func addressMatch(pattern, addr string) bool {
@@ -158,40 +219,39 @@ func (f Filter) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 
-	m := map[string]any{}
 	c := f.Cond
+	m := map[string]any{}
 
-	if c.EnvelopeFrom != nil {
-		m["envelopeFrom"] = *c.EnvelopeFrom
-	}
-
-	if c.EnvelopeTo != nil {
-		m["envelopeTo"] = *c.EnvelopeTo
-	}
+	put(m, "envelopeFrom", c.EnvelopeFrom)
+	put(m, "envelopeTo", c.EnvelopeTo)
+	put(m, "serverPort", c.ServerPort)
+	put(m, "tls", c.TLS)
+	put(m, "authenticated", c.Authenticated)
+	put(m, "authLogin", c.AuthLogin)
+	put(m, "minSize", c.MinSize)
+	put(m, "maxSize", c.MaxSize)
+	put(m, "hasAttachment", c.HasAttachment)
 
 	if c.ClientIP != nil {
-		if c.ClientIP.IsSingleIP() {
+		if m["clientIp"] = c.ClientIP.String(); c.ClientIP.IsSingleIP() {
 			m["clientIp"] = c.ClientIP.Addr().String()
-		} else {
-			m["clientIp"] = c.ClientIP.String()
 		}
 	}
 
-	if c.ServerPort != nil {
-		m["serverPort"] = *c.ServerPort
+	if len(c.Header) > 0 {
+		m["header"] = c.Header
 	}
 
-	if c.TLS != nil {
-		m["tls"] = *c.TLS
-	}
-
-	if c.Authenticated != nil {
-		m["authenticated"] = *c.Authenticated
-	}
-
-	if c.AuthLogin != nil {
-		m["authLogin"] = *c.AuthLogin
+	for _, t := range c.texts() {
+		put(m, t.name, t.want)
 	}
 
 	return json.Marshal(m)
+}
+
+// put sets a member that is given.
+func put[T any](m map[string]any, name string, v *T) {
+	if v != nil {
+		m[name] = *v
+	}
 }

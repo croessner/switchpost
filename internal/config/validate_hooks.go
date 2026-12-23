@@ -3,6 +3,7 @@ package config
 import (
 	"net/netip"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,7 +51,7 @@ func validateHookEntry(in Instance, ref, stage string, p Path, fail func(Code, P
 
 // hookProperties are the property paths SwitchPost fills at inbound
 // stages (draft-03 §5.2); a path below one of them is accepted.
-var hookProperties = []string{"/session", "/envelope", "/message/headers", "/message/size", "/ext", "/traceId"}
+var hookProperties = []string{"/session", "/envelope", "/message", "/rawMessage", "/ext", "/traceId"}
 
 // hookGrantable are the grant paths whose changes SwitchPost carries
 // out; changes elsewhere are refused at load rather than dropped.
@@ -69,6 +70,18 @@ func validateHookRegistration(name string, h HookRegistration, p Path, profiles 
 		checkHookURL(h, h.RegistrationURL, p, "hooks.registration_url", fail)
 	default:
 		checkHookURL(h, h.DiscoveryURL, p, "hooks.discovery_url", fail)
+	}
+
+	if h.Serialization == "auto" && h.DiscoveryURL == "" {
+		fail(CodeConflict, p.Child("hooks.serialization"), "json or cbor with hooks.registration_url: only a discovery document names what the scanner supports")
+	}
+
+	if h.HTTP3 && h.LoopbackPlaintext {
+		fail(CodeConflict, p.Child("hooks.http3"), "https: HTTP/3 has no plaintext form")
+	}
+
+	if h.WorkingSetBytes < 6*h.MaxMessageBytes {
+		fail(CodeConflict, p.Child("hooks.working_set_bytes"), "at least six times hooks.max_message_bytes, what one such message takes")
 	}
 
 	if h.RenewBefore >= h.TTL {
@@ -174,23 +187,116 @@ func validateHookSub(s HookSub, p Path, fail func(Code, Path, string, ...Source)
 	}
 }
 
+// validateHookFilter checks the filter with every filter below an operator.
 func validateHookFilter(s HookSub, p Path, fail func(Code, Path, string, ...Source)) {
+	fp := p.Child("hooks.filter")
 	f := s.Filter
+
+	hookOperator(f.Operator, len(f.Conditions), f.HookCondition, fp, fail)
+	validateHookCondition(s, f.HookCondition, fp, fail)
+
+	empty := func(v any, p Path) {
+		if reflect.ValueOf(v).IsZero() {
+			fail(CodeRequired, p, "a condition or an operator")
+		}
+	}
+
+	for i, g := range f.Conditions {
+		gp := fp.Child("hooks.conditions").Index(i)
+
+		empty(g, gp)
+
+		hookOperator(g.Operator, len(g.Conditions), g.HookCondition, gp, fail)
+		validateHookCondition(s, g.HookCondition, gp, fail)
+
+		for j, n := range g.Conditions {
+			np := gp.Child("hooks.conditions").Index(j)
+
+			empty(n, np)
+
+			hookOperator(n.Operator, len(n.Conditions), n.HookCondition, np, fail)
+			validateHookCondition(s, n.HookCondition, np, fail)
+
+			for k, c := range n.Conditions {
+				empty(c, np.Child("hooks.conditions").Index(k))
+				validateHookCondition(s, c, np.Child("hooks.conditions").Index(k), fail)
+			}
+		}
+	}
+}
+
+// hookOperator: an operator has conditions below it and none of its own.
+func hookOperator(op string, below int, c HookCondition, p Path, fail func(Code, Path, string, ...Source)) {
+	switch {
+	case (op == "") != (below == 0):
+		fail(CodeConflict, p.Child("hooks.operator"), "hooks.operator together with hooks.conditions (RFC 8620 §5.5)")
+	case op != "" && !reflect.ValueOf(c).IsZero():
+		fail(CodeConflict, p.Child("hooks.operator"), "an operator or conditions at one level, not both: put the conditions below hooks.conditions")
+	}
+}
+
+func validateHookCondition(s HookSub, f HookCondition, p Path, fail func(Code, Path, string, ...Source)) {
+	at := func(stages ...string) bool {
+		return slices.ContainsFunc(s.Stages, func(st string) bool { return outboundStage(st) || slices.Contains(stages, st) })
+	}
+
 	if f.AuthLogin != "" && f.Authenticated == "absent" {
-		fail(CodeConflict, p.Child("hooks.filter").Child("hooks.auth_login"), "hooks.auth_login needs an authenticated session")
+		fail(CodeConflict, p.Child("hooks.auth_login"), "hooks.auth_login needs an authenticated session")
 	}
 
 	if f.TLS != "" && slices.Contains(s.Stages, "connect") {
-		fail(CodeConflict, p.Child("hooks.filter").Child("hooks.tls"), "no TLS condition at the connect stage: it runs before any TLS handshake, implicit TLS included")
+		fail(CodeConflict, p.Child("hooks.tls"), "no TLS condition at the connect stage: it runs before any TLS handshake, implicit TLS included")
 	}
 
-	if f.EnvelopeFrom != "" && !slices.ContainsFunc(s.Stages, func(st string) bool { return st == "mail" || st == "rcpt" || st == "data" || outboundStage(st) }) {
-		fail(CodeConflict, p.Child("hooks.filter"), "an envelope sender condition at the mail, rcpt, data or an outbound stage: the envelope is unknown before MAIL")
+	if f.EnvelopeFrom != "" && !at("mail", "rcpt", "data") {
+		fail(CodeConflict, p, "an envelope sender condition at the mail, rcpt, data or an outbound stage: the envelope is unknown before MAIL")
 	}
 
-	if f.EnvelopeTo != "" && !slices.ContainsFunc(s.Stages, func(st string) bool { return st == "rcpt" || st == "data" || outboundStage(st) }) {
-		fail(CodeConflict, p.Child("hooks.filter"), "an envelope recipient condition at the rcpt, data or an outbound stage: no recipient is known before RCPT")
+	if f.EnvelopeTo != "" && !at("rcpt", "data") {
+		fail(CodeConflict, p, "an envelope recipient condition at the rcpt, data or an outbound stage: no recipient is known before RCPT")
 	}
+
+	validateMessageCondition(s, f, p, fail)
+}
+
+// validateMessageCondition checks the Email conditions.
+func validateMessageCondition(s HookSub, f HookCondition, p Path, fail func(Code, Path, string, ...Source)) {
+	if f.message() && !slices.ContainsFunc(s.Stages, messageStage) {
+		fail(CodeConflict, p, "a condition on the message at the data, transmit or dsn stage: elsewhere there is no message to look into")
+	}
+
+	if f.MaxSize > 0 && f.MaxSize <= f.MinSize {
+		fail(CodeConflict, p.Child("hooks.max_size"), "above hooks.min_size: the size is at least the one and below the other (RFC 8621 §4.4.1)")
+	}
+
+	if len(f.Header) > 0 && !validFieldName(f.Header[0]) {
+		fail(CodeInvalidValue, p.Child("hooks.header").Index(0), "a header field name, then perhaps text its value contains")
+	}
+}
+
+// session reports a condition on the session anywhere in the filter.
+func (f HookFilter) session() bool {
+	on := func(c HookCondition) bool {
+		return c.ClientIP != "" || c.ServerPort != 0 || c.TLS != "" || c.Authenticated != "" || c.AuthLogin != ""
+	}
+
+	return on(f.HookCondition) || slices.ContainsFunc(f.Conditions, func(g HookFilterGroup) bool {
+		return on(g.HookCondition) || slices.ContainsFunc(g.Conditions, func(n HookFilterInner) bool { return on(n.HookCondition) || slices.ContainsFunc(n.Conditions, on) })
+	})
+}
+
+// message reports a condition that looks into the message.
+func (c HookCondition) message() bool {
+	c.EnvelopeFrom, c.EnvelopeTo, c.ClientIP, c.ServerPort, c.TLS, c.Authenticated, c.AuthLogin = "", "", "", 0, "", "", ""
+
+	return !reflect.ValueOf(c).IsZero()
+}
+
+// messageStage reports a stage whose request describes a message.
+func messageStage(st string) bool { return st == "data" || st == "transmit" || st == "dsn" }
+
+func validFieldName(n string) bool {
+	return n != "" && !strings.ContainsFunc(n, func(r rune) bool { return r < 33 || r > 126 || r == ':' })
 }
 
 // outboundStage reports a stage that deliver runs (draft-03 §2.3).
@@ -230,9 +336,8 @@ func validateOutboundSub(s HookSub, p Path, fail func(Code, Path, string, ...Sou
 		fail(CodeConflict, p.Child("hooks.stages"), "inbound and outbound stages in separate registrations: receive and deliver register each on its own")
 	}
 
-	f := s.Filter
-	if f.ClientIP != "" || f.ServerPort != 0 || f.TLS != "" || f.Authenticated != "" || f.AuthLogin != "" {
-		fail(CodeConflict, p.Child("hooks.filter"), "only envelope conditions at outbound stages: the session is not kept with a queued message")
+	if s.Filter.session() {
+		fail(CodeConflict, p.Child("hooks.filter"), "no session conditions at outbound stages: the session is not kept with a queued message")
 	}
 
 	for i, prop := range s.Properties {
@@ -343,6 +448,10 @@ func validateHookGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 	validateDelayGrant(s, g, p, fail)
 }
 
+// contentGrants are the changes of the message (draft-03 §5.5); the other
+// members of /message follow from them.
+var contentGrants = []string{"/message/headers", "/message/bodyValues", "/message/bodyStructure", "/rawMessage"}
+
 // discardGrant lets a scanner discard an accepted recipient at data (M13.2):
 // no report follows, so the grant names it, as at the outbound stages.
 const discardGrant = "/envelope/to/*/status"
@@ -350,7 +459,7 @@ const discardGrant = "/envelope/to/*/status"
 // validateGrantPath checks that an inbound grant names what receive carries
 // out at the subscription's stages.
 func validateGrantPath(s HookSub, g HookGrant, p Path, fail func(Code, Path, string, ...Source)) {
-	headers := g.Path == "/message/headers" || strings.HasPrefix(g.Path, "/message/headers/")
+	content := below(g.Path, contentGrants) || g.Path == "/message"
 	// Envelope changes at data (M3.4 WP-9c): a new outbound sender and
 	// added recipients, resolved again like a Lua change.
 	envelope := slices.Contains([]string{"/envelope/from/address", "/envelope/to/*", discardGrant}, g.Path)
@@ -358,12 +467,12 @@ func validateGrantPath(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 	switch {
 	case slices.ContainsFunc(s.Stages, outboundStage):
 		// validateOutboundSub checks outbound grants.
-	case (headers || envelope) && (len(s.Stages) != 1 || s.Stages[0] != "data"):
-		fail(CodeConflict, p.Child("hooks.path"), "a header or envelope grant in a subscription for the data stage only")
+	case (content || envelope) && (len(s.Stages) != 1 || s.Stages[0] != "data"):
+		fail(CodeConflict, p.Child("hooks.path"), "a message or envelope grant in a subscription for the data stage only")
 	case g.Path == discardGrant && (len(g.Values) != 1 || g.Values[0] != "discarded"):
 		fail(CodeInvalidValue, p.Child("hooks.values"), "[discarded]: the only status change at data (draft-03 §6.5)")
-	case !headers && !envelope && !below(g.Path, hookGrantable):
-		fail(CodeValueNotImplemented, p.Child("hooks.path"), "/action, /response, /ext, /message/headers or a path below one, /envelope/from/address, /envelope/to/* or /envelope/to/*/status; other changes are not carried out yet")
+	case !content && !envelope && !below(g.Path, hookGrantable):
+		fail(CodeValueNotImplemented, p.Child("hooks.path"), "/action, /response, /ext, "+strings.Join(contentGrants, ", ")+" or a path below one, /message, /envelope/from/address, /envelope/to/* or /envelope/to/*/status; other changes are not carried out yet")
 	}
 }
 
@@ -382,8 +491,8 @@ func validateDelayGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, st
 }
 
 // validateActionValues allows the actions SwitchPost carries out: quarantine
-// where a message exists, and discard where it concerns the whole message
-// (M13.1).
+// and discard where a message exists (M13.1); at rcpt a discard concerns the one
+// recipient.
 func validateActionValues(s HookSub, values []string, p Path, fail func(Code, Path, string, ...Source)) {
 	only := func(stages ...string) bool {
 		return !slices.ContainsFunc(s.Stages, func(st string) bool { return !slices.Contains(stages, st) })
@@ -397,8 +506,8 @@ func validateActionValues(s HookSub, values []string, p Path, fail func(Code, Pa
 				fail(CodeConflict, p.Index(i), "a subscription for mail, rcpt or data only: elsewhere there is no message to hold")
 			}
 		case "discard":
-			if !only("mail", "data") {
-				fail(CodeConflict, p.Index(i), "a subscription for mail or data only: at rcpt a discard would drop one recipient's reporting obligation")
+			if !only("mail", "rcpt", "data") {
+				fail(CodeConflict, p.Index(i), "a subscription for mail, rcpt or data only: elsewhere there is nothing to discard")
 			}
 		default:
 			fail(CodeInvalidValue, p.Index(i), "accept, quarantine, reject, discard or disconnect")

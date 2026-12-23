@@ -192,6 +192,8 @@ func (a *run) invoke(ctx context.Context, reg *hookhost.Reg, idx int, stage stri
 			err = a.routeChoices(reg.Name, ks, &sub, patch, orig, res)
 		}
 
+		reg.Client.Checked(err)
+
 		if err == nil {
 			hooks.MarkDecided(orig, res, reg.Label)
 			a.apply(stage, reg.Label, ks, orig, res)

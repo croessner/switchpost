@@ -7,10 +7,13 @@ import (
 	"context"
 	"net/netip"
 	"net/url"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
+	"github.com/croessner/switchpost/internal/dkim2"
 	"github.com/croessner/switchpost/internal/hooks"
 )
 
@@ -23,6 +26,30 @@ type Reg struct {
 	// narrow them.
 	Subs    []hooks.Subscription
 	timeout time.Duration
+	// MaxMessage is the largest message described to the scanner, and budget
+	// bounds what all of them hold in memory at once.
+	MaxMessage int64
+	budget     *dkim2.Budget
+}
+
+// contentCost is what describing a message takes: its octets, its decoded
+// parts, and the request with both in base64.
+const contentCost = 6
+
+// Reserve takes the memory for a message of size octets, waiting for it until
+// ctx ends. A message above the limit is a failure of the scanner, as one above
+// its maxMessageSize (§3).
+func (r *Reg) Reserve(ctx context.Context, size int64) (release func(), err error) {
+	need := contentCost * size
+	if size > r.MaxMessage || need > r.budget.Size() {
+		return nil, hooks.TooLarge()
+	}
+
+	if err := r.budget.Acquire(ctx, need); err != nil {
+		return nil, err
+	}
+
+	return func() { r.budget.Release(need) }, nil
 }
 
 // Open builds the client of one registration of an MTA instance named
@@ -33,6 +60,7 @@ func Open(hostname, name string, h config.HookRegistration, tlsProfiles map[stri
 		Origins: h.Origins, Loopback: h.LoopbackPlaintext, Timeout: time.Duration(h.Timeout),
 		TTL: time.Duration(h.TTL), RenewBefore: time.Duration(h.RenewBefore), MaxReply: h.MaxReplyBytes,
 		Retries: int(h.MaxRetries), RetryBase: time.Duration(h.RetryInterval),
+		Serialization: serializations[h.Serialization], HTTP3: h.HTTP3, MaxFailures: int(h.MaxFailures), FailurePause: time.Duration(h.PauseAfter),
 	}
 
 	target := h.RegistrationURL + h.DiscoveryURL // exactly one is set
@@ -56,7 +84,7 @@ func Open(hostname, name string, h config.HookRegistration, tlsProfiles map[stri
 		c.Bearer = b
 	}
 
-	r := &Reg{Name: name, Label: c.Label, timeout: time.Duration(h.Timeout)}
+	r := &Reg{Name: name, Label: c.Label, timeout: time.Duration(h.Timeout), MaxMessage: h.MaxMessageBytes, budget: dkim2.NewBudget(h.WorkingSetBytes)}
 
 	for _, s := range h.Subscriptions {
 		sub, err := Subscription(s)
@@ -141,28 +169,64 @@ func Subscription(s config.HookSub) (hooks.Subscription, error) {
 	return sub, nil
 }
 
-// Filter builds the FilterCondition of a subscription; none matches
-// everything.
+// serializations are the media types of hooks.serialization.
+var serializations = map[string]string{"": hooks.JSON, "json": hooks.JSON, "cbor": hooks.CBOR, "auto": hooks.Auto}
+
+// Filter builds the filter of a subscription; none matches everything.
 func Filter(f config.HookFilter) (hooks.Filter, error) {
-	c := &hooks.Condition{}
-	set := false
+	subs, err := each(f.Conditions, func(g config.HookFilterGroup) (hooks.Filter, error) {
+		subs, err := each(g.Conditions, func(i config.HookFilterInner) (hooks.Filter, error) {
+			subs, err := each(i.Conditions, func(c config.HookCondition) (hooks.Filter, error) { return condition(c) })
 
-	str := func(v string) *string {
-		set = true
+			return operator(i.Operator, subs, i.HookCondition, err)
+		})
 
-		return &v
+		return operator(g.Operator, subs, g.HookCondition, err)
+	})
+
+	return operator(f.Operator, subs, f.HookCondition, err)
+}
+
+func each[T any](list []T, build func(T) (hooks.Filter, error)) ([]hooks.Filter, error) {
+	out := make([]hooks.Filter, 0, len(list))
+
+	for _, e := range list {
+		f, err := build(e)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, f)
 	}
 
-	if f.EnvelopeFrom != "" {
-		c.EnvelopeFrom = str(f.EnvelopeFrom)
+	return out, nil
+}
+
+func operator(op string, subs []hooks.Filter, c config.HookCondition, err error) (hooks.Filter, error) {
+	switch {
+	case err != nil:
+		return hooks.Filter{}, err
+	case op != "":
+		return hooks.Filter{Operator: strings.ToUpper(op), Conditions: subs}, nil
+	default:
+		return condition(c)
+	}
+}
+
+// condition builds one FilterCondition; an empty one matches everything.
+func condition(f config.HookCondition) (hooks.Filter, error) {
+	if reflect.ValueOf(f).IsZero() {
+		return hooks.Filter{}, nil
 	}
 
-	if f.EnvelopeTo != "" {
-		c.EnvelopeTo = str(f.EnvelopeTo)
+	c := &hooks.Condition{
+		EnvelopeFrom: given(f.EnvelopeFrom), EnvelopeTo: given(f.EnvelopeTo), AuthLogin: given(f.AuthLogin), TLS: required(f.TLS), Authenticated: required(f.Authenticated),
+		HasAttachment: required(f.HasAttachment), Text: given(f.Text), From: given(f.From), To: given(f.To), Cc: given(f.Cc), Bcc: given(f.Bcc),
+		Subject: given(f.Subject), Body: given(f.Body), MinSize: given(uint64(max(f.MinSize, 0))), MaxSize: given(uint64(max(f.MaxSize, 0))),
 	}
 
-	if f.AuthLogin != "" {
-		c.AuthLogin = str(f.AuthLogin)
+	if len(f.Header) > 0 {
+		c.Header = f.Header
 	}
 
 	if f.ClientIP != "" {
@@ -171,27 +235,32 @@ func Filter(f config.HookFilter) (hooks.Filter, error) {
 			return hooks.Filter{}, err
 		}
 
-		c.ClientIP, set = &p, true
+		c.ClientIP = &p
 	}
 
 	if f.ServerPort > 0 && f.ServerPort <= 65535 {
-		port := uint16(f.ServerPort)
-		c.ServerPort, set = &port, true
-	}
-
-	if f.TLS != "" {
-		v := f.TLS == "required"
-		c.TLS, set = &v, true
-	}
-
-	if f.Authenticated != "" {
-		v := f.Authenticated == "required"
-		c.Authenticated, set = &v, true
-	}
-
-	if !set {
-		return hooks.Filter{}, nil
+		c.ServerPort = given(uint16(f.ServerPort))
 	}
 
 	return hooks.Filter{Cond: c}, nil
+}
+
+// given is a value that is set.
+func given[T comparable](v T) *T {
+	var zero T
+	if v == zero {
+		return nil
+	}
+
+	return &v
+}
+
+func required(v string) *bool {
+	if v == "" {
+		return nil
+	}
+
+	b := v == "required"
+
+	return &b
 }

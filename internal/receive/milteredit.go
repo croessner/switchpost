@@ -118,7 +118,7 @@ func (sp *spool) applyEdits(edits []milterEdits) error {
 		return err
 	}
 
-	body := replacedBody(edits)
+	body, exact := replacedBody(edits)
 
 	f, err := os.CreateTemp(filepath.Dir(sp.f.Name()), "msg-*")
 	if err != nil {
@@ -139,7 +139,11 @@ func (sp *spool) applyEdits(edits []milterEdits) error {
 	if body == nil {
 		_, err = io.Copy(w, io.NewSectionReader(sp.f, bodyAt, sp.n-bodyAt))
 	} else {
-		b := crlf(bytes.Join(body, nil))
+		b := bytes.Join(body, nil)
+		if !exact {
+			b = crlf(b)
+		}
+
 		if len(b) > 0 && !bytes.HasSuffix(b, []byte("\r\n")) {
 			b = append(b, '\r', '\n')
 		}
@@ -202,10 +206,8 @@ func currentFields(r io.ReaderAt, size int64, edits []milterEdits) ([]headerFiel
 }
 
 // replacedBody is the body of the last entry that replaced it, in the
-// chunks it sent, or nil.
-func replacedBody(edits []milterEdits) [][]byte {
-	var body [][]byte
-
+// chunks it sent, or nil; exact reports one that is built already.
+func replacedBody(edits []milterEdits) (body [][]byte, exact bool) {
 	for _, e := range edits {
 		var repl [][]byte
 
@@ -215,12 +217,66 @@ func replacedBody(edits []milterEdits) [][]byte {
 			}
 		}
 
+		if e.body != nil {
+			repl = [][]byte{e.body}
+		}
+
 		if repl != nil {
-			body = repl
+			body, exact = repl, e.body != nil
 		}
 	}
 
-	return body
+	return body, exact
+}
+
+// pendingBody reads the body as the entries before this one left it.
+func pendingBody(r io.ReaderAt, size, bodyAt int64, edits []milterEdits) io.Reader {
+	body, exact := replacedBody(edits)
+	if body == nil {
+		return io.NewSectionReader(r, bodyAt, size-bodyAt)
+	}
+
+	b := bytes.Join(body, nil)
+	if !exact {
+		b = crlf(b)
+	}
+
+	return bytes.NewReader(b)
+}
+
+// pendingMessage is the whole message with the pending changes.
+func pendingMessage(r io.ReaderAt, size int64, edits []milterEdits) ([]byte, error) {
+	if len(edits) == 0 {
+		b := make([]byte, size)
+		_, err := r.ReadAt(b, 0)
+
+		return b, ignoreEOF(err)
+	}
+
+	fields, bodyAt, err := currentFields(r, size, edits)
+	if err != nil {
+		return nil, err
+	}
+
+	var out bytes.Buffer
+
+	for _, h := range fields {
+		out.Write(h.raw)
+	}
+
+	out.WriteString("\r\n")
+
+	_, err = out.ReadFrom(pendingBody(r, size, bodyAt, edits))
+
+	return out.Bytes(), err
+}
+
+func ignoreEOF(err error) error {
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+
+	return err
 }
 
 // editHeader applies one header change (libmilter smfi_addheader,

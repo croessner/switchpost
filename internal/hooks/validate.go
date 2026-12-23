@@ -90,6 +90,9 @@ type Subscription struct {
 	Grants     []Grant
 	// OnFailure is "continue" or "tempfail" (§7.3).
 	OnFailure string
+	// cbor is the registration's serialization, in which max counts (§4.1.2)
+	// and a Bytes value is a byte string.
+	cbor bool
 }
 
 // Limits are what this MTA implements, independent of grants: a change
@@ -126,6 +129,10 @@ func (s *Subscription) Check(stage string, orig any, p Patch, lim Limits) (any, 
 		if (o.Op == "copy" || o.Op == "move") && !covered(s.Properties, o.From) {
 			return nil, invalid("%s from %s outside the properties", o.Op, o.From)
 		}
+	}
+
+	if err := bytesIn(res, s.cbor); err != nil {
+		return nil, err
 	}
 
 	var locs []Pointer
@@ -198,7 +205,7 @@ func (s *Subscription) checkLoc(orig, res any, loc Pointer) error {
 	}
 
 	if g.Max != nil {
-		if at, ok := Get(res, loc[:len(g.Path)]); ok && !withinMax(at, *g.Max) {
+		if at, ok := Get(res, loc[:len(g.Path)]); ok && !withinMax(at, *g.Max, s.cbor) {
 			return invalid("value at %s exceeds the grant's max", loc[:len(g.Path)])
 		}
 	}
@@ -276,6 +283,10 @@ func checkChanged(stage string, orig any, root map[string]any, locs []Pointer) e
 		return invalid("message and rawMessage changed")
 	}
 
+	if _, ok := root["rawMessage"].([]byte); changed("rawMessage") && !ok {
+		return invalid("rawMessage removed")
+	}
+
 	if changed("capabilities") {
 		if err := checkCapabilities(Get2(orig, "capabilities"), root["capabilities"]); err != nil {
 			return err
@@ -283,6 +294,10 @@ func checkChanged(stage string, orig any, root map[string]any, locs []Pointer) e
 	}
 
 	if changed("message") {
+		if err := checkMessage(locs); err != nil {
+			return err
+		}
+
 		if err := checkHeaders(Get2(orig, "message"), root["message"]); err != nil {
 			return err
 		}

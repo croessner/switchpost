@@ -126,14 +126,19 @@ func stringsIn(v any) []string {
 }
 
 // withinMax checks a value at a grant's path against its max.
-func withinMax(v any, max uint64) bool {
+func withinMax(v any, max uint64, cbor bool) bool {
 	if n, ok := v.(json.Number); ok {
 		f, err := n.Float64()
 
 		return err == nil && f >= 0 && f <= float64(max)
 	}
 
-	b, err := json.Marshal(v)
+	marshal := json.Marshal
+	if cbor {
+		marshal = marshalCBOR
+	}
+
+	b, err := marshal(v)
 
 	return err == nil && uint64(len(b)) <= max
 }

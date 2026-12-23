@@ -4,22 +4,22 @@
 
 These tables record how the inbound adapter of M3.3 WP-5 and the outbound adapter of WP-7a cover [draft-degennaro-mta-hooks-03](https://datatracker.ietf.org/doc/html/draft-degennaro-mta-hooks-03). Section numbers refer to the draft. **Done** means implemented and tested. **Gap** means the configuration refuses the feature at load, so it is never silently ignored. **Deviation** means SwitchPost behaves differently on purpose. The outbound tables are at the end; route selection by name followed in M3.4 WP-9a.
 
-Code: `internal/hooks` (state, JSON Pointer and Patch, grants, validation, client), `internal/receive/hookentry.go` (binding), `internal/config/validate_hooks.go` (load checks). Tests: `internal/hooks/*_test.go`, `TestHookStages` and `TestHookFailures` in receive, `TestHookRegistrations` in config, and `TestHookScanner` in the e2e suite (real roles, HTTPS scanner found by discovery).
+Code: `internal/hooks` (state, CBOR, JSON Pointer and Patch, grants, validation, client), `internal/mailobj` (messages as Email objects), `internal/receive/hookentry.go` (binding), `internal/config/validate_hooks.go` (load checks). Tests: `internal/hooks/*_test.go`, `TestHookStages` and `TestHookFailures` in receive, `TestHookRegistrations` in config, and `TestHookScanner` in the e2e suite (real roles, HTTPS scanner found by discovery).
 
 ## Transport, discovery and registration
 
 | Section | Rule | Status | Evidence |
 |---|---|---|---|
 | §2.2 | JSON serialization | Done | All requests and replies |
-| §2.2 | CBOR serialization | Gap | The client offers and accepts only `application/json`; a scanner that confirms CBOR is a contract error |
+| §2.2 | CBOR serialization | Done (M14.1) | `hooks.serialization: cbor`, or `auto` with a discovery document that offers it. Own codec for the JSON data model with byte strings for Bytes values, the examples of RFC 8949 Appendix A and fuzzing (`TestCBORVectors`, `TestCBORRefused`, `FuzzCBOR`, `TestClientCBOR`, `TestBytesValues`) |
 | §3 | Discovery document, version 1.0, same-origin registration URL | Done | `TestClientConfirmation` (version 2.0), `TestHookScanner` |
 | §4.1 | Registration request with name, label, timeoutMs, expiresAt and subscriptions | Done | `TestClientInvoke`, `TestClientConfirmation` |
 | §4.1 | Label syntax, not `mta` | Done | `TestHookRegistrations` (`label mta`), `hooks.New` |
 | §4.1 | First matching subscription per stage | Done | `hookEntry.call`, `TestHookStages` |
 | §4.1.1 | Filter conditions envelopeFrom, envelopeTo, clientIp, serverPort, tls, authenticated, authLogin | Done | `TestFilter` |
 | §4.1.1 | An unavailable fact makes its condition false; NOT then matches | Done | `TestFilter` |
-| §4.1.1 | AND, OR, NOT operators | Done in `internal/hooks`; Gap in configuration | The configuration offers one FilterCondition per subscription |
-| §4.1.1 | RFC 8621 Email filter conditions | Gap | Not offered in the configuration |
+| §4.1.1 | AND, OR, NOT operators | Done (M14.1) | `hooks.operator` with `hooks.conditions`, at most three operators deep, which expresses every combination (`TestFilter`, `TestHookRegistrations`, `TestHookContent`) |
+| §4.1.1 | RFC 8621 Email filter conditions | Done (M14.1) | minSize, maxSize, hasAttachment, text, from, to, cc, bcc, subject, body and header at the data stage; false without a message, as at the other stages, where load refuses them (`TestMessageFilter`). A message that cannot be read for such a filter fails the scanner instead of slipping past it |
 | §4.1.2 | Grant path covers its subtree; most specific path wins; literal segment before `*` | Done | `TestCheck` (`specific max`, `literal beats star`, `star applies`) |
 | §4.1.2 | `values` with `*` patterns, `max` as number or serialized size | Done | `TestCheck` |
 | §4.1.2 | A narrower grant also applies when a patch adds, removes or retypes its ancestor in one operation | Done | `TestCheck` (`parent bypasses values`, `parent bypasses max`, `appended address`) |
@@ -35,7 +35,7 @@ Code: `internal/hooks` (state, JSON Pointer and Patch, grants, validation, clien
 | §4.4 | Deletion when the registration is no longer used | Done | A generation's clients delete their registrations when it closes (`TestHookScanner`) |
 | §7.1 | TLS 1.2 or later; plain HTTP only to loopback when configured | Done | `TestClientConfirmation`, `TestHookRegistrations` (`plain http`, `loopback no flag`); TLS 1.3 is negotiated where both sides offer it |
 | §7.1 | HTTP/2 | Done | Negotiated by ALPN over TLS |
-| §7.1 | HTTP/3 | Gap | Not offered |
+| §7.1 | HTTP/3 | Done (M14.1) | `hooks.http3: true` speaks HTTP/3 only, through quic-go (`TestClientHTTP3`) |
 
 ## Requests
 
@@ -51,7 +51,8 @@ Code: `internal/hooks` (state, JSON Pointer and Patch, grants, validation, clien
 | §5.4 | Envelope from and to; RCPTs in order with status, including rejected and deferred ones; the current one `pending` | Done | `TestHookStages` |
 | §5.4 | ESMTP parameters, expansion | Gap | `parameters` is empty; `expansion` is not sent |
 | §5.5 | `message.headers` in raw form and `message.size` | Done | `TestHookStages` |
-| §5.5 | Other Email properties, body parts, `rawMessage` | Gap | Refused as properties |
+| §5.5 | Other Email properties, body parts, `rawMessage` | Done at data (M14.2) | `internal/mailobj`: the Email object of RFC 8621 §4.1 with `blob` as Bytes, built only as far as the subscription reads or changes it; `header:` forms are no defined members and not offered (`TestObject`, `FuzzParse`) |
+| §5.5 | Changes of `bodyValues`, `bodyStructure` and `rawMessage` | Done at data (M14.2) | What a patch leaves alone keeps its octets, transfer encoding included; new texts are UTF-8 in 7bit or quoted-printable, new blobs base64; later entries, Milters included, see the result (`TestChangeText`, `TestChangeStructure`, `TestHookContent`) |
 | §5.6, §5.7 | senderAuth, queue | Gap | Refused as properties |
 | §5.8 | ext: namespaces written before MAIL are copied into each transaction | Done | `TestHookStages`, `TestHookScanner` |
 | §5.10 | capabilities at ehlo | Gap | Not sent; a grant on `/capabilities` is refused (validation of withholding exists in `internal/hooks`) |
@@ -88,10 +89,12 @@ Code: `internal/hooks` (state, JSON Pointer and Patch, grants, validation, clien
 |---|---|---|---|
 | §7.2 | Retries after a network error or 5xx with jittered back-off within timeoutMs | Done | `TestClientFailures` (`retry 5xx`, `retries exhausted`) |
 | §7.3 | onFailure continue and tempfail; an invalid patch is a failure | Done | `TestHookFailures` |
-| §7.3 | Stop calling a scanner that keeps failing | Deviation | Only the 429 pause and the registration back-off; each invocation of a reachable but failing scanner is tried within its timeout |
+| §7.3 | Stop calling a scanner that keeps failing | Done (M14.1) | `hooks.max_failures` (5) failed invocations in a row, invalid patches included, pause it for `hooks.failure_pause` (30s); onFailure applies meanwhile, and one more failure after the pause pauses it again (`TestClientLimitAndPause`) |
 | Load | A subscribed inbound stage must be named by the matching list | Done | `TestHookRegistrations` (`stage not called`): otherwise the scanner would never be asked |
 | §7.3 | tempfail answers 421 4.3.0 at connect and ehlo, 451 4.3.0 otherwise | Deviation | SwitchPost uses its stage replies: 421 4.7.0 at connect and EHLO, 450 4.7.1 at RCPT, 451 4.7.1 at the end of DATA |
-| §2.4 | Chains: each scanner sees the changes of the previous ones | Done | Hook and Milter entries in one list see the pending header section of earlier entries, so a Milter's index-based change addresses the field it saw (`TestHookThenMilter`); the body a later entry sees is the received one |
+| §2.4 | Chains: each scanner sees the changes of the previous ones | Done | Hook and Milter entries in one list see the pending header section of earlier entries, so a Milter's index-based change addresses the field it saw (`TestHookThenMilter`); the body a later entry sees is the one earlier entries left (`TestHookContent`) |
+| §9.7 | Well-formed MIME after a body change | Done (M14.2) | `TestChangeRefused`, `TestCheckRaw`; a structure that was broken before and stayed is not judged |
+| §3, §9.3 | maxMessageSize of the discovery document | Done (M14.1) | A larger message is not sent and counts as a failure of the scanner; `hooks.max_message_bytes` (25 MiB) is the own limit, `hooks.working_set_bytes` bounds the memory of all requests (`TestClientLimitAndPause`, `TestHookContent`) |
 | §9.7 | Header injection refused | Done | `TestCheck` (`header injection`, `header bad name`) |
 | Observation | An observed hook entry changes nothing | Done | `TestHookFailures` (`observed rejected`) |
 
