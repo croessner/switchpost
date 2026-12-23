@@ -44,7 +44,7 @@ func forwardDSN(env queue.Envelope, splits map[int]bool, i int) (notify, orcpt s
 	)
 
 	for _, v := range r.Via {
-		if v.Hidden || v.Origin == queue.NoOrigin {
+		if !v.Asks() {
 			continue
 		}
 
@@ -136,12 +136,16 @@ func joinNotify(flags map[string]bool) string {
 // single entry.
 func fitFrame(j queue.Job, c *queue.Candidate) {
 	used := leaseOverhead + 2*len(j.Env.Provenance) + 2*len(j.Env.HookData) // their quotes are escaped
+	if len(c.Rcpts) > 0 && c.Rcpts[0] < len(j.Rcpts) {
+		used += 2 * len(j.Rcpts[c.Rcpts[0]].Override)
+	}
+
 	splits := splitOrigins(j.Env)
 
 	for k, i := range c.Rcpts {
 		lr := queuewire.LeaseRecipient{Index: i, Address: j.Env.Recipients[i].Effective, Original: j.Env.Recipients[i].Original,
 			Attempts: math.MaxInt64, Code: 999, Enhanced: "5.999.999", Expires: time.Unix(math.MaxInt32, 0), Hidden: true,
-			Binding: frameBinding(j, *c, i), Selected: true}
+			Binding: frameBinding(j, *c, i), Selected: true, Alias: true, Due: time.Unix(math.MaxInt32, 999), DelayAt: time.Unix(math.MaxInt32, 999)}
 		lr.Notify, lr.ORCPT = forwardDSN(j.Env, splits, i)
 
 		// Encoded as ipc encodes frames: without HTML escaping.

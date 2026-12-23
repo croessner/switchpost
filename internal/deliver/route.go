@@ -697,7 +697,7 @@ func redirectBinding(b string) bool {
 // outside the grant does (ARCHITECTURE "Scope of precedence"; MTA Hooks -03
 // §6.6). The grants already limit names and properties; what the route cannot
 // take makes the patch invalid too.
-func (a *run) routeChoices(reg string, ks []int, sub *hooks.Subscription, patch hooks.Patch, orig, res any) error {
+func (a *run) routeChoices(ks []int, sub *hooks.Subscription, patch hooks.Patch, orig, res any) (map[int]routeChoice, error) {
 	ot, _ := hooks.Get(orig, hooks.Pointer{"envelope", "to"})
 	nt, _ := hooks.Get(res, hooks.Pointer{"envelope", "to"})
 	olds, _ := ot.([]any)
@@ -722,33 +722,36 @@ func (a *run) routeChoices(reg string, ks []int, sub *hooks.Subscription, patch 
 				continue
 			}
 
-			return fmt.Errorf("%w: route of a bound recipient", hooks.ErrInvalid)
+			return nil, fmt.Errorf("%w: route of a bound recipient", hooks.ErrInvalid)
 		}
 
 		// A confirmation is a choice: the grant's values apply as to a
 		// change.
 		if !changed {
 			if err := sub.CheckWrite(res, hooks.Pointer{"envelope", "to", strconv.Itoa(i), "route", "name"}); err != nil {
-				return err
+				return nil, err
 			}
 		}
 
 		c, err := a.routeChosen(news[i], sub.Relaxes("envelope", "to", strconv.Itoa(i), "route", "tls"))
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		choices[k] = c
 	}
 
+	return choices, nil
+}
+
+// choose takes the routes of a result that is valid as a whole.
+func (a *run) choose(reg string, choices map[int]routeChoice) {
 	for k, c := range choices {
 		a.hk[k].choose(reg, c)
 
 		a.s.cfg.Log.Info("outbound hook chose route", "registration", reg, "queue_id", a.l.QueueID,
 			"recipient", a.logAddress(k), "route", c.name, "override", c.override)
 	}
-
-	return nil
 }
 
 // routeChoice is a route by name with the properties beside it.

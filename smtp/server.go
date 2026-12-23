@@ -313,14 +313,15 @@ var (
 )
 
 type session struct {
-	cfg  ServerConfig
-	full ServerConfig // cfg without what the hello in effect withheld
-	caps Capabilities // what the handler left of the offer; nil all of it
-	ctx  context.Context
-	conn Conn
-	h    Handler
-	r    *Reader
-	w    *bufio.Writer
+	cfg    ServerConfig
+	full   ServerConfig // cfg without what the hello in effect withheld
+	noSize bool         // SIZE is withheld
+	caps   Capabilities // what the handler left of the offer; nil all of it
+	ctx    context.Context
+	conn   Conn
+	h      Handler
+	r      *Reader
+	w      *bufio.Writer
 
 	end         time.Time
 	hello       string // accepted hello verb, "" before
@@ -836,7 +837,7 @@ func (s *session) cmdHello(cmd Command) error {
 
 	s.withhold()
 
-	s.ext = Extensions{Size: extended, DSN: extended && s.cfg.DSN}
+	s.ext = Extensions{Size: extended && !s.noSize, DSN: extended && s.cfg.DSN}
 	// MAIL may be 10 octets longer with SMTPUTF8 (RFC 6531 §3.2).
 	s.ext.SMTPUTF8 = s.offersSMTPUTF8()
 

@@ -363,7 +363,7 @@ func checkAddedReturn(t *testing.T, r *rules, domains map[string]string) {
 	t.Helper()
 
 	es := &session{p: &Policy{Rules: r, Domains: domains}, inMail: true, listener: "mx"}
-	if o, check, rp := es.addEdited(context.Background(), "fwd@example.test", "", ""); rp.Code != 0 || !o.returns {
+	if o, check, rp := es.addEdited(context.Background(), "fwd@example.test", envView{}.pathOf(0, "fwd@example.test")); rp.Code != 0 || !o.returns {
 		t.Errorf("added alias to a return: %s %d %+v", check, rp.Code, o)
 	}
 }

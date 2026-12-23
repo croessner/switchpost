@@ -1046,7 +1046,7 @@ func (c *Client) send(ctx context.Context, reg *registration, inv Invocation, id
 
 	media, accept, marshal := JSON, "application/json-patch+json, application/json", json.Marshal
 	if reg.cbor {
-		media, accept, marshal = CBOR, CBOR, marshalCBOR
+		media, accept, marshal = CBOR, CBOR, MarshalCBOR
 	}
 
 	b, err := marshal(body)

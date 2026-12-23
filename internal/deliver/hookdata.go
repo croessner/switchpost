@@ -177,12 +177,12 @@ func policyType(e map[string]string) any {
 }
 
 // lastAttempt describes the most recent attempt of recipient k (§5.4): at
-// delivery the present one, before it the one the queue recorded. The queue
+// delivery the present one if there was one, else the one the queue recorded. The queue
 // keeps no certificate, so none is shown.
 func (a *run) lastAttempt(stage string, k int) any {
 	at, evidence := a.l.Recipients[k].LastAt, a.l.Recipients[k].Last
-	if stage == hooks.StageDelivery {
-		at, evidence = a.sentAt, a.proof
+	if h := a.hk[k]; stage == hooks.StageDelivery && h.tried {
+		at, evidence = a.sentAt, h.evidence
 	}
 
 	if at.IsZero() {

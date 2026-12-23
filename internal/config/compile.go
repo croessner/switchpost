@@ -252,6 +252,14 @@ func (g *Generation) OTelProfiles() map[string]TLSProfile {
 	return map[string]TLSProfile{ref: p}
 }
 
+// TLSProfile returns a profile by name, for an operator's client that names one
+// no role's settings do.
+func (g *Generation) TLSProfile(name string) (TLSProfile, bool) {
+	p, ok := g.model.TLS[name]
+
+	return p, ok
+}
+
 // View returns a copy of the model that holds only the settings of role;
 // all other fields are zero. Protected references outside the view are not
 // reachable through it. An unknown role is a programming error and panics,

@@ -740,3 +740,25 @@ func TestOverridden(t *testing.T) {
 		}
 	}
 }
+
+// TestOverrideBounds (M14.3): REQUIRETLS stands above a scanner's right to relax,
+// and connections made for one choice serve no other.
+func TestOverrideBounds(t *testing.T) {
+	o := queuewire.RouteOverride{TLS: "none", Relaxed: true}
+
+	for _, require := range []bool{false, true} {
+		a := &run{l: queuewire.Lease{Route: "r", Override: o.Encode(), RequireTLS: require}, g: gen{routes: map[string]Route{"r": {NextHop: "a:25", TLS: unverifiedTLS("a", true)}}}, s: &Service{}}
+		if !a.applyOverride() {
+			t.Fatal("refused")
+		}
+
+		if r := a.g.routes["r"]; (r.TLS != nil) != require || r.Unpublished == require {
+			t.Errorf("REQUIRETLS %t: %+v", require, r)
+		}
+	}
+
+	one, two := &run{l: queuewire.Lease{Override: `{"tls":"none"}`}}, &run{l: queuewire.Lease{Override: `{"tls":"verified"}`}}
+	if one.hopKey(Route{}) == two.hopKey(Route{}) || one.exchangerKey(Route{}, target{}) == two.exchangerKey(Route{}, target{}) {
+		t.Error("two choices share connections")
+	}
+}

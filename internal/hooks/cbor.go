@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"unicode/utf8"
@@ -35,8 +36,8 @@ const (
 	cborOther = 7
 )
 
-// marshalCBOR encodes a JSON value.
-func marshalCBOR(v any) ([]byte, error) {
+// MarshalCBOR encodes a JSON value.
+func MarshalCBOR(v any) ([]byte, error) {
 	var b bytes.Buffer
 	if err := putCBOR(&b, v); err != nil {
 		return nil, err
@@ -121,6 +122,13 @@ func putNumber(b *bytes.Buffer, x json.Number) error {
 		return nil
 	}
 
+	// Below int64, still within the major type (RFC 8949 §3.1).
+	if v, ok := new(big.Int).SetString(x.String(), 10); ok && v.Sign() < 0 && v.Not(v).IsUint64() {
+		putHead(b, cborNeg, v.Uint64())
+
+		return nil
+	}
+
 	f, err := x.Float64()
 	if err != nil {
 		return errCBOR
@@ -152,8 +160,8 @@ func putMap(b *bytes.Buffer, x map[string]any) error {
 	return nil
 }
 
-// unmarshalCBOR decodes one item and nothing behind it.
-func unmarshalCBOR(raw []byte) (any, error) {
+// UnmarshalCBOR decodes one item and nothing behind it.
+func UnmarshalCBOR(raw []byte) (any, error) {
 	d := &cborReader{b: raw}
 
 	v, err := d.item(0)
@@ -241,7 +249,9 @@ func (d *cborReader) item(depth int) (any, error) {
 		return json.Number(strconv.FormatUint(n, 10)), nil
 	case cborNeg:
 		if n > math.MaxInt64 {
-			return json.Number(strconv.FormatFloat(-1-float64(n), 'g', -1, 64)), nil
+			v := new(big.Int).SetUint64(n)
+
+			return json.Number(v.Not(v).String()), nil
 		}
 
 		return json.Number(strconv.FormatInt(-1-int64(n), 10)), nil

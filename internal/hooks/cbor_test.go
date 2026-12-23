@@ -18,7 +18,7 @@ func TestCBORVectors(t *testing.T) {
 	} {
 		raw, _ := hex.DecodeString(in)
 
-		v, err := unmarshalCBOR(raw)
+		v, err := UnmarshalCBOR(raw)
 		if err != nil {
 			t.Errorf("%s: %v", in, err)
 
@@ -29,26 +29,31 @@ func TestCBORVectors(t *testing.T) {
 			t.Errorf("%s: %s, want %s", in, j, want)
 		}
 
-		if out, err := marshalCBOR(v); err != nil || hex.EncodeToString(out) != in {
+		if out, err := MarshalCBOR(v); err != nil || hex.EncodeToString(out) != in {
 			t.Errorf("%s encodes to %x %v", in, out, err)
 		}
+	}
+
+	// Below int64, still an integer.
+	if out, err := MarshalCBOR(json.Number("-9223372036854775809")); err != nil || hex.EncodeToString(out) != "3b8000000000000000" {
+		t.Errorf("below int64: %x %v", out, err)
 	}
 
 	// Other encodings of the same values.
 	for in, want := range map[string]string{
 		"f93e00": `1.5`, "f97bff": `65504`, "f90001": `5.960464477539063e-08`, "f9c400": `-4`, "fa47c35000": `100000`, "f90000": `0`,
 		"1800": `0`, "9fff": `[]`, "9f018202039f0405ffff": `[1,[2,3],[4,5]]`, "bf61610161629f0203ffff": `{"a":1,"b":[2,3]}`,
-		"7f657374726561646d696e67ff": `"streaming"`, "3bffffffffffffffff": `-1.8446744073709552e+19`,
+		"7f657374726561646d696e67ff": `"streaming"`, "3bffffffffffffffff": `-18446744073709551616`,
 	} {
 		raw, _ := hex.DecodeString(in)
 
-		v, err := unmarshalCBOR(raw)
+		v, err := UnmarshalCBOR(raw)
 		if j, _ := json.Marshal(v); err != nil || string(j) != want {
 			t.Errorf("%s: %s %v, want %s", in, j, err, want)
 		}
 	}
 
-	if v, err := unmarshalCBOR([]byte{0x5f, 0x42, 1, 2, 0x43, 3, 4, 5, 0xff}); err != nil || string(v.([]byte)) != "\x01\x02\x03\x04\x05" {
+	if v, err := UnmarshalCBOR([]byte{0x5f, 0x42, 1, 2, 0x43, 3, 4, 5, 0xff}); err != nil || string(v.([]byte)) != "\x01\x02\x03\x04\x05" {
 		t.Errorf("byte chunks: %v %v", v, err)
 	}
 }
@@ -67,7 +72,7 @@ func TestCBORRefused(t *testing.T) {
 			t.Fatal(name, err)
 		}
 
-		if v, err := unmarshalCBOR(raw); err == nil {
+		if v, err := UnmarshalCBOR(raw); err == nil {
 			t.Errorf("%s: %v", name, v)
 		}
 	}
@@ -80,17 +85,17 @@ func FuzzCBOR(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, b []byte) {
-		v, err := unmarshalCBOR(b)
+		v, err := UnmarshalCBOR(b)
 		if err != nil {
 			return
 		}
 
-		out, err := marshalCBOR(v)
+		out, err := MarshalCBOR(v)
 		if err != nil {
 			t.Fatalf("%x decodes to %v and does not encode: %v", b, v, err)
 		}
 
-		if again, err := unmarshalCBOR(out); err != nil || !Equal(v, again) {
+		if again, err := UnmarshalCBOR(out); err != nil || !Equal(v, again) {
 			t.Fatalf("%x: %v, then %v %v", b, v, again, err)
 		}
 	})

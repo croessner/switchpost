@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/hooks/hookstest"
+
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/hooks"
@@ -77,7 +79,7 @@ func startScanner(t *testing.T, answer func(body map[string]any) (int, string)) 
 		_, _ = io.WriteString(w, patch)
 	})
 
-	s.srv = httptest.NewServer(mux)
+	s.srv = httptest.NewServer(hookstest.CBOR(mux))
 	t.Cleanup(s.srv.Close)
 
 	return s
@@ -118,7 +120,7 @@ func (s *scanner) regAs(t *testing.T, name string, subs ...config.HookSub) *hook
 		RegistrationURL: s.srv.URL + "/registrations", LoopbackPlaintext: true, Bearer: config.SecretFile(token),
 		Timeout: config.Duration(2 * time.Second), TTL: config.Duration(time.Hour), RenewBefore: config.Duration(time.Minute),
 		MaxReplyBytes: 65536, MaxRetries: 0, RetryInterval: config.Duration(20 * time.Millisecond), Subscriptions: subs,
-		MaxMessageBytes: 1 << 20, WorkingSetBytes: 1 << 26,
+		MaxMessageBytes: 1 << 20, WorkingSetBytes: 1 << 26, Serialization: scannerSpeaks,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -816,5 +818,109 @@ func TestOutboundHookContent(t *testing.T) {
 
 	if j.Rcpts[0].Reason != reasonHookSkipped || len(q.messages) != 0 {
 		t.Errorf("too large: %+v, sent %q", j.Rcpts[0], q.messages)
+	}
+}
+
+// TestScannersAlone (M14): one scanner's limit is not another's, a refused patch
+// changes nothing of what it holds, and at delivery a recipient shows its own
+// attempt only.
+func TestScannersAlone(t *testing.T) {
+	var small, large atomic.Int32
+
+	seen := func(n *atomic.Int32) *scanner {
+		return startScanner(t, func(map[string]any) (int, string) {
+			n.Add(1)
+
+			return 204, ""
+		})
+	}
+
+	sub := config.HookSub{Stages: []string{"transmit"}, Properties: []string{"/message/bodyValues"}, OnFailure: "continue"}
+	a, b := seen(&small).regAs(t, "small", sub), seen(&large).regAs(t, "large", sub)
+	a.MaxMessage = 10
+
+	_, addr, sent := countingPeer(t)
+
+	f := newFixture(t)
+	qid := f.publish("a@example.test", message, "relay", "a@remote.test")
+	f.delivererWith(map[string]Route{"relay": {NextHop: addr}}, a, b)
+	f.waitFinal(qid, settled(1))
+
+	if small.Load() != 0 || large.Load() != 1 || len(sent()) != 1 {
+		t.Errorf("small asked %d times, large %d, sent to %v", small.Load(), large.Load(), sent())
+	}
+}
+
+// TestRefusedChoice (M14): a route choice in a patch that is refused for another
+// reason has no effect (draft-03 §6.2).
+func TestRefusedChoice(t *testing.T) {
+	s := startScanner(t, func(map[string]any) (int, string) {
+		return 200, `[{"op":"add","path":"/envelope/to/0/route/port","value":9},{"op":"add","path":"/ext/org.big","value":{"v":"` + strings.Repeat("x", 20000) + `"}}]`
+	})
+	_, addr, sent := countingPeer(t)
+
+	f := newFixture(t)
+	qid := f.publish("a@example.test", message, "relay", "a@remote.test")
+	reg := s.reg(t, config.HookSub{Stages: []string{"route"}, Properties: []string{"/envelope", "/ext"}, OnFailure: "continue",
+		Grants: []config.HookGrant{{Path: "/envelope/to/*/route/port", Max: -1}, {Path: "/ext", Max: -1}}})
+	f.delivererSel(map[string]Route{"relay": {NextHop: addr}}, []Choice{{Hook: "audit"}}, reg)
+
+	if j := f.waitFinal(qid, settled(1)); j.Rcpts[0].Override != "" || len(sent()) != 1 {
+		t.Errorf("a refused choice: %+v, sent to %v", j.Rcpts[0], sent())
+	}
+}
+
+// TestOwnAttempt (M14, draft-03 §5.4): a recipient a scanner held back shows no
+// attempt at delivery, whoever else was reached.
+func TestOwnAttempt(t *testing.T) {
+	s := startScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] == "route" {
+			return 200, patchFor(body, map[string]string{"held@remote.test": `status="deferred"`})
+		}
+
+		return 204, ""
+	})
+	_, addr, _ := countingPeer(t)
+
+	f := newFixture(t)
+	qid := f.publish("a@example.test", message, "relay", "held@remote.test", "sent@remote.test")
+	f.delivererWith(map[string]Route{"relay": {NextHop: addr}}, s.reg(t, config.HookSub{Stages: []string{"route", "delivery"}, Properties: []string{"/envelope"}, OnFailure: "tempfail", Grants: outboundGrants}))
+	f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[1].State.Final() })
+
+	got := s.requests("delivery")
+	if len(got) == 0 {
+		t.Fatal("no delivery request")
+	}
+
+	to, _ := got[0]["envelope"].(map[string]any)["to"].([]any)
+	for i, attempted := range []bool{false, true} {
+		if (to[i].(map[string]any)["lastAttempt"] != nil) != attempted {
+			t.Errorf("recipient %d: %v", i, to[i])
+		}
+	}
+}
+
+// scannerSpeaks is the serialization the scanners of these tests register with.
+var scannerSpeaks = "json"
+
+// TestHooksOverCBOR: every scanner test gives the same results when requests and
+// patches travel as CBOR (draft-03 §2.2).
+func TestHooksOverCBOR(t *testing.T) {
+	scannerSpeaks = "cbor"
+
+	defer func() { scannerSpeaks = "json" }()
+
+	for name, test := range map[string]func(*testing.T){
+		"OutboundHookStages":        TestOutboundHookStages,
+		"OutboundHookTempfail":      TestOutboundHookTempfail,
+		"OutboundHookHiddenCopy":    TestOutboundHookHiddenCopy,
+		"OutboundHookDSN":           TestOutboundHookDSN,
+		"OutboundHookData":          TestOutboundHookData,
+		"OutboundHookContent":       TestOutboundHookContent,
+		"RouteSelectionHook":        TestRouteSelectionHook,
+		"RouteSelectionTwoScanners": TestRouteSelectionTwoScanners,
+		"DirectRoute":               TestDirectRoute,
+	} {
+		t.Run(name, test)
 	}
 }

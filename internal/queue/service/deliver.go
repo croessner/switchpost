@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -113,18 +114,25 @@ func (s *Service) report(c *ipc.Conn, m ipc.Message) error {
 		}
 
 		if err = s.cfg.Store.Report(ctx, queue.Token(req.Token), stored); err == nil && known && ierr == nil {
-			if req.Detached {
-				s.out.lost(info.Route, queue.Token(req.Token)) // no word about the route's own next hop
-			} else {
-				s.out.report(info.Route, queue.Token(req.Token), res, s.cfg.Clock.Now())
-			}
-
+			s.judge(info.Route, req, res)
 			s.reported(ctx, info, res, soft)
 			out.Brakes = s.brakes(ctx, job, info.Route, res)
 		}
 	}
 
 	return s.reply(c, queuewire.OpReported, out, err)
+}
+
+// judge tells the outage control what a report says of the route's next hop:
+// nothing where a scanner chose another.
+func (s *Service) judge(route string, req queuewire.Report, res []queue.Result) {
+	if req.Detached {
+		s.out.lost(route, queue.Token(req.Token))
+
+		return
+	}
+
+	s.out.report(route, queue.Token(req.Token), res, s.cfg.Clock.Now())
 }
 
 // soften stores a permanent failure as a deferral under soft bounce: the
@@ -404,11 +412,11 @@ func (s *Service) leaseFirst(ctx context.Context, keep func(*queue.Candidate) bo
 		}
 
 		w := wireLease(j, c, l)
-		s.history(ctx, j, &w)
 		w.Unadmitted = unadmitted
 
 		s.traceLease(ctx, &w, j, l)
 		w.Sign, w.Revise, w.Return = sign, rev, back
+		s.history(ctx, j, &w)
 
 		return w, true, nil
 	}
@@ -629,9 +637,21 @@ func firstDomain(c *queue.Candidate) {
 	c.Rcpts, c.Addrs = rcpts, addrs
 }
 
+// historyRoom is for the names and the time of one entry, whose evidence is plain
+// text, and for the frame around the lease.
+const historyRoom = 128
+
 // history adds the last attempt of the lease's recipients, for outbound hooks.
-// Only a retry has one; without it the lease goes on.
+// Only a retry has one; without it, or without room for it in the frame, the
+// lease goes on.
 func (s *Service) history(ctx context.Context, j queue.Job, w *queuewire.Lease) {
+	b, err := json.Marshal(w)
+	if err != nil {
+		return
+	}
+
+	room := ipc.MaxControl - len(b) - historyRoom
+
 	for k := range w.Recipients {
 		r := &w.Recipients[k]
 		if j.Rcpts[r.Index].Attempts <= 1 {
@@ -644,11 +664,15 @@ func (s *Service) history(ctx context.Context, j queue.Job, w *queuewire.Lease) 
 		}
 
 		for _, e := range slices.Backward(ev) {
-			if e.Recipient == r.Index && e.Evidence != "" {
-				r.LastAt, r.Last = e.At, e.Evidence
-
-				break
+			if e.Recipient != r.Index || e.Evidence == "" {
+				continue
 			}
+
+			if room -= len(e.Evidence) + historyRoom; room >= 0 {
+				r.LastAt, r.Last = e.At, e.Evidence
+			}
+
+			break
 		}
 	}
 }

@@ -363,9 +363,7 @@ func (s *session) applyEnvelope(ctx context.Context, v envView) smtp.Reply {
 			continue
 		}
 
-		notify, orcpt := v.inherited(i)
-
-		o, check, rp := s.addEdited(ctx, addr, notify, orcpt)
+		o, check, rp := s.addEdited(ctx, addr, v.pathOf(i, addr))
 		if rp.Code != 0 {
 			s.rcpts = saved
 			s.envelopeRefused(v, check)
@@ -444,11 +442,11 @@ func (s *session) changeSender(ctx context.Context, sender string) (string, smtp
 // RCPT rules and external entries: the static relay rules decide the
 // destination, then canonical rewriting, the alias map and the
 // directory. A refusal defers, and so does a transaction past the final
-// recipient limit, checked as the recipients grow. It returns the
-// address's origin for the recipient copy rules, or the refusing check.
-func (s *session) addEdited(ctx context.Context, addr, notify, orcpt string) (origin, string, smtp.Reply) {
+// recipient limit, checked as the recipients grow. v is its path: its own, or
+// that of the RCPT it stands for. It returns the address's origin for the
+// recipient copy rules, or the refusing check.
+func (s *session) addEdited(ctx context.Context, addr string, v queuewire.Via) (origin, string, smtp.Reply) {
 	o := origin{received: addr, canonical: addr, added: true}
-	v := queuewire.Via{Origin: queuewire.NoOrigin, Address: addr, Rule: "edit", Notify: notify, ORCPT: orcpt}
 
 	route, final, rp := s.routeBy(ctx, addr, true)
 	if rp.Code != 0 {
@@ -487,16 +485,26 @@ func (s *session) addEdited(ctx context.Context, addr, notify, orcpt string) (or
 		skip = 0
 	}
 
+	stands := v.Origin != queuewire.NoOrigin
+
 	for _, l := range leaves {
 		lv := v
 		lv.Path = slices.Clone(l.path[min(skip, len(l.path)):])
-		// Leaves exist only for an alias: each is an alias target (M6.1).
-		lv.Expanded = true
-		s.mergeEdited(cleanupwire.Recipient{Original: addr, Effective: l.address, Route: l.route}, lv)
+
+		if stands {
+			// As the expansion of a canonical address at RCPT.
+			lv.Rule, lv.Path = "alias", append([]string{addr}, lv.Path...)
+			lv.Path = lv.Path[:min(len(lv.Path), queuewire.MaxPath)]
+		} else {
+			// Leaves exist only for an alias: each is an alias target (M6.1).
+			lv.Expanded = true
+		}
+
+		s.mergeEdited(cleanupwire.Recipient{Original: v.Address, Effective: l.address, Route: l.route}, lv)
 	}
 
 	if leaves == nil {
-		s.mergeEdited(cleanupwire.Recipient{Original: addr, Effective: o.canonical, Route: route}, v)
+		s.mergeEdited(cleanupwire.Recipient{Original: v.Address, Effective: o.canonical, Route: route}, v)
 	}
 
 	targets := []string{o.canonical}
@@ -519,10 +527,17 @@ func (s *session) addEdited(ctx context.Context, addr, notify, orcpt string) (or
 
 // mergeEdited is merge for an added recipient: a mailbox that another
 // added address already reaches on the same route gets no second
-// handoff.
+// handoff, unless their senders asked to be told of different ends. One in the
+// place of an RCPT merges as that does.
 func (s *session) mergeEdited(r cleanupwire.Recipient, v queuewire.Via) {
+	if v.Origin != queuewire.NoOrigin {
+		s.merge(r, v)
+
+		return
+	}
+
 	i := slices.IndexFunc(s.rcpts, func(e cleanupwire.Recipient) bool {
-		return sameAddress(e.Effective, r.Effective) && e.Route == r.Route && slices.ContainsFunc(e.Via, func(o queuewire.Via) bool { return o.Rule == "edit" })
+		return sameAddress(e.Effective, r.Effective) && e.Route == r.Route && slices.ContainsFunc(e.Via, func(o queuewire.Via) bool { return o.Rule == "edit" && o.Notify == v.Notify && o.ORCPT == v.ORCPT })
 	})
 	if i < 0 {
 		s.merge(r, v)

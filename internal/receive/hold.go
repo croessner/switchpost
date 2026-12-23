@@ -2,6 +2,7 @@ package receive
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -122,6 +123,25 @@ func (p *prependSet) keep(staged string) bool {
 	}
 
 	return ok
+}
+
+// mapped is the address an earlier scanner gave the RCPT under way, and that
+// scanner's label.
+func (p *prependSet) mapped() (label, addr string, ok bool) {
+	if p == nil {
+		return "", "", false
+	}
+
+	for _, f := range slices.Backward(p.pending) {
+		if change, ok := strings.CutPrefix(f, mapMark); ok {
+			_, rest, _ := strings.Cut(change, "\x00")
+			label, addr, _ = strings.Cut(rest, "\x00")
+
+			return label, addr, true
+		}
+	}
+
+	return "", "", false
 }
 
 // changeAccepted carries out what a scanner decided about the RCPT just

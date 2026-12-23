@@ -45,17 +45,18 @@ func TestValidID(t *testing.T) {
 	}
 }
 
-// TestSuccessReportOrigins: a path no single RCPT
-// caused neither asks for a success report nor counts as a split.
+// TestSuccessReportOrigins: a path no single RCPT caused asks for a success report
+// only when it took that wish over (M13.2), and never counts as a split.
 func TestSuccessReportOrigins(t *testing.T) {
-	added := Via{Origin: NoOrigin, Notify: "SUCCESS"}
+	added, plain := Via{Origin: NoOrigin, Notify: "SUCCESS"}, Via{Origin: NoOrigin}
 	env := Envelope{Recipients: []Recipient{
 		{Via: []Via{added}},
 		{Via: []Via{added, {Origin: 0, Notify: "SUCCESS"}}},
+		{Via: []Via{plain}},
 	}}
 
 	split := env.SplitOrigins()
-	if len(split) != 0 || env.Recipients[0].WantsSuccessReport(split) || !env.Recipients[1].WantsSuccessReport(split) {
+	if len(split) != 0 || env.Recipients[2].WantsSuccessReport(split) || env.Recipients[2].WantsDelayReport() || !env.Recipients[0].WantsSuccessReport(split) || !env.Recipients[1].WantsSuccessReport(split) {
 		t.Fatalf("split %v", split)
 	}
 }

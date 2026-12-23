@@ -76,3 +76,27 @@ func TestWithhold(t *testing.T) {
 		t.Errorf("the next hello:\n%s", second)
 	}
 }
+
+// TestWithheldSize: without SIZE in the offer MAIL takes no SIZE (RFC 1870 §4),
+// and the limit itself stays.
+func TestWithheldSize(t *testing.T) {
+	s := &session{full: ServerConfig{MaxMessageBytes: 100}}
+	s.restore()
+	s.remove("SIZE")
+
+	if !s.noSize || s.cfg.MaxMessageBytes != 100 {
+		t.Errorf("SIZE withheld %t, limit %d", s.noSize, s.cfg.MaxMessageBytes)
+	}
+
+	s.offers("EHLO")
+
+	if !s.noSize {
+		t.Error("asking for the offer brought SIZE back")
+	}
+
+	s.restore()
+
+	if s.noSize {
+		t.Error("the next hello offers no SIZE")
+	}
+}

@@ -45,7 +45,7 @@ func ParsePatch(b []byte) (Patch, error) {
 
 // parseCBORPatch decodes the same array in CBOR (§6.1).
 func parseCBORPatch(b []byte) (Patch, error) {
-	v, err := unmarshalCBOR(b)
+	v, err := UnmarshalCBOR(b)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errPatch, err)
 	}

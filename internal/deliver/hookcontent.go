@@ -45,15 +45,16 @@ func (a *run) hookCopy(ctx context.Context, data *queueConn, env *smtp.Envelope,
 
 	size := a.l.Length + a.edited
 
-	release, err := a.reserveCopy(ctx, size)
-	if err != nil {
+	readers, unread, release := a.reserveCopy(ctx, size)
+	defer release()
+
+	if readers == 0 {
 		// The scanners fail, not the queue: the copy stays unread.
-		_, sendIdx = a.hookMessage(ctx, nil, err, sendIdx)
+		_, sendIdx = a.hookMessage(ctx, nil, unread, sendIdx)
 		a.envTo(env, sendIdx)
 
 		return sendIdx
 	}
-	defer release()
 
 	raw, err := a.readCopy(ctx, data)
 	if err != nil {
@@ -62,7 +63,7 @@ func (a *run) hookCopy(ctx context.Context, data *queueConn, env *smtp.Envelope,
 		return nil
 	}
 
-	changed, sendIdx := a.hookMessage(ctx, raw, nil, sendIdx)
+	changed, sendIdx := a.hookMessage(ctx, raw, unread, sendIdx)
 	a.envTo(env, sendIdx)
 
 	grown := int64(len(changed)) - size
@@ -73,17 +74,12 @@ func (a *run) hookCopy(ctx context.Context, data *queueConn, env *smtp.Envelope,
 	return sendIdx
 }
 
-// reserveCopy takes the memory every registration allows for a message of size
-// octets.
-func (a *run) reserveCopy(ctx context.Context, size int64) (func(), error) {
+// reserveCopy takes the memory each registration allows for a message of size
+// octets. One that has no room for it fails alone: readers counts the others.
+func (a *run) reserveCopy(ctx context.Context, size int64) (readers int, unread map[string]error, release func()) {
 	var held []func()
 
-	release := func() {
-		for _, f := range held {
-			f()
-		}
-	}
-
+	unread = map[string]error{}
 	stage, _ := a.copyStage()
 
 	for _, reg := range a.g.hooks {
@@ -91,28 +87,29 @@ func (a *run) reserveCopy(ctx context.Context, size int64) (func(), error) {
 			continue
 		}
 
-		f, err := reg.Reserve(ctx, size)
-		if err != nil {
-			release()
-
-			return nil, err
+		if f, err := reg.Reserve(ctx, size); err != nil {
+			unread[reg.Name] = err
+		} else {
+			held = append(held, f)
 		}
-
-		held = append(held, f)
 	}
 
-	return release, nil
+	return len(held), unread, func() {
+		for _, f := range held {
+			f()
+		}
+	}
 }
 
-// hookMessage runs the stage with the message raw, or with why there is none,
-// and returns what the scanners made of it with the recipients still sent.
-func (a *run) hookMessage(ctx context.Context, raw []byte, unread error, sendIdx []int) ([]byte, []int) {
+// hookMessage runs the stage with the message raw, nil when nobody can read it,
+// and with why a registration cannot, and returns what the scanners made of it with the recipients still sent.
+func (a *run) hookMessage(ctx context.Context, raw []byte, unread map[string]error, sendIdx []int) ([]byte, []int) {
 	stage, waits := a.copyStage()
 	if !waits {
 		return raw, sendIdx
 	}
 
-	if a.unread = unread; unread == nil {
+	if a.unread = unread; raw != nil {
 		a.msg = mailobj.Parse(raw)
 	}
 

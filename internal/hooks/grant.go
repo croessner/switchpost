@@ -135,7 +135,7 @@ func withinMax(v any, max uint64, cbor bool) bool {
 
 	marshal := json.Marshal
 	if cbor {
-		marshal = marshalCBOR
+		marshal = MarshalCBOR
 	}
 
 	b, err := marshal(v)

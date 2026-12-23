@@ -229,9 +229,10 @@ type run struct {
 	detached bool
 	// sentAt is when the attempt began, ext and traceID what scanners keep with
 	// the message and kept what those of this attempt changed (M14).
-	// msg is the message at transmit and dsn, unread why there is none.
+	// msg is the message at transmit and dsn, unread why a
+	// registration cannot read it.
 	msg     *mailobj.Message
-	unread  error
+	unread  map[string]error
 	sentAt  time.Time
 	ext     map[string]any
 	traceID string

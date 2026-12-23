@@ -198,7 +198,7 @@ func (f *ClientFlags) Instance(cmd *cobra.Command, role string) (string, config.
 func (f *ClientFlags) Selected() string { return f.instance }
 
 // TLSProfile compiles the configuration offline and returns the selected
-// instance and the named TLS profile of role's view, for a client that
+// instance and the named TLS profile, which no role needs to use, for a client that
 // calls a service of that instance over mutual TLS (M4.5 WP-2d).
 func (f *ClientFlags) TLSProfile(cmd *cobra.Command, role, name string) (string, config.TLSProfile, error) {
 	sf := &ServeFlags{flags: configFlags{path: f.path, offline: true}, instance: f.instance}
@@ -208,7 +208,7 @@ func (f *ClientFlags) TLSProfile(cmd *cobra.Command, role, name string) (string,
 		return "", config.TLSProfile{}, err
 	}
 
-	p, ok := l.Config.TLS[name]
+	p, ok := l.Gen.TLSProfile(name)
 	if !ok {
 		return "", config.TLSProfile{}, fmt.Errorf("no tls.profiles entry %q", name)
 	}

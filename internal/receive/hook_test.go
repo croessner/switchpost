@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/hooks/hookstest"
+
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/dnsres"
 	"github.com/croessner/switchpost/internal/hooks"
@@ -82,7 +84,7 @@ func startHookScanner(t *testing.T, answer func(body map[string]any) (int, strin
 		_, _ = io.WriteString(w, patch)
 	})
 
-	s.srv = httptest.NewServer(mux)
+	s.srv = httptest.NewServer(hookstest.CBOR(mux))
 	t.Cleanup(s.srv.Close)
 
 	return s
@@ -108,7 +110,7 @@ func hookRegistration(t *testing.T, s *hookScanner, subs ...config.HookSub) conf
 		Label: "scan", RegistrationURL: s.srv.URL + "/registrations", LoopbackPlaintext: true, Bearer: config.SecretFile(token),
 		Timeout: config.Duration(2 * time.Second), TTL: config.Duration(time.Hour), RenewBefore: config.Duration(time.Minute),
 		MaxReplyBytes: 65536, MaxRetries: 1, RetryInterval: config.Duration(20 * time.Millisecond), Subscriptions: subs,
-		MaxMessageBytes: 1 << 20, WorkingSetBytes: 1 << 26,
+		MaxMessageBytes: 1 << 20, WorkingSetBytes: 1 << 26, Serialization: scannerSpeaks,
 	}
 }
 
@@ -743,6 +745,10 @@ func TestHookCapabilities(t *testing.T) {
 		t.Errorf("withheld:\n%s", got)
 	}
 
+	if got := hello(`[{"op":"remove","path":"/capabilities/SIZE"}]`); strings.Contains(got, "SIZE") || !strings.Contains(got, "\n555 ") {
+		t.Errorf("without SIZE:\n%s", got)
+	}
+
 	if got := hello(`[{"op":"add","path":"/capabilities/X-MORE","value":null}]`); !strings.HasPrefix(got, "421 ") {
 		t.Errorf("added:\n%s", got)
 	}
@@ -967,4 +973,34 @@ func TestHookDataKept(t *testing.T) {
 	big = true
 
 	expect(t, send(), "451 4.3.0")
+}
+
+// scannerSpeaks is the serialization the scanners of these tests register with.
+var scannerSpeaks = "json"
+
+// TestHooksOverCBOR: every scanner test gives the same results when requests and
+// patches travel as CBOR (draft-03 §2.2).
+func TestHooksOverCBOR(t *testing.T) {
+	scannerSpeaks = "cbor"
+
+	defer func() { scannerSpeaks = "json" }()
+
+	for name, test := range map[string]func(*testing.T){
+		"HookEnvelopeChanges":       TestHookEnvelopeChanges,
+		"HookHold":                  TestHookHold,
+		"HookRcptAction":            TestHookRcptAction,
+		"HookRelax":                 TestHookRelax,
+		"HookStages":                TestHookStages,
+		"HookMailStage":             TestHookMailStage,
+		"HookMailExtPerTransaction": TestHookMailExtPerTransaction,
+		"HookContent":               TestHookContent,
+		"HookCapabilities":          TestHookCapabilities,
+		"HookSession":               TestHookSession,
+		"ScannerReply":              TestScannerReply,
+		"HookDataKept":              TestHookDataKept,
+		"HookRecipientDiscard":      TestHookRecipientDiscard,
+		"HookAddressChange":         TestHookAddressChange,
+	} {
+		t.Run(name, test)
+	}
 }

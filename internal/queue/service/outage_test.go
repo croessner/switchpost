@@ -595,3 +595,23 @@ func TestLargeFanout(t *testing.T) {
 		t.Fatalf("waiting recipients %d", waiting)
 	}
 }
+
+// TestDetachedReport (M14.3): how a next hop fares that a scanner chose says
+// nothing about the route's own, neither its failure nor its success.
+func TestDetachedReport(t *testing.T) {
+	o, _ := newTable(1, 1)
+	s := &Service{cfg: Config{Clock: &stepClock{now: start}}, out: o}
+
+	s.judge("r", queuewire.Report{Token: "t1", Detached: true}, failed)
+
+	if !o.allow("r", start) {
+		t.Error("another hop's failure paused the route")
+	}
+
+	s.judge("r", queuewire.Report{Token: "t2"}, failed)
+	s.judge("r", queuewire.Report{Token: "t3", Detached: true}, success)
+
+	if o.allow("r", start) {
+		t.Error("another hop's success ended the pause")
+	}
+}

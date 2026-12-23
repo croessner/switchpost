@@ -333,12 +333,18 @@ func (r Recipient) WantsDelayReport() bool {
 	}
 
 	for _, v := range r.Via {
-		if !v.Hidden && v.Origin != NoOrigin && (v.Notify == "" || v.notifies("DELAY")) {
+		if v.Asks() && (v.Notify == "" || v.notifies("DELAY")) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// Asks reports a visible path that carries DSN parameters of a sender: an
+// accepted RCPT's, or an added address's that took them over (M13.2).
+func (v Via) Asks() bool {
+	return !v.Hidden && (v.Origin != NoOrigin || v.Notify != "" || v.ORCPT != "")
 }
 
 // WantsFailureReport reports a visible path that asks for a failure
@@ -365,7 +371,7 @@ func (v Via) notifies(flag string) bool {
 // report answers instead (§6.2.2; split is Envelope.SplitOrigins).
 func (r Recipient) WantsSuccessReport(split map[int]bool) bool {
 	for _, v := range r.Via {
-		if !v.Hidden && v.Origin != NoOrigin && !split[v.Origin] && v.notifies("SUCCESS") {
+		if v.Asks() && !split[v.Origin] && v.notifies("SUCCESS") {
 			return true
 		}
 	}

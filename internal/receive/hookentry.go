@@ -332,7 +332,7 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 		return extResult{}, errors.New("mta hook: no session")
 	}
 
-	facts := h.facts(stage, req, hs)
+	facts := h.facts(req, hs)
 
 	m, release, err := h.message(ctx, stage, req)
 	if release != nil {
@@ -629,9 +629,9 @@ func (h *hookEntry) applyCommand(req extRequest, orig any, root map[string]any, 
 	return nil
 }
 
-// facts are what the subscription filters see.
-// At data they show the staged envelope changes, as the state does.
-func (h *hookEntry) facts(stage string, req extRequest, hs *hookSession) hooks.Facts {
+// facts are what the subscription filters see: the envelope with the changes of
+// earlier scanners, as the state shows it.
+func (h *hookEntry) facts(req extRequest, hs *hookSession) hooks.Facts {
 	f := req.facts
 
 	x := hooks.Facts{
@@ -640,24 +640,20 @@ func (h *hookEntry) facts(stage string, req extRequest, hs *hookSession) hooks.F
 	}
 
 	if f.inMail {
-		to := hs.rcpts
-
-		if stage == hooks.StageData {
-			v := envelopeView(f)
-			if v.senderChanged {
-				x.From = v.sender
-			}
-
-			to = hookRecipients(hs.rcpts, v)
+		v := envelopeView(f)
+		if v.senderChanged {
+			x.From = v.sender
 		}
 
-		for _, r := range to {
+		for _, r := range hookRecipients(hs.rcpts, v) {
 			if m, _ := r.(map[string]any); m["status"] == "accepted" {
 				x.To = append(x.To, fmt.Sprint(m["address"]))
 			}
 		}
 
-		if req.rcpt != "" {
+		if _, addr, ok := f.prepend.mapped(); ok {
+			x.To = append(x.To, addr)
+		} else if req.rcpt != "" {
 			x.To = append(x.To, req.rcpt)
 		}
 	}
@@ -766,8 +762,14 @@ func hookEnvelopeOf(stage string, req extRequest, hs *hookSession) map[string]an
 	}
 
 	to := hookRecipients(hs.rcpts, v)
+
 	if stage == hooks.StageRcpt {
-		to = append(to, map[string]any{"address": req.rcpt, "parameters": esmtpParameters(f.rcptParams), "status": "pending", "decidedBy": "mta", "response": nil, "expansion": nil})
+		pending := map[string]any{"address": req.rcpt, "parameters": esmtpParameters(f.rcptParams), "status": "pending", "decidedBy": "mta", "response": nil, "expansion": nil}
+		if label, addr, ok := f.prepend.mapped(); ok {
+			pending["originalRecipient"], pending["address"], pending["decidedBy"] = req.rcpt, addr, label
+		}
+
+		to = append(to, pending)
 	}
 
 	return map[string]any{"from": map[string]any{"address": from, "parameters": esmtpParameters(f.mailParams)}, "to": to}

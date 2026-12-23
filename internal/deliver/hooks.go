@@ -49,6 +49,10 @@ type hookRcpt struct {
 	routes map[string]string
 	// overrides are the properties chosen beside them (M14.3).
 	overrides map[string]string
+	// tried reports an attempt that reached for the next hop, evidence what
+	// identified it.
+	tried    bool
+	evidence string
 }
 
 func (h *hookRcpt) open() bool { return h.status == statusAccepted || h.status == statusDeferred }
@@ -162,7 +166,13 @@ func (a *run) members(stage string, members []int) []int {
 }
 
 func (a *run) firstSub(reg *hookhost.Reg, stage string, ks []int) int {
-	f := hooks.Facts{HaveEnvelope: true, From: a.l.From, Message: a.msg}
+	unread := a.unread[reg.Name] != nil
+
+	f := hooks.Facts{HaveEnvelope: true, From: a.l.From}
+	if !unread {
+		f.Message = a.msg
+	}
+
 	for _, k := range ks {
 		f.To = append(f.To, a.l.Recipients[k].Address)
 	}
@@ -174,7 +184,7 @@ func (a *run) firstSub(reg *hookhost.Reg, stage string, ks []int) int {
 
 		// Whether a filter on an unread message applies is unknown: its
 		// scanner fails (invoke) rather than being passed by.
-		if a.unread != nil && s.Filter.NeedsMessage() || s.Filter.Match(f) {
+		if unread && s.Filter.NeedsMessage() || s.Filter.Match(f) {
 			return i
 		}
 	}
@@ -188,7 +198,7 @@ func (a *run) invoke(ctx context.Context, reg *hookhost.Reg, idx int, stage stri
 	state := a.state(stage, ks)
 	inv := hooks.Invocation{Sub: idx, State: state, Context: a.l.QueueID, RequestID: rand.Text()}
 
-	if a.msg != nil {
+	if a.msg != nil && a.unread[reg.Name] == nil {
 		reg.Subs[idx].PutMessage(state, a.msg)
 		inv.Size = a.msg.Size()
 	}
@@ -201,16 +211,19 @@ func (a *run) invoke(ctx context.Context, reg *hookhost.Reg, idx int, stage stri
 		id    = inv.RequestID
 	)
 
-	if err = a.unreadFor(&reg.Subs[idx]); err == nil {
+	if err = a.unreadFor(reg, idx); err == nil {
 		patch, sub, err = reg.Client.Invoke(ctx, inv)
 	}
 
 	if err == nil {
-		var res any
+		var (
+			res     any
+			choices map[int]routeChoice
+		)
 
 		res, err = sub.Check(stage, orig, patch, hooks.Limits{})
 		if err == nil {
-			err = a.routeChoices(reg.Name, ks, &sub, patch, orig, res)
+			choices, err = a.routeChoices(ks, &sub, patch, orig, res)
 		}
 
 		if err == nil {
@@ -225,6 +238,7 @@ func (a *run) invoke(ctx context.Context, reg *hookhost.Reg, idx int, stage stri
 
 		if err == nil {
 			hooks.MarkDecided(orig, res, reg.Label)
+			a.choose(reg.Name, choices)
 			a.apply(stage, reg.Label, ks, orig, res)
 			a.keep(orig, res)
 
@@ -260,9 +274,9 @@ func (a *run) invoke(ctx context.Context, reg *hookhost.Reg, idx int, stage stri
 }
 
 // unreadFor is why a subscription cannot be shown the message it needs.
-func (a *run) unreadFor(s *hooks.Subscription) error {
-	if a.unread != nil && s.NeedsContent() {
-		return a.unread
+func (a *run) unreadFor(reg *hookhost.Reg, idx int) error {
+	if s := &reg.Subs[idx]; s.NeedsContent() || s.Filter.NeedsMessage() {
+		return a.unread[reg.Name]
 	}
 
 	return nil
@@ -409,6 +423,8 @@ func (a *run) apply(stage, label string, ks []int, orig, res any) {
 func (a *run) fromResults(results []queuewire.Result) {
 	for k, r := range results {
 		h := &a.hk[k]
+		h.tried, h.evidence = h.sent() || h.hidden, r.Evidence
+
 		if h.skipped || h.decided {
 			continue
 		}

@@ -593,8 +593,8 @@ func (s *Store) apply(ctx context.Context, tx pgx.Tx, qid, token string, results
 			exp *int64
 		)
 
-		if err := tx.QueryRow(ctx, "SELECT attempts, failures, expires, locks, hidden, no_report, success, code, enhanced, route, selected, doubt FROM sp_recipient WHERE namespace = $1 AND qid = $2 AND r = $3",
-			s.cfg.Namespace, qid, res.Recipient).Scan(&rs.attempts, &rs.failures, &exp, &rs.life.Locks, &rs.hidden, &rs.noReport, &rs.success, &rs.life.Code, &rs.life.Enhanced, &rs.route, &rs.selected, &rs.life.Doubt); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT attempts, failures, expires, locks, hidden, no_report, success, code, enhanced, route, selected, doubt, base FROM sp_recipient WHERE namespace = $1 AND qid = $2 AND r = $3",
+			s.cfg.Namespace, qid, res.Recipient).Scan(&rs.attempts, &rs.failures, &exp, &rs.life.Locks, &rs.hidden, &rs.noReport, &rs.success, &rs.life.Code, &rs.life.Enhanced, &rs.route, &rs.selected, &rs.life.Doubt, &rs.life.Base); err != nil {
 			return err
 		}
 
@@ -876,7 +876,7 @@ func (s *Store) next(j jobRow, rs recipientState, res queue.Result, now time.Tim
 func (s *Store) deferred(j jobRow, rs recipientState, res queue.Result, u *queue.RecipientInfo, rerouted bool, now time.Time) {
 	if rerouted {
 		// Due at once on the chosen route, as the file store.
-		u.State, u.Attempts, u.Due = queue.StateDeferred, max(rs.attempts-1, 0), now.Truncate(time.Microsecond)
+		u.State, u.Attempts, u.Due, u.Base = queue.StateDeferred, max(rs.attempts-1, 0), now.Truncate(time.Microsecond), rs.life.Base
 		u.Code, u.Enhanced = rs.life.Code, rs.life.Enhanced
 
 		return
@@ -884,7 +884,7 @@ func (s *Store) deferred(j jobRow, rs recipientState, res queue.Result, u *queue
 
 	if res.Reason == queue.ReasonHeld && rs.leaseHeld {
 		// Stopped by the hold: not counted, no failure.
-		u.State, u.Attempts, u.Due = queue.StateDeferred, max(rs.attempts-1, 0), now.Truncate(time.Microsecond)
+		u.State, u.Attempts, u.Due, u.Base = queue.StateDeferred, max(rs.attempts-1, 0), now.Truncate(time.Microsecond), rs.life.Base
 
 		return
 	}

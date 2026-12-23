@@ -242,18 +242,37 @@ func (v envView) replaced(entry int) bool {
 // owes reports whether the removal leaves a failure report owed.
 func (v envView) owes(g gone) bool { return !g.silent && !v.replaced(g.entry) }
 
+// pathOf is how an added address came to be a recipient. One in the place of an
+// RCPT keeps that RCPT's path, as a canonical address does: its number, the
+// address received and what its sender asked to be told (draft-03 §§5.4, 6.5).
+func (v envView) pathOf(added int, addr string) queuewire.Via {
+	for o, k := range v.stands {
+		if k != added {
+			continue
+		}
+
+		if via, ok := v.viaOf(o); ok {
+			return queuewire.Via{Origin: o, Address: via.Address, ORCPT: via.ORCPT, Notify: via.Notify, Rule: "canonical"}
+		}
+	}
+
+	notify, orcpt := v.inherited(added)
+
+	return queuewire.Via{Origin: queuewire.NoOrigin, Address: addr, Rule: "edit", Notify: notify, ORCPT: orcpt}
+}
+
+// standing reports an RCPT whose replacement stays a recipient.
+func (v envView) standing(o int) bool {
+	k, ok := v.stands[o]
+	_, out := v.gone[len(v.accepted)+k]
+
+	return ok && !out
+}
+
 // inherited are the DSN parameters an added recipient takes over from those
 // its entry removed (RFC 3461 §4.1): what any of them asked to be told of,
 // NEVER only from all, and the original recipient of a single one.
 func (v envView) inherited(added int) (notify, orcpt string) {
-	for o, k := range v.stands {
-		if k == added {
-			via, _ := v.viaOf(o)
-
-			return via.Notify, via.ORCPT
-		}
-	}
-
 	words, asked, vias := map[string]bool{}, map[string]bool{}, map[int]queuewire.Via{}
 
 	for i, g := range v.gone {
@@ -349,14 +368,30 @@ func (v envView) unchanged() bool {
 	return !v.senderChanged && len(v.added) == 0 && len(v.gone)+len(v.goneOrigins) == 0
 }
 
+// passOn takes the RCPTs that another address stands for out of the recipients
+// they reached; those carry their path from now on.
+func (s *session) passOn(v envView) {
+	for i := range v.accepted {
+		r := &s.rcpts[i]
+		before := len(r.Via)
+
+		r.Via = slices.DeleteFunc(slices.Clone(r.Via), func(via queuewire.Via) bool { return v.standing(via.Origin) })
+		if len(r.Via) > 0 && len(r.Via) < before {
+			r.Original = r.Via[0].Address
+		}
+	}
+}
+
 // markRemoved gives the removed recipients their disposition and each removed
 // RCPT its own, also where another RCPT keeps the mailbox; it returns the
 // sources of the copy rules with the removed RCPTs marked.
 func (s *session) markRemoved(v envView) []origin {
 	ended := map[int]bool{}
 
+	s.passOn(v)
+
 	for i := range v.accepted {
-		if g, ok := v.gone[i]; ok {
+		if g, ok := v.gone[i]; ok && len(s.rcpts[i].Via) > 0 {
 			s.rcpts[i].Removed = &queuewire.Removal{Source: queuewire.HoldText(g.by), Report: v.owes(g)}
 
 			for _, via := range s.rcpts[i].Via {
@@ -366,10 +401,12 @@ func (s *session) markRemoved(v envView) []origin {
 	}
 
 	for i := range v.accepted {
-		if s.rcpts[i].Removed == nil {
+		if s.rcpts[i].Removed == nil && len(s.rcpts[i].Via) > 0 {
 			s.splitRemoved(v, i, ended)
 		}
 	}
+
+	s.rcpts = slices.DeleteFunc(s.rcpts, func(r cleanupwire.Recipient) bool { return len(r.Via) == 0 })
 
 	sources := slices.Clone(s.sources)
 	for i := range sources {

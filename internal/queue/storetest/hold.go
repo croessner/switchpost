@@ -1118,4 +1118,24 @@ func testRouteOverride(f *fixture) {
 	}
 
 	check()
+
+	// A choice after a failure leaves the backoff as it was.
+	_, qid = f.publish(envelope(1, "base"), body)
+
+	l = f.leaseOf(qid, "base", 0)
+	if err := f.s.Report(f.ctx, queue.Token(l.Token), []queue.Result{{Recipient: 0, Outcome: queue.OutcomeDeferred, Reason: "hook.skipped"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	before := f.job(qid).Rcpts[0]
+	f.advance(before.Due.Sub(f.now()) + time.Second)
+
+	l = f.leaseOf(qid, "base", 0)
+	if err := f.s.Report(f.ctx, queue.Token(l.Token), []queue.Result{{Recipient: 0, Outcome: queue.OutcomeDeferred, Reason: queue.ReasonRouteSelected, Route: "base", Override: one}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if now := f.job(qid).Rcpts[0]; before.Base == 0 || now.Base != before.Base || now.Failures != before.Failures {
+		t.Errorf("backoff %v after %d, was %v after %d", now.Base, now.Failures, before.Base, before.Failures)
+	}
 }

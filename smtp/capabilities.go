@@ -26,8 +26,10 @@ func (s *session) offers(verb string) Capabilities {
 		return nil
 	}
 
-	hello, extended, cfg, mechs, caps := s.hello, s.extended, s.cfg, s.mechs, s.caps
-	defer func() { s.hello, s.extended, s.cfg, s.mechs, s.caps = hello, extended, cfg, mechs, caps }()
+	hello, extended, cfg, mechs, caps, noSize := s.hello, s.extended, s.cfg, s.mechs, s.caps, s.noSize
+	defer func() {
+		s.hello, s.extended, s.cfg, s.mechs, s.caps, s.noSize = hello, extended, cfg, mechs, caps, noSize
+	}()
 
 	s.restore()
 	s.hello, s.extended, s.mechs = verb, true, s.authMechanisms()
@@ -47,7 +49,7 @@ func capabilitiesOf(lines []string) Capabilities {
 }
 
 // restore ends what the last hello withheld.
-func (s *session) restore() { s.cfg, s.caps = s.full, nil }
+func (s *session) restore() { s.cfg, s.caps, s.noSize = s.full, nil, false }
 
 // withhold takes the handler's restriction into force: an extension that is
 // not announced is not served either.
@@ -96,10 +98,12 @@ func (s *session) reduce(keyword, now string, kept bool) {
 	}
 }
 
-// remove switches an extension off. SIZE and LIMITS only tell limits, which
-// stay in force.
+// remove switches an extension off. The limits that SIZE and LIMITS tell stay in
+// force, but MAIL takes no SIZE any more (RFC 1870 §4).
 func (s *session) remove(keyword string) {
 	switch keyword {
+	case "SIZE":
+		s.noSize = true
 	case "PIPELINING":
 		s.cfg.NoPipelining = true
 	case "CHUNKING":

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -441,22 +442,7 @@ func TestHookAddressChange(t *testing.T) {
 		return j
 	}
 
-	j := job(run(""))
-	if ends(j) != "other,user-,extra" || origins(j) != "0 1:NEVER -1:NEVER" || j.Env.From != "a@example.org" || j.Env.Sender != "b@example.org" {
-		t.Errorf("replaced at rcpt: %s, %s, from %s for %s", ends(j), origins(j), j.Env.Sender, j.Env.From)
-	}
-
-	if got := strings.Join(shown, " "); got != "b@example.org other@example.test/<nil>/accepted/mta nobody@example.test/<nil>/failed/mta extra@example.test/user@example.test/accepted/scan" {
-		t.Errorf("shown at data: %s", got)
-	}
-
-	if j := job(run(`[{"op":"replace","path":"/envelope/to/2/address","value":"team@example.test"}]`)); ends(j) != "other,user-,user,extra" {
-		t.Errorf("replaced again: %s", ends(j))
-	}
-
-	if j := job(run(`[{"op":"replace","path":"/envelope/to/2/status","value":"discarded"}]`)); ends(j) != "other,user-" {
-		t.Errorf("discarded after all: %s", ends(j))
-	}
+	checkReplaced(t, func(data string) queue.Job { return job(run(data)) }, func() string { return strings.Join(shown, " ") })
 
 	for name, p := range map[string]string{
 		"a refused RCPT": `[{"op":"replace","path":"/envelope/to/1/address","value":"extra@example.test"}]`,
@@ -479,4 +465,77 @@ func rcptViews(to []any) []string {
 	}
 
 	return out
+}
+
+// checkReplaced: a replaced recipient keeps its RCPT's place in the message.
+func checkReplaced(t *testing.T, sent func(data string) queue.Job, shown func() string) {
+	t.Helper()
+
+	j := sent("")
+	if ends(j) != "other,extra" || origins(j) != "0 1:NEVER" || j.Env.Recipients[1].Original != "user@example.test" || j.Env.From != "a@example.org" || j.Env.Sender != "b@example.org" {
+		t.Errorf("replaced at rcpt: %s, %s, from %s for %s", ends(j), origins(j), j.Env.Sender, j.Env.From)
+	}
+
+	if got := shown(); got != "b@example.org other@example.test/<nil>/accepted/mta nobody@example.test/<nil>/failed/mta extra@example.test/user@example.test/accepted/scan" {
+		t.Errorf("shown at data: %s", got)
+	}
+
+	if j := sent(`[{"op":"replace","path":"/envelope/to/2/address","value":"team@example.test"}]`); ends(j) != "other,user,extra" || origins(j) != "0 1:NEVER 1:NEVER" {
+		t.Errorf("replaced again: %s", ends(j))
+	}
+
+	// Another RCPT that wants to be told keeps a path of its own (RFC 3461).
+	if j := sent(`[{"op":"replace","path":"/envelope/to/0/address","value":"extra@example.test"}]`); ends(j) != "extra,extra" || origins(j) != "1:NEVER 0" {
+		t.Errorf("two for one mailbox: %s, %s", ends(j), origins(j))
+	}
+
+	if j := sent(`[{"op":"replace","path":"/envelope/to/2/status","value":"discarded"}]`); ends(j) != "other,user-" {
+		t.Errorf("discarded after all: %s", ends(j))
+	}
+}
+
+// TestHookChangesCarryOn (M14, draft-03 §§6.2, 6.5): the scanners after one that
+// changed the sender or the recipient under way see the envelope as changed, and
+// their filters judge the same.
+func TestHookChangesCarryOn(t *testing.T) {
+	var shown atomic.Value
+
+	first := startHookScanner(t, func(body map[string]any) (int, string) {
+		if body["stage"] == "mail" {
+			return 200, `[{"op":"replace","path":"/envelope/from/address","value":"b@example.org"}]`
+		}
+
+		return 200, `[{"op":"replace","path":"/envelope/to/0/address","value":"extra@example.test"}]`
+	})
+	second := startHookScanner(t, func(body map[string]any) (int, string) {
+		env, _ := body["envelope"].(map[string]any)
+		to, _ := env["to"].([]any)
+		shown.Store(strings.Join(rcptViews(to), " "))
+
+		return 204, ""
+	})
+
+	a := hookRegistration(t, first, config.HookSub{Stages: []string{"mail", "rcpt"}, Properties: []string{"/envelope"}, OnFailure: "tempfail",
+		Grants: []config.HookGrant{{Path: "/envelope/from/address", Max: -1}, {Path: "/envelope/to/*/address", Max: -1}}})
+	b := hookRegistration(t, second, config.HookSub{Stages: []string{"rcpt"}, Properties: []string{"/envelope"}, OnFailure: "tempfail",
+		Filter: config.HookFilter{HookCondition: config.HookCondition{EnvelopeFrom: "b@example.org", EnvelopeTo: "extra@example.test"}}})
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		removalConfig(ic)
+
+		ic.HookRegistrations = map[string]config.HookRegistration{"first": a, "second": b}
+		ic.MailFromRules = []config.MailFromRule{{ID: "hook", Mode: "enforce", HookRef: "first"}}
+		ic.RcptRules = append([]config.RcptRule{{ID: "one", Mode: "enforce", HookRef: "first"}, {ID: "two", Mode: "enforce", HookRef: "second"}}, ic.RcptRules...)
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	defer func() { _ = c.c.Close() }()
+
+	c.ehlo()
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+
+	if got := shown.Load(); got != "extra@example.test/user@example.test/pending/scan" {
+		t.Errorf("the second scanner saw %v", got)
+	}
 }

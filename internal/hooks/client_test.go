@@ -92,7 +92,7 @@ func newScanner(t *testing.T) *scanner {
 		var body map[string]any
 
 		if raw, _ := io.ReadAll(r.Body); r.Header.Get("Content-Type") == CBOR {
-			v, err := unmarshalCBOR(raw)
+			v, err := UnmarshalCBOR(raw)
 			if err != nil {
 				t.Error(err)
 			}
@@ -590,7 +590,7 @@ func TestClientCBOR(t *testing.T) {
 
 			var b []byte
 			if tc.media == CBOR {
-				b, _ = marshalCBOR(patch)
+				b, _ = MarshalCBOR(patch)
 			} else {
 				b, _ = json.Marshal(patch)
 			}
