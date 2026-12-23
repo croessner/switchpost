@@ -5,8 +5,8 @@ github.com/Azure/go-ntlmssp v0.1.1/go.mod h1:NYqdhxd/8aAct/s4qSYZEerdPuH1liG2/X9
 github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e h1:4dAU9FXIyQktpoUAgOJK3OTFc/xug0PCXYCqU0FgDKI=
 github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e/go.mod h1:cEWa1LVoE5KvSD9ONXsZrj0z6KqySlCCNKHlLzbqAt4=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
-github.com/croessner/gopher-lua-jit v0.2.3-0.20261223081229-a74fbe3aca88 h1:mhIN10ITfkveu19EW0mR8x1RJb0SobjytkuGCVOuV+o=
-github.com/croessner/gopher-lua-jit v0.2.3-0.20261223081229-a74fbe3aca88/go.mod h1:CbBCxASCyCJlRoReoya040V8WuH1iXUFQdL21kfZhSo=
+github.com/croessner/gopher-lua-jit v0.2.2-standalone h1:7Xoxy4OdhqFi52rr/e0RjAHcuCXX1OQ4gXwu443kcWY=
+github.com/croessner/gopher-lua-jit v0.2.2-standalone/go.mod h1:CbBCxASCyCJlRoReoya040V8WuH1iXUFQdL21kfZhSo=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/go-asn1-ber/asn1-ber v1.5.8 h1:H9AZkK22UOmfX8J84ubyaZxKJZ3FMHVwn8swoMML7iQ=
 github.com/go-asn1-ber/asn1-ber v1.5.8/go.mod h1:hEBeB/ic+5LoWskz+yKT7vGhhPYkProFKoKdwZRWMe0=

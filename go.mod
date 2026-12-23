@@ -3,7 +3,7 @@ module github.com/croessner/switchpost
 go 1.27.5
 
 require (
-	github.com/croessner/gopher-lua-jit v0.2.3-0.20261223081229-a74fbe3aca88
+	github.com/croessner/gopher-lua-jit v0.2.2-standalone
 	github.com/go-asn1-ber/asn1-ber v1.5.8
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/go-sql-driver/mysql v1.10.1
