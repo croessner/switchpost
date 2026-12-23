@@ -2,7 +2,7 @@
 
 [Architecture and build order](../../ARCHITECTURE.md#proposed-development-milestones) · [UML guide](README.md) · [Configuration fixture](../switchpost.full.yaml) · [Release gates](../../ARCHITECTURE.md#9-implementation-decisions-and-release-gates)
 
-**Status:** Proposed sequence. All implementation checkpoints are open. Check a box only when its evidence is available for the revision being reviewed. Gate numbers refer to section 9 of the architecture. A gate appears at its first planned review and must be revisited when its dependencies change.
+**Status:** M1 to M4 and M6 to M18 are built. The formal decision record of M5 awaits its signature; the program has served production since December 22, 2026. Check a box only when its evidence is available for the revision being reviewed. Gate numbers refer to section 9 of the architecture. A gate appears at its first planned review and must be revisited when its dependencies change.
 
 | Checkpoint | Depends on | First review of architecture gates | Main decision |
 |---|---|---|---|
@@ -211,7 +211,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 **Walkthrough:** [Requirements](../../ARCHITECTURE.md#1-requirements) · [Release gates](../../ARCHITECTURE.md#9-implementation-decisions-and-release-gates)
 
-- [ ] **M18.1** After M6 to M17, compare the whole architecture with the code once more, section by section, including every acceptance test paragraph, every key of the [configuration fixture](../switchpost.full.yaml), every Lua row and the interface matrices. Do not rely on earlier check marks: each item needs its code and a passing test. The goal is an architecture implemented in full; only what the architecture itself excludes or this document records as deliberately deferred may be absent. Any gap found is built before this box is checked.
-- [ ] **M18.2** A repository check that every documented setting the loader refuses names an open checkpoint or a recorded deferral, so that no deferral is lost. Build it early, with M10, and finish here with recorded deferrals only.
+- [x] **M18.1** After M6 to M17, compare the whole architecture with the code once more, section by section, including every acceptance test paragraph, every key of the [configuration fixture](../switchpost.full.yaml), every Lua row and the interface matrices. Do not rely on earlier check marks: each item needs its code and a passing test. The goal is an architecture implemented in full; only what the architecture itself excludes or this document records as deliberately deferred may be absent. Any gap found is built before this box is checked. *Done on 2026-12-23: the [conformance page](conformance.md) holds the comparison, the deferrals and the deliberate differences. It also names the acceptance scenarios that are proven step by step rather than in one run, chiefly load over several nodes.*
+- [x] **M18.2** A repository check that every documented setting the loader refuses names an open checkpoint or a recorded deferral, so that no deferral is lost. Build it early, with M10, and finish here with recorded deferrals only. *Done on 2026-12-23: `TestMasterExample` compiles the master example whole and checks that the loader knows every commented key but the recorded deferred ones.*
 
 **Exit evidence.** The comparison table with architecture section, code and test per item, no refused documented setting left outside a recorded deferral, and no open item.
