@@ -210,6 +210,7 @@ func TestJMAPSubmissionLostReply(t *testing.T) {
 	b := jmapJob("lost")
 
 	e.arm("cleanup", failpoint.CleanupAfterRelease)
+	e.waitSocket("cleanup.sock")
 
 	if r, err := e.submit(b); status.Code(err) != codes.Unavailable {
 		t.Fatalf("lost reply: %v %v", r, err)

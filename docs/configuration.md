@@ -287,7 +287,7 @@ Cross-field checks:
 
 - Route references must exist.
 - A served domain appears once per instance, compared case-insensitively.
-- Listener bindings on one port must not overlap across all instances: equal addresses, an unspecified address of the same family, and `::`, which also covers IPv4 on dual-stack hosts, conflict. IPv4-mapped IPv6 counts as IPv4.
+- Listener bindings on one port must not overlap across all instances: equal addresses, and an unspecified address beside another of its family, conflict. An SMTP listener's `::` takes IPv6 only: for every address of a host write `["0.0.0.0", "::"]`. The gRPC, management and metrics listeners are different, their `::` takes IPv4 as well and conflicts with an IPv4 address on the same port. IPv4-mapped IPv6 counts as IPv4.
 - A listener on a non-loopback address without TLS (`smtpd.tls_mode: none`) gives the warning `listener_not_restricted`, because its clients can protect neither mail nor logins. Listeners on any address, the unspecified addresses `0.0.0.0` and `::` included (a container publishes its ports on them), are served since M5; the public exposure is qualified by `TestPublicListener` (relay refusal, admission, the connection limit, command and line limits, timeouts and a stalled TLS handshake on a listener bound to the unspecified address).
 - Spool directories are neither shared nor nested.
 - A listener limit does not exceed its instance limit.

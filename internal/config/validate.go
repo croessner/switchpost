@@ -675,22 +675,22 @@ func validateDomainMap(in Instance, dom InboundDomain, dp, ip Path, c *Config, f
 type binding struct {
 	addr netip.Addr
 	path Path
+	// dual marks a socket whose "::" takes IPv4 too; an SMTP listener's never does.
+	dual bool
 }
 
-// overlaps reports whether two addresses on the same port cannot both be
-// bound: equal addresses, an unspecified address of the same family, or
-// "::", which also covers IPv4 on dual-stack hosts.
+// overlaps reports whether two addresses on the same port cannot both be bound:
+// equal ones, or an unspecified address beside another of its family.
 func overlaps(a, b netip.Addr) bool {
-	switch {
-	case a == b:
-		return true
-	case a.IsUnspecified() && (a.Is6() || b.Is4()):
-		return true
-	case b.IsUnspecified() && (b.Is6() || a.Is4()):
-		return true
-	}
+	return a == b || a.Is4() == b.Is4() && (a.IsUnspecified() || b.IsUnspecified())
+}
 
-	return false
+func (b binding) overlaps(o binding) bool {
+	return overlaps(b.addr, o.addr) || b.covers(o.addr) || o.covers(b.addr)
+}
+
+func (b binding) covers(a netip.Addr) bool {
+	return b.dual && a.Is4() && b.addr == netip.IPv6Unspecified()
 }
 
 func validateListeners(in Instance, ip Path, ports map[int64][]binding, tls map[string]TLSProfile, fail func(Code, Path, string, ...Source), at func(Path) Source) {
@@ -701,14 +701,15 @@ func validateListeners(in Instance, ip Path, ports map[int64][]binding, tls map[
 		for i, a := range l.Addresses {
 			addr := netip.MustParseAddr(a).Unmap()
 			ap := lp.Child("smtpd.addresses").Index(i)
+			own := binding{addr: addr, path: ap}
 
 			for _, b := range ports[l.Port] {
-				if overlaps(addr, b.addr) {
+				if own.overlaps(b) {
 					fail(CodeConflict, ap, "an address and port not overlapping another listener, including wildcard and dual-stack bindings", at(b.path))
 				}
 			}
 
-			ports[l.Port] = append(ports[l.Port], binding{addr, ap})
+			ports[l.Port] = append(ports[l.Port], own)
 		}
 
 		if l.MaxConnections > in.MaxConnections {

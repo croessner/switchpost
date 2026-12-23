@@ -185,19 +185,19 @@ func validateTCPListens(c *Config, ports map[int64][]binding, fail func(Code, Pa
 			}
 
 			names[strings.ToLower(l.addr)] = l.path
-			ports[n] = append(ports[n], binding{netip.IPv6Unspecified(), l.path})
+			ports[n] = append(ports[n], binding{netip.IPv6Unspecified(), l.path, true})
 
 			continue
 		}
 
-		addr = addr.Unmap()
+		own := binding{addr.Unmap(), l.path, true}
 
 		for _, b := range ports[n] {
-			if overlaps(addr, b.addr) {
+			if own.overlaps(b) {
 				fail(CodeConflict, l.path, "an address and port not overlapping another listener, including wildcard and dual-stack bindings", at(b.path))
 			}
 		}
 
-		ports[n] = append(ports[n], binding{addr, l.path})
+		ports[n] = append(ports[n], own)
 	}
 }

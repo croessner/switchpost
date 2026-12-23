@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -579,4 +580,21 @@ func TestBeginDeadlineCoversSession(t *testing.T) {
 	if min := t0.Add(ic.Timeouts.Session.Std() + ic.HandoffTimeout.Std()); d.Before(min) {
 		t.Fatalf("begin deadline %v before the session end plus handoff", d.Sub(t0))
 	}
+}
+
+// TestBothWildcards: 0.0.0.0 and :: serve one port together, each its own family.
+func TestBothWildcards(t *testing.T) {
+	a, err := net.Listen(listenNetwork("0.0.0.0"), "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = a.Close() }()
+
+	b, err := net.Listen(listenNetwork("::"), net.JoinHostPort("::", strconv.Itoa(a.Addr().(*net.TCPAddr).Port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = b.Close()
 }

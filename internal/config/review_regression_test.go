@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,12 +79,11 @@ func TestSecretBehindUnexportedFields(t *testing.T) {
 	}
 }
 
-// S2: overlapping bindings, including wildcard and dual stack.
+// S2: overlapping bindings, including wildcards. An SMTP listener on "::" takes no
+// IPv4 (receive's listenNetwork), so both wildcards go together.
 func TestOverlappingListenerBindings(t *testing.T) {
 	conflicts := []string{
 		`["0.0.0.0", "127.0.0.1"]`,
-		`["::", "0.0.0.0"]`,
-		`["::", "127.0.0.1"]`,
 		`["::", "::1"]`,
 		`["127.0.0.1", "::ffff:127.0.0.1"]`,
 	}
@@ -95,8 +95,8 @@ func TestOverlappingListenerBindings(t *testing.T) {
 		}
 	}
 
-	for _, addrs := range []string{`["127.0.0.1", "::1"]`, `["0.0.0.0", "::1"]`, `["127.0.0.1", "127.0.0.2"]`} {
-		if _, diags := compileString(validWith(t, `["127.0.0.1", "::1"]`, addrs)); diags.HasErrors() {
+	for _, addrs := range []string{`["127.0.0.1", "::1"]`, `["0.0.0.0", "::1"]`, `["0.0.0.0", "::"]`, `["::", "127.0.0.1"]`, `["127.0.0.1", "127.0.0.2"]`} {
+		if _, diags := compileString(validWith(t, `["127.0.0.1", "::1"]`, addrs)); hasDiag(diags, CodeConflict, "smtpd.addresses/1") {
 			t.Errorf("%s: %v", addrs, diags)
 		}
 	}
@@ -389,6 +389,18 @@ func TestDeliveryBounds(t *testing.T) {
 			if _, diags := compileString("core.postmaster: pm@example.test\n" + src); diags.HasErrors() {
 				t.Errorf("a global address: %v", diags)
 			}
+		}
+	}
+}
+
+// TestDualStackBindings: "::" of a socket that takes both families conflicts with an
+// IPv4 address, that of an SMTP listener does not.
+func TestDualStackBindings(t *testing.T) {
+	v4, any6 := netip.MustParseAddr("192.0.2.1"), netip.IPv6Unspecified()
+
+	for want, pair := range map[bool][2]binding{true: {{addr: any6, dual: true}, {addr: v4}}, false: {{addr: any6}, {addr: v4, dual: true}}} {
+		if pair[0].overlaps(pair[1]) != want || pair[1].overlaps(pair[0]) != want {
+			t.Errorf("%+v: %t", pair, !want)
 		}
 	}
 }
