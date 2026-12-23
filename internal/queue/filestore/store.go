@@ -268,16 +268,25 @@ func envSum(env *queue.Envelope) string {
 // It is idempotent. deadline bounds how long the acceptance may stay
 // unpublished; recovery and Sweep abort it afterwards.
 func (s *Store) Prepare(acc queue.AcceptanceID, deadline time.Time) (queue.QueueID, error) {
-	return s.prepare(acc, deadline, false)
+	return s.prepare(acc, "", deadline, false)
+}
+
+// PrepareAs is Prepare under a queue ID the receiver chose (M13.2).
+func (s *Store) PrepareAs(acc queue.AcceptanceID, qid queue.QueueID, deadline time.Time) (queue.QueueID, error) {
+	if qid != "" && !queue.ValidID(string(qid)) {
+		return "", queue.ErrConflict
+	}
+
+	return s.prepare(acc, string(qid), deadline, false)
 }
 
 // PrepareReport is Prepare for a generated report or alert, which may use
 // the report headroom (M3.5 WP-4b).
 func (s *Store) PrepareReport(acc queue.AcceptanceID, deadline time.Time) (queue.QueueID, error) {
-	return s.prepare(acc, deadline, true)
+	return s.prepare(acc, "", deadline, true)
 }
 
-func (s *Store) prepare(acc queue.AcceptanceID, deadline time.Time, report bool) (queue.QueueID, error) {
+func (s *Store) prepare(acc queue.AcceptanceID, qid string, deadline time.Time, report bool) (queue.QueueID, error) {
 	if !queue.ValidID(string(acc)) {
 		return "", queue.ErrUnknownAcceptance
 	}
@@ -304,7 +313,15 @@ func (s *Store) prepare(acc queue.AcceptanceID, deadline time.Time, report bool)
 		return "", queue.ErrFull
 	}
 
-	qid := string(queue.NewAcceptanceID())
+	if qid == "" {
+		qid = string(queue.NewAcceptanceID())
+	}
+
+	// The ID names the content's file and the job.
+	if s.st.taken(qid) {
+		return "", queue.ErrConflict
+	}
+
 	if err := s.commit(&record{T: recPrepare, Acc: string(acc), QID: qid, Deadline: s.clamp(deadline), Report: report}); err != nil {
 		return "", err
 	}

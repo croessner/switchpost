@@ -38,6 +38,9 @@ type origin struct {
 	// returns marks a source whose every target, after canonical
 	// rewriting and aliases, is an SRS return (M6.1).
 	returns bool
+	// gone marks an RCPT a filter removed: no recipient rule copies it, and
+	// its position still numbers the origins (M13.2).
+	gone bool
 }
 
 func compileBcc(r *rules, ic config.Instance, lk *lookups) {
@@ -162,7 +165,7 @@ func (p *copyPlan) sender(ctx context.Context, b bccRule, from, canonical string
 // recipients applies a recipient rule to each accepted RCPT.
 func (p *copyPlan) recipients(ctx context.Context, b bccRule, origins []origin) bool {
 	for i, o := range origins {
-		if p.r.srsSource(o) {
+		if o.gone || p.r.srsSource(o) {
 			// An SRS return is no business mail (ARCHITECTURE "Automatic
 			// BCC"): no copy and no lookup.
 			continue
@@ -247,14 +250,16 @@ func (r *rules) copies(ctx context.Context, from, sender string, origins []origi
 	ctx, cancel := context.WithTimeout(ctx, bccStageTimeout)
 	defer cancel()
 
-	if len(origins) > 0 && !slices.ContainsFunc(origins, func(o origin) bool { return !r.srsSource(o) }) {
+	live := slices.DeleteFunc(slices.Clone(origins), func(o origin) bool { return o.gone })
+
+	if len(live) > 0 && !slices.ContainsFunc(live, func(o origin) bool { return !r.srsSource(o) }) {
 		// Only SRS returns: srsmail returns the bounce, no rule copies it.
 		return nil, true
 	}
 
 	p := &copyPlan{r: r}
 
-	again := r.archiveDelivery(origins)
+	again := r.archiveDelivery(live)
 
 	for _, b := range r.bcc {
 		if b.archive && again {

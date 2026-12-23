@@ -155,7 +155,7 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 **Walkthrough:** [Local quarantine](../../ARCHITECTURE.md#local-quarantine-decisions) · [Acceptance tests](../../ARCHITECTURE.md#acceptance-tests-for-local-quarantine)
 
 - [x] **M13.1** Hold at acceptance by rule or filter (`smtpd.hold_sources`), quarantine and discard from Milter and hooks, capacity limits with warnings, and the digest to the postmaster. Administrative hold and release already exist.
-- [ ] **M13.2** Removal of an accepted recipient by Milter DELRCPT, Lua `remove_recipient` or a hook, envelope changes at `cleanup.before_queue`, `cleanup.hook_ref`, and the reserved queue ID in the Milter macro `i`, which carries a session number today.
+- [x] **M13.2** Removal of an accepted recipient by Milter DELRCPT, Lua `remove_recipient` or a hook, envelope changes at `cleanup.before_queue`, `cleanup.hook_ref`, and the reserved queue ID in the Milter macro `i`, which carried a session number before. *Deviation (2026-12-23): at `cleanup.before_queue` only removals; `cleanup.hook_ref` stays refused, since no hook contract has that stage.*
 
 **Exit evidence.** A held message is never delivered before release and survives restart and failover, a full hold area answers as specified, and every removed recipient has a recorded final state.
 

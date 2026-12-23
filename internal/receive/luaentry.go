@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -383,14 +384,22 @@ func luaList(k string, req extRequest) any {
 
 	// At the end of the message the list shows the envelope with the
 	// changes of earlier entries (M3.4 WP-9b).
+	// The ID is the position, which a removal does not shift (M13.2).
 	addrs := req.facts.recipients
+
+	var v envView
+
 	if req.stage == "end_of_message" {
-		addrs = envelopeView(req.facts).addresses()
+		v = envelopeView(req.facts)
+		addrs = append(slices.Clip(v.accepted), v.added...)
 	}
 
-	list := make([]any, len(addrs))
+	list := []any{}
+
 	for i, r := range addrs {
-		list[i] = map[string]any{"id": "r" + strconv.Itoa(i+1), "address": luahost.UTF8(r)}
+		if _, ok := v.gone[i]; !ok {
+			list = append(list, map[string]any{"id": "r" + strconv.Itoa(i+1), "address": luahost.UTF8(r)})
+		}
 	}
 
 	return list

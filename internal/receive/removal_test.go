@@ -1,0 +1,281 @@
+package receive
+
+import (
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/luaapi"
+	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/receive/milter"
+	"github.com/croessner/switchpost/internal/receive/milter/miltertest"
+)
+
+// ends describes each recipient: its address and, for a removed one, who
+// removed it, with ! where the sender gets a report.
+func ends(j queue.Job) string {
+	var out []string
+
+	for i, r := range j.Env.Recipients {
+		e := strings.TrimSuffix(r.Effective, "@example.test")
+
+		if info := j.Rcpts[i]; info.State == queue.StateFailed && info.Reason == queue.ReasonRemoved {
+			e += "-"
+			if info.ReportPending {
+				e += "!"
+			}
+		}
+
+		out = append(out, e)
+	}
+
+	return strings.Join(out, ",")
+}
+
+func removalConfig(ic *config.Instance) {
+	ic.Maps = map[string]config.LookupMap{
+		"users":   {Type: "static", Entries: map[string][]string{"user@example.test": {"1"}, "other@example.test": {"1"}, "extra@example.test": {"1"}, "team@example.test": {"1"}}},
+		"aliases": {Type: "static", Entries: map[string][]string{"team@example.test": {"user@example.test", "extra@example.test"}}},
+	}
+	ic.InboundDomains[0].RecipientsMap = "users"
+}
+
+// removalSender sends one message to the recipients and returns the reply.
+func removalSender(t *testing.T, addr string) func(rcpts ...string) string {
+	return func(rcpts ...string) string {
+		t.Helper()
+
+		c := dial(t, addr)
+		defer func() { _ = c.c.Close() }()
+
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+
+		for _, r := range rcpts {
+			user, opt, _ := strings.Cut(r, " ")
+			expect(t, c.cmd(strings.TrimSpace("RCPT TO:<"+user+"@example.test> "+opt)), "250 ")
+		}
+
+		return sendMessage(t, c, "Subject: t\r\n\r\nbody\r\n")
+	}
+}
+
+// TestMilterRemoval (M13.2): DELRCPT ends an accepted recipient with a
+// report as NOTIFY asks for it, none where the filter names another recipient
+// instead or may discard; an unknown address changes nothing; without any
+// recipient left nothing is published.
+func TestMilterRemoval(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		var (
+			mu   sync.Mutex
+			mods []miltertest.Packet
+		)
+
+		f := miltertest.Start(t, miltertest.Options{
+			Actions: milter.ActAddRcpt | milter.ActDelRcpt,
+			Answer: func(e miltertest.Event) []miltertest.Packet {
+				mu.Lock()
+				defer mu.Unlock()
+
+				if e.Cmd == 'E' {
+					return append(slices.Clone(mods), miltertest.Continue)
+				}
+
+				return []miltertest.Packet{miltertest.Continue}
+			},
+		})
+
+		addrs, st := pipelineWith(t, func(ic *config.Instance) {
+			removalConfig(ic)
+
+			m := milterConfig(f)
+			m.Permissions = config.MilterPermissions{ChangeRecipients: true}
+			ic.MilterFilters = map[string]config.MilterFilter{"m": m}
+			ic.EndOfMessageRules = []config.StageRule{{ID: "envelope", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, MilterRef: "m"}}
+
+			if silent {
+				ic.DiscardSources = []config.FilterSource{{MilterRef: "m", Stage: "inbound.end_of_message"}}
+			}
+		}, nil)
+
+		send := removalSender(t, addrs["mx"])
+
+		mark := "!"
+		if silent {
+			mark = ""
+		}
+
+		for _, tc := range []struct {
+			rcpts []string
+			mods  []miltertest.Packet
+			want  string
+		}{
+			{[]string{"user", "other"}, []miltertest.Packet{miltertest.DelRcpt("<user@example.test>")}, "user-" + mark + ",other"},
+			{[]string{"user", "other"}, []miltertest.Packet{miltertest.DelRcpt("user@example.test")}, "user-" + mark + ",other"},
+			{[]string{"user NOTIFY=NEVER", "other"}, []miltertest.Packet{miltertest.DelRcpt("<user@example.test>")}, "user-,other"},
+			{[]string{"user", "other"}, []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.AddRcpt("<extra@example.test>")}, "user-,other,extra"},
+			{[]string{"user"}, []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.AddRcpt("<user@example.test>")}, "user-,user"},
+			{[]string{"user"}, []miltertest.Packet{miltertest.AddRcpt("<extra@example.test>"), miltertest.DelRcpt("<extra@example.test>")}, "user"},
+			{[]string{"user"}, []miltertest.Packet{miltertest.DelRcpt("<nobody@example.test>")}, "user"},
+		} {
+			mu.Lock()
+			mods = tc.mods
+			mu.Unlock()
+
+			got := send(tc.rcpts...)
+			expect(t, got, "250 2.0.0 Queued as ")
+
+			j, ok := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+			if !ok || ends(j) != tc.want {
+				t.Errorf("%v silent=%t: %s, want %s", tc.rcpts, silent, ends(j), tc.want)
+			}
+		}
+
+		mu.Lock()
+		mods = []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.DelRcpt("<other@example.test>")}
+		mu.Unlock()
+
+		want := "451 "
+		if silent {
+			want = "250 2.0.0 Message accepted"
+		}
+
+		expect(t, send("user", "other"), want)
+	}
+}
+
+// TestHookRecipientDiscard (M13.2): a scanner discards a recipient at data
+// where a grant names it, without a report, and a later scanner sees the
+// status; a rejected RCPT in between does not shift the recipients.
+func TestHookRecipientDiscard(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		patch string
+		later []string
+	)
+
+	first := startHookScanner(t, func(map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return 200, patch
+	})
+	second := startHookScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		later = nil
+
+		env, _ := body["envelope"].(map[string]any)
+		to, _ := env["to"].([]any)
+
+		for _, r := range to {
+			m, _ := r.(map[string]any)
+			later = append(later, strings.TrimSuffix(m["address"].(string), "@example.test")+"="+m["status"].(string))
+		}
+
+		return 200, "[]"
+	})
+
+	sub := config.HookSub{Stages: []string{"data"}, Properties: []string{"/envelope"}, OnFailure: "tempfail",
+		Grants: []config.HookGrant{{Path: "/envelope/to/*/status", Values: []string{"discarded"}, Max: -1}}}
+
+	addrs, st := pipelineWith(t, func(ic *config.Instance) {
+		removalConfig(ic)
+
+		ic.HookRegistrations = map[string]config.HookRegistration{"one": hookRegistration(t, first, sub), "two": hookRegistration(t, second, config.HookSub{Stages: []string{"data"}, Properties: []string{"/envelope"}, OnFailure: "tempfail"})}
+		ic.EndOfMessageRules = []config.StageRule{
+			{ID: "one", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "one"},
+			{ID: "two", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "two"},
+		}
+	}, nil)
+
+	discard := func(i string) string {
+		return `[{"op":"replace","path":"/envelope/to/` + i + `/status","value":"discarded"}]`
+	}
+
+	send := func(p string) string {
+		t.Helper()
+
+		mu.Lock()
+		patch = p
+		mu.Unlock()
+
+		c := dial(t, addrs["mx"])
+		defer func() { _ = c.c.Close() }()
+
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<user@example.test>"), "250 ")
+		expect(t, c.cmd("RCPT TO:<nobody@example.test>"), "550 ")
+		expect(t, c.cmd("RCPT TO:<other@example.test>"), "250 ")
+
+		return sendMessage(t, c, "Subject: t\r\n\r\nbody\r\n")
+	}
+
+	got := send(discard("2"))
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+	if ends(j) != "user,other-" {
+		t.Errorf("recipients %s", ends(j))
+	}
+
+	mu.Lock()
+	seen := strings.Join(later, ",")
+	mu.Unlock()
+
+	if seen != "user=accepted,nobody=failed,other=discarded" {
+		t.Errorf("the later scanner saw %s", seen)
+	}
+
+	if got := send(discard("1")); !strings.HasPrefix(got, "451 ") {
+		t.Errorf("a refused recipient discarded: %s", got)
+	}
+
+	both := strings.TrimSuffix(discard("0"), "]") + "," + strings.TrimPrefix(discard("2"), "[")
+	expect(t, send(both), "250 2.0.0 Message accepted")
+}
+
+// TestRemovalOfOrigins (M13.2): an RCPT that is an alias takes its targets
+// with it, except one that another RCPT still reaches, and a Lua ID keeps its
+// meaning.
+func TestRemovalOfOrigins(t *testing.T) {
+	via := func(o int, addr string) queuewire.Via { return queuewire.Via{Origin: o, Address: addr} }
+	v := envView{received: "a@example.org", accepted: []string{"user@b.test", "extra@b.test"}, origins: 2, final: []cleanupwire.Recipient{
+		{Effective: "user@b.test", Via: []queuewire.Via{via(0, "team@b.test"), via(1, "user@b.test")}},
+		{Effective: "extra@b.test", Via: []queuewire.Via{via(0, "team@b.test")}},
+	}}
+
+	w, err := v.apply([]luaapi.Change{{Op: opRemoveAddress, Address: "team@b.test"}})
+	if err != nil || strings.Join(w.addresses(), ",") != "user@b.test" || !w.originGone(0) || w.originGone(1) || w.left() != 1 {
+		t.Fatalf("alias: %+v %v", w, err)
+	}
+
+	if w, err = w.apply([]luaapi.Change{{Op: opRemoveAddress, Address: "user@b.test"}}); err != nil || w.left() != 0 || !w.originGone(1) {
+		t.Fatalf("both: %+v %v", w, err)
+	}
+
+	w, err = v.apply([]luaapi.Change{{Op: opRemove, ID: "r1"}, {Op: "add_recipient", Address: "z@b.test"}, {Op: opRemove, ID: "r3"}})
+	if err != nil || strings.Join(w.addresses(), ",") != "extra@b.test" || w.originGone(0) || !w.originGone(1) {
+		t.Fatalf("IDs: %+v %v", w, err)
+	}
+}
+
+// TestRemovedOriginCopies (M13.2): a removed RCPT causes no recipient copy,
+// and the others keep their numbers.
+func TestRemovedOriginCopies(t *testing.T) {
+	r := &rules{bcc: []bccRule{{id: "r", source: "recipient", m: lookup.Static{"@b.test": {"copy@c.test"}}, allowed: []string{"c.test"}}}}
+
+	origins := []origin{{received: "team@b.test", canonical: "team@b.test", gone: true}, {received: "user@b.test", canonical: "user@b.test"}}
+
+	c, ok := r.copies(t.Context(), "a@example.org", "", origins)
+	if !ok || len(c) != 1 || len(c[0].Via) != 1 || c[0].Via[0].Origin != 1 {
+		t.Errorf("copies: %+v %t", c, ok)
+	}
+}

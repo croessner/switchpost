@@ -282,10 +282,11 @@ var changeFields = map[string][]string{
 	"replace_header": {"op", "id", "value"},
 	"remove_header":  {"op", "id"},
 	// Envelope operations (M3.4 WP-9b); the role resolves and checks
-	// the changed envelope again. remove_recipient is not carried out:
-	// it would drop an accepted RCPT's reporting obligation.
-	"set_sender":    {"op", "address"},
-	"add_recipient": {"op", "address"},
+	// the changed envelope again and records a removed recipient's end
+	// (M13.2).
+	"set_sender":       {"op", "address"},
+	"add_recipient":    {"op", "address"},
+	"remove_recipient": {"op", "id"},
 }
 
 // maxAddress bounds an address an envelope operation introduces (RFC

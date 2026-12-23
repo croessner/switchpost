@@ -73,7 +73,7 @@ func TestCheckSelectResolve(t *testing.T) {
 
 // TestCheckEnvelope (M3.4 WP-9b): envelope items carry an address of
 // printable ASCII, spaces allowed for a quoted local part; the role
-// checks the grammar. remove_recipient is not carried out.
+// checks the grammar. remove_recipient names an ID (M13.2).
 func TestCheckEnvelope(t *testing.T) {
 	b := Binding{Stage: "inbound.end_of_message", Actions: []string{"edit"}, ReasonKeys: []string{"ok"},
 		Operations: []string{"set_sender", "add_recipient", "remove_recipient"}}
@@ -86,8 +86,8 @@ func TestCheckEnvelope(t *testing.T) {
 		return map[string]any{"action": "edit", "reason": "ok", "changes": list}
 	}
 
-	res, err := Check(b, edit(map[string]any{"op": "add_recipient", "address": `"x y"@b.test`}, map[string]any{"op": "set_sender", "address": "s@b.test"}))
-	if err != nil || len(res.Changes) != 2 || res.Changes[0].Address != `"x y"@b.test` {
+	res, err := Check(b, edit(map[string]any{"op": "add_recipient", "address": `"x y"@b.test`}, map[string]any{"op": "set_sender", "address": "s@b.test"}, map[string]any{"op": "remove_recipient", "id": "r1"}))
+	if err != nil || len(res.Changes) != 3 || res.Changes[2].ID != "r1" || res.Changes[0].Address != `"x y"@b.test` {
 		t.Fatalf("envelope: %+v %v", res, err)
 	}
 
@@ -95,7 +95,7 @@ func TestCheckEnvelope(t *testing.T) {
 		"empty":   {"op": "add_recipient", "address": ""},
 		"control": {"op": "add_recipient", "address": "a\n@b.test"},
 		"8bit":    {"op": "set_sender", "address": "ä@b.test"},
-		"removal": {"op": "remove_recipient", "id": "r1"},
+		"removal": {"op": "remove_recipient", "address": "a@b.test"},
 		"no addr": {"op": "add_recipient"},
 	} {
 		if _, err := Check(b, edit(item)); err == nil {

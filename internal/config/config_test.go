@@ -2372,9 +2372,9 @@ func TestLuaBindings(t *testing.T) {
 		t.Errorf("envelope operations at end_of_message refused: %v", diags)
 	}
 
-	// Removing an accepted recipient would drop its reporting obligation.
+	// A removed recipient keeps a recorded end (M13.2).
 	removal := strings.Replace(fx, "lua.operations: [add_header]", "lua.operations: [add_header, remove_recipient]", 1)
-	if _, diags := compileString(removal); !hasDiag(diags, CodeValueNotImplemented, in+"lua.bindings/tag/lua.operations/1") {
+	if _, diags := compileString(removal); diags.HasErrors() {
 		t.Errorf("remove_recipient: %v", diags)
 	}
 }

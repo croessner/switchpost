@@ -1779,8 +1779,8 @@ type MilterMacro struct {
 }
 
 // MilterPermissions are the five change rights. ChangeSender sets the
-// outbound sender, ChangeRecipients adds recipients (M3.4 WP-9c);
-// deleting a recipient is refused when sent.
+// outbound sender, ChangeRecipients adds recipients (M3.4 WP-9c) and
+// removes them (M13.2).
 type MilterPermissions struct {
 	AddHeaders       bool `cfg:"milter.add_headers,reload=next_transaction"`
 	ChangeHeaders    bool `cfg:"milter.change_headers,reload=next_transaction"`

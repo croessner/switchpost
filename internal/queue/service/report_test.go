@@ -1532,10 +1532,10 @@ type reportPrepares struct {
 	plain, report atomic.Int32
 }
 
-func (r *reportPrepares) Prepare(ctx context.Context, acc queue.AcceptanceID, deadline time.Time) (queue.QueueID, error) {
+func (r *reportPrepares) PrepareAs(ctx context.Context, acc queue.AcceptanceID, qid queue.QueueID, deadline time.Time) (queue.QueueID, error) {
 	r.plain.Add(1)
 
-	return r.Store.Prepare(ctx, acc, deadline)
+	return r.Store.PrepareAs(ctx, acc, qid, deadline)
 }
 
 func (r *reportPrepares) PrepareReport(ctx context.Context, acc queue.AcceptanceID, deadline time.Time) (queue.QueueID, error) {

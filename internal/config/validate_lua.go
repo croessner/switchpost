@@ -337,8 +337,8 @@ func validateLuaOperations(row luareg.Row, b LuaBinding, p Path, fail func(Code,
 		switch {
 		case slices.Contains(luaHeaderOps, op):
 			headers = true
-		case slices.Contains(luaOperations, op) && (row.Stage != "inbound.end_of_message" || op == "remove_recipient"):
-			fail(CodeValueNotImplemented, p.Child("lua.operations").Index(i), "a header operation, set_sender or add_recipient; envelope changes are carried out at inbound.end_of_message only, and remove_recipient not at all (M3.4 WP-9b)")
+		case slices.Contains(luaOperations, op) && row.Stage != "inbound.end_of_message" && (row.Stage != "cleanup.before_queue" || op != "remove_recipient"):
+			fail(CodeValueNotImplemented, p.Child("lua.operations").Index(i), "a header operation; envelope changes are carried out at inbound.end_of_message, and remove_recipient also at cleanup.before_queue (M3.4 WP-9b, M13.2)")
 		}
 
 		if row.Stage == "outbound.transmit" && !slices.Contains(luaHeaderOps, op) {

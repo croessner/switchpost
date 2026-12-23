@@ -63,9 +63,9 @@ func (p *policyEntry) attributes(req extRequest) []policysvc.Attr {
 		proto = "ESMTP"
 	}
 
-	count := 0
+	count, qid := 0, ""
 	if req.stage == "before_data" || req.stage == "end_of_message" {
-		count = f.rcpts // Postfix sends a count only from DATA on
+		count, qid = f.rcpts, f.qid // Postfix sends a count only from DATA on
 	}
 
 	state := protocolStates[req.stage]
@@ -78,7 +78,7 @@ func (p *policyEntry) attributes(req extRequest) []policysvc.Attr {
 		{Name: "protocol_state", Value: state},
 		{Name: "protocol_name", Value: proto},
 		{Name: "helo_name", Value: f.helo},
-		{Name: "queue_id", Value: ""},
+		{Name: "queue_id", Value: qid},
 		{Name: "sender", Value: f.sender},
 		{Name: "recipient", Value: req.rcpt},
 		{Name: "recipient_count", Value: strconv.Itoa(count)},

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -62,12 +63,14 @@ type stageFacts struct {
 	// message instance ID and the negotiated TLS.
 	proto, instance       string
 	tlsVersion, tlsCipher string
-	heloVerb              string   // HELO, EHLO or LHLO
-	kind                  string   // message or dsn, at the end of the message
-	size                  int64    // declared at MAIL, received at end of message
-	sid, hostname, mech   string   // session ID, core.hostname, AUTH mechanism
-	recipients            []string // the transaction's accepted recipients, effective form
-	rcptOptions           []string // the parameter names of the current RCPT
+	heloVerb              string                  // HELO, EHLO or LHLO
+	kind                  string                  // message or dsn, at the end of the message
+	size                  int64                   // declared at MAIL, received at end of message
+	qid                   string                  // the message's queue ID, from MAIL on
+	sid, hostname, mech   string                  // session ID, core.hostname, AUTH mechanism
+	recipients            []string                // the transaction's accepted recipients, effective form
+	final                 []cleanupwire.Recipient // the same with their RCPTs, read only
+	rcptOptions           []string                // the parameter names of the current RCPT
 	limits                map[string]int64
 }
 

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -29,8 +30,7 @@ import (
 // The received reverse-path stays the report target (queue Envelope
 // From): set_sender changes the outbound MAIL FROM only (Envelope
 // Sender), so it needs a non-null received sender and a mailbox.
-// Removing an accepted recipient is not carried out: it would drop the
-// RCPT's reporting obligation and its admission charge.
+// A removed recipient keeps a recorded end (removal.go, M13.2).
 
 // errEnvelope is an envelope change the view cannot take: the whole
 // result is invalid, and the binding's error policy applies.
@@ -45,24 +45,41 @@ type envView struct {
 	added         []string // addresses the changes added, in order
 	addedBy       []string // per added address: the hook label, or "mta"
 	by            []string // the entries whose changes the view holds
+	// Removals (M13.2): positions in accepted followed by added stay, so IDs
+	// are stable; final are the accepted recipients with their RCPTs.
+	final       []cleanupwire.Recipient
+	origins     int
+	gone        map[int]gone
+	goneOrigins map[int]bool
+	ignored     int
 }
 
 // addresses are the visible recipients of the view, in order.
 func (v envView) addresses() []string {
-	return append(slices.Clip(v.accepted), v.added...)
+	var out []string
+
+	for i, a := range append(slices.Clip(v.accepted), v.added...) {
+		if _, ok := v.gone[i]; !ok {
+			out = append(out, a)
+		}
+	}
+
+	return out
 }
 
 // envelopeView is the transaction's envelope with the staged envelope
 // changes applied in order.
 func envelopeView(f stageFacts) envView {
-	v := envView{received: f.sender, sender: f.effSender, accepted: f.recipients}
+	v := envView{received: f.sender, sender: f.effSender, accepted: f.recipients, final: f.final, origins: f.rcpts}
 	if v.sender == "" {
 		v.sender = f.sender
 	}
 
 	for _, e := range f.edits() {
 		if len(e.envelope) > 0 {
+			before := v.gone
 			v, _ = v.apply(e.envelope)
+			v.settle(before, e)
 			v.by = append(v.by, e.filter)
 
 			for len(v.addedBy) < len(v.added) {
@@ -81,8 +98,17 @@ func (v envView) apply(changes []luaapi.Change) (envView, error) {
 	out.added = slices.Clone(v.added)
 	out.addedBy = slices.Clone(v.addedBy)
 	out.by = slices.Clone(v.by)
+	out.gone, out.goneOrigins, out.ignored = maps.Clone(v.gone), maps.Clone(v.goneOrigins), 0
 
 	for _, c := range changes {
+		if c.Op == opRemove || c.Op == opRemoveAddress || c.Op == opRemoveOrigin {
+			if err := out.remove(c); err != nil {
+				return v, err
+			}
+
+			continue
+		}
+
 		if _, err := smtp.ParseMailbox(c.Address); err != nil {
 			return v, errEnvelope
 		}
@@ -108,10 +134,9 @@ func (v envView) apply(changes []luaapi.Change) (envView, error) {
 
 // milterEnvelope splits a filter's modifications into content changes
 // and envelope operations (M3.4 WP-9c): CHGFROM sets the outbound
-// sender, ADDRCPT adds a recipient. ESMTP arguments, the null
-// reverse-path, DELRCPT and ADDRCPT_PAR are contract errors: SwitchPost
-// carries out no parameters, and a deletion would drop a reporting
-// obligation.
+// sender, ADDRCPT adds a recipient, DELRCPT removes one (M13.2). ESMTP
+// arguments, the null reverse-path and ADDRCPT_PAR are contract errors:
+// SwitchPost carries out no parameters.
 func milterEnvelope(mods []milter.Modification) ([]milter.Modification, []luaapi.Change, error) {
 	var (
 		content  []milter.Modification
@@ -132,7 +157,14 @@ func milterEnvelope(mods []milter.Modification) ([]milter.Modification, []luaapi
 			}
 
 			envelope = append(envelope, luaapi.Change{Op: op, Address: addr})
-		case milter.ModDelRcpt, milter.ModAddRcptPar:
+		case milter.ModDelRcpt:
+			addr, ok := removalAddress(m)
+			if !ok {
+				return nil, nil, errEnvelope
+			}
+
+			envelope = append(envelope, luaapi.Change{Op: opRemoveAddress, Address: addr})
+		case milter.ModAddRcptPar:
 			return nil, nil, errEnvelope
 		default:
 			content = append(content, m)
@@ -147,9 +179,10 @@ func milterEnvelope(mods []milter.Modification) ([]milter.Modification, []luaapi
 // outbound sender; recipients appended with status accepted, an
 // address and no parameters are added. Any other envelope change is
 // not carried out and makes the result invalid: sender parameters, a
-// status or member of an existing recipient (discarding would drop its
-// reporting obligation), or an added recipient with more.
-func hookEnvelope(before, after any) ([]luaapi.Change, error) {
+// member of an existing recipient other than the status discarded where
+// the grant names it (M13.2), or an added recipient with more. added is the
+// position of the first recipient an earlier entry added.
+func hookEnvelope(before, after any, v envView, added int, discard bool) ([]luaapi.Change, error) {
 	if hooks.Equal(before, after) {
 		return nil, nil
 	}
@@ -184,9 +217,16 @@ func hookEnvelope(before, after any) ([]luaapi.Change, error) {
 
 	for i, r := range at {
 		if i < len(bt) {
-			if !hooks.Equal(bt[i], r) {
+			if hooks.Equal(bt[i], r) {
+				continue
+			}
+
+			c, ok := hookRemoval(bt, i, added, r, v)
+			if !ok || !discard {
 				return nil, errEnvelope
 			}
+
+			out = append(out, c)
 
 			continue
 		}
@@ -239,7 +279,7 @@ func addedRecipient(r any) (string, bool) {
 func envelopeChanges(changes []luaapi.Change) (header, envelope []luaapi.Change) {
 	for _, c := range changes {
 		switch c.Op {
-		case "set_sender", "add_recipient":
+		case "set_sender", "add_recipient", opRemove:
 			envelope = append(envelope, c)
 		default:
 			header = append(header, c)
@@ -254,13 +294,17 @@ func envelopeChanges(changes []luaapi.Change) (header, envelope []luaapi.Change)
 // a script cannot force a permanent refusal (ARCHITECTURE "Return
 // types").
 func (s *session) applyEnvelope(ctx context.Context, v envView) smtp.Reply {
-	if !v.senderChanged && len(v.added) == 0 {
+	if v.unchanged() {
 		return smtp.Reply{}
 	}
 
 	if s.pending == nil || len(s.pending) < len(s.rcpts) {
 		// Only spool mode stages the transaction before Begin.
 		return replyDataDefer
+	}
+
+	if v.left() == 0 {
+		return s.emptied(v)
 	}
 
 	// sender is what the bcc sender rules see as the canonical form;
@@ -283,9 +327,9 @@ func (s *session) applyEnvelope(ctx context.Context, v envView) smtp.Reply {
 	saved := s.rcpts
 	s.rcpts = slices.Clone(s.rcpts)
 
-	sources := slices.Clone(s.sources)
+	sources := s.markRemoved(v)
 
-	for _, addr := range v.added {
+	for _, addr := range v.staying() {
 		o, check, rp := s.addEdited(ctx, addr)
 		if rp.Code != 0 {
 			s.rcpts = saved
@@ -320,7 +364,7 @@ func (s *session) applyEnvelope(ctx context.Context, v envView) smtp.Reply {
 
 	s.sender, s.pending = queued, all
 
-	s.p.Rules.log.Info("envelope changed", "by", v.by, "sender_changed", v.senderChanged, "added", len(v.added), "recipients", len(s.rcpts))
+	s.p.Rules.log.Info("envelope changed", "by", v.by, "sender_changed", v.senderChanged, "added", len(v.staying()), "removed", len(v.gone), "recipients", len(s.rcpts))
 
 	return smtp.Reply{}
 }

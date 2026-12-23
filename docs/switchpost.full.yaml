@@ -1119,8 +1119,8 @@ core.instances:
       # envelope again before cleanup sees it: static MAIL rules with sender authorization for a new outbound
       # sender (the received sender stays the bounce target); static relay and RCPT rules, canonical
       # rewriting, aliases and the recipient directory for an added address; the bcc rules for the resulting
-      # envelope and the final recipient limit. A refusal defers. remove_recipient is refused at load: it
-      # would drop the RCPT's reporting obligation. Name it in smtpd.end_of_message_rules after every
+      # envelope and the final recipient limit. A refusal defers. remove_recipient (M13.2) ends a recipient
+      # with a failure report as its NOTIFY asks for. Name it in smtpd.end_of_message_rules after every
       # smtpd.mta_hook_ref entry; an MTA hook behind it is refused at load.
       # adjust_envelope:
       #   lua.api_version: 1
@@ -1132,7 +1132,7 @@ core.instances:
       #   lua.read: [sender, recipients, headers]
       #   lua.actions: [edit]
       #   lua.reason_keys: [policy_check]
-      #   lua.operations: [set_sender, add_recipient]
+      #   lua.operations: [set_sender, add_recipient, remove_recipient]
       explain_wait:
         lua.api_version: 1
         lua.language: lua51

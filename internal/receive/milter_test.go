@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/receive/milter"
 	"github.com/croessner/switchpost/internal/receive/milter/miltertest"
 )
@@ -429,7 +430,6 @@ func TestMilterContextRcptAbort(t *testing.T) {
 	}})
 
 	mc := milterConfig(f)
-	mc.Macros.Mail = map[string]config.MilterMacro{"i": {From: "message.id"}}
 
 	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
 		ic.MilterFilters = map[string]config.MilterFilter{"m": mc}
@@ -445,7 +445,8 @@ func TestMilterContextRcptAbort(t *testing.T) {
 	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
 	expect(t, c.cmd("RCPT TO:<good@example.test>"), "250 ")
 	expect(t, c.cmd("DATA"), "354")
-	expect(t, c.cmd("Subject: t\r\n\r\nbody\r\n."), "250 ")
+	queued := c.cmd("Subject: t\r\n\r\nbody\r\n.")
+	expect(t, queued, "250 ")
 	expect(t, c.cmd("QUIT"), "221")
 	time.Sleep(100 * time.Millisecond)
 
@@ -458,10 +459,21 @@ func TestMilterContextRcptAbort(t *testing.T) {
 		t.Errorf("events: %s", got)
 	}
 
-	// i is the session ID and the transaction number.
-	ev := f.Events()[0]
-	if a, b := ev[2].Macros["i"], ev[5].Macros["i"]; !strings.HasSuffix(a, ".1") || !strings.HasSuffix(b, ".2") || strings.TrimSuffix(a, "1") != strings.TrimSuffix(b, "2") {
-		t.Errorf("i: %q, %q", a, b)
+	// i is the message's queue ID in every event, another one per message.
+	ev, ids := f.Events()[0], map[string]bool{}
+
+	for _, m := range [][]int{{2, 3}, {5, 6, 7}} {
+		for _, i := range m {
+			if id := ev[i].Macros["i"]; !queue.ValidID(id) || id != ev[m[0]].Macros["i"] {
+				t.Errorf("event %d: i %q", i, id)
+			}
+		}
+
+		ids[ev[m[0]].Macros["i"]] = true
+	}
+
+	if len(ids) != 2 || ev[0].Macros["i"] != "" || ev[1].Macros["i"] != "" || !strings.HasSuffix(queued, ev[5].Macros["i"]) {
+		t.Errorf("queue IDs %v, reply %q", ids, queued)
 	}
 }
 

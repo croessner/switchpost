@@ -98,6 +98,9 @@ type Prepare struct {
 	// Report marks a generated report or alert from cleanup's system
 	// path, which may use the queue's report headroom (M3.5 WP-4b).
 	Report bool `json:"report,omitempty"`
+	// QueueID is the ID receive chose for the message (M13.2); empty lets the
+	// queue choose, which refuses one in use.
+	QueueID string `json:"queue_id,omitempty"`
 }
 
 // Prepared answers Prepare.
@@ -133,6 +136,31 @@ type Recipient struct {
 	Effective string `json:"effective"`
 	Route     string `json:"route"`
 	Via       []Via  `json:"via,omitempty"`
+	// Removed publishes the recipient with its final state (M13.2); an older
+	// queue refuses it as an unknown field.
+	Removed *Removal `json:"removed,omitempty"`
+}
+
+// Removal says which filter removed an accepted recipient, and whether the
+// sender's failure report stays owed.
+type Removal struct {
+	Source string `json:"source"`
+	Report bool   `json:"report,omitempty"`
+}
+
+// ValidRemovals reports named sources, and at least one recipient left.
+func ValidRemovals(removed []*Removal) bool {
+	left := len(removed) == 0
+
+	for _, r := range removed {
+		if r == nil {
+			left = true
+		} else if r.Source == "" || HoldText(r.Source) != r.Source {
+			return false
+		}
+	}
+
+	return left
 }
 
 // Via is one path from a received RCPT (an origin) to a recipient

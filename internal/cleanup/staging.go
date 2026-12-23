@@ -79,8 +79,10 @@ func (m *msg) facts(st *staged) facts {
 		f.sender = m.b.Sender
 	}
 
-	for _, r := range visible(m.b.Recipients) {
-		f.recipients = append(f.recipients, r.Effective)
+	for i, r := range m.b.Recipients {
+		if r.Removed == nil && !hidden(r) {
+			f.recipients, f.at = append(f.recipients, r.Effective), append(f.at, i)
+		}
 	}
 
 	return f
@@ -157,6 +159,8 @@ func (m *msg) beforeQueue(ctx context.Context, f facts) (string, []luahost.Field
 	o := m.g.policy.decide(dctx, f)
 	late := o.late || hctx.Err() != nil
 
+	defer func() { m.b.Recipients = removeRecipients(m.b.Recipients, o.removed) }()
+
 	switch {
 	case late || o.action == "defer":
 		return "cleanup.policy_deferred", nil
@@ -173,6 +177,33 @@ func (m *msg) beforeQueue(ctx context.Context, f facts) (string, []luahost.Field
 	}
 
 	return "", o.headers
+}
+
+// removeRecipients gives each removed recipient its recorded end, with the
+// failure report NOTIFY asks for, and drops the automatic copies only its
+// RCPTs caused (ARCHITECTURE "Return types", M13.2).
+func removeRecipients(rs []cleanupwire.Recipient, removed map[int]string) []cleanupwire.Recipient {
+	if len(removed) == 0 {
+		return rs
+	}
+
+	out, alive := slices.Clone(rs), map[int]bool{}
+
+	for i := range out {
+		if by, ok := removed[i]; ok {
+			out[i].Removed = &queuewire.Removal{Source: queuewire.HoldText(by), Report: true}
+		}
+
+		if out[i].Removed == nil && !hidden(out[i]) {
+			for _, v := range out[i].Via {
+				alive[v.Origin] = true
+			}
+		}
+	}
+
+	return slices.DeleteFunc(out, func(r cleanupwire.Recipient) bool {
+		return hidden(r) && !slices.ContainsFunc(r.Via, func(v queuewire.Via) bool { return v.Origin == queuewire.NoOrigin || alive[v.Origin] })
+	})
 }
 
 // addsBcc reports a Bcc field among the changed header fields.

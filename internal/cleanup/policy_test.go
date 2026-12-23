@@ -5,6 +5,7 @@ package cleanup
 import (
 	"bytes"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/luareg"
@@ -49,6 +51,14 @@ function p.cleanup.before_queue(ctx, params)
   for _, h in ipairs(ctx.headers) do
     if h.name == "Subject" and h.value == "block" then
       return { action = "reject", reply_key = "message.denied", reason = "ok" }
+    end
+    if h.name == "Subject" and h.value == "remove" then
+      local out = {}
+      for i, a in ipairs(ctx.recipients or {}) do
+        if a == "bad@example.test" then out[#out + 1] = { op = "remove_recipient", id = "r" .. i } end
+      end
+      if #out == 0 then return { action = "continue", reason = "ok" } end
+      return { action = "edit", reason = "ok", changes = out }
     end
     if h.name == "Subject" and h.value == "addbcc" then
       return { action = "edit", reason = "ok", changes = { { op = "add_header", name = "Bcc", value = "hidden@example.test" } } }
@@ -770,5 +780,73 @@ func TestRedirectRulesSkipped(t *testing.T) {
 
 	if !static.matches(facts{redirect: true}) {
 		t.Fatal("static rule skipped on a redirect input")
+	}
+}
+
+// TestBeforeQueueRemoval (M13.2): a binding removes a recipient by its place
+// in ctx.recipients: it is published with a recorded end and the report NOTIFY
+// asks for, its own automatic copy goes, one of the whole message or of
+// another recipient stays, and a later binding no longer sees it. The last
+// recipient cannot be removed.
+func TestBeforeQueueRemoval(t *testing.T) {
+	dir := shortDir(t)
+	qs, st := realQueue(t, dir)
+	f, logs, _ := luaCleanup(t, dir, qs, 1<<20, func(ic *config.Instance, _ *Config) {
+		if ic == nil {
+			return
+		}
+
+		b := ic.LuaBindings["final"]
+		b.Read = append(b.Read, "recipients")
+		b.Operations = append(b.Operations, "remove_recipient")
+		ic.LuaBindings["final"] = b
+		// The second pass would find the removed recipient again.
+		ic.BeforeQueueRules = append(ic.BeforeQueueRules, config.CleanupRule{LuaRef: "final"})
+	})
+	r := f.dial()
+
+	rcpts := func(addrs ...string) func(*cleanupwire.Begin) {
+		return func(b *cleanupwire.Begin) {
+			b.Recipients = nil
+
+			for i, a := range addrs {
+				b.Recipients = append(b.Recipients, cleanupwire.Recipient{Original: a, Effective: a, Route: "a", Via: []queuewire.Via{{Origin: i, Address: a}}})
+			}
+
+			for o, a := range map[int]string{0: "copy0@example.test", 1: "copy1@example.test", queuewire.NoOrigin: "all@example.test"} {
+				if o < len(addrs) {
+					src := "sender@example.test"
+					if o >= 0 {
+						src = addrs[o]
+					}
+
+					b.Recipients = append(b.Recipients, cleanupwire.Recipient{Original: a, Effective: a, Route: "a", Via: []queuewire.Via{{Origin: o, Address: src, Rule: "bcc", RuleID: "c", Hidden: true}}})
+				}
+			}
+		}
+	}
+
+	q, reason := sendStaged(t, r, "Subject: remove\r\n\r\nbody\r\n", rcpts("bad@example.test", "good@example.test"))
+	if reason != "" {
+		t.Fatal(reason, logs())
+	}
+
+	j, ok := st.Job(queue.QueueID(q))
+	if !ok {
+		t.Fatal("no job")
+	}
+
+	got := map[string]string{}
+	for i, rc := range j.Env.Recipients {
+		got[rc.Effective] = string(j.Rcpts[i].State) + j.Rcpts[i].Reason
+	}
+
+	want := map[string]string{"bad@example.test": "failedrecipient.removed", "good@example.test": "ready", "copy1@example.test": "ready", "all@example.test": "ready"}
+	if !maps.Equal(got, want) || !j.Rcpts[0].ReportPending {
+		t.Errorf("recipients %v, want %v; %+v", got, want, j.Rcpts[0])
+	}
+
+	if _, reason := sendStaged(t, r, "Subject: remove\r\n\r\nbody\r\n", rcpts("bad@example.test")); reason != "content/cleanup.policy_deferred" {
+		t.Errorf("the only recipient removed: %q", reason)
 	}
 }

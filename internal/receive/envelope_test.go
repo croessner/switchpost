@@ -244,7 +244,9 @@ func TestEnvelopeView(t *testing.T) {
 		"no mailbox":  {{Op: "add_recipient", Address: "postmaster"}},
 		"route":       {{Op: "add_recipient", Address: "@a.test:x@b.test"}},
 		"null sender": {{Op: "set_sender", Address: ""}},
-		"removal":     {{Op: "remove_recipient", ID: "r1"}},
+		"no such ID":  {{Op: "remove_recipient", ID: "r2"}},
+		"not an ID":   {{Op: "remove_recipient", ID: "r01"}},
+		"twice":       {{Op: "remove_recipient", ID: "r1"}, {Op: "remove_recipient", ID: "r1"}},
 	} {
 		if _, err := v.apply(c); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -259,8 +261,8 @@ func TestEnvelopeView(t *testing.T) {
 
 // TestMilterEnvelopeChanges (M3.4 WP-9c): a filter granted
 // change_sender and change_recipients sets the outbound sender and adds
-// recipients, resolved again like a Lua change; a deletion, the null
-// sender, ESMTP arguments and an unresolvable address defer.
+// recipients, resolved again like a Lua change; a deletion of the only
+// recipient, the null sender, ESMTP arguments and an unresolvable address defer.
 func TestMilterEnvelopeChanges(t *testing.T) {
 	var (
 		mu   sync.Mutex

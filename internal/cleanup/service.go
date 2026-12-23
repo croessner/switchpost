@@ -470,7 +470,7 @@ func (m *msg) run(ctx context.Context) error {
 
 	var p queuewire.Prepared
 
-	op, code, err := call(q, queuewire.OpPrepare, queuewire.Prepare{Acceptance: m.acc, Deadline: m.b.Deadline.Add(m.g.handoff), Report: m.b.Report != nil}, &p)
+	op, code, err := call(q, queuewire.OpPrepare, queuewire.Prepare{Acceptance: m.acc, QueueID: m.b.QueueID, Deadline: m.b.Deadline.Add(m.g.handoff), Report: m.b.Report != nil}, &p)
 
 	switch {
 	case err != nil:
@@ -740,7 +740,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 	// a large envelope.
 	rcpts := make([]queuewire.Recipient, 0, len(m.b.Recipients))
 	for _, r := range m.b.Recipients {
-		rcpts = append(rcpts, queuewire.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route, Via: r.Via})
+		rcpts = append(rcpts, queuewire.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route, Via: r.Via, Removed: r.Removed})
 	}
 
 	failpoint.Hit(failpoint.CleanupBeforePublish)
@@ -1105,19 +1105,23 @@ func validPrepend(b cleanupwire.Begin) bool {
 	return true
 }
 
-// visible returns the recipients that are not automatic copies only.
+// visible returns the recipients that are neither automatic copies only nor
+// removed.
 func visible(rs []cleanupwire.Recipient) []cleanupwire.Recipient {
 	var out []cleanupwire.Recipient
 
 	for _, r := range rs {
-		if !slices.ContainsFunc(r.Via, func(v queuewire.Via) bool { return !v.Hidden }) && len(r.Via) > 0 {
-			continue
+		if !hidden(r) && r.Removed == nil {
+			out = append(out, r)
 		}
-
-		out = append(out, r)
 	}
 
 	return out
+}
+
+// hidden reports an automatic copy only.
+func hidden(r cleanupwire.Recipient) bool {
+	return len(r.Via) > 0 && !slices.ContainsFunc(r.Via, func(v queuewire.Via) bool { return !v.Hidden })
 }
 
 // validSessionFacts checks the TLS and login facts: closed TLS names, no

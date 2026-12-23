@@ -32,6 +32,10 @@ var (
 // shutdown, so that a stop never abandons a decision half-way.
 type Store interface {
 	Prepare(ctx context.Context, acc AcceptanceID, deadline time.Time) (QueueID, error)
+	// PrepareAs is Prepare under a queue ID the receiver chose, so that
+	// filters could name the message before its content (M13.2). An empty one
+	// is as Prepare; one that is in use answers ErrConflict.
+	PrepareAs(ctx context.Context, acc AcceptanceID, qid QueueID, deadline time.Time) (QueueID, error)
 	// PrepareReport is Prepare for a generated report or alert: the
 	// acceptance and its content may use ReportHeadroom beyond the
 	// capacity limits (M3.5 WP-4b).

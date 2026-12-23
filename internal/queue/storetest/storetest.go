@@ -73,6 +73,8 @@ func Run(t *testing.T, b Backend) {
 		{"publish", testPublish, Env{}},
 		{"publish refuses wrong data", testPublishRefusals, Env{}},
 		{"publish keeps the account", testPublishAccount, Env{}},
+		{"a chosen queue ID", testPrepareAs, Env{}},
+		{"a removed recipient has a final state", testRemovedRecipient, Env{}},
 		{"a hold at acceptance", testAcceptHold, Env{Hold: queue.HoldLimits{MaxMessages: 2, MaxBytes: 1000}}},
 		{"a repeated prepared copy keeps its first queue ID", testCopyReplay, Env{}},
 		{"concurrent publications of one prepared copy release one", testCopyRace, Env{}},

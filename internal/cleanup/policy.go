@@ -131,9 +131,11 @@ func (p *Policy) Close() {
 type facts struct {
 	// ownLimit: smtpd.before_queue ends the list, before the handoff
 	// timeout does.
-	ownLimit    bool
-	sender      string
-	recipients  []string
+	ownLimit   bool
+	sender     string
+	recipients []string
+	// at are the positions of recipients in receive's list.
+	at          []int
 	headers     []luahost.Field
 	sectionOK   bool // the header section ends with an empty line
 	size        int64
@@ -160,6 +162,9 @@ type outcome struct {
 	action  string // permit, reject or defer
 	headers []luahost.Field
 	edited  bool
+	// removed names who removed the recipient at a position of receive's list
+	// (M13.2).
+	removed map[int]string
 	// late: a call failed after the list bound shortened its deadline.
 	late bool
 }
@@ -201,12 +206,14 @@ func (p *Policy) decide(ctx context.Context, f facts) (out outcome) {
 		}
 
 		if r.lua != nil {
-			var changed []luahost.Field
+			var changed edit
 
 			action, changed = p.callRule(ctx, r, f, out.headers, &b)
-			if changed != nil {
-				out.headers, out.edited = changed, true
+			if changed.headers != nil {
+				out.headers, out.edited = changed.headers, true
 			}
+
+			f = out.remove(f, changed.gone, "lua:"+r.id)
 		}
 
 		switch {
@@ -228,46 +235,129 @@ func (p *Policy) decide(ctx context.Context, f facts) (out outcome) {
 	return out
 }
 
+// edit is what one rule changed: the section, or nil, and the positions of
+// removed recipients in the list the rule saw.
+type edit struct {
+	headers []luahost.Field
+	gone    map[int]bool
+}
+
+// remove takes recipients out of what later rules see.
+func (o *outcome) remove(f facts, gone map[int]bool, by string) facts {
+	if len(gone) == 0 {
+		return f
+	}
+
+	if o.removed == nil {
+		o.removed = map[int]string{}
+	}
+
+	var (
+		rcpts []string
+		at    []int
+	)
+
+	for i, r := range f.recipients {
+		if gone[i] {
+			o.removed[f.at[i]] = by
+
+			continue
+		}
+
+		rcpts, at = append(rcpts, r), append(at, f.at[i])
+	}
+
+	f.recipients, f.at = rcpts, at
+
+	return f
+}
+
+// removals splits the recipient removals from a result's changes. The ID is
+// "r" and the position in ctx.recipients, from 1; one recipient at least
+// stays, since nothing was refused yet that a report could name.
+func removals(changes []luaapi.Change, n int) ([]luaapi.Change, map[int]bool, error) {
+	var (
+		header []luaapi.Change
+		gone   map[int]bool
+	)
+
+	for _, c := range changes {
+		if c.Op != "remove_recipient" {
+			header = append(header, c)
+
+			continue
+		}
+
+		i, err := strconv.Atoi(strings.TrimPrefix(c.ID, "r"))
+		if err != nil || c.ID != "r"+strconv.Itoa(i) || i < 1 || i > n || gone[i-1] {
+			return nil, nil, errors.New("lua: unknown recipient")
+		}
+
+		if gone == nil {
+			gone = map[int]bool{}
+		}
+
+		gone[i-1] = true
+	}
+
+	if len(gone) > 0 && len(gone) == n {
+		return nil, nil, errors.New("lua: no recipient left")
+	}
+
+	return header, gone, nil
+}
+
 // callRule calls one Lua rule on the section as changed so far; it
-// returns the action and a changed section, or nil.
-func (p *Policy) callRule(ctx context.Context, r *rule, f facts, current []luahost.Field, b *budget) (string, []luahost.Field) {
+// returns the action and what the rule changed.
+func (p *Policy) callRule(ctx context.Context, r *rule, f facts, current []luahost.Field, b *budget) (string, edit) {
 	res, err := p.call(ctx, *r.lua, f, current, b)
 	if err != nil {
 		p.log.Warn("stage entry failed", "stage", "before_queue", "rule", r.id, "kind", "lua", "error", err)
 
 		if r.mode == "observe" {
-			return "continue", nil
+			return "continue", edit{}
 		}
 
-		return onError(*r.lua), nil
+		return onError(*r.lua), edit{}
 	}
 
 	switch res.Action {
 	case "reject", "defer":
 		action, _ := luareg.ReplyAction(r.lua.Stage, res.Action, res.ReplyKey)
 
-		return action, nil
+		return action, edit{}
 	case "edit":
 		if r.mode == "observe" {
-			return "continue", nil
+			return "continue", edit{}
+		}
+
+		header, gone, err := removals(res.Changes, len(f.recipients))
+		if err != nil {
+			p.log.Warn("stage entry failed", "stage", "before_queue", "rule", r.id, "kind", "lua", "error", err)
+
+			return onError(*r.lua), edit{}
+		}
+
+		if len(header) == 0 {
+			return "continue", edit{gone: gone}
 		}
 
 		if !f.sectionOK {
 			p.log.Warn("stage entry failed", "stage", "before_queue", "rule", r.id, "kind", "lua", "error", "no header section to change")
 
-			return onError(*r.lua), nil
+			return onError(*r.lua), edit{}
 		}
 
-		changed, err := luahost.Apply(r.lua.HeaderNames, current, res.Changes)
+		changed, err := luahost.Apply(r.lua.HeaderNames, current, header)
 		if err != nil {
 			p.log.Warn("stage entry failed", "stage", "before_queue", "rule", r.id, "kind", "lua", "error", err)
 
-			return onError(*r.lua), nil
+			return onError(*r.lua), edit{}
 		}
 
-		return "continue", changed
+		return "continue", edit{headers: changed, gone: gone}
 	default:
-		return res.Action, nil
+		return res.Action, edit{}
 	}
 }
 

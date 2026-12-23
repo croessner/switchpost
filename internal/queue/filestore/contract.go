@@ -22,6 +22,10 @@ func (c contract) Prepare(_ context.Context, acc queue.AcceptanceID, deadline ti
 	return c.s.Prepare(acc, deadline)
 }
 
+func (c contract) PrepareAs(_ context.Context, acc queue.AcceptanceID, qid queue.QueueID, deadline time.Time) (queue.QueueID, error) {
+	return c.s.PrepareAs(acc, qid, deadline)
+}
+
 func (c contract) PrepareReport(_ context.Context, acc queue.AcceptanceID, deadline time.Time) (queue.QueueID, error) {
 	return c.s.PrepareReport(acc, deadline)
 }

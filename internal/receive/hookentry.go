@@ -272,7 +272,7 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 	action, _ := root["action"].(string)
 
 	if !req.observe {
-		if err := h.apply(ctx, stage, req, hs, orig, root); err != nil {
+		if err := h.apply(ctx, sub, stage, req, hs, orig, root); err != nil {
 			return h.failed(idx, hooks.CauseInvalidPatch, err)
 		}
 
@@ -327,11 +327,11 @@ func hookAction(stage, action string, response any) string {
 
 // apply carries out the effects of a valid result: extension data, the
 // decider of an RCPT, header changes at data, and the reply delay.
-func (h *hookEntry) apply(ctx context.Context, stage string, req extRequest, hs *hookSession, orig any, root map[string]any) error {
+func (h *hookEntry) apply(ctx context.Context, sub hooks.Subscription, stage string, req extRequest, hs *hookSession, orig any, root map[string]any) error {
 	// The data changes are checked first: an invalid result leaves no
 	// extension data behind.
 	if stage == hooks.StageData {
-		if err := h.applyData(req, orig, root); err != nil {
+		if err := h.applyData(req, orig, root, mayDiscard(sub)); err != nil {
 			return err
 		}
 	}
@@ -362,8 +362,11 @@ func (h *hookEntry) apply(ctx context.Context, stage string, req extRequest, hs 
 
 // applyData stages the header and envelope changes of a valid data
 // result; an envelope it cannot carry out makes the result invalid.
-func (h *hookEntry) applyData(req extRequest, orig any, root map[string]any) error {
-	envelope, err := hookEnvelope(hooks.Get2(orig, "envelope"), root["envelope"])
+func (h *hookEntry) applyData(req extRequest, orig any, root map[string]any, discard bool) error {
+	v := envelopeView(req.facts)
+	to, _ := hooks.Get2(hooks.Get2(orig, "envelope"), "to").([]any)
+
+	envelope, err := hookEnvelope(hooks.Get2(orig, "envelope"), root["envelope"], v, len(to)-len(v.added), discard)
 	if err != nil {
 		return err
 	}
@@ -373,7 +376,7 @@ func (h *hookEntry) applyData(req extRequest, orig any, root map[string]any) err
 			return errors.New("no session")
 		}
 
-		if _, err := envelopeView(req.facts).apply(envelope); err != nil {
+		if _, err := v.apply(envelope); err != nil {
 			return err
 		}
 	}
@@ -385,7 +388,7 @@ func (h *hookEntry) applyData(req extRequest, orig any, root map[string]any) err
 	}
 
 	if len(envelope) > 0 {
-		req.facts.milters.edits = append(req.facts.milters.edits, milterEdits{filter: "hook " + h.r.Name, envelope: envelope, decider: h.r.Label})
+		req.facts.milters.edits = append(req.facts.milters.edits, milterEdits{filter: "hook " + h.r.Name, envelope: envelope, decider: h.r.Label, silent: true})
 	}
 
 	return nil
@@ -402,15 +405,7 @@ func (h *hookEntry) facts(stage string, req extRequest, hs *hookSession) hooks.F
 	}
 
 	if f.inMail {
-		for _, r := range hs.rcpts {
-			if m, _ := r.(map[string]any); m["status"] == "accepted" {
-				x.To = append(x.To, fmt.Sprint(m["address"]))
-			}
-		}
-
-		if req.rcpt != "" {
-			x.To = append(x.To, req.rcpt)
-		}
+		to := hs.rcpts
 
 		if stage == hooks.StageData {
 			v := envelopeView(f)
@@ -418,7 +413,17 @@ func (h *hookEntry) facts(stage string, req extRequest, hs *hookSession) hooks.F
 				x.From = v.sender
 			}
 
-			x.To = append(x.To, v.added...)
+			to = hookRecipients(hs.rcpts, v)
+		}
+
+		for _, r := range to {
+			if m, _ := r.(map[string]any); m["status"] == "accepted" {
+				x.To = append(x.To, fmt.Sprint(m["address"]))
+			}
+		}
+
+		if req.rcpt != "" {
+			x.To = append(x.To, req.rcpt)
 		}
 	}
 
@@ -484,9 +489,7 @@ func (h *hookEntry) state(stage string, req extRequest, hs *hookSession) (map[st
 				from = v.sender
 			}
 
-			for i, a := range v.added {
-				to = append(to, map[string]any{"address": a, "parameters": map[string]any{}, "status": "accepted", "decidedBy": v.addedBy[i], "response": nil})
-			}
+			to = hookRecipients(hs.rcpts, v)
 		}
 
 		st["envelope"] = map[string]any{"from": map[string]any{"address": from, "parameters": map[string]any{}}, "to": to}

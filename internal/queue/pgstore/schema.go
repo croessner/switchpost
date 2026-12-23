@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 39
+const schemaVersion = 41
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -332,6 +332,10 @@ var schema = []string{
 	// Version 40 (M13.1): who held a job at its acceptance and why
 	// (queue.Envelope.Hold).
 	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS hold text`,
+
+	// Version 41 (M13.2): a queue ID the receiver chose names one acceptance
+	// only (queue.Store.PrepareAs).
+	`CREATE UNIQUE INDEX IF NOT EXISTS sp_acceptance_qid ON sp_acceptance (namespace, qid)`,
 }
 
 // migrate creates or checks the schema under the migration lock.

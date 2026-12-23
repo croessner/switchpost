@@ -180,6 +180,7 @@ type session struct {
 	ready      bool                    // cleanup answered Begin with Ready
 	end        time.Time               // the session deadline
 	sid        string                  // random session ID for external entries
+	qid        string                  // the transaction's queue ID, reserved at MAIL
 	txn        int                     // MAIL commands so far, numbering instances
 	size       int64                   // the MAIL SIZE declaration, 0 without one
 	verb       string                  // the accepted hello verb, upper case
@@ -397,6 +398,9 @@ func (s *session) Mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 // mail decides MAIL FROM in the generation Mail pinned.
 func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	s.txn++
+	// The message's queue ID from here on (ARCHITECTURE "Milter protocol 6
+	// and standard macros"); it confirms no acceptance (M13.2).
+	s.qid = queuewire.NewID()
 
 	s.prepend = &prependSet{log: s.logger(), noBcc: s.removeBcc}
 	// A fresh budget: an observation of the last message still queued
@@ -778,7 +782,7 @@ func (s *session) merge(r cleanupwire.Recipient, v queuewire.Via) {
 			continue
 		}
 
-		if e.Effective == r.Effective && e.Route == r.Route && len(e.Via) < queuewire.MaxVias && fits(*e, v) && !slices.ContainsFunc(e.Via, func(o queuewire.Via) bool {
+		if e.Removed == nil && e.Effective == r.Effective && e.Route == r.Route && len(e.Via) < queuewire.MaxVias && fits(*e, v) && !slices.ContainsFunc(e.Via, func(o queuewire.Via) bool {
 			return o.ORCPT != v.ORCPT || o.Notify != v.Notify || o.Origin == v.Origin
 		}) {
 			e.Via = append(e.Via, v)
@@ -839,7 +843,8 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 // beginFrame is the transaction's Begin without its recipients.
 func (s *session) beginFrame() cleanupwire.Begin {
 	return cleanupwire.Begin{
-		Trace: s.trace.SpanContext().String(), Provenance: s.provenance(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
+		QueueID: s.qid,
+		Trace:   s.trace.SpanContext().String(), Provenance: s.provenance(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
 		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
@@ -1341,6 +1346,7 @@ func (s *session) Reset(context.Context) {
 		s.endTrace()
 	}
 
+	s.qid = ""
 	s.from, s.sender, s.eightBit, s.rcpts, s.origins, s.sources, s.perDomain = "", "", false, nil, 0, nil, nil
 	s.requireTLS, s.smtputf8 = false, false
 	s.ret, s.envID = "", ""
@@ -1424,7 +1430,7 @@ func (s *session) stageFacts() stageFacts {
 	f := stageFacts{
 		sessionFacts: s.facts(), helo: s.helo, inMail: s.inMail, sender: s.from, effSender: s.sender, rcpts: s.origins,
 		proto: s.protocol, instance: s.sid + "." + strconv.Itoa(s.txn), heloVerb: s.verb, size: s.size,
-		sid: s.sid, hostname: s.p.Hostname, rcptOptions: s.rcptOptions, limits: s.luaLimits(),
+		qid: s.qid, sid: s.sid, hostname: s.p.Hostname, rcptOptions: s.rcptOptions, limits: s.luaLimits(),
 	}
 
 	if s.auth != nil && s.auth.account != "" {
@@ -1437,6 +1443,8 @@ func (s *session) stageFacts() stageFacts {
 
 	// Automatic copies stay hidden from external entries (Bcc
 	// isolation): only the accepted recipients are listed.
+	f.final = s.rcpts
+
 	for _, r := range s.rcpts {
 		f.recipients = append(f.recipients, r.Effective)
 	}

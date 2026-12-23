@@ -330,19 +330,7 @@ func validateHookGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 		return
 	}
 
-	headers := g.Path == "/message/headers" || strings.HasPrefix(g.Path, "/message/headers/")
-	// Envelope changes at data (M3.4 WP-9c): a new outbound sender and
-	// added recipients, resolved again like a Lua change.
-	envelope := g.Path == "/envelope/from/address" || g.Path == "/envelope/to/*"
-
-	switch {
-	case slices.ContainsFunc(s.Stages, outboundStage):
-		// validateOutboundSub checks outbound grants.
-	case (headers || envelope) && (len(s.Stages) != 1 || s.Stages[0] != "data"):
-		fail(CodeConflict, p.Child("hooks.path"), "a header or envelope grant in a subscription for the data stage only")
-	case !headers && !envelope && !below(g.Path, hookGrantable):
-		fail(CodeValueNotImplemented, p.Child("hooks.path"), "/action, /response, /ext, /message/headers or a path below one, /envelope/from/address or /envelope/to/*; other changes are not carried out yet")
-	}
+	validateGrantPath(s, g, p, fail)
 
 	if g.Path == "/action" {
 		validateActionValues(s, g.Values, p.Child("hooks.values"), fail)
@@ -353,6 +341,30 @@ func validateHookGrant(s HookSub, g HookGrant, p Path, fail func(Code, Path, str
 	}
 
 	validateDelayGrant(s, g, p, fail)
+}
+
+// discardGrant lets a scanner discard an accepted recipient at data (M13.2):
+// no report follows, so the grant names it, as at the outbound stages.
+const discardGrant = "/envelope/to/*/status"
+
+// validateGrantPath checks that an inbound grant names what receive carries
+// out at the subscription's stages.
+func validateGrantPath(s HookSub, g HookGrant, p Path, fail func(Code, Path, string, ...Source)) {
+	headers := g.Path == "/message/headers" || strings.HasPrefix(g.Path, "/message/headers/")
+	// Envelope changes at data (M3.4 WP-9c): a new outbound sender and
+	// added recipients, resolved again like a Lua change.
+	envelope := slices.Contains([]string{"/envelope/from/address", "/envelope/to/*", discardGrant}, g.Path)
+
+	switch {
+	case slices.ContainsFunc(s.Stages, outboundStage):
+		// validateOutboundSub checks outbound grants.
+	case (headers || envelope) && (len(s.Stages) != 1 || s.Stages[0] != "data"):
+		fail(CodeConflict, p.Child("hooks.path"), "a header or envelope grant in a subscription for the data stage only")
+	case g.Path == discardGrant && (len(g.Values) != 1 || g.Values[0] != "discarded"):
+		fail(CodeInvalidValue, p.Child("hooks.values"), "[discarded]: the only status change at data (draft-03 §6.5)")
+	case !headers && !envelope && !below(g.Path, hookGrantable):
+		fail(CodeValueNotImplemented, p.Child("hooks.path"), "/action, /response, /ext, /message/headers or a path below one, /envelope/from/address, /envelope/to/* or /envelope/to/*/status; other changes are not carried out yet")
+	}
 }
 
 // validateDelayGrant keeps the reply delay capped: an exact grant on

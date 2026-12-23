@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -138,6 +137,8 @@ type milterEdits struct {
 	// decider is the hook label a later scanner sees as decidedBy of the
 	// recipients added here; empty means the MTA (Lua, Milter).
 	decider string
+	// silent: the source may discard, so its removals owe no report (M13.2).
+	silent bool
 }
 
 // dialogue is the state of one filter's dialogue. Every event is sent
@@ -205,21 +206,37 @@ func (d *dialogues) decide(ctx context.Context, f *milterFilter, req extRequest)
 	action, mods = wholeMessage(f, req, action, mods)
 
 	if req.stage == "end_of_message" && !req.observe && action == "continue" && len(mods) > 0 {
-		mods, envelope, err := milterEnvelope(mods)
-		if err == nil && len(envelope) > 0 {
-			// Checked against the envelope the stage shows so far, like
-			// a Lua result; resolved again after the stage.
-			_, err = envelopeView(req.facts).apply(envelope)
-		}
-
-		if err != nil {
+		if err := d.stageEdits(f, req, mods); err != nil {
 			return extResult{}, fmt.Errorf("milter %s: %w", f.name, err)
 		}
-
-		d.edits = append(d.edits, milterEdits{filter: f.name, mods: mods, envelope: envelope})
 	}
 
 	return extResult{action: action}, nil
+}
+
+// stageEdits keeps a filter's changes for the end of the stage. Its envelope
+// changes are checked against the envelope the stage shows so far, like a Lua
+// result, and resolved again after the stage.
+func (d *dialogues) stageEdits(f *milterFilter, req extRequest, mods []milter.Modification) error {
+	mods, envelope, err := milterEnvelope(mods)
+	if err != nil {
+		return err
+	}
+
+	if len(envelope) > 0 {
+		v, err := envelopeView(req.facts).apply(envelope)
+		if err != nil {
+			return err
+		}
+
+		if v.ignored > 0 {
+			d.s.logger().Warn("milter removed a recipient the message does not have", "milter", f.name, "count", v.ignored)
+		}
+	}
+
+	d.edits = append(d.edits, milterEdits{filter: f.name, mods: mods, envelope: envelope, silent: f.discard})
+
+	return nil
 }
 
 // dropAction is a filter's DISCARD where the configuration allows it.
@@ -639,6 +656,10 @@ func (d *dialogues) macros(f *milterFilter, stage int, req extRequest) milter.Ma
 		m["{mail_addr}"] = fa.sender
 	}
 
+	if stage != milter.StageConnect && stage != milter.StageHelo && fa.qid != "" {
+		m["i"] = fa.qid
+	}
+
 	for name, v := range f.macros[stage] {
 		if val, ok := d.field(v, fa); ok {
 			m[name] = val
@@ -682,11 +703,7 @@ func (d *dialogues) field(v config.MilterMacro, fa stageFacts) (string, bool) {
 			val = d.s.auth.mech
 		}
 	case "message.id":
-		// The session ID and the transaction number: receive reserves
-		// no queue ID before publication.
-		if fa.inMail {
-			val = d.s.sid + "." + strconv.Itoa(d.s.txn)
-		}
+		val = fa.qid
 	}
 
 	return val, val != ""

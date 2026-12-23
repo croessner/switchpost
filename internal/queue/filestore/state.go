@@ -189,6 +189,21 @@ type state struct {
 	// release record carries the copy, so a replayed journal rebuilds
 	// them.
 	Receipts map[string]Receipt `json:"receipts,omitempty"`
+	// qids are the queue IDs of Accs, built on first use.
+	qids map[string]bool
+}
+
+// taken reports a queue ID that an acceptance, a job or content not yet
+// deleted uses.
+func (s *state) taken(qid string) bool {
+	if s.qids == nil {
+		s.qids = make(map[string]bool, len(s.Accs))
+		for _, a := range s.Accs {
+			s.qids[a.QID] = true
+		}
+	}
+
+	return s.qids[qid] || s.Jobs[qid] != nil || s.Pending[qid] != nil
 }
 
 // Receipt is the first publication of a prepared copy.
@@ -272,7 +287,7 @@ func (s *state) bindAttempted() {
 func (s *state) apply(r *record) error {
 	switch r.T {
 	case recPrepare:
-		s.Accs[r.Acc] = &Acceptance{State: queue.ClarifyPrepared, QID: r.QID, Deadline: r.Deadline, Report: r.Report}
+		s.applyPrepare(r)
 	case recRelease:
 		return s.applyRelease(r)
 	case recAbort:
@@ -305,6 +320,14 @@ func (s *state) apply(r *record) error {
 	return nil
 }
 
+func (s *state) applyPrepare(r *record) {
+	s.Accs[r.Acc] = &Acceptance{State: queue.ClarifyPrepared, QID: r.QID, Deadline: r.Deadline, Report: r.Report}
+
+	if s.qids != nil {
+		s.qids[r.QID] = true
+	}
+}
+
 // applyRemoval applies the records that only remove state: deleted
 // content, dropped report obligations (M3.5 WP-4) and a forgotten job.
 func (s *state) applyRemoval(r *record) {
@@ -317,6 +340,10 @@ func (s *state) applyRemoval(r *record) {
 	case recDrop:
 		s.discharge(r.Drop)
 	case recForget:
+		if a := s.Accs[r.Acc]; a != nil {
+			delete(s.qids, a.QID)
+		}
+
 		delete(s.Accs, r.Acc)
 		delete(s.Jobs, r.QID)
 		delete(s.Events, r.QID)
@@ -477,7 +504,11 @@ func (s *state) applyRelease(r *record) error {
 	}
 
 	for i := range j.Rcpts {
-		j.Rcpts[i] = RecipientInfo{State: queue.StateReady, Due: r.AcceptedAt, Expires: r.Expires}
+		j.Rcpts[i] = j.Env.Initial(i, r.AcceptedAt, r.Expires)
+
+		if rm := r.Env.Recipients[i].Removed; rm != nil {
+			s.removed(j, i, rm.Source, r.AcceptedAt)
+		}
 
 		if r.Env.Hold != nil {
 			if _, err := j.Rcpts[i].Hold(queue.LockQuarantine, r.AcceptedAt); err != nil {
@@ -569,15 +600,7 @@ func (s *state) record(r *record, j *Job) {
 		attempt = l.Attempt
 	}
 
-	if s.Events == nil {
-		s.Events = map[string]map[int][]queue.Event{}
-	}
-
-	ev := s.Events[r.QID]
-	if ev == nil {
-		ev = map[int][]queue.Event{}
-		s.Events[r.QID] = ev
-	}
+	ev := s.eventsOf(r.QID)
 
 	for _, u := range r.Updates {
 		ev[u.R] = queue.AppendEvent(ev[u.R], queue.Event{
@@ -585,6 +608,28 @@ func (s *state) record(r *record, j *Job) {
 			State: u.State, Code: u.Code, Enhanced: u.Enhanced, Reason: u.Reason, Evidence: u.Evidence,
 		})
 	}
+}
+
+// eventsOf is the job's events, to add to.
+func (s *state) eventsOf(qid string) map[int][]queue.Event {
+	if s.Events == nil {
+		s.Events = map[string]map[int][]queue.Event{}
+	}
+
+	if s.Events[qid] == nil {
+		s.Events[qid] = map[int][]queue.Event{}
+	}
+
+	return s.Events[qid]
+}
+
+// removed records the disposition of a recipient that never was due.
+func (s *state) removed(j *Job, i int, source string, at time.Time) {
+	r, ev := j.Rcpts[i], s.eventsOf(j.QID)
+
+	ev[i] = queue.AppendEvent(ev[i], queue.Event{
+		Recipient: i, At: at, Route: j.RouteOf(i), State: r.State, Code: r.Code, Enhanced: r.Enhanced, Reason: r.Reason, Evidence: queue.RemovalEvidence(source),
+	})
 }
 
 // applyUpdate sets recipient states and ends their part of the lease.

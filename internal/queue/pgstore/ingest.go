@@ -1,6 +1,7 @@
 package pgstore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -78,16 +79,25 @@ func (s *Store) acceptanceFor(ctx context.Context, tx pgx.Tx, acc queue.Acceptan
 
 // Prepare reserves a queue ID for an acceptance. It is idempotent.
 func (s *Store) Prepare(ctx context.Context, acc queue.AcceptanceID, deadline time.Time) (queue.QueueID, error) {
-	return s.prepare(ctx, acc, deadline, false)
+	return s.prepare(ctx, acc, "", deadline, false)
+}
+
+// PrepareAs is Prepare under a queue ID the receiver chose (M13.2).
+func (s *Store) PrepareAs(ctx context.Context, acc queue.AcceptanceID, qid queue.QueueID, deadline time.Time) (queue.QueueID, error) {
+	if qid != "" && !queue.ValidID(string(qid)) {
+		return "", queue.ErrConflict
+	}
+
+	return s.prepare(ctx, acc, qid, deadline, false)
 }
 
 // PrepareReport is Prepare for a generated report or alert, which may use
 // the report headroom (M3.5 WP-4b).
 func (s *Store) PrepareReport(ctx context.Context, acc queue.AcceptanceID, deadline time.Time) (queue.QueueID, error) {
-	return s.prepare(ctx, acc, deadline, true)
+	return s.prepare(ctx, acc, "", deadline, true)
 }
 
-func (s *Store) prepare(ctx context.Context, acc queue.AcceptanceID, deadline time.Time, report bool) (queue.QueueID, error) {
+func (s *Store) prepare(ctx context.Context, acc queue.AcceptanceID, chosen queue.QueueID, deadline time.Time, report bool) (queue.QueueID, error) {
 	if !queue.ValidID(string(acc)) {
 		return "", queue.ErrUnknownAcceptance
 	}
@@ -115,10 +125,19 @@ func (s *Store) prepare(ctx context.Context, acc queue.AcceptanceID, deadline ti
 			return queue.ErrFull
 		}
 
-		qid = queue.QueueID(s.id())
-		if _, err := tx.Exec(ctx, `INSERT INTO sp_acceptance (namespace, acc, qid, state, deadline, report) VALUES ($1, $2, $3, 'prepared', $4, $5)`,
-			s.cfg.Namespace, string(acc), string(qid), micro(s.clamp(deadline)), report); err != nil {
+		qid = cmp.Or(chosen, queue.QueueID(s.id()))
+
+		// The ID names the job and its content blocks as well.
+		tag, err := tx.Exec(ctx, `INSERT INTO sp_acceptance (namespace, acc, qid, state, deadline, report) SELECT $1, $2, $3, 'prepared', $4, $5
+			WHERE NOT EXISTS (SELECT 1 FROM sp_job WHERE namespace = $1 AND qid = $3) AND NOT EXISTS (SELECT 1 FROM sp_block WHERE namespace = $1 AND qid = $3)
+			ON CONFLICT (namespace, qid) DO NOTHING`,
+			s.cfg.Namespace, string(acc), string(qid), micro(s.clamp(deadline)), report)
+		if err != nil {
 			return err
+		}
+
+		if tag.RowsAffected() == 0 {
+			return queue.ErrConflict
 		}
 
 		_, err = tx.Exec(ctx, "UPDATE sp_counter SET messages = messages + 1 WHERE namespace = $1", s.cfg.Namespace)
@@ -623,10 +642,21 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 			via = &v
 		}
 
-		rows[i] = []any{ns, qid, i, r.Original, r.Effective, r.Route, string(queue.StateReady), micro(now), micro(now.Add(policy.MaxAge)), via, r.Hidden(), !env.OwesFailureReport(i), r.WantsSuccessReport(split), env.From != "" && r.WantsDelayReport(), len(expand[i]) > 0}
+		st := env.Initial(i, now, now.Add(policy.MaxAge))
+		rows[i] = []any{
+			ns, qid, i, r.Original, r.Effective, r.Route, string(st.State), nullMicro(st.Due), micro(st.Expires), via, r.Hidden(), !env.OwesFailureReport(i), r.WantsSuccessReport(split),
+			env.From != "" && r.WantsDelayReport(), len(expand[i]) > 0, st.Code, st.Enhanced, st.Reason, st.ReportPending,
+		}
+
+		if r.Removed != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO sp_event (namespace, qid, r, attempt, at, route, state, code, enhanced, reason, evidence) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9, $10)`,
+				ns, qid, i, micro(now), r.Route, string(st.State), st.Code, st.Enhanced, st.Reason, queue.RemovalEvidence(r.Removed.Source)); err != nil {
+				return err
+			}
+		}
 	}
 
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"sp_recipient"}, []string{"namespace", "qid", "r", "original", "effective", "route", "state", "due", "expires", "via", "hidden", "no_report", "success", "delay", "expand_pending"},
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"sp_recipient"}, []string{"namespace", "qid", "r", "original", "effective", "route", "state", "due", "expires", "via", "hidden", "no_report", "success", "delay", "expand_pending", "code", "enhanced", "reason", "report_pending"},
 		pgx.CopyFromRows(rows)); err != nil {
 		return err
 	}

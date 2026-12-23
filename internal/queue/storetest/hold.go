@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/croessner/switchpost/internal/queue"
@@ -932,4 +933,100 @@ func fullHoldArea(f *fixture, held func(int) queue.Envelope) {
 	f.release(plain, nil, "operator")
 	f.release(second, nil, queue.LockQuarantine)
 	f.publish(held(1), body)
+}
+
+// testRemovedRecipient (M13.2): a recipient a filter removed is published
+// with its final state, who removed it and, when wanted, the failure report
+// NOTIFY asks for; it is never due, a hold passes it by, and the job ends with
+// the recipients that stayed.
+func testRemovedRecipient(f *fixture) {
+	t := f.t
+	env := envelope(4, "a")
+	env.From = "sender@example.org"
+	env.Recipients[1].Removed = &queue.Removal{Source: "milter:scan", Report: true}
+	env.Recipients[2].Removed = &queue.Removal{Source: "lua:fix"}
+	env.Recipients[3].Removed = &queue.Removal{Source: "milter:scan", Report: true}
+	env.Recipients[3].Via = []queue.Via{{Origin: 3, Address: env.Recipients[3].Original, Notify: "NEVER"}}
+	env.Hold = &queue.AcceptHold{Source: "rule:x"}
+
+	_, qid := f.publish(env, body)
+	f.reopen()
+
+	j := f.job(qid)
+	if !j.Rcpts[0].Held() || j.Rcpts[0].State != queue.StateReady {
+		t.Errorf("the recipient that stayed: %+v", j.Rcpts[0])
+	}
+
+	checkRemoved(t, j, f.events(qid))
+
+	f.release(qid, nil, queue.LockQuarantine)
+
+	if _, err := f.s.Lease(f.ctx, queue.Candidate{QID: qid, Route: "a", Rcpts: []int{1}}); !errors.Is(err, queue.ErrNotDue) {
+		t.Errorf("a removed recipient was leased: %v", err)
+	}
+
+	f.report(f.leaseOf(qid, "a", 0), 0, queue.OutcomeDelivered)
+
+	if j := f.job(qid); j.ContentReleased || !j.Rcpts[0].State.Final() {
+		t.Errorf("the owed report lost its content: %+v", j)
+	}
+}
+
+// testPrepareAs (M13.2): a queue ID the receiver chose names the message; one
+// that an acceptance or a job uses is refused, a repeat is not.
+func testPrepareAs(f *fixture) {
+	t := f.t
+	until := f.now().Add(time.Hour)
+	acc, qid := queue.NewAcceptanceID(), queue.QueueID(queue.NewAcceptanceID())
+
+	for range 2 {
+		if got, err := f.s.PrepareAs(f.ctx, acc, qid, until); err != nil || got != qid {
+			t.Fatalf("chosen ID: %q %v", got, err)
+		}
+	}
+
+	_, err := f.s.PrepareAs(f.ctx, queue.NewAcceptanceID(), qid, until)
+	is(t, "an ID that is reserved", err, queue.ErrConflict)
+
+	f.write(acc, body)
+
+	if got, err := f.s.Publish(f.ctx, acc, envelope(1, "a"), int64(len(body)), sum(body), policy); err != nil || got != qid {
+		t.Fatalf("publish: %q %v", got, err)
+	}
+
+	f.reopen()
+
+	_, err = f.s.PrepareAs(f.ctx, queue.NewAcceptanceID(), qid, until)
+	is(t, "an ID in the queue", err, queue.ErrConflict)
+
+	_, err = f.s.PrepareAs(f.ctx, queue.NewAcceptanceID(), "../x", until)
+	is(t, "no ID", err, queue.ErrConflict)
+
+	if got, err := f.s.PrepareAs(f.ctx, queue.NewAcceptanceID(), "", until); err != nil || got == "" || got == qid {
+		t.Errorf("without a choice: %q %v", got, err)
+	}
+}
+
+// checkRemoved checks the removed recipients 1 to 3 and their events.
+func checkRemoved(t *testing.T, j queue.Job, ev []queue.Event) {
+	t.Helper()
+
+	for i, report := range map[int]bool{1: true, 2: false, 3: false} {
+		r := j.Rcpts[i]
+		if r.State != queue.StateFailed || r.Held() || r.ReportPending != report || r.Attempts != 0 {
+			t.Errorf("recipient %d: %+v", i, r)
+		}
+
+		if r.Code != 550 || r.Enhanced != "5.7.1" || r.Reason != queue.ReasonRemoved {
+			t.Errorf("recipient %d: %+v", i, r)
+		}
+	}
+
+	if len(ev) != 3 || ev[0].Recipient != 1 || ev[0].State != queue.StateFailed || ev[0].Attempt != 0 {
+		t.Fatalf("events %+v", ev)
+	}
+
+	if ev[0].Evidence != "removed_by=milter:scan" || ev[1].Evidence != "removed_by=lua:fix" {
+		t.Errorf("evidence %+v", ev)
+	}
 }

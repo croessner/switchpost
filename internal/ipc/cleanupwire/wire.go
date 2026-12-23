@@ -57,6 +57,9 @@ type Recipient struct {
 	Effective string          `json:"effective"`
 	Route     string          `json:"route"`
 	Via       []queuewire.Via `json:"via,omitempty"`
+	// Removed is a filter's removal of the accepted recipient (M13.2); an
+	// older cleanup refuses it as an unknown field.
+	Removed *queuewire.Removal `json:"removed,omitempty"`
 }
 
 // MaxRecipientsPerFrame bounds a Recipients batch so that it fits one
@@ -75,6 +78,9 @@ const ProtocolHandoff = "HANDOFF"
 
 // Begin opens one message after the last accepted RCPT, before 354.
 type Begin struct {
+	// QueueID is the ID receive already showed to its filters (M13.2); empty
+	// where it needs none.
+	QueueID string `json:"queue_id,omitempty"`
 	// ClientAddress is the client's IP address in text form.
 	ClientAddress string `json:"client_address"`
 	// Helo is the validated EHLO, HELO or LHLO name.

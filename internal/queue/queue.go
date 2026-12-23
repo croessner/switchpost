@@ -234,6 +234,34 @@ type Recipient struct {
 	// empty in a job published before, which reads as one origin per
 	// recipient: Original.
 	Via []Via `json:"via,omitempty"`
+	// Removed ends the recipient with the publication (M13.2): a filter took
+	// it out after RCPT had accepted it. A job read back does not carry it;
+	// its final state and event do.
+	Removed *Removal `json:"removed,omitempty"`
+}
+
+// Removal is the disposition of an accepted recipient a filter removed.
+type Removal struct {
+	// Source is the filter, such as "milter:scan".
+	Source string `json:"source"`
+	// Report keeps the sender's failure report as NOTIFY asks for it.
+	Report bool `json:"report,omitempty"`
+}
+
+// ReasonRemoved is the final reason of a removed recipient.
+const ReasonRemoved = "recipient.removed"
+
+// RemovalEvidence is the event's evidence of a removal.
+func RemovalEvidence(source string) string { return "removed_by=" + source }
+
+// Initial is the state recipient i is published in: ready, or failed for one
+// a filter removed.
+func (e Envelope) Initial(i int, now, expires time.Time) RecipientInfo {
+	if r := e.Recipients[i].Removed; r != nil {
+		return RecipientInfo{State: StateFailed, Expires: expires, Code: 550, Enhanced: "5.7.1", Reason: ReasonRemoved, ReportPending: r.Report && e.OwesFailureReport(i)}
+	}
+
+	return RecipientInfo{State: StateReady, Due: now, Expires: expires}
 }
 
 // Via is one path from a received RCPT to a recipient; see

@@ -45,12 +45,16 @@ func (s *Service) ingest(c *ipc.Conn, m ipc.Message, b *batch) error {
 			return s.reply(c, "", nil, err)
 		}
 
-		prepare := s.cfg.Store.Prepare
-		if req.Report {
-			prepare = s.cfg.Store.PrepareReport
-		}
+		var (
+			qid queue.QueueID
+			err error
+		)
 
-		qid, err := prepare(ctx, queue.AcceptanceID(req.Acceptance), req.Deadline)
+		if acc := queue.AcceptanceID(req.Acceptance); req.Report {
+			qid, err = s.cfg.Store.PrepareReport(ctx, acc, req.Deadline)
+		} else {
+			qid, err = s.cfg.Store.PrepareAs(ctx, acc, queue.QueueID(req.QueueID), req.Deadline)
+		}
 
 		return s.reply(c, queuewire.OpPrepared, queuewire.Prepared{QueueID: string(qid)}, err)
 	case queuewire.OpContent:
@@ -193,6 +197,10 @@ func envelope(e queuewire.Envelope) queue.Envelope {
 	for i, r := range e.Recipients {
 		out.Recipients[i] = queue.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route}
 
+		if rm := r.Removed; rm != nil {
+			out.Recipients[i].Removed = &queue.Removal{Source: rm.Source, Report: rm.Report}
+		}
+
 		for _, v := range r.Via {
 			out.Recipients[i].Via = append(out.Recipients[i].Via, queue.Via{
 				Origin: v.Origin, Address: v.Address, ORCPT: v.ORCPT, Notify: v.Notify,
@@ -255,13 +263,17 @@ func validEnvelope(e queuewire.Envelope) bool {
 		return false
 	}
 
-	for _, r := range e.Recipients {
+	removed := make([]*queuewire.Removal, len(e.Recipients))
+
+	for i, r := range e.Recipients {
 		if !validRecipient(r) {
 			return false
 		}
+
+		removed[i] = r.Removed
 	}
 
-	return true
+	return queuewire.ValidRemovals(removed)
 }
 
 // validHold: nothing holds what the queue manager wrote itself.
