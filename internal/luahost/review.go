@@ -276,6 +276,24 @@ func (r *Reviewer) Next(ctx context.Context, ic config.Instance, gen *config.Gen
 	return next, nil
 }
 
+// Findings are what the active config.check bindings say about the candidate; an
+// error refuses it. Observed bindings wait for the activation.
+func (r *Reviewer) Findings(ctx context.Context, ic config.Instance, gen *config.Generation, generation string) ([]Finding, error) {
+	if r == nil || len(r.checks) == 0 || r.gen == nil || gen == nil {
+		return nil, nil
+	}
+
+	next, err := NewReviewer(r.instance, ic, gen, r.log)
+	if err != nil {
+		return nil, fmt.Errorf("lua: %w", err)
+	}
+	defer next.Close()
+
+	fields, known := CandidateFields(r.gen, gen, r.instance, generation, r.digests, next.digests)
+
+	return r.rt.CheckConfig(ctx, r.checks, fields, known, r.log)
+}
+
 // Close ends the runtime after the observed calls, each on its own
 // deadline, without holding up the caller.
 func (r *Reviewer) Close() {

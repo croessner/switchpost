@@ -447,6 +447,19 @@ func (a *run) fromResults(results []queuewire.Result) {
 	}
 }
 
+// hookEvidence names the registration that decided a recipient.
+func hookEvidence(by string) string {
+	e := "hook=" + strings.Map(func(r rune) rune {
+		if r <= ' ' || r > '~' || r == '=' {
+			return '?'
+		}
+
+		return r
+	}, by)
+
+	return e[:min(len(e), 200)]
+}
+
 // hookResults turns the views into the report: a skipped recipient is a
 // deferral that the queue does not count as an attempt; a scanner's
 // decision replaces the transaction's result.
@@ -460,7 +473,8 @@ func (a *run) hookResults(results []queuewire.Result) []queuewire.Result {
 			results[k] = queuewire.Result{Recipient: idx, Outcome: queuewire.OutcomeDeferred, Reason: reasonHookSkipped}
 		case !h.decided:
 		case h.status == statusDiscarded:
-			results[k] = queuewire.Result{Recipient: idx, Outcome: queuewire.OutcomeDiscarded, Reason: reasonHookDiscarded}
+			// Who discards an accepted message stays on record.
+			results[k] = queuewire.Result{Recipient: idx, Outcome: queuewire.OutcomeDiscarded, Reason: reasonHookDiscarded, Evidence: hookEvidence(h.by)}
 		case h.status == statusFailed:
 			results[k] = decided(idx, queuewire.OutcomeFailed, reasonHookFailed, h.response, 550, "5.7.1")
 		case h.status == statusDeferred:

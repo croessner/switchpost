@@ -671,6 +671,8 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 			continue
 		}
 
+		a.onLink(lk)
+
 		sessions++
 		last = t
 		local, ct, reused := lk.conn.LocalAddr(), t.clientTLS(route.TLS), lk.sess != nil

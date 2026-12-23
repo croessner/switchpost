@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/smtp"
@@ -37,6 +39,7 @@ func (g gen) attemptEnd(start time.Time) time.Time {
 // link is an outbound connection with its session, nil before the first
 // transaction.
 type link struct {
+	id   string // names the connection in the log of every attempt on it
 	conn net.Conn
 	sess *smtp.Session
 	auth bool // the session logged in to the next hop
@@ -69,6 +72,15 @@ func (a *run) exchangerKey(route Route, t target) linkKey {
 
 	return k
 }
+
+var (
+	linkCount atomic.Uint64
+	linkBase  = strconv.FormatInt(time.Now().UnixNano(), 36)
+)
+
+// linkID is unique among the connections of this process and, by its start time, of
+// those before it.
+func linkID() string { return linkBase + "." + strconv.FormatUint(linkCount.Add(1), 10) }
 
 // links keeps connections between transactions and ends them with QUIT
 // apart from the delivery slots. At most max wait, and at most max are being
@@ -268,7 +280,7 @@ func (h *hand) take(k linkKey) *link {
 		return nil
 	}
 
-	return &link{conn: l.conn, sess: l.sess, auth: l.auth, key: l.key}
+	return &link{id: l.id, conn: l.conn, sess: l.sess, auth: l.auth, key: l.key}
 }
 
 // reuses reports whether the route's connections may carry several
@@ -314,7 +326,7 @@ func (a *run) connect(ctx context.Context, k linkKey, dial func(context.Context)
 		return nil, err
 	}
 
-	return &link{conn: c, key: k}, nil
+	return &link{id: linkID(), conn: c, key: k}, nil
 }
 
 // finish keeps lk after a transaction for the next one or ends it; open is

@@ -224,13 +224,14 @@ func refusedAs(err error, code string) bool {
 
 // run is the state of one attempt.
 type run struct {
-	traced timing.SpanContext // the attempt of a sampled submission
-	s      *Service
-	g      gen // the generation pinned for this attempt (M3.6 WP-1)
-	gen    uint64
-	hand   *hand // the connection kept by this slot
-	l      queuewire.Lease
-	ctrl   *queueConn
+	link, linkUse string             // the last connection's ID, and whether it was new or reused
+	traced        timing.SpanContext // the attempt of a sampled submission
+	s             *Service
+	g             gen // the generation pinned for this attempt (M3.6 WP-1)
+	gen           uint64
+	hand          *hand // the connection kept by this slot
+	l             queuewire.Lease
+	ctrl          *queueConn
 	// srsPending: an srsmail route classifies its recipients by the
 	// redirect marker, so no result binds a recipient srsmail has not
 	// taken (srsTaken, by lease position; viaSRSMail): an unclassified
@@ -534,6 +535,8 @@ func (a *run) viaHop(ctx context.Context, route Route, env smtp.Envelope, sendId
 
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, dialReason(ctx, err))
 	}
+
+	a.onLink(lk)
 
 	res := a.transact(ctx, route, route.TLS, lk, hopHost(route.NextHop), env, sendIdx, data)
 	a.proof = a.evidence(route, nil, lk.conn, route.TLS, res)
@@ -1092,6 +1095,14 @@ func replyFacts(received, stored smtp.RecipientResult) string {
 	}
 
 	return out
+}
+
+// onLink notes the connection for the attempt's log.
+func (a *run) onLink(lk *link) {
+	a.link, a.linkUse = lk.id, "new"
+	if lk.sess != nil {
+		a.linkUse = "reused"
+	}
 }
 
 // all gives every recipient of the lease the same outcome.

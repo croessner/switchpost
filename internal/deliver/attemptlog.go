@@ -40,6 +40,10 @@ func (a *run) logAttempt(ctx context.Context, results []queuewire.Result, start 
 		common = append(common, "session", p.Accepted.Session)
 	}
 
+	if a.link != "" {
+		common = append(common, "connection", a.link, "connection_use", a.linkUse)
+	}
+
 	common = append(common, a.totals.Attrs()...)
 
 	common = append(common, timing.TraceAttr(a.traced)...)

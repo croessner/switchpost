@@ -773,6 +773,12 @@ func (a *run) choose(reg string, choices map[int]routeChoice) {
 
 		a.s.cfg.Log.Info("outbound hook chose route", "registration", reg, "queue_id", a.l.QueueID,
 			"recipient", a.logAddress(k), "route", c.name, "override", c.override)
+
+		o, _ := queuewire.DecodeRouteOverride(c.override)
+		if r, known := a.g.routes[c.name]; known && o.TLS != "" && queuewire.TLSRank(o.TLS) < tlsRank(r) {
+			a.s.cfg.Log.Warn("outbound hook lowered the TLS requirement", "registration", reg, "queue_id", a.l.QueueID,
+				"recipient", a.logAddress(k), "route", c.name, "before", tlsRankName(tlsRank(r)), "after", o.TLS)
+		}
 	}
 }
 

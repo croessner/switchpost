@@ -64,7 +64,11 @@ func (s *session) aliasDomains() map[string]string {
 // copies are the transaction's automatic blind copies; none on a
 // prepared input.
 func (s *session) copies(ctx context.Context) ([]cleanupwire.Recipient, bool) {
-	if s.prepared {
+	hidden := func(r cleanupwire.Recipient) bool {
+		return slices.ContainsFunc(r.Via, func(v queuewire.Via) bool { return v.Hidden })
+	}
+
+	if s.prepared || len(s.rcpts) > 0 && !slices.ContainsFunc(s.rcpts, func(r cleanupwire.Recipient) bool { return !hidden(r) }) {
 		return nil, true
 	}
 

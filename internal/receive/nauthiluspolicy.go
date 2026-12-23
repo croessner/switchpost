@@ -54,18 +54,31 @@ func (n *nauthilusEntry) call(ctx context.Context, req extRequest) (extResult, e
 
 	// A DENY stays effective with obligations; any other effect with an
 	// obligation is blocked (temporary failure).
+	res := extResult{decision: []any{"decision_id", printableID(d.DecisionID), "effect", d.Effect, "obligations", d.Obligations}}
+
 	switch {
 	case d.Effect == nauthilus.EffectDeny:
-		return extResult{action: nauthilusDeny}, nil
+		res.action = nauthilusDeny
 	case d.Obligations > 0:
-		return extResult{}, errObligation
+		return extResult{}, fmt.Errorf("%w (decision %s)", errObligation, printableID(d.DecisionID))
 	case d.Effect == nauthilus.EffectPermit:
-		return extResult{action: nauthilusPermit}, nil
+		res.action = nauthilusPermit
 	case d.Effect == nauthilus.EffectNotApplicable:
-		return extResult{action: nauthilusNotApplicable}, nil
+		res.action = nauthilusNotApplicable
 	default: // indeterminate: always a temporary failure
-		return extResult{action: "defer"}, nil
+		res.action = "defer"
 	}
+
+	return res, nil
+}
+
+// printableID is an ID of another service as far as a log takes it.
+func printableID(v string) string {
+	if len(v) > 128 || strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return "invalid"
+	}
+
+	return v
 }
 
 func (n *nauthilusEntry) request(req extRequest) nauthilus.PolicyRequest {

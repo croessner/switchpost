@@ -37,7 +37,7 @@ func (r *reloader) control() *manage.Control[Candidate] {
 		},
 		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
 		Trusts:   func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
-		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
+		Judge: func(ctx context.Context, n Candidate) (manage.ConfigPlan, error) {
 			routes, bound, err := r.routes(n)
 			closeRelays(routes)
 
@@ -45,7 +45,11 @@ func (r *reloader) control() *manage.Control[Candidate] {
 				return manage.ConfigPlan{}, err
 			}
 
-			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "deliver", r.o.Instance, bound, manage.RenewsTLS(r.o.Gen, r.fixedTLS()...)), nil
+			plan := manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "deliver", r.o.Instance, bound, manage.RenewsTLS(r.o.Gen, r.fixedTLS()...))
+			findings, err := r.review.Findings(ctx, n.Config.Instances[r.o.Instance], n.Gen, plan.Generation)
+			plan.Findings = manage.Findings(findings)
+
+			return plan, err
 		},
 		Build: r.build, Changed: r.o.Reloaded, Draining: r.svc.gens.Draining,
 		Bounds: func(c Candidate) config.ReloadBounds { return manage.Bounds(c.Gen) },

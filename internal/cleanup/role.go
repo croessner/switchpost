@@ -244,7 +244,7 @@ func (r *reloader) control() *manage.Control[Candidate] {
 		},
 		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
 		Trusts:   func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
-		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
+		Judge: func(ctx context.Context, n Candidate) (manage.ConfigPlan, error) {
 			bound := fixedChanges(r.o.Config, n.Config)
 			// The scrape listener's TLS profile is outside the cleanup view
 			// but serves this process: a change to it needs a restart too.
@@ -252,7 +252,11 @@ func (r *reloader) control() *manage.Control[Candidate] {
 				bound = append(bound, "prometheus.tls_profile_ref")
 			}
 
-			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "cleanup", r.o.Instance, bound, nil), nil
+			plan := manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "cleanup", r.o.Instance, bound, nil)
+			findings, err := r.review.Findings(ctx, n.Config, n.Gen, plan.Generation)
+			plan.Findings = manage.Findings(findings)
+
+			return plan, err
 		},
 		Build: r.build, Changed: r.o.Reloaded, Draining: r.svc.gens.Draining,
 		Bounds: func(c Candidate) config.ReloadBounds { return manage.Bounds(c.Gen) },

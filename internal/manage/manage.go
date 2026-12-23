@@ -56,6 +56,16 @@ type ConfigPlan struct {
 	Findings []ConfigFinding `json:"findings,omitempty"`
 }
 
+// Findings are the findings of a role's config.check bindings for a plan.
+func Findings[F ~struct{ Binding, Finding, Path, Reason string }](in []F) []ConfigFinding {
+	out := make([]ConfigFinding, 0, len(in))
+	for _, f := range in {
+		out = append(out, ConfigFinding(f))
+	}
+
+	return out
+}
+
 // ConfigFinding is one verified config.check suggestion: a granted
 // finding key at a path of the candidate.
 type ConfigFinding struct {

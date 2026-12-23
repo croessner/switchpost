@@ -48,3 +48,20 @@ func TestHandoffFacts(t *testing.T) {
 		t.Errorf("lifetimes %v", s.rcpts)
 	}
 }
+
+// TestHandoffCopy: an automatic copy another instance hands over stays one: hidden, and
+// not copied again.
+func TestHandoffCopy(t *testing.T) {
+	s := newSession(&Policy{Rules: &rules{bcc: []bccRule{{id: "all"}}}}, "192.0.2.1", false)
+	s.rcpts = []cleanupwire.Recipient{{Original: "archive@example.test", Effective: "archive@example.test"}}
+
+	(&handoffSession{s: s}).lifetime(0, &relayv1.Recipient{Address: "archive@example.test", Hidden: true})
+
+	if v := s.rcpts[0].Via; len(v) != 1 || !v[0].Hidden || !queuewire.ValidVias(v) {
+		t.Errorf("path %+v", v)
+	}
+
+	if c, ok := s.copies(t.Context()); !ok || len(c) != 0 {
+		t.Errorf("copied again: %v %t", c, ok)
+	}
+}

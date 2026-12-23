@@ -408,6 +408,14 @@ func sourceOf(b *relayv1.Begin) *queuewire.Accepted {
 // lifetime ends the recipients RCPT added since before when the time the source had
 // left for them is over.
 func (h *handoffSession) lifetime(before int, r *relayv1.Recipient) {
+	// An automatic copy stays one here: no report about it leaves, nobody else on
+	// the message learns of it, and it is not copied again.
+	if r.GetHidden() {
+		for i := before; i < len(h.s.rcpts); i++ {
+			h.s.rcpts[i].Via = []queuewire.Via{{Origin: queuewire.NoOrigin, Address: r.GetAddress(), Rule: "bcc", RuleID: "handoff", Hidden: true}}
+		}
+	}
+
 	if r.GetRemainingMs() <= 0 {
 		return
 	}

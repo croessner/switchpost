@@ -73,6 +73,8 @@ type nativeCall struct {
 // bounce"), so an adapter decides only the action.
 type extResult struct {
 	action string
+	// decision is the policy service's own record of the decision, for the log.
+	decision []any
 	// mechanisms is a Lua restrict result at auth_capabilities.
 	mechanisms []string
 }
@@ -186,7 +188,7 @@ func (e *extEntry) observeInline(ctx context.Context, b *budget, log *slog.Logge
 		return
 	}
 
-	log.Info("stage entry observed", "stage", req.stage, "rule", id, "kind", e.ext.kind(), "intended", res.action)
+	log.Info("stage entry observed", append([]any{"stage", req.stage, "rule", id, "kind", e.ext.kind(), "intended", res.action}, res.decision...)...)
 }
 
 // ref names the configured filter, hook, policy or script behind the entry.
@@ -218,6 +220,10 @@ func (e *extEntry) run(ctx context.Context, log *slog.Logger, id string, req ext
 		log.Warn("stage entry failed", "stage", req.stage, "rule", id, "kind", e.ext.kind(), "ref", e.ref(), "action", "defer", "error", err)
 
 		return extResult{action: "defer"}
+	}
+
+	if len(res.decision) > 0 {
+		log.Info("policy decision", append([]any{"stage", req.stage, "rule", id, "ref", e.ref(), "result", res.action}, res.decision...)...)
 	}
 
 	if o, ok := e.overrides[res.action]; ok {

@@ -319,8 +319,12 @@ func (r *role) control() *manage.Control[Candidate] {
 		},
 		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
 		Trusts:   func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
-		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
-			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "receive", r.o.Instance, restartBound(r.o, n), manage.RenewsTLS(r.o.Gen)), nil
+		Judge: func(ctx context.Context, n Candidate) (manage.ConfigPlan, error) {
+			plan := manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "receive", r.o.Instance, restartBound(r.o, n), manage.RenewsTLS(r.o.Gen))
+			findings, err := r.review.Findings(ctx, n.Config, n.Gen, plan.Generation)
+			plan.Findings = manage.Findings(findings)
+
+			return plan, err
 		},
 		Build: r.build, Changed: r.o.Reloaded, Draining: r.gens.draining,
 		Bounds: func(c Candidate) config.ReloadBounds { return manage.Bounds(c.Gen) },

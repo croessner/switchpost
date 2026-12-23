@@ -90,6 +90,17 @@ func tlsRank(r Route) int {
 	}
 }
 
+// tlsRankName is the draft's name of a requirement.
+func tlsRankName(rank int) string {
+	for _, n := range []string{"none", "opportunistic", "required", "verified"} {
+		if queuewire.TLSRank(n) == rank {
+			return n
+		}
+	}
+
+	return ""
+}
+
 // checkOverride reports why route r cannot take o, "" when it can.
 func checkOverride(r Route, o queuewire.RouteOverride) string {
 	rank := queuewire.TLSRank(o.TLS)
