@@ -25,21 +25,24 @@ type hookCounters struct {
 	greeted    time.Time
 	firstDelay int64 // milliseconds; -1 before the first command
 	inContent  bool  // the last reply was the 354 of DATA
+	answered   bool  // the last reply ended the content of DATA
 }
 
-// count follows the replies of the session.
-func (c *hookCounters) count(verb string, code int, took time.Duration) {
+// count follows the replies of the session; final is the one that answers a
+// message's content.
+func (c *hookCounters) count(verb string, code int, took time.Duration, final bool) {
 	if verb == "CONNECT" {
 		c.greeted, c.firstDelay = time.Now(), -1
 
 		return
 	}
 
-	// The final reply after 354 belongs to the DATA command already counted.
-	final := c.inContent && verb == "DATA"
-	c.inContent = verb == "DATA" && code == 354
+	// The replies after 354 belong to the DATA command already counted, on
+	// LMTP one per recipient.
+	more := verb == "DATA" && code != 354 && (c.inContent || c.answered)
+	c.inContent, c.answered = verb == "DATA" && code == 354, more
 
-	if !final {
+	if !more {
 		if c.commands++; c.commands == 1 && !c.greeted.IsZero() {
 			c.firstDelay = max(time.Since(c.greeted)-took, 0).Milliseconds()
 		}
@@ -62,7 +65,7 @@ func (c *hookCounters) outcome(verb string, ok, final bool) {
 	case final && !ok:
 		c.rejected++
 	case !ok:
-	case final, verb == "BDAT":
+	case final:
 		c.accepted++
 	case verb == "RSET":
 		c.rsets++

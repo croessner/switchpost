@@ -1028,8 +1028,11 @@ func (s *session) Data(ctx context.Context, body io.Reader) smtp.DataResult {
 func (s *session) replied(verb string, code int, took time.Duration) {
 	s.tel.reply(timing.With(context.Background(), s.trace), s.listener, verb, code, took)
 
+	// The reply to a chunk before the last one comes while Data still runs.
+	final := (verb == "DATA" || verb == "BDAT") && code != 354 && !s.dataStart.IsZero() && !s.receiving
+
 	if s.hooks != nil {
-		s.hooks.counters.count(verb, code, took)
+		s.hooks.counters.count(verb, code, took, final)
 	}
 
 	if verb == "MAIL" && code/100 != 2 {
@@ -1041,8 +1044,7 @@ func (s *session) replied(verb string, code int, took time.Duration) {
 		s.opened = time.Time{}
 	}
 
-	// The reply to a chunk before the last one comes while Data still runs.
-	if (verb == "DATA" || verb == "BDAT") && code != 354 && !s.dataStart.IsZero() && !s.receiving {
+	if final {
 		s.tel.data(s.listener, time.Since(s.dataStart), code, s.dataBytes)
 		s.dataStart = time.Time{}
 		s.trace.Set("switchpost.reply_class", replyClass(code))

@@ -896,3 +896,25 @@ func (d reverseDNS) Addrs(_ context.Context, host string) (dnsres.Addrs, error) 
 
 	return dnsres.Addrs{}, errors.New("no answer")
 }
+
+// TestHookCounters: chunks and the replies of LMTP count one message, and a
+// refused content one rejection.
+func TestHookCounters(t *testing.T) {
+	type reply struct {
+		verb  string
+		code  int
+		final bool
+	}
+
+	c := &hookCounters{}
+	for _, r := range []reply{
+		{"CONNECT", 220, false}, {"LHLO", 250, false}, {"MAIL", 250, false}, {"DATA", 354, false}, {"DATA", 250, true}, {"DATA", 451, false}, // two recipients
+		{"MAIL", 250, false}, {"BDAT", 250, false}, {"BDAT", 250, false}, {"BDAT", 250, true}, {"MAIL", 250, false}, {"DATA", 354, false}, {"DATA", 550, true}, {"NOPE", 500, false},
+	} {
+		c.count(r.verb, r.code, 0, r.final)
+	}
+
+	if c.commands != 10 || c.transactions != 3 || c.accepted != 2 || c.rejected != 1 || c.errors != 3 || c.invalid != 1 {
+		t.Errorf("%+v", c)
+	}
+}
