@@ -1,7 +1,6 @@
 package receive
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"net/netip"
@@ -10,9 +9,10 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/testlog"
 )
 
-func testRules(t *testing.T, mutate func(*config.Instance)) (*rules, *bytes.Buffer) {
+func testRules(t *testing.T, mutate func(*config.Instance)) (*rules, *testlog.Buffer) {
 	t.Helper()
 
 	ic := config.Instance{
@@ -37,7 +37,7 @@ func testRules(t *testing.T, mutate func(*config.Instance)) (*rules, *bytes.Buff
 		mutate(&ic)
 	}
 
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 
 	lk, err := openLookups("mx", ic, nil)
 	if err != nil {

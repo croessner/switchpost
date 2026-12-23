@@ -1,7 +1,6 @@
 package receive
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -22,6 +21,7 @@ import (
 	"github.com/croessner/switchpost/internal/nauthilus/nauthilustest"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
+	"github.com/croessner/switchpost/internal/testlog"
 	"github.com/croessner/switchpost/internal/testpki"
 )
 
@@ -92,7 +92,7 @@ func plain(user, pass string) string {
 // authPipeline runs the pipeline with an implicit-TLS submission listener
 // "s465" (PLAIN only), a STARTTLS-required one "s587" (all four) and the
 // MX listener, with fake Nauthilus paths. Logs go to the returned buffer.
-func authPipeline(t *testing.T, clientAuth string, mutate func(*config.Instance)) (map[string]string, *testpki.CA, *fakePaths, *bytes.Buffer) {
+func authPipeline(t *testing.T, clientAuth string, mutate func(*config.Instance)) (map[string]string, *testpki.CA, *fakePaths, *testlog.Buffer) {
 	t.Helper()
 
 	addrs, ca, f, logs, _ := authPipelineStore(t, clientAuth, mutate)
@@ -101,7 +101,7 @@ func authPipeline(t *testing.T, clientAuth string, mutate func(*config.Instance)
 }
 
 // authPipelineStore is authPipeline that also returns the store.
-func authPipelineStore(t *testing.T, clientAuth string, mutate func(*config.Instance)) (map[string]string, *testpki.CA, *fakePaths, *bytes.Buffer, *filestore.Store) {
+func authPipelineStore(t *testing.T, clientAuth string, mutate func(*config.Instance)) (map[string]string, *testpki.CA, *fakePaths, *testlog.Buffer, *filestore.Store) {
 	t.Helper()
 
 	ca, profiles := tlsProfiles(t, clientAuth)
@@ -116,13 +116,9 @@ func authPipelineStore(t *testing.T, clientAuth string, mutate func(*config.Inst
 		"lookup:anna@example.org":   {Result: nauthilus.OK, Account: "u-anna-org", Cause: nauthilus.CauseOK},
 	}}
 
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 
-	var mu sync.Mutex
-
-	logLocks.Store(&logs, &mu)
-
-	log := slog.New(slog.NewTextHandler(&lockedWriter{w: &logs, mu: &mu}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	addrs, st := pipelineOpts(t, func(ic *config.Instance) {
 		ic.Listeners = map[string]config.Listener{
@@ -147,18 +143,6 @@ func authPipelineStore(t *testing.T, clientAuth string, mutate func(*config.Inst
 	})
 
 	return addrs, ca, f, &logs, st
-}
-
-type lockedWriter struct {
-	w  *bytes.Buffer
-	mu *sync.Mutex
-}
-
-func (l *lockedWriter) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.w.Write(p)
 }
 
 // ehlo sends EHLO and returns every reply line.
@@ -259,7 +243,7 @@ func TestSubmissionAuthentication(t *testing.T) {
 
 // checkFactsAndLogs checks the last password check's facts and that the
 // log holds outcomes but no credential or user name.
-func checkFactsAndLogs(t *testing.T, f *fakePaths, logs *bytes.Buffer) {
+func checkFactsAndLogs(t *testing.T, f *fakePaths, logs *testlog.Buffer) {
 	t.Helper()
 
 	f.mu.Lock()
@@ -304,25 +288,11 @@ func linesWith(log, text string) string {
 	return out.String()
 }
 
-// logLocks holds the mutex that guards each pipeline's log buffer, so a
-// test can read the buffer while the roles still write to it.
-var logLocks sync.Map // *bytes.Buffer → *sync.Mutex
-
-// logText reads a log buffer under its writer's lock.
-func logText(logs *bytes.Buffer) string {
-	if mu, ok := logLocks.Load(logs); ok {
-		mu.(*sync.Mutex).Lock()
-		defer mu.(*sync.Mutex).Unlock()
-	}
-
-	return logs.String()
-}
-
-func waitLog(t *testing.T, logs *bytes.Buffer, s string) {
+func waitLog(t *testing.T, logs *testlog.Buffer, s string) {
 	t.Helper()
 
 	for range 100 {
-		if strings.Contains(logText(logs), s) {
+		if strings.Contains(logs.String(), s) {
 			return
 		}
 

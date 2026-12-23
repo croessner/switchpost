@@ -1,7 +1,6 @@
 package credfile
 
 import (
-	"bytes"
 	"crypto/tls"
 	"log/slog"
 	"net"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/testlog"
 	"github.com/croessner/switchpost/internal/testpki"
 )
 
@@ -113,7 +113,7 @@ func TestCertificatesRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 
 	now := time.Now()
 	c.now, c.log = func() time.Time { return now }, slog.New(slog.NewTextHandler(&logs, nil))

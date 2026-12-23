@@ -15,6 +15,7 @@ import (
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/service"
+	"github.com/croessner/switchpost/internal/testlog"
 )
 
 func gaugeText(t *testing.T, tel *telemetry) string {
@@ -77,7 +78,7 @@ func TestDeletionGauges(t *testing.T) {
 // TestMetricsFileFailure (M3.6 WP-5): a metrics file that cannot be
 // written is reported once, not at every interval, and its recovery once.
 func TestMetricsFileFailure(t *testing.T) {
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 
 	tel := newTelemetry(slog.New(slog.NewTextHandler(&logs, nil)), nil)
 	dir := t.TempDir()
@@ -139,7 +140,7 @@ func TestTelemetryBoundedLabels(t *testing.T) {
 // failed read keeps the last values and the last sample time, with one
 // warning and one recovery note.
 func TestInventoryGauges(t *testing.T) {
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	tel := newTelemetry(slog.New(slog.NewTextHandler(&logs, nil)), nil)
@@ -265,7 +266,7 @@ func TestInventoryWithoutDeletion(t *testing.T) {
 // logged at error level and counted by route, naming the job and the
 // recipient index only; the delivery outcome line marks the copy.
 func TestTelemetryCopyFailed(t *testing.T) {
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 
 	tel := newTelemetry(slog.New(slog.NewTextHandler(&logs, nil)), nil)
 	tel.copyFailed(queue.CopyFailure{Seq: 4, QID: "Q1", Recipient: 1, Route: "archive", Code: 550, Enhanced: "5.1.1", Reason: "rcpt.refused", At: time.Unix(1_000_000, 0)})

@@ -599,12 +599,12 @@ func TestLuaCalls(t *testing.T) {
 	for _, stage := range []string{"tls_ready", "reset", "disconnect"} {
 		waitLog(t, logs, `msg="stage entry observed" stage=`+stage)
 
-		if !strings.Contains(logText(logs), `msg="stage entry observed" stage=`+stage) {
-			t.Fatalf("no %s notice:\n%s", stage, logText(logs))
+		if !strings.Contains(logs.String(), `msg="stage entry observed" stage=`+stage) {
+			t.Fatalf("no %s notice:\n%s", stage, logs.String())
 		}
 	}
 
-	if strings.Contains(logText(logs), "stage entry failed") {
+	if strings.Contains(logs.String(), "stage entry failed") {
 		t.Fatal("a notice saw the wrong reason")
 	}
 }

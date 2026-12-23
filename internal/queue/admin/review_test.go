@@ -3,7 +3,6 @@
 package admin
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -18,6 +17,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/testlog"
 )
 
 // Malformed selections, the audit
@@ -91,7 +91,7 @@ func TestStaleBetweenInspectAndHold(t *testing.T) {
 
 // The audit record is written even when logging.level is error.
 func TestAuditBelowLogLevel(t *testing.T) {
-	var logs, audit bytes.Buffer
+	var logs, audit testlog.Buffer
 
 	st := &fakeStore{jobs: map[string]queue.Job{"Q1": testJob()}}
 	s := &Server{

@@ -24,6 +24,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/testlog"
 )
 
 // fakeStore holds jobs in memory and applies holds with the store's own
@@ -218,13 +219,13 @@ type harness struct {
 	store *fakeStore
 	cfg   *fakeConfig
 	h     http.Handler
-	logs  *bytes.Buffer
+	logs  *testlog.Buffer
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 
 	st := &fakeStore{jobs: map[string]queue.Job{"Q1": testJob()}}
 	cfg := &fakeConfig{plan: ConfigPlan{Generation: "1", Changed: []string{}, Restart: []string{}}}
@@ -653,7 +654,7 @@ func TestSocketRefusesPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var logs bytes.Buffer
+	var logs testlog.Buffer
 
 	s := &Server{Store: &fakeStore{}, Log: slog.New(slog.NewTextHandler(&logs, nil)), Grants: map[uint32][]string{self + 1: {PermInspect}}}
 

@@ -274,7 +274,7 @@ func TestSoftBounceAuth(t *testing.T) {
 	expect(t, d.cmd("AUTH OAUTHBEARER "+base64.StdEncoding.EncodeToString([]byte("n,,\x01auth=Bearer tok-bad\x01\x01"))), "334 ")
 	expect(t, d.cmd("AQ=="), "454 4.7.0")
 
-	if l := logText(logs); !strings.Contains(l, "authentication failed") || !strings.Contains(l, "soft_bounce=true") {
+	if l := logs.String(); !strings.Contains(l, "authentication failed") || !strings.Contains(l, "soft_bounce=true") {
 		t.Fatalf("log:\n%s", l)
 	}
 }

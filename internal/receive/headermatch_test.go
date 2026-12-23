@@ -1,18 +1,18 @@
 package receive
 
 import (
-	"bytes"
 	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/lookup"
+	"github.com/croessner/switchpost/internal/testlog"
 )
 
 // headerReplies runs the stage of ic on a header section and returns the
 // reply code, 0 for none.
-func headerReplies(t *testing.T, ic config.Instance, maps map[string]lookup.Map) (func(sessionFacts, string) int, *bytes.Buffer) {
+func headerReplies(t *testing.T, ic config.Instance, maps map[string]lookup.Map) (func(sessionFacts, string) int, *testlog.Buffer) {
 	t.Helper()
 
 	r, logs := testRules(t, nil)

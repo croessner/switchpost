@@ -1,7 +1,6 @@
 package role
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -12,6 +11,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/dsn"
+	"github.com/croessner/switchpost/internal/testlog"
 )
 
 // TestHoldWatch (M13.1): the area's thresholds by number, size and age; a
@@ -20,7 +20,7 @@ import (
 // at once when it fails; an unreadable inventory says nothing.
 func TestHoldWatch(t *testing.T) {
 	var (
-		log     bytes.Buffer
+		log     testlog.Buffer
 		inv     queue.Inventory
 		fail    error
 		notices []dsn.HoldNotice

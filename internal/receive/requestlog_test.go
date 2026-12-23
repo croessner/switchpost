@@ -1,21 +1,20 @@
 package receive
 
 import (
-	"bytes"
 	"encoding/json"
 	"log/slog"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/testlog"
 )
 
 // TestRequestLog (M16.4): every RCPT and every message leaves one line that says who
 // asked, for what, and with which answer, the envelope as it was sent; a refusal
 // before RCPT has its own, and the end of the session is noted.
 func TestRequestLog(t *testing.T) {
-	logs := &bytes.Buffer{}
+	logs := &testlog.Buffer{}
 	logger := pipelineLog(logs)
 
 	addrs, _ := pipelineOpts(t, func(ic *config.Instance) {
@@ -37,7 +36,7 @@ func TestRequestLog(t *testing.T) {
 
 	lines := map[string][]map[string]any{}
 
-	for l := range strings.Lines(logText(logs)) {
+	for l := range strings.Lines(logs.String()) {
 		var v map[string]any
 		if err := json.Unmarshal([]byte(l), &v); err != nil {
 			t.Fatal(err)
@@ -75,16 +74,12 @@ func TestRequestLog(t *testing.T) {
 	check(lines["message"][0], map[string]any{"queue_id": qid, "from": "Mixed.Case@example.org", "recipients": 1.0, "code": 250.0, "reply": "Queued as " + qid})
 	check(lines["session ended"][0], map[string]any{"messages": 1.0, "reason": nil})
 
-	if strings.Contains(logText(logs), "private words") {
+	if strings.Contains(logs.String(), "private words") {
 		t.Error("the log holds content")
 	}
 }
 
 // pipelineLog writes JSON lines to b, which waitLog and logText read.
-func pipelineLog(b *bytes.Buffer) *slog.Logger {
-	var mu sync.Mutex
-
-	logLocks.Store(b, &mu)
-
-	return slog.New(slog.NewJSONHandler(&lockedWriter{w: b, mu: &mu}, nil))
+func pipelineLog(b *testlog.Buffer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(b, nil))
 }

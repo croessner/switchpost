@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/metrics"
+	"github.com/croessner/switchpost/internal/testlog"
 )
 
 // foreignReport is the example of RFC 8460 Appendix B, shortened.
@@ -70,7 +71,7 @@ func sendReport(r *Receiver, typ string, body []byte) int {
 // TestReceiveReports (M12.4): a report about an own domain is kept once and
 // summed up in the log; anything else is refused and leaves no file.
 func TestReceiveReports(t *testing.T) {
-	var log bytes.Buffer
+	var log testlog.Buffer
 
 	dir := filepath.Join(t.TempDir(), "in[box") // no pattern
 	clk := &clock{t: day0}
