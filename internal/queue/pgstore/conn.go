@@ -48,6 +48,8 @@ type Config struct {
 	// Quotas are the instance's admission quotas, charged in the release
 	// transaction (M3.4 WP-8b).
 	Quotas []queue.QuotaProfile
+	// Hold bounds the messages held at acceptance (M13.1).
+	Hold queue.HoldLimits
 	// CopyEnded, when set, learns of every automatic copy that Expire
 	// ends, after the transaction that ended it committed (ARCHITECTURE
 	// "Archive copies and role-specific controls").

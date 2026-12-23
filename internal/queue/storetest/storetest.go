@@ -38,6 +38,8 @@ type Env struct {
 	MaxBytes int64
 	// Quotas are the admission quotas the store charges (M3.4 WP-8b).
 	Quotas []queue.QuotaProfile
+	// Hold bounds the messages held at acceptance (M13.1).
+	Hold queue.HoldLimits
 	// CopyEnded receives the automatic copies Expire ends; the suite
 	// sets it, and the backend passes it to the store.
 	CopyEnded func(queue.EndedCopy)
@@ -71,6 +73,7 @@ func Run(t *testing.T, b Backend) {
 		{"publish", testPublish, Env{}},
 		{"publish refuses wrong data", testPublishRefusals, Env{}},
 		{"publish keeps the account", testPublishAccount, Env{}},
+		{"a hold at acceptance", testAcceptHold, Env{Hold: queue.HoldLimits{MaxMessages: 2, MaxBytes: 1000}}},
 		{"a repeated prepared copy keeps its first queue ID", testCopyReplay, Env{}},
 		{"concurrent publications of one prepared copy release one", testCopyRace, Env{}},
 		{"the receipt of a prepared copy follows its latest grant", testCopyRenewed, Env{}},

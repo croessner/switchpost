@@ -55,6 +55,8 @@ type Config struct {
 	// Quotas are the instance's admission quotas, charged with each
 	// release (M3.4 WP-8b).
 	Quotas []queue.QuotaProfile
+	// Hold bounds the messages held at acceptance (M13.1).
+	Hold queue.HoldLimits
 	// CopyEnded, when set, learns of every automatic copy that Expire
 	// ends (ARCHITECTURE "Archive copies and role-specific controls");
 	// it is called after Expire released the store's lock.
@@ -558,6 +560,10 @@ func (s *Store) Publish(acc queue.AcceptanceID, env queue.Envelope, length int64
 		return first, err
 	}
 
+	if !s.holdable(&env, length) {
+		return "", queue.ErrHoldFull
+	}
+
 	charges, err := s.admit(env, now)
 	if err != nil {
 		return "", err
@@ -597,6 +603,25 @@ func (s *Store) Publish(acc queue.AcceptanceID, env queue.Envelope, length int64
 	}
 
 	return queue.QueueID(a.QID), nil
+}
+
+// holdable reports room in the hold area for a message held at acceptance.
+// s.mu is held.
+func (s *Store) holdable(env *queue.Envelope, length int64) bool {
+	if env.Hold == nil {
+		return true
+	}
+
+	var messages, bytes int64
+
+	for _, j := range s.st.Jobs {
+		if slices.ContainsFunc(j.Rcpts, RecipientInfo.Held) {
+			messages++
+			bytes += j.Len
+		}
+	}
+
+	return s.cfg.Hold.Admits(messages, bytes, length)
 }
 
 // replayed answers a prepared copy that has a receipt. A later expiry is

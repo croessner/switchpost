@@ -478,6 +478,12 @@ func (s *state) applyRelease(r *record) error {
 
 	for i := range j.Rcpts {
 		j.Rcpts[i] = RecipientInfo{State: queue.StateReady, Due: r.AcceptedAt, Expires: r.Expires}
+
+		if r.Env.Hold != nil {
+			if _, err := j.Rcpts[i].Hold(queue.LockQuarantine, r.AcceptedAt); err != nil {
+				return err
+			}
+		}
 	}
 
 	for _, i := range r.Expand {

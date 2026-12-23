@@ -1282,17 +1282,24 @@ func (s *Store) Job(ctx context.Context, qid queue.QueueID) (queue.Job, bool, er
 	err := s.inTx(ctx, "job", func(tx pgx.Tx) error {
 		var acc, exp int64
 
-		var reportOf string
+		var reportOf, hold string
 
-		err := tx.QueryRow(ctx, `SELECT acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, content_released, COALESCE(env_account, ''), COALESCE(env_sender, ''), require_tls, COALESCE(env_ret, ''), COALESCE(env_envid, ''), COALESCE(report_of, ''), smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class, trace, provenance
+		err := tx.QueryRow(ctx, `SELECT acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, content_released, COALESCE(env_account, ''), COALESCE(env_sender, ''), require_tls, COALESCE(env_ret, ''), COALESCE(env_envid, ''), COALESCE(report_of, ''), smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class, trace, provenance, COALESCE(hold, '')
 			FROM sp_job WHERE namespace = $1 AND qid = $2`, s.cfg.Namespace, string(qid)).Scan(
-			&j.Acc, &j.Env.From, &j.Env.EightBit, &j.Len, &j.Sum, &acc, &exp, &j.MaxAttempts, &j.ContentReleased, &j.Env.Account, &j.Env.Sender, &j.Env.RequireTLS, &j.Env.Ret, &j.Env.EnvID, &reportOf, &j.Env.SMTPUTF8, &j.Env.UTF8Header, &j.Env.TLSOptional, &j.Env.RedirectInput, &j.Env.Prepared, &j.Env.RedirectMarker, &j.Env.RedirectRoute, &j.Env.ReturnRoutes, &j.Env.ForwardRoutes, &j.Env.ReturnBindings, &j.Env.DKIM2, &j.Env.Class, &j.Env.Trace, &j.Env.Provenance)
+			&j.Acc, &j.Env.From, &j.Env.EightBit, &j.Len, &j.Sum, &acc, &exp, &j.MaxAttempts, &j.ContentReleased, &j.Env.Account, &j.Env.Sender, &j.Env.RequireTLS, &j.Env.Ret, &j.Env.EnvID, &reportOf, &j.Env.SMTPUTF8, &j.Env.UTF8Header, &j.Env.TLSOptional, &j.Env.RedirectInput, &j.Env.Prepared, &j.Env.RedirectMarker, &j.Env.RedirectRoute, &j.Env.ReturnRoutes, &j.Env.ForwardRoutes, &j.Env.ReturnBindings, &j.Env.DKIM2, &j.Env.Class, &j.Env.Trace, &j.Env.Provenance, &hold)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 
 		if err != nil {
 			return err
+		}
+
+		if hold != "" {
+			j.Env.Hold = &queue.AcceptHold{}
+			if err := json.Unmarshal([]byte(hold), j.Env.Hold); err != nil {
+				return err
+			}
 		}
 
 		if reportOf != "" {

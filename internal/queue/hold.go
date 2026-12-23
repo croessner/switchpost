@@ -5,7 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Hold locks (ARCHITECTURE §5 "Confirmed hold rule"). A recipient is held
@@ -15,10 +18,47 @@ import (
 const (
 	// LockIntegrity is set when the stored content failed its checksum.
 	LockIntegrity = "integrity"
+	// LockQuarantine is set at acceptance (AcceptHold).
+	LockQuarantine = "quarantine"
 	// MaxLocks bounds the locks of one recipient.
 	MaxLocks   = 8
 	maxLockLen = 64
 )
+
+// AcceptHold says who held a message at its acceptance and why.
+type AcceptHold struct {
+	// Source is the rule or filter, such as "milter:rspamd".
+	Source string `json:"source"`
+	// Reason is the filter's or operator's text, for people only.
+	Reason string `json:"reason,omitempty"`
+}
+
+// MaxHoldText bounds each text of an AcceptHold.
+const MaxHoldText = 256
+
+// Valid reports printable texts within the bounds and a named source.
+func (h *AcceptHold) Valid() bool {
+	if h == nil {
+		return true
+	}
+
+	bad := func(s string) bool {
+		return len(s) > MaxHoldText || !utf8.ValidString(s) || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
+	}
+
+	return h.Source != "" && !bad(h.Source) && !bad(h.Reason)
+}
+
+// HoldLimits bound what is held at acceptance; zero values bound nothing. A
+// hold of mail already accepted is never refused.
+type HoldLimits struct {
+	MaxMessages, MaxBytes int64
+}
+
+// Admits reports room for one more message of size bytes beside those held.
+func (l HoldLimits) Admits(messages, bytes, size int64) bool {
+	return (l.MaxMessages <= 0 || messages < l.MaxMessages) && (l.MaxBytes <= 0 || bytes+size <= l.MaxBytes)
+}
 
 // ReasonHeld is the result reason of an attempt that stopped before the
 // terminator because its recipient was held. For a held recipient the store

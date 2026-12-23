@@ -328,6 +328,10 @@ var schema = []string{
 	// Version 39 (M12.3): how an attempt's peer was found and secured
 	// (queue.Event.Evidence).
 	`ALTER TABLE sp_event ADD COLUMN IF NOT EXISTS evidence text NOT NULL DEFAULT ''`,
+
+	// Version 40 (M13.1): who held a job at its acceptance and why
+	// (queue.Envelope.Hold).
+	`ALTER TABLE sp_job ADD COLUMN IF NOT EXISTS hold text`,
 }
 
 // migrate creates or checks the schema under the migration lock.

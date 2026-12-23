@@ -13,7 +13,7 @@ func TestContract(t *testing.T) {
 		dir := t.TempDir()
 
 		return func() (queue.Store, error) {
-			s, err := Open(Config{Dir: dir, Clock: env.Clock, Retry: env.Retry, Rand: env.Rand, MaxMessages: env.MaxMessages, MaxBytes: env.MaxBytes, Quotas: env.Quotas, CopyEnded: env.CopyEnded})
+			s, err := Open(Config{Dir: dir, Clock: env.Clock, Retry: env.Retry, Rand: env.Rand, MaxMessages: env.MaxMessages, MaxBytes: env.MaxBytes, Hold: env.Hold, Quotas: env.Quotas, CopyEnded: env.CopyEnded})
 			if err != nil {
 				return nil, err
 			}

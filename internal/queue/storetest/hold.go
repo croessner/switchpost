@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"sync"
@@ -843,4 +844,92 @@ func (f *fixture) checkEventPages(qid queue.QueueID) {
 	if _, err := f.s.Events(f.ctx, "no-such-job", 0, 1); !errors.Is(err, queue.ErrNoJob) {
 		f.t.Fatalf("unknown job: %v", err)
 	}
+}
+
+// testAcceptHold (M13.1): a message held at its acceptance is there with its
+// lock and its reason from the first moment, also after a restart, and never
+// due. The hold area is bounded: what no longer fits is refused with nothing
+// published, while other mail and a later administrative hold go on. A
+// release lets the job run its whole lifetime.
+func testAcceptHold(f *fixture) {
+	t := f.t
+	held := func(n int) queue.Envelope {
+		e := envelope(n, "a")
+		e.Hold = &queue.AcceptHold{Source: "milter:scan", Reason: "looks bad"}
+
+		return e
+	}
+
+	_, qid := f.publish(held(2), body)
+	f.reopen()
+
+	j := f.job(qid)
+	if j.Env.Hold == nil || *j.Env.Hold != (queue.AcceptHold{Source: "milter:scan", Reason: "looks bad"}) {
+		t.Fatalf("hold %+v", j.Env.Hold)
+	}
+
+	for i, r := range j.Rcpts {
+		if !r.Held() || !slices.Equal(r.Locks, []string{queue.LockQuarantine}) || !r.Expires.IsZero() || r.Remaining <= 0 {
+			t.Errorf("recipient %d: %+v", i, r)
+		}
+	}
+
+	f.advance(1000 * time.Hour)
+	fullHoldArea(f, held)
+
+	if _, err := f.s.Lease(f.ctx, queue.Candidate{QID: qid, Route: "a", Rcpts: []int{0}}); !errors.Is(err, queue.ErrNotDue) {
+		t.Fatalf("a held recipient was leased: %v", err)
+	}
+
+	left := j.Rcpts[0].Remaining
+
+	f.release(qid, []int{0}, queue.LockQuarantine)
+
+	j = f.job(qid)
+	if r := j.Rcpts[0]; r.Held() || !r.Expires.Equal(f.now().Add(left)) || !j.Rcpts[1].Held() {
+		t.Fatalf("after the release: %+v", j.Rcpts)
+	}
+
+	f.leaseOf(qid, "a", 0)
+}
+
+// fullHoldArea fills the area beside the one message held and frees it.
+func fullHoldArea(f *fixture, held func(int) queue.Envelope) {
+	t := f.t
+
+	// By bytes, then by messages.
+	refuse := func(data []byte) {
+		t.Helper()
+
+		acc, _ := f.prepare()
+
+		n, sum, err := f.s.WriteContent(f.ctx, acc, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = f.s.Publish(f.ctx, acc, held(1), n, sum, policy)
+		is(t, "a full hold area", err, queue.ErrHoldFull)
+		is(t, "a full hold area", err, queue.ErrFull)
+
+		if err := f.s.Abort(f.ctx, acc, f.now()); err != nil {
+			t.Fatalf("nothing was published, yet the abort fails: %v", err)
+		}
+	}
+
+	refuse(bytes.Repeat([]byte("x"), 1000))
+
+	_, second := f.publish(held(1), body)
+	refuse(body)
+
+	_, plain := f.publish(envelope(1, "a"), body)
+	f.hold(plain, nil, "operator")
+
+	if inv, err := f.s.Inventory(f.ctx, f.now()); err != nil || inv.HeldMessages != 3 {
+		t.Fatalf("inventory %+v %v", inv, err)
+	}
+
+	f.release(plain, nil, "operator")
+	f.release(second, nil, queue.LockQuarantine)
+	f.publish(held(1), body)
 }

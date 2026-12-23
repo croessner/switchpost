@@ -596,9 +596,14 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 		reportOf = &v
 	}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO sp_job (namespace, qid, acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, env_account, env_sender, require_tls, env_ret, env_envid, report_of, smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class, trace, provenance)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)`,
-		ns, qid, string(acc), env.From, env.EightBit, length, sum, micro(now), micro(now.Add(policy.MaxAge)), policy.MaxAttempts, env.Account, env.Sender, env.RequireTLS, env.Ret, env.EnvID, reportOf, env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared, env.RedirectMarker, env.RedirectRoute, nonNil(env.ReturnRoutes), nonNil(env.ForwardRoutes), nonNil(env.ReturnBindings), env.DKIM2, env.Class, env.Trace, env.Provenance); err != nil {
+	hold, err := s.holdable(ctx, tx, env.Hold, length)
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO sp_job (namespace, qid, acc, env_from, eight_bit, len, sum, accepted_at, expires, max_attempts, env_account, env_sender, require_tls, env_ret, env_envid, report_of, smtputf8, utf8_header, tls_optional, redirect_input, prepared, redirect_marker, redirect_route, return_routes, forward_routes, return_bindings, dkim2, class, trace, provenance, hold)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''), $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)`,
+		ns, qid, string(acc), env.From, env.EightBit, length, sum, micro(now), micro(now.Add(policy.MaxAge)), policy.MaxAttempts, env.Account, env.Sender, env.RequireTLS, env.Ret, env.EnvID, reportOf, env.SMTPUTF8, env.UTF8Header, env.TLSOptional, env.RedirectInput, env.Prepared, env.RedirectMarker, env.RedirectRoute, nonNil(env.ReturnRoutes), nonNil(env.ForwardRoutes), nonNil(env.ReturnBindings), env.DKIM2, env.Class, env.Trace, env.Provenance, hold); err != nil {
 		return err
 	}
 
@@ -626,13 +631,57 @@ func (s *Store) release(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, 
 		return err
 	}
 
+	return s.settleRelease(ctx, tx, acc, qid, env, length)
+}
+
+// settleRelease ends the release: the acceptance's new state, the counters and a
+// hold at acceptance.
+func (s *Store) settleRelease(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID, qid string, env queue.Envelope, length int64) error {
+	ns := s.cfg.Namespace
+
 	if _, err := tx.Exec(ctx, `UPDATE sp_acceptance SET state = 'released', env_sum = $3 WHERE namespace = $1 AND acc = $2`, ns, string(acc), envSum(env)); err != nil {
 		return err
 	}
 
-	_, err := tx.Exec(ctx, `UPDATE sp_counter SET bytes = bytes + $2, prepared_bytes = prepared_bytes - $2 WHERE namespace = $1`, ns, length)
+	if _, err := tx.Exec(ctx, `UPDATE sp_counter SET bytes = bytes + $2, prepared_bytes = prepared_bytes - $2 WHERE namespace = $1`, ns, length); err != nil || env.Hold == nil {
+		return err
+	}
+
+	_, _, err := s.hold(ctx, tx, qid, nil, queue.LockQuarantine, false, "")
 
 	return err
+}
+
+// holdable encodes a hold at acceptance, once the hold area has room for it.
+// The namespace's counter row serializes the publications that check.
+func (s *Store) holdable(ctx context.Context, tx pgx.Tx, h *queue.AcceptHold, length int64) (*string, error) {
+	if h == nil {
+		return nil, nil //nolint:nilnil // not held
+	}
+
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM sp_counter WHERE namespace = $1 FOR UPDATE`, s.cfg.Namespace); err != nil {
+		return nil, err
+	}
+
+	var messages, bytes int64
+
+	if err := tx.QueryRow(ctx, `SELECT count(*), coalesce(sum(len), 0) FROM sp_job j WHERE j.namespace = $1 AND j.qid IN (SELECT qid FROM sp_recipient
+			WHERE namespace = $1 AND cardinality(locks) > 0 AND state NOT IN ('delivered', 'relayed', 'failed'))`, s.cfg.Namespace).Scan(&messages, &bytes); err != nil {
+		return nil, err
+	}
+
+	if !s.cfg.Hold.Admits(messages, bytes, length) {
+		return nil, queue.ErrHoldFull
+	}
+
+	b, err := json.Marshal(h)
+	if err != nil {
+		return nil, err
+	}
+
+	v := string(b)
+
+	return &v, nil
 }
 
 // discharge clears the report obligation of the recipients a generated

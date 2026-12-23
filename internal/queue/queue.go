@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -137,6 +138,9 @@ type Envelope struct {
 	// ServiceBytes is the size of the message as the service handed it over,
 	// before any change here.
 	ServiceBytes int64 `json:"service_bytes,omitempty"`
+	// Hold publishes every recipient held (M13.1): content, jobs and lock
+	// are one durable step, so nothing is due before the release.
+	Hold *AcceptHold `json:"hold,omitempty"`
 	// Report marks a delivery status notification the queue manager
 	// generated: Publish clears the report obligation of the named
 	// recipients in the same durable step, or publishes nothing (M3.5
@@ -518,6 +522,9 @@ var (
 	// ErrNoReport: the job owes no report (any more) or its content is gone.
 	ErrNoReport = errors.New("queue: no report pending")
 	ErrFull     = errors.New("queue: store capacity reached")
+	// ErrHoldFull refuses a publication that is to be held while the hold
+	// area is full; it is an ErrFull, and nothing changed.
+	ErrHoldFull = fmt.Errorf("%w: hold area", ErrFull)
 	// ErrRateLimited refuses a publication that an admission quota of the
 	// instance does not admit; nothing was charged or released.
 	ErrRateLimited = errors.New("queue: admission quota exhausted")
