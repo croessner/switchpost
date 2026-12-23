@@ -105,10 +105,10 @@ The following keys illustrate the contract. Prometheus scraping (M4.5 WP-4a) and
 | prometheus.listeners per role (tlsrpt.metrics_listen) | 127.0.0.1:9464 to 9468 | 10.0.0.12:9464 to 9468 on the management network, prometheus.tls_profile_ref with a client certificate |
 | prometheus.scrape: prometheus.path and prometheus.scrape_timeout | /metrics, 3 s | /metrics, 5 s |
 | otel.service_name and otel.resource | switchpost, local environment | switchpost, production environment and stable node identifier |
-| otel.traces and otel.sampler | Export disabled | OTLP over gRPC, parentbased_traceidratio with 0.01 for new local traces |
+| otel.traces and otel.sampler | Export disabled | OTLP over HTTP with Protobuf, parentbased_traceidratio with 0.01 for new local traces |
 | otel.metrics and otel.interval | Export disabled | OTLP over HTTP with Protobuf every 30 s, only for a separate receiver |
 | otel.logs | Export disabled, full local operational log | Export disabled, full local operational log |
-| otel.endpoint per signal | No endpoint required | https://collector.example.net:4317 for gRPC, https://collector.example.net:4318/v1/metrics for HTTP |
+| otel.endpoint, otel.traces_endpoint, otel.logs_endpoint | No endpoint required | https://collector.example.net:4318/v1/metrics, /v1/traces and /v1/logs |
 | otel.tls and otel.credentials | No external credentials | CA and client certificate as file references, key from an instance-scoped secret |
 | otel.traces_batch | Inactive | Buffer of 2,048 spans, batch of 256, interval of 2 s, export deadline of 3 s |
 | metrics.buckets_seconds, metrics.queue_buckets_seconds | Short operations 0.001 / 0.01 / 0.1 / 1 / 5 / 30 | Queue profile 1 / 10 / 60 / 300 / 1,800 / 7,200 / 86,400 / 432,000 |

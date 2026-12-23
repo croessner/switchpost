@@ -40,7 +40,7 @@ Each role of an instance runs in a container of its own, as its own user, with t
 
 ## PostgreSQL queue store
 
-The store connects over the server's Unix socket only, with peer authentication. In the example the server runs in a container without network and puts its socket in a volume that the queue container mounts:
+In this example the store connects over the server's Unix socket with peer authentication; a server on another host needs verified TLS and a password ([configuration](configuration.md)). Here the server runs in a container without network and puts its socket in a volume that the queue container mounts:
 
 - the server's start command sets `listen_addresses=` and adds the shared socket directory to `unix_socket_directories`;
 - `hba_file` names a rule file with `peer` rules only, for the server's own user and for `sp-queue` on the database `switchpost`; `ident_file` lets root of the server's container connect as the server's user, for the health check;
