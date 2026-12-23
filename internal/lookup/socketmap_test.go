@@ -124,6 +124,7 @@ func TestSocketmapResults(t *testing.T) {
 		"m empty":      ns("OK "),
 		"m miss":       ns("NOTFOUND "),
 		"m bare":       ns("NOTFOUND"),
+		"m misstext":   ns("NOTFOUND x"),
 		"m temp":       ns("TEMP backend down"),
 		"m timeout":    ns("TIMEOUT slow"),
 		"m perm":       ns("PERM no such map"),
@@ -143,7 +144,7 @@ func TestSocketmapResults(t *testing.T) {
 	defer s.Close()
 
 	for key, want := range map[string]Kind{
-		"hit": Hit, "empty": Hit, "miss": Miss, "bare": Contract, "temp": Unavailable, "timeout": Timeout,
+		"hit": Hit, "empty": Hit, "miss": Miss, "bare": Contract, "misstext": Contract, "temp": Unavailable, "timeout": Timeout,
 		"perm": Config, "unknown": Contract, "nocomma": Contract, "digits": Contract, "letters": Contract,
 		"leading0": Contract, "oversize": Contract, "atlimit": Hit, "multibyte": Hit, "multibyte2": Contract,
 	} {
@@ -412,4 +413,31 @@ func unixPair(t *testing.T) (net.Conn, net.Conn) {
 	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
 
 	return a, b
+}
+
+// TestSocketmapIdleEnds: an idle connection nobody asks for again is closed.
+func TestSocketmapIdleEnds(t *testing.T) {
+	s := client(startPeer(t, func(string) string { return ns("NOTFOUND ") }))
+	s.cfg.IdleTimeout = 30 * time.Millisecond
+
+	if r := s.Lookup(t.Context(), "m", "x"); r.Kind != Miss {
+		t.Fatal(r)
+	}
+
+	idle := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		return len(s.idle)
+	}
+
+	if idle() != 1 {
+		t.Fatal("the connection is not kept")
+	}
+
+	for end := time.Now().Add(5 * time.Second); idle() != 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the connection stays open")
+		}
+	}
 }

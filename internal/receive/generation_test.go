@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/nauthilus/nauthilustest"
 	"github.com/croessner/switchpost/internal/testpki"
 )
@@ -392,6 +393,12 @@ func TestReloadCertificates(t *testing.T) {
 		o.Candidates = func() (Candidate, error) { return Candidate{Config: base, TLS: profiles}, nil }
 	})
 
+	// A new listener has nothing to fall back to: its certificates must be sound.
+	bad := &listenerTLS{certs: unsoundCertificates(t)}
+	if unsoundRenewal(map[string]*listenerTLS{}, map[string]*listenerTLS{"new": bad}) == nil || unsoundRenewal(map[string]*listenerTLS{"new": bad}, map[string]*listenerTLS{"new": bad}) != nil {
+		t.Error("unsound certificates of a new listener")
+	}
+
 	install := func(l testpki.Leaf, tail []byte) error {
 		t.Helper()
 
@@ -434,6 +441,26 @@ func TestReloadCertificates(t *testing.T) {
 	if got := serial(c); got != want {
 		t.Error("the refused certificate is served")
 	}
+}
+
+// unsoundCertificates are certificates of which one is damaged.
+func unsoundCertificates(t *testing.T) *credfile.Certificates {
+	t.Helper()
+
+	ca, profiles := tlsProfiles(t, "none")
+	c := profiles["mail"].Certificates[0]
+	l := ca.Server(t, "mx.example.test")
+
+	if err := errors.Join(os.WriteFile(c.Chain.FilePath(), append(l.ChainPEM, ca.PEM[:len(ca.PEM)/2]...), 0o600), os.WriteFile(c.PrivateKey.FilePath(), l.KeyPEM, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+
+	built, err := buildTLS(map[string]config.Listener{"mx": {TLSMode: "starttls", TLSProfile: "mail"}}, profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return built["mx"].certs
 }
 
 // TestControlStart (M16.3): a rollback to the start returns to everything the role

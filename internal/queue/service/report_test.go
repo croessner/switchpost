@@ -756,7 +756,7 @@ func TestDelayAfterLifetime(t *testing.T) {
 		t.Fatalf("kind %v", k)
 	}
 
-	if idx := reportRecipients(j, &r, now, kindDelayed); !slices.Equal(idx, []int{1, 2}) {
+	if idx := reportRecipients(j, &r, now, kindDelayed, nil); !slices.Equal(idx, []int{1, 2}) {
 		t.Fatalf("covered %v", idx)
 	}
 }
@@ -913,7 +913,7 @@ func TestExpandedRows(t *testing.T) {
 
 		var r dsn.Report
 
-		if idx := reportRecipients(j, &r, start, kindExpanded); !slices.Equal(idx, want) || len(r.Recipients) > limit {
+		if idx := reportRecipients(j, &r, start, kindExpanded, nil); !slices.Equal(idx, want) || len(r.Recipients) > limit {
 			t.Errorf("limit %d: carriers %v rows %d", limit, idx, len(r.Recipients))
 		}
 	}
@@ -1960,4 +1960,33 @@ type cleanupTime struct {
 
 func (c cleanupTime) PrepareReport(ctx context.Context, acc queue.AcceptanceID, d time.Time) (queue.QueueID, error) {
 	return c.Store.PrepareReport(ctx, acc, c.f.clk.Now().Add(time.Until(d)))
+}
+
+// TestReportWhoSaid: only what the next hop answered is a diagnostic, under its name,
+// and the sender learns no host an alias leads to.
+func TestReportWhoSaid(t *testing.T) {
+	said := map[int]peerReply{0: {peer: true, host: "mx.remote.test"}, 1: {}, 2: {peer: true, host: "mx.hidden.test"}}
+	job := queue.Job{Env: queue.Envelope{From: "a@x.test", Recipients: []queue.Recipient{
+		{Original: "b@remote.test", Effective: "b@remote.test"}, {Original: "c@remote.test", Effective: "c@remote.test"},
+		{Original: "alias@x.test", Effective: "d@hidden.test", Via: []queue.Via{{Address: "alias@x.test", Path: []string{"alias@x.test"}}}},
+	}}, Rcpts: []queue.RecipientInfo{
+		{State: queue.StateFailed, ReportPending: true, Code: 451, Enhanced: "4.2.1", Reason: queue.ReasonExpired},
+		{State: queue.StateFailed, ReportPending: true, Code: 550, Enhanced: "5.1.2", Reason: "dns.no_domain"},
+		{State: queue.StateFailed, ReportPending: true, Code: 550, Enhanced: "5.1.1", Reason: "smtp.rcpt"},
+	}}
+
+	r := dsn.Report{Hostname: "mx.example.test", To: "a@x.test", QueueID: "Q", Now: start, Arrival: start}
+	if n := len(reportRecipients(job, &r, start, kindFinal, said)); n != 3 || len(r.Recipients) != 3 {
+		t.Fatalf("%d rows for %d", len(r.Recipients), n)
+	}
+
+	b, err := dsn.Build(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := string(b.Content)
+	if strings.Count(got, "Diagnostic-Code:") != 2 || strings.Count(got, "Remote-MTA:") != 1 || !strings.Contains(got, "Remote-MTA: dns; mx.remote.test\r\nDiagnostic-Code: smtp; 451 4.2.1") || strings.Contains(got, "hidden.test") {
+		t.Errorf("report:\n%s", got)
+	}
 }

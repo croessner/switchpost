@@ -2276,8 +2276,4 @@ func validateHoldArea(in Instance, ip Path, fail func(Code, Path, string, ...Sou
 	if in.Hold.CriticalPercent < in.Hold.WarningPercent {
 		fail(CodeConflict, ip.Child("queue.hold").Child("queue.critical_percent"), "at least queue.warning_percent")
 	}
-
-	if in.HoldNotifyByMail && in.Postmaster == "" {
-		fail(CodeRequired, ip.Child("core.postmaster"), "an address, here or globally, for queue.hold_notify_by_mail_enabled")
-	}
 }

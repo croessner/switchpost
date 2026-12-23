@@ -35,6 +35,10 @@ func TestManifest(t *testing.T) {
 		t.Errorf("changed after the signature: %v", diags)
 	}
 
+	if g, diags := Compile(Options{Path: h.main, Getenv: noEnv, Candidate: true}); g == nil || !hasDiag(diags, CodeManifest, "admin.manifest/admin.manifest_file") {
+		t.Errorf("a check before the signature: %v", diags)
+	}
+
 	if err := active.AllowsNext(sign(key, 6, time.Hour), now); err != nil {
 		t.Errorf("a newer one: %v", err)
 	}

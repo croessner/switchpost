@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/internal/metrics"
@@ -47,6 +48,7 @@ type Batcher[T any] struct {
 	signal string
 	encode func([]T, Config) []byte
 	counts *Signals
+	warned atomic.Int64 // UnixNano of the last note of a loss
 	ch     chan T
 	stop   chan struct{}
 	done   chan struct{}
@@ -99,6 +101,11 @@ func (x *Batcher[T]) add(v T) {
 }
 
 func (x *Batcher[T]) lost(reason string, n int) {
+	// Once a minute at most: a full buffer loses many.
+	if now, last := time.Now().UnixNano(), x.warned.Load(); now-last > int64(time.Minute) && x.warned.CompareAndSwap(last, now) {
+		slog.Default().Warn("telemetry is lost", "signal", x.signal, "reason", reason, "count", n)
+	}
+
 	if x.counts != nil {
 		x.counts.dropped.Add(float64(n), x.signal, reason)
 	}

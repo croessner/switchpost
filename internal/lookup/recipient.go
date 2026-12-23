@@ -106,7 +106,7 @@ func (x limitedRecipient) ResolveRecipient(ctx context.Context, address string) 
 	if !x.l.acquire(ctx) {
 		return Recipient{}, Result{Kind: Unavailable, Detail: "lookup slots saturated"}
 	}
-	defer func() { <-x.l.slots }()
+	defer x.l.release()
 
 	return x.r.ResolveRecipient(ctx, address)
 }

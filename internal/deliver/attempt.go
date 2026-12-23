@@ -51,6 +51,10 @@ func (s *Service) attempt(hard context.Context, l queuewire.Lease, h *hand) erro
 	a.totals = &timing.Totals{}
 
 	ctx, span := attemptTrace(timing.WithTotals(ctx, a.totals), l)
+	if c := timing.ParseContext(l.Trace); c.Valid() {
+		a.traced = timing.AttemptContext(c, l.QueueID, l.Attempt)
+	}
+
 	defer span.End(false)
 
 	// Renewals go on until the transaction has returned, also after ctx
@@ -220,12 +224,13 @@ func refusedAs(err error, code string) bool {
 
 // run is the state of one attempt.
 type run struct {
-	s    *Service
-	g    gen // the generation pinned for this attempt (M3.6 WP-1)
-	gen  uint64
-	hand *hand // the connection kept by this slot
-	l    queuewire.Lease
-	ctrl *queueConn
+	traced timing.SpanContext // the attempt of a sampled submission
+	s      *Service
+	g      gen // the generation pinned for this attempt (M3.6 WP-1)
+	gen    uint64
+	hand   *hand // the connection kept by this slot
+	l      queuewire.Lease
+	ctrl   *queueConn
 	// srsPending: an srsmail route classifies its recipients by the
 	// redirect marker, so no result binds a recipient srsmail has not
 	// taken (srsTaken, by lease position; viaSRSMail): an unclassified
@@ -844,7 +849,8 @@ func (a *run) collect(ctx context.Context, res smtp.Result, route Route, sendIdx
 
 	for i, rr := range res.Recipients {
 		a.noteReply(sendIdx[i], rr)
-		results[sendIdx[i]] = mapResult(results[sendIdx[i]].Recipient, soften(rr, route.Temporary), route.FinalDelivery)
+		kept := soften(rr, route.Temporary)
+		results[sendIdx[i]] = mapResult(results[sendIdx[i]].Recipient, kept, route.FinalDelivery)
 		// A next hop that offered DSN got the recipient's DSN parameters
 		// (dsn): a NOTIFY=SUCCESS the queue owes is its to answer now
 		// (RFC 3461 §5.2.2, §6.2.1; M3.5 WP-3).
@@ -852,7 +858,10 @@ func (a *run) collect(ctx context.Context, res smtp.Result, route Route, sendIdx
 		// itself.
 		results[sendIdx[i]].DSN = res.DSN && !a.revised
 
-		results[sendIdx[i]].Evidence = a.proof
+		if results[sendIdx[i]].Evidence = a.proof + replyFacts(rr, kept); !queuewire.ValidEvidence(results[sendIdx[i]].Evidence) {
+			results[sendIdx[i]].Evidence = a.proof
+		}
+
 		if kind := smtp.TLSFailure(res.Err); kind != "" {
 			results[sendIdx[i]].Reason = "tls." + kind
 		}
@@ -1025,7 +1034,13 @@ func mapResult(index int, rr smtp.RecipientResult, final bool) queuewire.Result 
 		out.Reason = reasonLuaDeferred
 	case rr.Local && rr.Phase != smtp.PhaseAuth:
 		// A local refusal of the service login keeps smtp.auth.
-		out.Reason = "client.local"
+		out.Reason = localReason(rr.Reply)
+	}
+
+	// A code of another class than the reply says nothing (RFC 3463 §3.1): it stays
+	// in the evidence only.
+	if e := rr.Reply.Enhanced; !e.IsZero() && rr.Reply.Code/100 != e.Class {
+		out.Enhanced = ""
 	}
 
 	switch rr.Outcome {
@@ -1040,6 +1055,40 @@ func mapResult(index int, rr smtp.RecipientResult, final bool) queuewire.Result 
 		out.Outcome = queuewire.OutcomeUncertain
 	default:
 		out.Outcome = queuewire.OutcomeDeferred
+	}
+
+	return out
+}
+
+// localReason is the catalog key (docs/status.md) of a refusal the client decided
+// itself.
+func localReason(rp smtp.Reply) string {
+	if k := localReasons[rp.Enhanced]; k != "" {
+		return k
+	}
+
+	return "client.local"
+}
+
+var localReasons = map[smtp.EnhancedCode]string{
+	{Class: 5, Subject: 3, Detail: 4}: "client.too_large", {Class: 5, Subject: 6, Detail: 0}: "client.content", {Class: 5, Subject: 6, Detail: 3}: "client.eight_bit",
+	{Class: 5, Subject: 6, Detail: 7}: "client.utf8_address", {Class: 5, Subject: 6, Detail: 9}: "client.utf8_header", {Class: 5, Subject: 1, Detail: 3}: "client.address",
+}
+
+// replyFacts are what the stored reply no longer says: a code smtp.temporary_replies
+// changed, and enhanced codes that contradict the reply or each other.
+func replyFacts(received, stored smtp.RecipientResult) string {
+	var out string
+
+	if received.Reply.Code != stored.Reply.Code {
+		out = " observed=" + strconv.Itoa(received.Reply.Code)
+		if e := received.Reply.Enhanced; !e.IsZero() {
+			out += "/" + e.String()
+		}
+	}
+
+	if received.Reply.EnhancedMismatch {
+		out += " enhanced=mismatch"
 	}
 
 	return out

@@ -2,7 +2,7 @@ package lookup
 
 import (
 	"context"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -10,15 +10,28 @@ import (
 // (lookup.max_parallel); at most waiting more wait up to wait for a
 // slot. A saturated limiter answers Unavailable, never a miss.
 type Limiter struct {
-	slots   chan struct{}
-	waiting atomic.Int64
-	max     int64
-	wait    time.Duration
+	slots         *Slots
+	parallel, max int
+	wait          time.Duration
 }
 
-// NewLimiter returns a limiter with parallel slots.
+// Slots are the lookups under way of an instance. Limiters of overlapping
+// configurations share them, each with its own bounds: after a reload the lookups
+// of both together stay within the limit of whoever asks for a slot.
+type Slots struct {
+	mu            sync.Mutex
+	used, waiting int
+	freed         chan struct{} // closed when a slot comes free
+}
+
+// NewLimiter returns a limiter with parallel slots of its own.
 func NewLimiter(parallel, waiting int, wait time.Duration) *Limiter {
-	return &Limiter{slots: make(chan struct{}, parallel), max: int64(waiting), wait: wait}
+	return NewSharedLimiter(&Slots{}, parallel, waiting, wait)
+}
+
+// NewSharedLimiter returns a limiter over slots.
+func NewSharedLimiter(slots *Slots, parallel, waiting int, wait time.Duration) *Limiter {
+	return &Limiter{slots: slots, parallel: parallel, max: waiting, wait: wait}
 }
 
 // Wrap returns m behind the limiter.
@@ -33,7 +46,7 @@ func (x limited) Lookup(ctx context.Context, key string) Result {
 	if !x.l.acquire(ctx) {
 		return Result{Kind: Unavailable, Detail: "lookup slots saturated"}
 	}
-	defer func() { <-x.l.slots }()
+	defer x.l.release()
 
 	return x.m.Lookup(ctx, key)
 }
@@ -56,36 +69,83 @@ func (x limitedSender) CheckSender(ctx context.Context, account, sender string) 
 	if !x.l.acquire(ctx) {
 		return 0, Result{Kind: Unavailable, Detail: "lookup slots saturated"}
 	}
-	defer func() { <-x.l.slots }()
+	defer x.l.release()
 
 	return x.c.CheckSender(ctx, account, sender)
 }
 
-func (l *Limiter) acquire(ctx context.Context) bool {
-	select {
-	case l.slots <- struct{}{}:
-		return true
-	default:
+// try takes a slot, or returns what tells of the next free one.
+func (l *Limiter) try() (bool, <-chan struct{}) {
+	s := l.slots
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.used < l.parallel {
+		s.used++
+
+		return true, nil
 	}
 
-	if l.waiting.Add(1) > l.max {
-		l.waiting.Add(-1)
+	if s.freed == nil {
+		s.freed = make(chan struct{})
+	}
 
+	return false, s.freed
+}
+
+func (l *Limiter) release() {
+	s := l.slots
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.used--
+
+	if s.freed != nil {
+		close(s.freed)
+		s.freed = nil
+	}
+}
+
+// queue counts one more that waits, or refuses it.
+func (l *Limiter) queue(n int) bool {
+	s := l.slots
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if n > 0 && s.waiting >= l.max {
 		return false
 	}
-	defer l.waiting.Add(-1)
+
+	s.waiting += n
+
+	return true
+}
+
+func (l *Limiter) acquire(ctx context.Context) bool {
+	ok, freed := l.try()
+	if ok || !l.queue(1) {
+		return ok
+	}
+	defer l.queue(-1)
 
 	t := time.NewTimer(l.wait)
 	defer t.Stop()
 
-	select {
-	case l.slots <- struct{}{}:
-		return true
-	case <-t.C:
-		return false
-	case <-ctx.Done():
-		return false
+	for !ok {
+		select {
+		case <-freed:
+			ok, freed = l.try()
+		case <-t.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
 	}
+
+	return true
 }
 
 // WithTimeout starts the overall lookup clock before m, so the wait for

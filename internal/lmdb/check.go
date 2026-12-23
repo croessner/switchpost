@@ -193,6 +193,11 @@ func (w *walk) terminated(n node) error {
 func (w *walk) value(n node) error {
 	v := n.value
 
+	// The NUL Postfix appends does not count.
+	if n.big != 0 && int64(n.size) > MaxValue+1 || n.big != 0 && !w.nul && int64(n.size) > MaxValue {
+		return bad("a value of %d octets, %d at most", n.size, MaxValue)
+	}
+
 	if n.big != 0 {
 		pages, err := w.d.big(n.big, n.size)
 		if err != nil {

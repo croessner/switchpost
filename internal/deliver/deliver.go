@@ -36,7 +36,7 @@ import (
 // Lease timing (design r2 §7).
 const (
 	renewDefault  = 20 * time.Second
-	resultReserve = 10 * time.Second
+	resultReserve = time.Duration(config.ResultReserve)
 	connectTime   = 30 * time.Second
 	idleDefault   = time.Second
 	errorBackoff  = time.Second

@@ -167,12 +167,15 @@ func Run(ctx context.Context, o Options) error {
 		CleanupSocket: filepath.Join(ic.RuntimeDirectory, CleanupSocket), CleanupUID: ipc.ServerUID(ic.IPC.CleanupUID),
 		Sign: sign,
 		OnDiscard: func(d service.Discarded) {
+			tel.reports.Inc("discarded")
 			o.Log.Warn("undeliverable "+d.Kind+" discarded", "qid", d.QueueID, "kind", d.Kind, "reason", d.Reason)
 		},
 		OnReport: func(r service.GeneratedReport) {
+			tel.reports.Inc("published")
 			o.Log.Info("delivery status report published", "qid", r.Original, "report_qid", r.Report, "recipients", r.Recipients)
 		},
 		OnError: func(qid queue.QueueID, reason string) {
+			tel.reports.Inc("failed")
 			o.Log.Warn("delivery status report not generated", "qid", qid, "reason", reason)
 		},
 	}

@@ -212,8 +212,15 @@ func (ds Diagnostics) sorted(uncapped bool) Diagnostics {
 
 	if len(out) > MaxDiagnostics && !uncapped {
 		more := len(out) - MaxDiagnostics
+
+		// It is an error only when one is among what it stands for.
+		level := LevelWarning
+		if out[MaxDiagnostics:].HasErrors() {
+			level = LevelError
+		}
+
 		out = append(out[:MaxDiagnostics:MaxDiagnostics], Diagnostic{
-			Level:    LevelError,
+			Level:    level,
 			Code:     CodeTooManyDiagnostics,
 			Expected: fmt.Sprintf("%d more not shown", more),
 		})

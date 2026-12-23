@@ -42,7 +42,7 @@ func (a *run) logAttempt(ctx context.Context, results []queuewire.Result, start 
 
 	common = append(common, a.totals.Attrs()...)
 
-	common = append(common, timing.TraceAttr(timing.ParseContext(a.l.Trace))...)
+	common = append(common, timing.TraceAttr(a.traced)...)
 
 	if reported != nil {
 		common = append(common, "reported", false)

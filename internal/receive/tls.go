@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -230,13 +231,36 @@ func (r *role) currentTLS(sess *session, name string) *tls.Config {
 	}}
 }
 
+// watchCertificates looks at the certificate files also when nobody connects, so
+// that a renewal that cannot be used is reported in time.
+func (r *role) watchCertificates(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+
+		g := r.gens.acquire()
+
+		for _, lt := range g.tls {
+			lt.certs.Check()
+		}
+
+		r.gens.release(g)
+	}
+}
+
 // unsoundRenewal refuses a candidate whose certificates are expired, not yet
-// valid or damaged where the active generation's are sound: a reload is no
-// way around the check of a renewal.
+// valid or damaged where the active generation's are sound or the listener is
+// new: a reload is no way around the check of a renewal.
 func unsoundRenewal(active, next map[string]*listenerTLS) error {
 	for _, name := range slices.Sorted(maps.Keys(next)) {
 		old := active[name]
-		if err := next[name].certs.Sound(); err != nil && old != nil && old.certs.Sound() == nil {
+		if err := next[name].certs.Sound(); err != nil && (old == nil || old.certs.Sound() == nil) {
 			return fmt.Errorf("listener %s: %w", name, err)
 		}
 	}

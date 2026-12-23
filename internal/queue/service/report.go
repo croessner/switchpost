@@ -331,7 +331,7 @@ func kindOf(j queue.Job) reportKind {
 // covers and returns their indexes. A recipient whose lifetime has ended
 // gets no delay notice; it waits for expiry and its failure report
 // instead.
-func reportRecipients(j queue.Job, r *dsn.Report, now time.Time, k reportKind) []int {
+func reportRecipients(j queue.Job, r *dsn.Report, now time.Time, k reportKind, said map[int]peerReply) []int {
 	split := j.Env.SplitOrigins()
 
 	var expand map[int][]queue.Via
@@ -364,6 +364,12 @@ func reportRecipients(j queue.Job, r *dsn.Report, now time.Time, k reportKind) [
 		}
 
 		row := reportRow(j.Env.Recipients[i], info, k, split)
+		row.Local = !strings.HasPrefix(info.Reason, "smtp.") && !said[i].peer
+
+		// A sender who does not know where an alias leads does not learn the host.
+		if strings.EqualFold(row.Final, j.Env.Recipients[i].Effective) && !row.Local {
+			row.RemoteMTA = said[i].host
+		}
 
 		// Members of one fan-out share the received address: one row for
 		// the same outcome, not indistinguishable copies.
@@ -373,6 +379,44 @@ func reportRecipients(j queue.Job, r *dsn.Report, now time.Time, k reportKind) [
 	}
 
 	return idx
+}
+
+// peerReply says who gave the reply a recipient keeps.
+type peerReply struct {
+	peer bool   // the next hop, no local decision
+	host string // its name
+}
+
+// peerReplies reads from the history who said what the recipients' stored replies are;
+// a recipient missing here had none, or the history cannot be read.
+func (s *Service) peerReplies(ctx context.Context, qid queue.QueueID, n int) map[int]peerReply {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	events, err := s.cfg.Store.Events(ctx, qid, 0, n)
+	if err != nil {
+		return nil
+	}
+
+	out := map[int]peerReply{}
+
+	for _, e := range events {
+		if e.Attempt == 0 || e.Code == 0 {
+			continue
+		}
+
+		p := peerReply{peer: strings.HasPrefix(e.Reason, "smtp.")}
+
+		for kv := range strings.FieldsSeq(e.Evidence) {
+			if h, ok := strings.CutPrefix(kv, "host="); ok && p.peer {
+				p.host = h
+			}
+		}
+
+		out[e.Recipient] = p
+	}
+
+	return out
 }
 
 // owes reports whether a recipient owes a report of kind k now.
@@ -408,7 +452,7 @@ func reportRow(rc queue.Recipient, info queue.RecipientInfo, k reportKind, split
 // address.
 func sameRow(a, b dsn.Recipient) bool {
 	return strings.EqualFold(a.Final, b.Final) && a.ORCPT == b.ORCPT && a.Action == b.Action &&
-		a.Code == b.Code && a.Enhanced == b.Enhanced && a.Reason == b.Reason && a.Unconfirmed == b.Unconfirmed
+		a.Code == b.Code && a.Enhanced == b.Enhanced && a.Reason == b.Reason && a.Unconfirmed == b.Unconfirmed && a.RemoteMTA == b.RemoteMTA && a.Local == b.Local
 }
 
 // rowsOf is the number of report rows one covered recipient adds.
@@ -507,7 +551,7 @@ func (s *Service) reportJob(ctx context.Context, qid queue.QueueID, j queue.Job)
 
 	k := kindOf(j)
 
-	idx := reportRecipients(j, &r, r.Now, k)
+	idx := reportRecipients(j, &r, r.Now, k, s.peerReplies(ctx, qid, len(j.Rcpts)))
 	if len(idx) == 0 {
 		return ""
 	}
@@ -1003,7 +1047,7 @@ func (s *Service) dropAll(qid queue.QueueID, j queue.Job, kind, reason string) s
 			// too.
 			var r dsn.Report
 
-			idx := reportRecipients(j, &r, time.Time{}, k)
+			idx := reportRecipients(j, &r, time.Time{}, k, nil)
 			if len(idx) == 0 {
 				break
 			}

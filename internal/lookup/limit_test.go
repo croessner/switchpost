@@ -72,3 +72,40 @@ func TestItems(t *testing.T) {
 		t.Fatal("Empty")
 	}
 }
+
+// TestLimiterShared: limiters of two configurations count the same lookups, each
+// against its own bound, and a slot either frees serves whoever waits.
+func TestLimiterShared(t *testing.T) {
+	slots := &Slots{}
+	old, lowered := NewSharedLimiter(slots, 2, 1, time.Second), NewSharedLimiter(slots, 1, 1, time.Second)
+
+	for range 2 {
+		if !old.acquire(t.Context()) {
+			t.Fatal("no free slot")
+		}
+	}
+
+	got := make(chan bool)
+	go func() { got <- lowered.acquire(t.Context()) }()
+
+	time.Sleep(20 * time.Millisecond)
+	old.release() // one is still in use, as many as the lowered bound allows
+
+	select {
+	case <-got:
+		t.Fatal("beyond the lowered bound")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	old.release()
+
+	if !<-got {
+		t.Error("the waiting one got nothing")
+	}
+
+	lowered.release()
+
+	if slots.used != 0 || slots.waiting != 0 {
+		t.Errorf("left: %d used, %d waiting", slots.used, slots.waiting)
+	}
+}

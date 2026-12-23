@@ -59,7 +59,7 @@ func TestPolicyMapFixedHop(t *testing.T) {
 		"pinned": lookup.Static{hop: {"pinned"}}, "stale": lookup.Static{hop: {"stale"}}, "miss": lookup.Static{},
 		"unknown": lookup.Static{hop: {"nobody"}}, "bare": lookup.Static{bare: {"pinned"}},
 	}
-	want := map[string]string{"stale": "tls.fingerprint", "miss": reasonPolicyUnknown, "unknown": reasonPolicyUnknown, "bare": "tls.unavailable", "lost": reasonPolicyLookup}
+	want := map[string]string{"stale": "tls.fingerprint", "miss": reasonPolicyMissing, "unknown": reasonPolicyUnknown, "bare": "tls.unavailable", "lost": reasonPolicyLookup}
 	ids := map[string]queue.QueueID{}
 
 	for _, name := range []string{"pinned", "stale", "miss", "unknown", "bare", "lost"} {

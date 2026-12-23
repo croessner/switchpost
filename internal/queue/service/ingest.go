@@ -157,7 +157,17 @@ func (s *Service) content(c *ipc.Conn, m ipc.Message) error {
 	// The stream has no overall deadline: the connection's per-frame
 	// deadline bounds a stalled sender; the store bounds
 	// each of its own writes.
-	n, sum, err := s.cfg.Store.WriteContent(context.Background(), queue.AcceptanceID(req.Acceptance), progressReader{cr, func() { s.progress(c) }})
+	var (
+		n   int64
+		sum string
+	)
+
+	err := measured(context.Background(), "content", func(ctx context.Context) (err error) {
+		n, sum, err = s.cfg.Store.WriteContent(ctx, queue.AcceptanceID(req.Acceptance), progressReader{cr, func() { s.progress(c) }})
+
+		return err
+	})
+
 	if derr := cr.Drain(); derr != nil {
 		return derr
 	}
@@ -489,7 +499,13 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 		qe.Class = s.cfg.Advice.Classify(ctx, qe, req.Length)
 	}
 
-	qid, err := s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
+	var qid queue.QueueID
+
+	err := measured(ctx, "publish", func(ctx context.Context) (err error) {
+		qid, err = s.cfg.Store.Publish(ctx, queue.AcceptanceID(req.Acceptance), qe, req.Length, req.SHA256, s.policy(env.Report != nil))
+
+		return err
+	})
 	if err == nil {
 		failpoint.Hit(failpoint.QueueAfterPublish)
 		s.cfg.OnPublish(Published{Trace: env.Trace, QID: qid, Recipients: len(env.Recipients), Length: req.Length})

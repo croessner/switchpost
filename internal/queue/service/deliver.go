@@ -16,6 +16,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // deliver serves one request from a deliver worker.
@@ -113,7 +114,7 @@ func (s *Service) report(c *ipc.Conn, m ipc.Message) error {
 			}
 		}
 
-		if err = s.cfg.Store.Report(ctx, queue.Token(req.Token), stored); err == nil && known && ierr == nil {
+		if err = measured(ctx, "report", func(ctx context.Context) error { return s.cfg.Store.Report(ctx, queue.Token(req.Token), stored) }); err == nil && known && ierr == nil {
 			s.judge(info.Route, req, res)
 			s.reported(ctx, info, res, soft)
 			out.Brakes = s.brakes(ctx, job, info.Route, res)
@@ -487,6 +488,23 @@ func (s *Service) leaseFirst(ctx context.Context, live *Live, keep func(*queue.C
 	}
 
 	return queuewire.Lease{}, false, nil
+}
+
+// measured times a durable step of the store.
+func measured(ctx context.Context, name string, f func(context.Context) error) error {
+	ctx, op := timing.Start(ctx, timing.Store, name)
+	err := f(ctx)
+
+	switch {
+	case err == nil:
+		op.End("ok")
+	case errors.Is(err, queue.ErrUnavailable), errors.Is(err, queue.ErrFailed), errors.Is(err, context.DeadlineExceeded):
+		op.End("failed")
+	default:
+		op.End("refused")
+	}
+
+	return err
 }
 
 // traceLease numbers the attempt and names a sampled job's trace and the attempts its recipients

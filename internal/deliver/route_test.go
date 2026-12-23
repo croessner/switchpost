@@ -775,7 +775,7 @@ func TestOverrideKeeps(t *testing.T) {
 
 	// A partner the map does not know waits also with another next hop.
 	a := &run{s: New(Config{}), g: gen{policies: map[string]lookup.Map{"partners": lookup.Static{}}}}
-	if _, why := a.withPolicy(t.Context(), overridden(r, queuewire.RouteOverride{NextHop: "a.test"}, nil), "a.test:2525"); why != reasonPolicyUnknown {
+	if _, why := a.withPolicy(t.Context(), overridden(r, queuewire.RouteOverride{NextHop: "a.test"}, nil), "a.test:2525"); why != reasonPolicyMissing {
 		t.Errorf("an unknown partner: %q", why)
 	}
 

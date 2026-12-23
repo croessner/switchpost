@@ -133,7 +133,8 @@ Configuration validation checks, among other things, positive timeouts, ascendin
 | receive | `switchpost_admission_refusals_total` | listener, limit | Commands refused by an `smtpd.admission` limit: `connections_per_ip`, `connection_starts`, `tls_starts`, `auth_attempts`, `rcpt_attempts`, `rcpt_rejections`, `client_entries` (created at the first refusal) |
 | receive | `switchpost_proxy_refusals_total` | listener, reason | Connections a PROXY listener closed before SMTP (`smtpd.proxy_protocol`): `untrusted` peer, `header` missing, invalid or late, `busy` over a connection limit |
 | cleanup | `switchpost_cleanup_seconds`, `switchpost_cleanup_messages_total` | outcome | From the begin frame to `released`, `not_released` or `unresolved` |
-| deliver | `switchpost_delivery_attempts_total`, `switchpost_attempt_duration_seconds` | route | Attempts reported to the queue manager and their duration |
+| deliver | `switchpost_delivery_cycles_total` | route | Leases reported to the queue manager, also those that reached no peer because of a scanner, a budget or a pause |
+| deliver | `switchpost_delivery_attempts_total`, `switchpost_attempt_duration_seconds` | route | Cycles that were an attempt, and their time from the lease to the last result |
 | deliver | `switchpost_recipient_results_total` | route, outcome | Reported recipient outcomes |
 | deliver | `switchpost_egress_recipient_attempts_total` | egress | Every RCPT encoded and flushed to a peer, refused, deferred or cut off later included; recipients a local limit or check held back are not |
 | deliver | `switchpost_egress_smtp_replies_total` | egress, class | The peer reply that decided a recipient: the RCPT reply for a refusal, the MAIL, DATA or final reply otherwise |
@@ -165,11 +166,15 @@ Tests: `TestServerOnReply`, `TestClientRcptWritten`, `TestReceiveTelemetry`, `Te
 | receive, deliver | `switchpost_tls_handshake_seconds` | direction, result |
 | receive, deliver, tlsrpt | `switchpost_dns_lookup_seconds` (retries included) | type, result (the DNSSEC finding) |
 | receive, deliver | `switchpost_map_lookup_seconds` (maps over a connection, the wait for a slot included) | map, result |
-| receive, deliver | `switchpost_hook_invocation_seconds`, `switchpost_hook_request_seconds` | registration, stage, result |
-| all but tlsrpt | `switchpost_lua_stage_seconds` (stage, mode, result), `switchpost_lua_worker_queue_seconds` (mode, result), `switchpost_lua_worker_restart_seconds` (mode, result) | as named |
+| receive, deliver | `switchpost_hook_invocation_seconds` | registration, stage, result |
+| receive, deliver | `switchpost_hook_request_seconds` | registration, result |
+| all but tlsrpt | `switchpost_lua_stage_seconds` (stage, mode, result), `switchpost_lua_worker_queue_seconds` (stage, mode, result), `switchpost_lua_worker_restart_seconds` (mode, result) | as named |
 | deliver | `switchpost_tcp_connect_seconds` | network, result |
 | deliver | `switchpost_transport_command_seconds` | protocol, command, class |
 | queue | `switchpost_api_request_seconds` | operation, class |
+| queue | `switchpost_queue_reports_total` (a counter: delivery reports and alerts) | result (`published`, `failed` once, `discarded` for good) |
+| queue | `switchpost_queue_store_seconds` (storing content, publication and recording results, each to its commit) | operation (`content`, `publish`, `report`), result (`ok`, `refused` by the queue's rules, `failed`) |
+| receive, cleanup, queue, deliver | `switchpost_config_change_seconds` | operation, result (`activated`, `ready`, `refused`, `dropped`) |
 
 Counts of these operations are the histograms' `_count` series, so the separate `_total` families of the table (`hook_failures_total`, `lua_failures_total`, `dns_queries_total`, `api_requests_total`) are not exported.
 

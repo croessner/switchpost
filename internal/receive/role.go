@@ -234,6 +234,8 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 
 	var control sync.WaitGroup
 
+	control.Go(func() { r.watchCertificates(ctx) })
+
 	manage.Watch(ctx, &control, manage.RoleOptions{Role: "receive", Instance: o.Instance, Directory: ic.RuntimeDirectory, Roles: o.AdminRoles, Remote: o.AdminRemote, QueueUID: o.Config.IPC.QueueUID, Log: o.Log, Audit: o.Audit},
 		r.control(), o.Reload, func(s *manage.Server) { s.AddMaps(r.askMap); s.AddDecisions(r.journals.find) })
 

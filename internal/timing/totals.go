@@ -87,5 +87,5 @@ func TraceAttr(c SpanContext) []any {
 		return nil
 	}
 
-	return []any{"trace_id", hex.EncodeToString(c.Trace[:])}
+	return []any{"trace_id", hex.EncodeToString(c.Trace[:]), "span_id", hex.EncodeToString(c.Span[:])}
 }

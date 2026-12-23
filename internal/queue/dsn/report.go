@@ -47,6 +47,10 @@ type Recipient struct {
 	// status derived from Code and Reason, becomes Status.
 	Code     int
 	Enhanced string
+	// Local marks a reply this system decided itself, which is no diagnostic of
+	// a peer. RemoteMTA is the peer that gave it otherwise, when known.
+	Local     bool
+	RemoteMTA string
 	// Reason is the fixed diagnostic key; it selects the explanation in
 	// the human-readable part and never carries peer text.
 	Reason string
@@ -373,17 +377,7 @@ func statusPart(b *bytes.Buffer, r Report) {
 		line(b, "Action: "+string(rc.Action))
 		line(b, "Status: "+Status(rc))
 
-		// A delay names only a temporary reply, a failure only a
-		// negative one: a possible handoff's 250 is no diagnostic of a
-		// failure.
-		if rc.Code >= 200 && rc.Code <= 599 && (rc.Action != ActionDelayed || rc.Code/100 == 4) && (rc.Action != ActionFailed || rc.Code >= 400) {
-			d := fmt.Sprintf("smtp; %d", rc.Code)
-			if rc.Enhanced != "" && (rc.Action != ActionDelayed || strings.HasPrefix(rc.Enhanced, "4.")) {
-				d += " " + rc.Enhanced
-			}
-
-			line(b, "Diagnostic-Code: "+d)
-		}
+		diagnostic(b, rc)
 
 		if rc.Action == ActionDelayed && !rc.RetryUntil.IsZero() {
 			line(b, "Will-Retry-Until: "+rc.RetryUntil.Format(time.RFC1123Z))
@@ -391,6 +385,32 @@ func statusPart(b *bytes.Buffer, r Report) {
 	}
 
 	line(b, "")
+}
+
+// diagnostic writes who said what. A delay names only a temporary reply, a failure
+// only a negative one: a possible handoff's 250 is no diagnostic of a failure, and
+// neither is what this system decided itself.
+func diagnostic(b *bytes.Buffer, rc Recipient) {
+	switch {
+	case rc.Local, rc.Code < 200, rc.Code > 599, rc.Action == ActionDelayed && rc.Code/100 != 4, rc.Action == ActionFailed && rc.Code < 400:
+		return
+	}
+
+	d := fmt.Sprintf("smtp; %d", rc.Code)
+	if rc.Enhanced != "" && (rc.Action != ActionDelayed || strings.HasPrefix(rc.Enhanced, "4.")) {
+		d += " " + rc.Enhanced
+	}
+
+	if remoteName(rc.RemoteMTA) {
+		line(b, "Remote-MTA: dns; "+rc.RemoteMTA)
+	}
+
+	line(b, "Diagnostic-Code: "+d)
+}
+
+// remoteName accepts a host name for Remote-MTA.
+func remoteName(v string) bool {
+	return v != "" && len(v) <= 255 && strings.Trim(strings.ToLower(v), "abcdefghijklmnopqrstuvwxyz0123456789.-_") == ""
 }
 
 // finalRecipient is the Final-Recipient value: rfc822 for an ASCII
@@ -467,7 +487,7 @@ var explanations = map[string]string{
 	"route.unknown":   "no route to the destination is configured",
 	"route.lookup":    "the route to the destination could not be determined",
 	"client.address":  "the address cannot be used for delivery",
-	"client.local":    "the message could not be sent to the destination",
+	"client":          "the message could not be sent to the destination",
 	"content.size":    "the message is too large for the destination",
 	"dkim2.too_large": "the message is too large to be signed for delivery",
 	"dkim2":           "the message could not be signed for delivery",

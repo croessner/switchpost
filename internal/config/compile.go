@@ -34,6 +34,9 @@ type Options struct {
 	// or unreadable) as warnings instead of errors, for checks on a host
 	// where secrets are not mounted. Startup never sets it.
 	Offline bool
+	// Candidate checks what nobody has signed or distributed yet: a manifest that
+	// does not cover it is a warning.
+	Candidate bool
 	// Limits bound parsing of each file; zero values select the defaults.
 	Limits yamlsrc.Limits
 	// Getenv reads SWITCHPOST_ENV and the permitted override variables;
@@ -134,7 +137,7 @@ func compileFrom(path string, data []byte, opts Options) (*Generation, Diagnosti
 
 	g := &Generation{model: model, leaves: leaves, files: l.files, refs: refs}
 
-	if g.checkManifest(path, d, opts.Offline); len(d.diags) > len(diags) {
+	if g.checkManifest(path, d, opts.Offline || opts.Candidate); len(d.diags) > len(diags) {
 		if diags = d.diags.sorted(opts.uncapped); diags.HasErrors() {
 			return nil, diags
 		}
@@ -169,7 +172,7 @@ func lessPath(a, b Path) bool {
 // size limit.
 func checkFileRefs(d *decoder, offline bool) {
 	for _, l := range d.leaves {
-		if l.spec.kind != kSecret || l.Origin != "file" {
+		if l.spec.kind != kSecret {
 			continue
 		}
 

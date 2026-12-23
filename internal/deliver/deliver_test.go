@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1023,5 +1024,27 @@ func TestTemporaryReplies(t *testing.T) {
 	j := f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 })
 	if j.Rcpts[0].State != queue.StateDeferred {
 		t.Fatalf("state %+v", j.Rcpts[0])
+	}
+}
+
+// TestReplyFacts: a local refusal has its own reason, and what the stored reply no
+// longer says stays in the evidence.
+func TestReplyFacts(t *testing.T) {
+	rr := smtp.RecipientResult{Outcome: smtp.OutcomePermanent, Local: true, Reply: smtp.Reply{Code: 554}}
+
+	rr.Reply.Enhanced = smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 3}
+	if r := mapResult(0, rr, false); r.Reason != "client.eight_bit" {
+		t.Fatalf("%+v", r)
+	}
+
+	// An enhanced code of another class never makes a success a failure.
+	odd := smtp.RecipientResult{Outcome: smtp.OutcomeAccepted, Phase: smtp.PhaseFinal, Reply: smtp.Reply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, EnhancedMismatch: true}}
+	if r := mapResult(0, odd, false); r.Outcome != "relayed" || r.Enhanced != "" || replyFacts(odd, odd) != " enhanced=mismatch" {
+		t.Fatalf("%+v %q", r, replyFacts(odd, odd))
+	}
+
+	hard := smtp.RecipientResult{Outcome: smtp.OutcomePermanent, Reply: smtp.Reply{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 1}, Lines: []string{"5.7.1 greylisted"}}}
+	if got := replyFacts(hard, soften(hard, []*regexp.Regexp{regexp.MustCompile("greylisted")})); got != " observed=550/5.7.1" {
+		t.Fatalf("softened: %q", got)
 	}
 }

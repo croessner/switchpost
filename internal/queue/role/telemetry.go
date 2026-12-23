@@ -60,6 +60,7 @@ type telemetry struct {
 	holdBytes, holdMessages *metrics.Gauge
 	capMessages             *metrics.Gauge
 	admission               *metrics.Gauge
+	reports                 *metrics.Counter
 	now                     func() time.Time
 	// unread is set while the backlog cannot be read: one warning at
 	// the first failure, one note at recovery.
@@ -106,6 +107,7 @@ func newTelemetry(log *slog.Logger, reg *metrics.Registry) *telemetry {
 		admission:    reg.Gauge("switchpost_queue_admission_state", "What new messages meet: 0 open, 1 throttled, 2 refused (queue.overload)."),
 		holdBytes:    reg.Gauge("switchpost_queue_hold_capacity_bytes", "Configured queue.hold queue.max_bytes, 0 without a limit."),
 		holdMessages: reg.Gauge("switchpost_queue_hold_capacity_messages", "Configured queue.hold queue.max_messages, 0 without a limit."),
+		reports:      reg.Counter("switchpost_queue_reports_total", "Delivery reports and alerts by result: published, failed once, or discarded for good.", "result"),
 		now:          time.Now,
 	}
 }
@@ -262,7 +264,9 @@ func (t *telemetry) onReport(r service.Reported) {
 			attrs = append(attrs, "code", res.Code, "enhanced", res.Enhanced)
 		}
 
-		if after.State.Final() {
+		if after.State.Final() && r.Age < 0 {
+			t.log.Warn("clock skew: a message ended before it was accepted", "queue_id", r.QID, "by", (-r.Age).String())
+		} else if after.State.Final() {
 			t.age.Observe(r.Age.Seconds(), r.Route, string(after.State))
 		} else if !after.Due.IsZero() {
 			attrs = append(attrs, "next_attempt", after.Due.UTC().Format(time.RFC3339))

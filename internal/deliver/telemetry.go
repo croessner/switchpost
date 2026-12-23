@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 type Telemetry struct {
 	egress string
 
+	cycles   *metrics.Counter
 	attempts *metrics.Counter
 	duration *metrics.Histogram
 	results  *metrics.Counter
@@ -47,13 +49,14 @@ func NewTelemetry(reg *metrics.Registry, instance string) *Telemetry {
 
 	return &Telemetry{
 		egress:   metrics.Value(strings.ToLower(instance)),
+		cycles:   reg.Counter("switchpost_delivery_cycles_total", "Leases reported to the queue, by route; those without an attempt at the peer included.", "route"),
 		attempts: reg.Counter("switchpost_delivery_attempts_total", "Delivery attempts reported to the queue, by route.", "route"),
 		duration: reg.Histogram("switchpost_attempt_duration_seconds", "Time from lease to the attempt's last result, by route.", attemptBuckets, "route"),
 		results:  reg.Counter("switchpost_recipient_results_total", "Recipient results reported to the queue, by route and outcome.", "route", "outcome"),
 		rcpts:    reg.Counter("switchpost_egress_recipient_attempts_total", "RCPT commands written to a peer, retries and refusals included; local waits excluded.", "egress"),
 		replies:  reg.Counter("switchpost_egress_smtp_replies_total", "Peer replies that decided a recipient (the RCPT reply for a refusal, the final reply otherwise), by class.", "egress", "class"),
 		blocks:   reg.Counter("switchpost_egress_rate_blocks_total", "Recipients held back by a local egress limit, by limit scope.", "egress", "scope"),
-		wait:     reg.Histogram("switchpost_egress_rate_wait_seconds", "Announced local wait until a full egress window has room.", waitBuckets, "egress"),
+		wait:     reg.Histogram("switchpost_egress_rate_wait_seconds", "Announced local wait until a full egress window has room.", waitBuckets, "egress", "scope"),
 		auth:     reg.Counter("switchpost_smtp_auth_failures_total", "Service logins to a relay host that did not complete, by route and reply class.", "route", "class"),
 		used:     reg.Gauge("switchpost_egress_window_used", "Commands in the egress window closest to its limit, by limit scope.", "egress", "scope"),
 		limit:    reg.Gauge("switchpost_egress_window_limit", "Limit of the egress window closest to its limit, by limit scope.", "egress", "scope"),
@@ -66,8 +69,13 @@ func (t *Telemetry) attempt(route string, elapsed time.Duration, results []queue
 		return
 	}
 
-	t.attempts.Inc(route)
-	t.duration.Observe(elapsed.Seconds(), route)
+	t.cycles.Inc(route)
+
+	// A lease that only waited or that a scanner skipped is no attempt.
+	if slices.ContainsFunc(results, func(r queuewire.Result) bool { return !queuewire.NoAttempt(r.Reason) }) {
+		t.attempts.Inc(route)
+		t.duration.Observe(elapsed.Seconds(), route)
+	}
 
 	for _, r := range results {
 		t.results.Inc(route, metrics.Value(r.Outcome))
@@ -126,7 +134,7 @@ func (t *Telemetry) blocked(scope string, n int, wait time.Duration) {
 
 	if wait > 0 {
 		for range n {
-			t.wait.Observe(wait.Seconds(), t.egress)
+			t.wait.Observe(wait.Seconds(), t.egress, scope)
 		}
 	}
 }

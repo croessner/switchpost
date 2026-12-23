@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"slices"
 	"time"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
 
 // Hold locks (ARCHITECTURE §5 "Confirmed hold rule"). A recipient is held
@@ -91,15 +93,7 @@ func DueAtOnce(res Result, rebind bool) bool {
 // next hop only in a disabled family, an srsmail route whose setting
 // changed since admission, a full srsmail working set). Such a deferral does not count
 // against the attempt cap; the retry delay and the lifetime apply.
-func NoAttempt(reason string) bool {
-	switch reason {
-	case ReasonHookSkipped, ReasonRouteSelected, ReasonLimited, "route.binding_changed", "connect.bind", "connect.family_disabled", "budget.wait", "budget.unavailable", ReasonLuaDeferred, ReasonRouteLookup,
-		"relay.call_limit", "relay.busy", "route.own_endpoint", "route.outside_networks", "route.tls_policy_lookup", "route.tls_policy_unknown", "mx.paused", "srsmail.route_changed", "srsmail.marker_changed", "srsmail.busy", "srsmail.skipped":
-		return true
-	}
-
-	return false
-}
+func NoAttempt(reason string) bool { return queuewire.NoAttempt(reason) }
 
 // ValidLock reports a lock name of 1 to 64 characters from a-z, 0-9 and
 // ":._-".

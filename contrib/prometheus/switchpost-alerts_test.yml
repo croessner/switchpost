@@ -209,7 +209,7 @@ tests:
       - series: 'switchpost_queue_hold_messages{instance="mx1:9466"}'
         values: '3x8'
       - series: 'switchpost_queue_hold_bytes{instance="mx1:9466"}'
-        values: '8000000000 8800000000 9900000000 9900000000 9900000000 9900000000 9900000000 9900000000'
+        values: '7900000000 8000000000 9900000000 9900000000 9900000000 9900000000 9900000000 9900000000'
       - series: 'switchpost_queue_capacity_bytes{instance="mx1:9466"}'
         values: '10000000000x8'
     alert_rule_test:
@@ -241,7 +241,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, instance: "mx1:9466"}
             exp_annotations:
-              summary: "Held content on mx1:9466 fills 88% of the queue"
+              summary: "Held mail on mx1:9466 fills 80% of its room"
               description: "Held messages keep their content. Review and release or fail them by hand before the queue refuses new mail."
       - eval_time: 1m
         alertname: SwitchPostHoldCapacityCritical
@@ -251,7 +251,31 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, instance: "mx1:9466"}
             exp_annotations:
-              summary: "Held content on mx1:9466 fills 99% of the queue"
+              summary: "Held mail on mx1:9466 fills 99% of its room"
+              description: "The queue is about to refuse new mail because of holds."
+
+  # A limit of its own for holds counts instead of the queue's, by messages too.
+  - interval: 1m
+    input_series:
+      - series: 'switchpost_queue_hold_messages{instance="mx1:9466"}'
+        values: '96'
+      - series: 'switchpost_queue_hold_capacity_messages{instance="mx1:9466"}'
+        values: '100'
+      - series: 'switchpost_queue_capacity_messages{instance="mx1:9466"}'
+        values: '100000'
+      - series: 'switchpost_queue_hold_bytes{instance="mx1:9466"}'
+        values: '1000'
+      - series: 'switchpost_queue_hold_capacity_bytes{instance="mx1:9466"}'
+        values: '0'
+      - series: 'switchpost_queue_capacity_bytes{instance="mx1:9466"}'
+        values: '10000000000'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: SwitchPostHoldCapacityCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "mx1:9466"}
+            exp_annotations:
+              summary: "Held mail on mx1:9466 fills 96% of its room"
               description: "The queue is about to refuse new mail because of holds."
 
   # Aggregates over two partitions and two deliver processes of one

@@ -69,8 +69,11 @@ func TestTelemetrySession(t *testing.T) {
 
 	tel.attempt("relay", 2*time.Second, []queuewire.Result{{Outcome: queuewire.OutcomeRelayed}, {Outcome: queuewire.OutcomeDeferred}})
 
+	tel.attempt("relay", time.Second, []queuewire.Result{{Outcome: queuewire.OutcomeDeferred, Reason: "budget.wait"}})
+
 	text := render(t, reg)
 	wantLines(t, text,
+		`switchpost_delivery_cycles_total{route="relay"} 2`,
 		`switchpost_egress_recipient_attempts_total{egress="mx.kunde.example"} 5`,
 		`switchpost_egress_smtp_replies_total{egress="mx.kunde.example",class="2xx"} 2`,
 		`switchpost_egress_smtp_replies_total{egress="mx.kunde.example",class="4xx"} 2`,
@@ -79,7 +82,7 @@ func TestTelemetrySession(t *testing.T) {
 		`switchpost_smtp_auth_failures_total{route="submit",class="none"} 1`,
 		`switchpost_delivery_attempts_total{route="relay"} 1`,
 		`switchpost_recipient_results_total{route="relay",outcome="relayed"} 1`,
-		`switchpost_recipient_results_total{route="relay",outcome="deferred"} 1`,
+		`switchpost_recipient_results_total{route="relay",outcome="deferred"} 2`,
 	)
 
 	var nilTel *Telemetry

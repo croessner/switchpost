@@ -137,19 +137,15 @@ func (d *DB) check(slots int64) error {
 		return err
 	}
 
-	used := 0
-
-	for i := 0; i < len(region); i += 8 {
-		if le.Uint32(region[i+4:]) != 0 {
-			used++
-		}
-	}
+	used := filled(region)
 
 	d.nul = true
+	longest := false // a record that fits only with the NUL Postfix appends
 
 	err := d.each(func(at int64, key, value []byte) error {
 		d.nul = d.nul && bytes.HasSuffix(key, []byte{0}) && bytes.HasSuffix(value, []byte{0})
 		d.n++
+		longest = longest || len(key) > MaxKey || len(value) > MaxValue
 
 		found, err := d.find(key, func(pos int64, b []byte) error { copy(b, region[pos-d.data:]); return nil })
 
@@ -165,11 +161,29 @@ func (d *DB) check(slots int64) error {
 
 	d.nul = d.nul && d.n > 0
 
-	if err == nil && uint64(used) != d.n {
-		err = bad("%d slots for %d records", used, d.n)
+	switch {
+	case err != nil:
+		return err
+	case longest && !d.nul:
+		return bad("a key longer than %d or a value longer than %d octets", MaxKey, MaxValue)
+	case used != d.n:
+		return bad("%d slots for %d records", used, d.n)
 	}
 
-	return err
+	return nil
+}
+
+// filled counts the slots in use.
+func filled(region []byte) uint64 {
+	n := uint64(0)
+
+	for i := 0; i < len(region); i += 8 {
+		if le.Uint32(region[i+4:]) != 0 {
+			n++
+		}
+	}
+
+	return n
 }
 
 // each reads the records in their order in the file.
@@ -183,7 +197,7 @@ func (d *DB) each(f func(at int64, key, value []byte) error) error {
 		}
 
 		k, v := le.Uint32(h[:]), le.Uint32(h[4:])
-		if k > MaxKey+1 || v > MaxValue+1 {
+		if k == 0 || k > MaxKey+1 || v > MaxValue+1 {
 			return bad("the record at %d has a key of %d and a value of %d octets", at, k, v)
 		}
 

@@ -230,7 +230,7 @@ func (rt *Runtime) Call(ctx context.Context, b luaapi.Binding, in map[string]any
 	// The span holds the whole call; the metrics tell the wait for a worker
 	// from its execution.
 	op.Took(spent).End(result)
-	timing.Observe(timing.LuaWait, time.Since(start)-spent, b.Mode, result)
+	timing.Observe(timing.LuaWait, time.Since(start)-spent, b.Stage, b.Mode, result)
 
 	return raw, spent, err
 }

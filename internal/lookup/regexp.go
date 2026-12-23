@@ -82,7 +82,7 @@ func (r *Regexp) Lookup(_ context.Context, key string) Result {
 
 		bound := 0
 		for _, v := range e.values {
-			bound += len(v) + references(v)*len(key)
+			bound += len(v) - strings.Count(v, "$$") + references(v)*len(key)
 		}
 
 		if bound > MaxExpansion {

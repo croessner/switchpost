@@ -38,10 +38,10 @@ func NewRegistry(role string, c config.Config) *metrics.Registry {
 
 // measured are the operations each role measures (docs/telemetry.md).
 var measured = map[string][]timing.Kind{
-	"receive": {timing.SMTPCommand, timing.Setup, timing.Handshake, timing.DNS, timing.Lookup, timing.Policy, timing.Lua, timing.LuaWait, timing.LuaRestart, timing.Hook, timing.HookRequest},
-	"cleanup": {timing.Lua, timing.LuaWait, timing.LuaRestart},
-	"queue":   {timing.API, timing.Lua, timing.LuaWait, timing.LuaRestart},
-	"deliver": {timing.Transport, timing.Connect, timing.Handshake, timing.DNS, timing.Lookup, timing.Lua, timing.LuaWait, timing.LuaRestart, timing.Hook, timing.HookRequest},
+	"receive": {timing.Config, timing.SMTPCommand, timing.Setup, timing.Handshake, timing.DNS, timing.Lookup, timing.Policy, timing.Lua, timing.LuaWait, timing.LuaRestart, timing.Hook, timing.HookRequest},
+	"cleanup": {timing.Config, timing.Lua, timing.LuaWait, timing.LuaRestart},
+	"queue":   {timing.Config, timing.Store, timing.API, timing.Lua, timing.LuaWait, timing.LuaRestart},
+	"deliver": {timing.Config, timing.Transport, timing.Connect, timing.Handshake, timing.DNS, timing.Lookup, timing.Lua, timing.LuaWait, timing.LuaRestart, timing.Hook, timing.HookRequest},
 	"tlsrpt":  {timing.DNS},
 }
 

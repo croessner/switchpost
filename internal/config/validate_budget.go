@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/idna"
@@ -10,13 +11,14 @@ import (
 // validateBudgets checks the egress budgets (M3.4 WP-8, ARCHITECTURE
 // "Local delivery rates per source IP and recipient domain"): profile
 // references, destination maps whose hits name profiles, source
-// addresses as keys, and a counter directory wherever a budget applies.
+// addresses as keys, a counter directory wherever a budget applies, and the address of the
+// hold digest, which an instance may inherit.
 func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
 	maps := validateRouteBudgets(c, fail)
 
 	for _, name := range sortedKeys(c.Instances) {
 		in, ip := c.Instances[name], Path{"core.instances", name}
-		limited := len(in.SourceIPLimits) > 0
+		limited := len(in.SourceIPLimits) > 0 || slices.ContainsFunc(sortedKeys(c.Routes), func(r string) bool { return c.Routes[r].DefaultDestinationLimit != "" })
 
 		for _, m := range sortedKeys(in.Maps) {
 			if !maps[m] {
@@ -32,6 +34,10 @@ func validateBudgets(c *Config, fail func(Code, Path, string, ...Source)) {
 			if p, err := netip.ParseAddr(a); err != nil || p.Zone() != "" || p.Is4In6() || p.String() != a {
 				fail(CodeInvalidValue, ip.Child("smtp.source_ip_limits").Child(a), "a source address in canonical form")
 			}
+		}
+
+		if in.HoldNotifyByMail && in.Postmaster == "" && c.Postmaster == "" {
+			fail(CodeRequired, ip.Child("core.postmaster"), "an address, here or globally, for queue.hold_notify_by_mail_enabled")
 		}
 
 		if limited && in.RateStateDirectory == "" {

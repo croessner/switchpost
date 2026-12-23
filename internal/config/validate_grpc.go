@@ -49,15 +49,19 @@ func setsGRPC(r Route) bool {
 	return r.GRPCEndpoint != "" || r.GRPCDestination != "" || r.GRPCTLSProfile != "" || r.GRPCAuth.Method != "" || r.GRPCAuth.ServiceID != "" || r.GRPCAuth.Secret.IsSet() || r.GRPCKeepalive.Interval != 0 || changesGRPC(r)
 }
 
-// defaultRoute is a route of which nothing was configured.
-var defaultRoute = sync.OnceValue(func() Route {
-	var r Route
+var defaultRoute = defaultsOf[Route]()
 
-	sp := buildSpec(reflect.TypeFor[Route]())
-	(&decoder{}).decodeStruct(sp, nil, reflect.ValueOf(&r).Elem(), nil, nil)
+// defaultsOf is a T of which nothing was configured.
+func defaultsOf[T any]() func() T {
+	return sync.OnceValue(func() T {
+		var v T
 
-	return r
-})
+		sp := buildSpec(reflect.TypeFor[T]())
+		(&decoder{}).decodeStruct(sp, nil, reflect.ValueOf(&v).Elem(), nil, nil)
+
+		return v
+	})
+}
 
 // changesGRPC reports a bound other than its default, which every route has.
 func changesGRPC(r Route) bool {

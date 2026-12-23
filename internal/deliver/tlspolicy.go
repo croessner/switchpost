@@ -18,7 +18,8 @@ import (
 // takes the place of the one the map should have named.
 const (
 	reasonPolicyLookup  = "route.tls_policy_lookup"  // the map did not answer
-	reasonPolicyUnknown = "route.tls_policy_unknown" // it names no profile, or a fixed next hop is not in it
+	reasonPolicyUnknown = "route.tls_policy_unknown" // it names no profile
+	reasonPolicyMissing = "route.tls_policy_missing" // a fixed next hop is not in it
 )
 
 // tlsProfile is a compiled smtp.tls_profiles entry.
@@ -76,7 +77,13 @@ func (a *run) withPolicy(ctx context.Context, route Route, hop string) (Route, s
 		return route, reasonPolicyLookup
 	}
 
-	if v := res.Items(); res.Kind != lookup.Miss && len(v) == 1 {
+	if res.Kind == lookup.Miss {
+		a.s.cfg.Log.Error("the TLS policy map does not know the next hop", "queue_id", a.l.QueueID, "route", a.l.Route, "map", route.PolicyMap, "next_hop", hop)
+
+		return route, reasonPolicyMissing
+	}
+
+	if v := res.Items(); len(v) == 1 {
 		if p, ok := a.g.tlsProfiles[v[0]]; ok && (route.MX || !p.daneOnly) {
 			route.TLS, route.TLSName, route.TLSVersion, route.DANEOnly = p.tls, v[0], p.version, p.daneOnly
 			if !route.MX {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -323,6 +324,70 @@ func TestSubmissionPorts(t *testing.T) {
 
 			if ok != want {
 				t.Errorf("port %d with %s: accepted %t", port, mode, ok)
+			}
+		}
+	}
+}
+
+// TestCappedWarnings: findings left out make a configuration invalid only when one of
+// them is an error.
+func TestCappedWarnings(t *testing.T) {
+	var ds Diagnostics
+	for i := range MaxDiagnostics + 5 {
+		ds = append(ds, Diagnostic{Level: LevelWarning, Code: CodeConflict, Path: Path{fmt.Sprintf("a%03d", i)}})
+	}
+
+	if out := ds.sorted(false); out.HasErrors() || len(out) != MaxDiagnostics+1 {
+		t.Errorf("warnings alone: %v", out[MaxDiagnostics:])
+	}
+
+	ds[MaxDiagnostics+2].Level = LevelError
+	if out := ds.sorted(false); !out.HasErrors() {
+		t.Error("an error among them is lost")
+	}
+}
+
+// TestPatchedSecret: a protected file is checked however its reference got into the
+// configuration.
+func TestPatchedSecret(t *testing.T) {
+	src := readFixture(t, "valid.yaml") + `
+tls.profiles:
+  p: {tls.certificates: [{tls.chain: "${file:` + filepath.Join(t.TempDir(), "none") + `}", tls.private_key: "${file:/nonexistent/key}"}]}
+`
+	if _, diags := compileString(src); !hasDiag(diags, CodeFileRefMissing, "tls.private_key") {
+		t.Fatalf("in the file: %v", diags)
+	}
+
+	patched := strings.Replace(src, "/nonexistent/key", os.Args[0], 1) + `core.patch:
+  - {core.op: replace, core.path: [tls.profiles, p, tls.certificates, 0, tls.private_key], core.value: "${file:/nonexistent/key}"}
+`
+	if _, diags := compileString(patched); !hasDiag(diags, CodeFileRefMissing, "tls.private_key") {
+		t.Errorf("by a patch: %v", diags)
+	}
+}
+
+// TestDeliveryBounds: bounds that contradict each other are refused before they reach
+// a role, and the hold digest takes the global address.
+func TestDeliveryBounds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		add, path string
+	}{
+		"per hop":   {"    queue.concurrency: {queue.max_active_deliveries: 30, queue.max_per_next_hop: 31}\n", "queue.concurrency"},
+		"total":     {"    queue.concurrency: {queue.max_active_deliveries: 5}\n", ""},
+		"probes":    {"    queue.concurrency: {queue.max_active_deliveries: 5}\n    smtp.target_outage: {smtp.max_probes: 6}\n", "smtp.max_probes"},
+		"reserve":   {"    smtp.timeouts: {smtp.attempt: 1795s}\n", "smtp.attempt"},
+		"no digest": {"    queue.hold_notify_by_mail_enabled: true\n", "core.postmaster"},
+	} {
+		src := validWith(t, "    core.hostname:", tc.add+"    core.hostname:")
+		src = regexp.MustCompile(`(?m)^ *core.postmaster:.*\n`).ReplaceAllString(src, "")
+
+		if _, diags := compileString(src); (tc.path != "" || diags.HasErrors()) && !hasDiag(diags, CodeConflict, tc.path) && !hasDiag(diags, CodeRequired, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+
+		if name == "no digest" {
+			if _, diags := compileString("core.postmaster: pm@example.test\n" + src); diags.HasErrors() {
+				t.Errorf("a global address: %v", diags)
 			}
 		}
 	}

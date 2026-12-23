@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,6 +30,7 @@ type Set struct {
 	// Recipients are the maps with lookup.service: recipient (M17.2).
 	Recipients map[string]lookup.RecipientResolver
 	closers    []func()
+	instance   string
 }
 
 // Close closes every connection of the set; a nil set has none.
@@ -46,7 +48,7 @@ func (s *Set) Close() {
 // use, with the instance's shared lookup limiter. Without want it opens
 // every connection and every map behind one.
 func Open(instance string, ic config.Instance, files *lookup.Files, want func(name string) bool) (*Set, error) {
-	s := &Set{Maps: map[string]lookup.Map{}, Senders: map[string]lookup.SenderChecker{}, Recipients: map[string]lookup.RecipientResolver{}}
+	s := &Set{instance: instance, Maps: map[string]lookup.Map{}, Senders: map[string]lookup.SenderChecker{}, Recipients: map[string]lookup.RecipientResolver{}}
 
 	// Without want every connection opens, also one no map uses yet.
 	all := want == nil
@@ -104,10 +106,20 @@ func (s *Set) local(ic config.Instance, files *lookup.Files, want func(string) b
 	return nil
 }
 
+// slots are the lookups under way by instance, across the configurations of this
+// process that overlap during a reload.
+var slots sync.Map
+
+func slotsOf(instance string) *lookup.Slots {
+	v, _ := slots.LoadOrStore(instance, &lookup.Slots{})
+
+	return v.(*lookup.Slots) //nolint:forcetypeassert // the only type stored
+}
+
 // bind wraps the map clients behind the opened connections in the
 // instance's shared limiter and each connection's lookup budget.
 func (s *Set) bind(ic config.Instance, want func(string) bool, sockets map[string]*lookup.Socketmap, grpcs map[string]*lookup.GRPC, srs map[string]*lookup.SRSMail) error {
-	lim := lookup.NewLimiter(int(ic.LookupParallel), int(ic.LookupWaiting), time.Duration(ic.LookupWait))
+	lim := lookup.NewSharedLimiter(slotsOf(s.instance), int(ic.LookupParallel), int(ic.LookupWaiting), time.Duration(ic.LookupWait))
 
 	for name, m := range ic.Maps {
 		if m.ConnectionRef == "" || !want(name) {
@@ -122,9 +134,9 @@ func (s *Set) bind(ic config.Instance, want func(string) bool, sockets map[strin
 		case srs[m.ConnectionRef] != nil:
 			s.Maps[name] = lookup.WithTimeout(lim.Wrap(srs[m.ConnectionRef].Map(m.Name)), budget)
 		case grpcs[m.ConnectionRef] != nil && m.Service == "sender":
-			s.Senders[name] = lim.LimitSender(grpcs[m.ConnectionRef].Sender(m.Name), budget)
+			s.Senders[name] = timedSender{name: name, c: lim.LimitSender(grpcs[m.ConnectionRef].Sender(m.Name), budget)}
 		case grpcs[m.ConnectionRef] != nil && m.Service == "recipient":
-			s.Recipients[name] = lim.LimitRecipient(grpcs[m.ConnectionRef].Recipient(m.Name), budget)
+			s.Recipients[name] = timedRecipient{name: name, c: lim.LimitRecipient(grpcs[m.ConnectionRef].Recipient(m.Name), budget)}
 		case grpcs[m.ConnectionRef] != nil && m.Service == "access":
 			s.Maps[name] = lookup.WithTimeout(lim.Wrap(grpcs[m.ConnectionRef].Access(m.Name)), budget)
 		case grpcs[m.ConnectionRef] != nil:
@@ -154,6 +166,34 @@ func (t timed) Lookup(ctx context.Context, key string) lookup.Result {
 	op.End(res.Kind.String())
 
 	return res
+}
+
+// timedSender and timedRecipient do the same for the services with an answer of
+// their own.
+type timedSender struct {
+	name string
+	c    lookup.SenderChecker
+}
+
+func (t timedSender) CheckSender(ctx context.Context, account, sender string) (lookup.SenderVerdict, lookup.Result) {
+	ctx, op := timing.Start(ctx, timing.Lookup, t.name)
+	v, res := t.c.CheckSender(ctx, account, sender)
+	op.End(res.Kind.String())
+
+	return v, res
+}
+
+type timedRecipient struct {
+	name string
+	c    lookup.RecipientResolver
+}
+
+func (t timedRecipient) ResolveRecipient(ctx context.Context, address string) (lookup.Recipient, lookup.Result) {
+	ctx, op := timing.Start(ctx, timing.Lookup, t.name)
+	r, res := t.c.ResolveRecipient(ctx, address)
+	op.End(res.Kind.String())
+
+	return r, res
 }
 
 // clients are the opened clients by connection name.

@@ -2,6 +2,7 @@ package service
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,7 +53,7 @@ func classify(res []queue.Result) verdict {
 	for _, r := range res {
 		// A recipient refused locally was never sent.
 		// Neither was a recipient waiting for the egress budget.
-		if r.Reason == "client.address" || r.Reason == "client.local" || queue.NoAttempt(r.Reason) {
+		if strings.HasPrefix(r.Reason, "client.") || queue.NoAttempt(r.Reason) {
 			continue
 		}
 

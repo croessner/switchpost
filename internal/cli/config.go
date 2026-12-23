@@ -64,6 +64,7 @@ type configFlags struct {
 	path       string
 	json       bool
 	offline    bool
+	candidate  bool // what is checked may not be signed yet
 	provenance bool
 }
 
@@ -128,10 +129,12 @@ func compileFor(cmd *cobra.Command, f configFlags) (*config.Generation, config.D
 		}
 	}
 
-	return config.Compile(config.Options{Path: f.path, Offline: f.offline, Set: set})
+	return config.Compile(config.Options{Path: f.path, Offline: f.offline, Candidate: f.candidate, Set: set})
 }
 
 func runCheck(cmd *cobra.Command, f configFlags, role string) error {
+	f.candidate = true
+
 	g, diags := compileFor(cmd, f)
 	out := cmd.OutOrStdout()
 

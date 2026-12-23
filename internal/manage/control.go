@@ -15,6 +15,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/generation"
+	"github.com/croessner/switchpost/internal/timing"
 )
 
 // Control changes a role's configuration (M16.3; ARCHITECTURE "Operations, rollout
@@ -195,6 +196,8 @@ func withOrigin(ctx context.Context, by, reason string) context.Context {
 // call runs f in the loop. One that changes something is waited for to its outcome
 // once it was taken; a question gives up with its caller.
 func (c *Control[C]) call(ctx context.Context, changes bool, f func(context.Context) (ConfigPlan, error)) (ConfigPlan, error) {
+	ctx = context.WithValue(ctx, startKey{}, time.Now())
+
 	type answer struct {
 		plan ConfigPlan
 		err  error
@@ -549,6 +552,9 @@ func (c *Control[C]) drop() {
 	}
 }
 
+// startKey carries when a change was asked for.
+type startKey struct{}
+
 func (c *Control[C]) change(ctx context.Context, op string, plan ConfigPlan, err error) ConfigChange {
 	o, _ := ctx.Value(originKey{}).(origin)
 	ch := ConfigChange{Operation: op, Revision: plan.Revision, By: o.by, Reason: o.reason, Outcome: map[bool]string{true: "activated", false: "ready"}[plan.Activated]}
@@ -559,6 +565,10 @@ func (c *Control[C]) change(ctx context.Context, op string, plan ConfigPlan, err
 
 	if err != nil {
 		ch.Outcome, ch.Error = "refused", Bounded(err.Error())
+	}
+
+	if start, ok := ctx.Value(startKey{}).(time.Time); ok {
+		timing.Observe(timing.Config, time.Since(start), op, ch.Outcome)
 	}
 
 	return ch

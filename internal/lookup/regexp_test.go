@@ -66,3 +66,17 @@ func TestRegexp(t *testing.T) {
 		t.Error("invalid expression accepted")
 	}
 }
+
+// TestRegexpBound: an escaped dollar is one octet of the result.
+func TestRegexpBound(t *testing.T) {
+	for n, want := range map[int]Kind{MaxExpansion: Hit, MaxExpansion + 1: Contract} {
+		r, err := NewRegexp([]Pattern{{Expr: "^x$", Values: []string{strings.Repeat("$$", n)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if res := r.Lookup(t.Context(), "x"); res.Kind != want {
+			t.Errorf("%d dollars: %v", n, res.Kind)
+		}
+	}
+}

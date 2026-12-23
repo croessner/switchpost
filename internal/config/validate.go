@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
@@ -361,6 +362,11 @@ func validateStore(in Instance, ip Path, c *Config, dirs map[string]Path, fail f
 	validateSpools(in, ip, dirs, fail, at)
 }
 
+var defaultConcurrency = defaultsOf[Concurrency]()
+
+// ResultReserve is the end of a lease that a delivery keeps to record its result.
+const ResultReserve = Duration(10 * time.Second)
+
 // validateLoad checks the lease terms and the overload thresholds (M15.1).
 func validateLoad(in Instance, ip Path, fail func(Code, Path, string, ...Source)) {
 	l, lp := in.Lease, ip.Child("queue.lease")
@@ -374,8 +380,17 @@ func validateLoad(in Instance, ip Path, fail func(Code, Path, string, ...Source)
 		fail(CodeConflict, lp.Child("queue.duration"), "at most queue.max_duration")
 	}
 
-	if a := in.SMTPTimeouts.Attempt; a >= l.MaxDuration {
-		fail(CodeConflict, ip.Child("smtp.timeouts").Child("smtp.attempt"), "less than queue.max_duration of queue.lease")
+	if a := in.SMTPTimeouts.Attempt; a > 0 && a+ResultReserve >= l.MaxDuration {
+		fail(CodeConflict, ip.Child("smtp.timeouts").Child("smtp.attempt"), "less than queue.max_duration of queue.lease with ten seconds left to record the result")
+	}
+
+	// A default above a lowered total has no effect and is no mistake.
+	if q, d := in.Concurrency, defaultConcurrency(); q.PerNextHop > max(q.MaxActive, d.PerNextHop) || q.PerRecipientDom > max(q.MaxActive, d.PerRecipientDom) {
+		fail(CodeConflict, ip.Child("queue.concurrency"), "queue.max_per_next_hop and queue.max_per_recipient_domain at most queue.max_active_deliveries")
+	}
+
+	if in.TargetOutage.MaxProbes > in.Concurrency.MaxActive {
+		fail(CodeConflict, ip.Child("smtp.target_outage").Child("smtp.max_probes"), "at most queue.max_active_deliveries")
 	}
 
 	o, op := in.Overload, ip.Child("queue.overload")

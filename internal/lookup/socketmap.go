@@ -97,11 +97,11 @@ func (s *Socketmap) Lookup(ctx context.Context, name, key string) Result {
 		defer cancel()
 	}
 
-	res, retry := s.attempt(ctx, name, key)
+	res, retry := s.attempt(ctx, name, key, false)
 	if retry {
 		// A pooled connection the peer had closed: one retry on a fresh
 		// connection within the same deadline, never after reply bytes.
-		res, _ = s.attempt(ctx, name, key)
+		res, _ = s.attempt(ctx, name, key, true)
 	}
 
 	return res
@@ -109,8 +109,8 @@ func (s *Socketmap) Lookup(ctx context.Context, name, key string) Result {
 
 // attempt runs one exchange; retry reports a reused connection that
 // failed before any reply byte arrived.
-func (s *Socketmap) attempt(ctx context.Context, name, key string) (Result, bool) {
-	c, reused, err := s.get(ctx)
+func (s *Socketmap) attempt(ctx context.Context, name, key string, fresh bool) (Result, bool) {
+	c, reused, err := s.get(ctx, fresh)
 	if err != nil {
 		return failure(ctx, err, "connect"), false
 	}
@@ -152,9 +152,11 @@ func failure(ctx context.Context, err error, stage string) Result {
 	}
 }
 
-func (s *Socketmap) get(ctx context.Context) (*smConn, bool, error) {
-	if c := s.pooled(); c != nil {
-		return c, true, nil
+func (s *Socketmap) get(ctx context.Context, fresh bool) (*smConn, bool, error) {
+	if !fresh {
+		if c := s.pooled(); c != nil {
+			return c, true, nil
+		}
 	}
 
 	dctx := ctx
@@ -179,6 +181,27 @@ func (s *Socketmap) get(ctx context.Context) (*smConn, bool, error) {
 // pooled prunes every idle connection past its idle timeout or maximum
 // age and returns the newest live one, if any.
 func (s *Socketmap) pooled() *smConn {
+	s.prune()
+
+	s.mu.Lock()
+
+	var c *smConn
+	if n := len(s.idle); n > 0 {
+		c, s.idle = s.idle[n-1], s.idle[:n-1]
+	}
+	s.mu.Unlock()
+
+	if c != nil && !alive(c) {
+		_ = c.c.Close()
+
+		return s.pooled()
+	}
+
+	return c
+}
+
+// prune closes the idle connections past their idle timeout or maximum age.
+func (s *Socketmap) prune() {
 	now := s.now()
 
 	s.mu.Lock()
@@ -197,24 +220,11 @@ func (s *Socketmap) pooled() *smConn {
 	}
 
 	s.idle = live
-
-	var c *smConn
-	if n := len(s.idle); n > 0 {
-		c, s.idle = s.idle[n-1], s.idle[:n-1]
-	}
 	s.mu.Unlock()
 
 	for _, x := range stale {
 		_ = x.c.Close()
 	}
-
-	if c != nil && !alive(c) {
-		_ = c.c.Close()
-
-		return s.pooled()
-	}
-
-	return c
 }
 
 func (s *Socketmap) put(c *smConn) {
@@ -227,6 +237,11 @@ func (s *Socketmap) put(c *smConn) {
 	s.mu.Lock()
 	s.idle = append(s.idle, c)
 	s.mu.Unlock()
+
+	// Also a connection nobody asks for again ends with its idle time.
+	if s.cfg.IdleTimeout > 0 {
+		time.AfterFunc(s.cfg.IdleTimeout, s.prune)
+	}
 }
 
 // deadline is the earliest of the overall deadline and now+d.
@@ -371,6 +386,10 @@ func parseReply(p []byte) (Result, error) {
 	case "OK":
 		return Result{Kind: Hit, Value: rest}, nil
 	case "NOTFOUND":
+		if len(rest) > 0 {
+			return Result{}, fmt.Errorf("%w: text behind NOTFOUND", errFrame)
+		}
+
 		return Result{Kind: Miss}, nil
 	case "TEMP":
 		return Result{Kind: Unavailable, Detail: "TEMP " + diag(rest)}, nil

@@ -57,6 +57,10 @@ const (
 	HookRequest
 	// API is one management request: operation.
 	API
+	// Store is one durable step of the queue store: operation.
+	Store
+	// Config is one change of the active configuration: operation.
+	Config
 
 	kinds
 )
@@ -83,10 +87,12 @@ var families = [kinds]family{
 	Lookup:      {"map_lookup_seconds", "Time of a map lookup.", []string{"map", "result"}, short, false},
 	Policy:      {"policy_seconds", "Time of an entry of a rule stage that asks a service or script.", []string{"stage", "kind", "result"}, short, false},
 	Lua:         {"lua_stage_seconds", "Time a Lua worker spent on a call.", []string{"stage", "mode", "result"}, short, false},
-	LuaWait:     {"lua_worker_queue_seconds", "Time a call waited for a free Lua worker.", []string{"mode", "result"}, short, false},
+	LuaWait:     {"lua_worker_queue_seconds", "Time a call waited for a free Lua worker.", []string{"stage", "mode", "result"}, short, false},
 	LuaRestart:  {"lua_worker_restart_seconds", "Time to start a Lua worker in place of a lost one and prepare its scripts.", []string{"mode", "result"}, short, false},
 	Hook:        {"hook_invocation_seconds", "Time of an MTA hook invocation with its retries.", []string{"registration", "stage", "result"}, short, false},
 	HookRequest: {"hook_request_seconds", "Time of one HTTP request to an MTA hook.", []string{"registration", "result"}, short, false},
+	Store:       {"queue_store_seconds", "Time of a durable step of the queue store.", []string{"operation", "result"}, short, false},
+	Config:      {"config_change_seconds", "Time to load, check and activate a configuration.", []string{"operation", "result"}, short, false},
 	API:         {"api_request_seconds", "Time of a management API request.", []string{"operation", "class"}, short, false},
 }
 

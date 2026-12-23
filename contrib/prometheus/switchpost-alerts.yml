@@ -194,11 +194,10 @@ groups:
           description: "Its bytes still count against the queue's capacity. Check the store and the queue manager log."
 
       # Holds (ARCHITECTURE "Hold notifications"): 24 hours of continuous
-      # hold, or held content at 80 % and 95 % of the queue's capacity
-      # (queue.max_bytes; no separate hold capacity exists yet). Repeat at
-      # most hourly in Alertmanager.
+      # hold, or held messages or content at 80 % and 95 % of queue.hold, or of
+      # the queue without such a limit. Repeat at most hourly in Alertmanager.
       - alert: SwitchPostHoldLong
-        expr: switchpost_queue_hold_oldest_seconds > 86400
+        expr: switchpost_queue_hold_oldest_seconds >= 86400
         labels:
           severity: warning
         annotations:
@@ -206,19 +205,23 @@ groups:
           description: "{{ with printf \"switchpost_queue_hold_messages{instance='%s'}\" $labels.instance | query }}{{ . | first | value }}{{ end }} messages are held. Review them with switchpost-queue admin list and inspect; no alert releases or deletes."
 
       - alert: SwitchPostHoldCapacity
-        expr: switchpost_queue_hold_bytes / switchpost_queue_capacity_bytes > 0.8
+        expr: |
+          (switchpost_queue_hold_bytes / (switchpost_queue_hold_capacity_bytes > 0 or switchpost_queue_capacity_bytes) >= 0.8)
+          or (switchpost_queue_hold_messages / (switchpost_queue_hold_capacity_messages > 0 or switchpost_queue_capacity_messages) >= 0.8)
         labels:
           severity: warning
         annotations:
-          summary: "Held content on {{ $labels.instance }} fills {{ $value | humanizePercentage }} of the queue"
+          summary: "Held mail on {{ $labels.instance }} fills {{ $value | humanizePercentage }} of its room"
           description: "Held messages keep their content. Review and release or fail them by hand before the queue refuses new mail."
 
       - alert: SwitchPostHoldCapacityCritical
-        expr: switchpost_queue_hold_bytes / switchpost_queue_capacity_bytes > 0.95
+        expr: |
+          (switchpost_queue_hold_bytes / (switchpost_queue_hold_capacity_bytes > 0 or switchpost_queue_capacity_bytes) >= 0.95)
+          or (switchpost_queue_hold_messages / (switchpost_queue_hold_capacity_messages > 0 or switchpost_queue_capacity_messages) >= 0.95)
         labels:
           severity: critical
         annotations:
-          summary: "Held content on {{ $labels.instance }} fills {{ $value | humanizePercentage }} of the queue"
+          summary: "Held mail on {{ $labels.instance }} fills {{ $value | humanizePercentage }} of its room"
           description: "The queue is about to refuse new mail because of holds."
 
   - name: switchpost-export
