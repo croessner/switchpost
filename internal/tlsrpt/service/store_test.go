@@ -1,8 +1,8 @@
 package service
 
 import (
+	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -27,38 +27,47 @@ func (c contract) ok(err error) {
 func (c contract) accept(b tlsrpt.Batch, want string, wantLate int64) {
 	c.t.Helper()
 
-	if res, late, err := c.s.Accept(b); err != nil || res != want || late != wantLate {
+	if res, late, err := c.s.Accept(c.t.Context(), b); err != nil || res != want || late != wantLate {
 		c.t.Fatalf("%s: %s, late %d, %v; want %s, %d", b.ID, res, late, err, want, wantLate)
 	}
 }
 
-// due wants reports for these domains, sorted, and returns the first.
-func (c contract) due(want ...string) Day {
+// due claims every report due now, wants these domains, sorted, and returns
+// the claims.
+func (c contract) due(want ...string) []Day {
 	c.t.Helper()
 
-	ds, err := c.s.Due()
-	c.ok(err)
-	slices.SortFunc(ds, func(a, b Day) int { return strings.Compare(a.Domain, b.Domain) })
+	var (
+		ds  []Day
+		got []string
+	)
 
-	var got []string
-	for _, d := range ds {
-		got = append(got, d.Domain)
+	for {
+		d, ok, err := c.s.Next(c.t.Context(), c.clk.now())
+		c.ok(err)
+
+		if !ok {
+			break
+		}
+
+		ds, got = append(ds, d), append(got, d.Domain)
 	}
 
 	if !slices.Equal(got, want) {
 		c.t.Fatalf("due %v, want %v", got, want)
 	}
 
-	if len(ds) == 0 {
-		return Day{}
-	}
+	return ds
+}
 
-	return ds[0]
+func (c contract) record(d Day, status string, next time.Time, delivered ...string) {
+	c.t.Helper()
+	c.ok(c.s.Record(c.t.Context(), d, status, next, delivered))
 }
 
 func (c contract) fix() {
 	c.t.Helper()
-	c.ok(c.s.Fix(time.Hour, func(day, domain string) string { return day + "/" + domain }))
+	c.ok(c.s.Fix(c.t.Context(), time.Hour, func(day, domain string) string { return day + "/" + domain }))
 }
 
 // storeContract runs it on an empty store; the clock starts at day0 plus one
@@ -68,12 +77,12 @@ func storeContract(t *testing.T, s Store, clk *clock) {
 
 	c := contract{t, s, clk}
 	c.accepting()
-	c.fixing()
-	c.sending()
+	ds := c.fixing()
+	c.sending(ds)
+	c.fencing()
 
-	// Beyond the retention everything is gone, the batch IDs too.
-	clk.set(day0.Add(9 * 24 * time.Hour))
-	c.ok(s.Compact())
+	// Beyond the retention everything reported is gone, the batch IDs too.
+	c.open()
 	c.accept(batch("mx1", 1, 3), Conflict, 0)
 }
 
@@ -96,7 +105,7 @@ func (c contract) accepting() {
 	c.accept(old, Conflict, 0)
 }
 
-func (c contract) fixing() {
+func (c contract) fixing() []Day {
 	// Nothing is final before the follow-up has passed.
 	c.clk.set(day0.Add(24*time.Hour + 59*time.Minute))
 	c.fix()
@@ -106,7 +115,9 @@ func (c contract) fixing() {
 	c.fix()
 	c.fix()
 
-	d := c.due("example.net", "other.test")
+	ds := c.due("example.net", "other.test")
+	d := ds[0]
+
 	if d.ReportID != "2026-12-18/example.net" || !d.First.IsZero() || d.Attempts != 0 || len(d.Policies) != 1 {
 		c.t.Fatalf("%+v", d)
 	}
@@ -118,27 +129,88 @@ func (c contract) fixing() {
 	}
 
 	c.accept(batch("mx1", 2, 5), Accepted, 5)
+
+	return ds
 }
 
-// sending: a target that has the report is remembered over the retries, and a
-// finished report never comes back.
-func (c contract) sending() {
-	const day = "2026-12-18"
-
+// sending: a target that has the report is remembered over the retries, what
+// becomes due during a pass waits, and a finished report never comes back.
+func (c contract) sending(ds []Day) {
 	first := c.clk.now()
 	next := first.Add(10 * time.Minute)
-	c.ok(c.s.Record(day, "example.net", StatusPending, next, []string{"https://a"}))
-	c.ok(c.s.Record(day, "other.test", StatusDelivered, time.Time{}, []string{"https://b"}))
-	c.due()
 
+	c.due() // both are claimed
+	c.record(ds[0], StatusPending, next, "https://a")
+	c.record(ds[1], StatusDelivered, time.Time{}, "https://b")
+	c.due()
 	c.clk.set(next)
 
-	if d := c.due("example.net"); d.Attempts != 1 || !d.First.Equal(first) || !d.Delivered["https://a"] || len(d.Delivered) != 1 {
+	if d, ok, err := c.s.Next(c.t.Context(), first); err != nil || ok {
+		c.t.Fatalf("due after the pass began: %+v %v", d, err)
+	}
+
+	d := c.due("example.net")[0]
+	if d.Attempts != 1 || !d.First.Equal(first) || !d.Delivered["https://a"] || len(d.Delivered) != 1 {
 		c.t.Fatalf("after a retry: %+v", d)
 	}
 
-	c.ok(c.s.Record(day, "example.net", StatusDelivered, time.Time{}, []string{"https://c"}))
+	c.record(d, StatusDelivered, time.Time{}, "https://c")
 	c.clk.set(day0.Add(48 * time.Hour))
+	c.due()
+}
+
+// fencing: once a claim has ended another worker may have the report, and the
+// first one's outcome changes nothing, whichever comes first.
+func (c contract) fencing() {
+	b := batch("mx1", 3, 1)
+	b.Day = "2026-12-19"
+	c.accept(b, Accepted, 0)
+	c.clk.set(day0.Add(50 * time.Hour))
+	c.fix()
+
+	lost := func(d Day) {
+		c.t.Helper()
+
+		if err := c.s.Record(c.t.Context(), d, StatusFailed, time.Time{}, []string{"https://late"}); !errors.Is(err, ErrClaimLost) {
+			c.t.Fatalf("an outcome without the claim: %v", err)
+		}
+	}
+
+	slow := c.due("example.net")[0]
+
+	c.clk.set(c.clk.now().Add(claimTime - time.Second))
+	c.due()
+	c.clk.set(c.clk.now().Add(time.Second))
+
+	quick := c.due("example.net")[0]
+
+	lost(slow) // while the other one works
+	c.due()    // and its claim still holds
+	c.record(quick, StatusPending, c.clk.now(), "https://a")
+	lost(slow)
+	lost(quick) // an outcome counts once
+
+	if d := c.due("example.net")[0]; d.Attempts != 1 || len(d.Delivered) != 1 || !d.Delivered["https://a"] {
+		c.t.Fatalf("after late outcomes: %+v", d)
+	}
+
+	lost(Day{Day: "2026-12-19", Domain: "example.net"})
+}
+
+// open: a report still to be made or sent outlives the retention, and goes
+// with it once it is done.
+func (c contract) open() {
+	c.clk.set(day0.Add(9 * 24 * time.Hour))
+	c.ok(c.s.Compact(c.t.Context()))
+
+	d := c.due("example.net")[0]
+	if d.Day != "2026-12-19" || len(d.Policies) != 1 {
+		c.t.Fatalf("beyond the retention: %+v", d)
+	}
+
+	c.record(d, StatusDelivered, time.Time{})
+	c.clk.set(day0.Add(10 * 24 * time.Hour))
+	c.ok(c.s.Compact(c.t.Context()))
 	c.due()
 }
 

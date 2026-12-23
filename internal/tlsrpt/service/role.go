@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
@@ -69,7 +68,49 @@ type RoleOptions struct {
 	Metrics *metrics.Registry
 }
 
-// Run is RunRole with reload.
+// tlsSettings are the TLS configurations in use: of the batch listener, the
+// listener for foreign reports and the way to the submission server. A reload
+// builds all of them before it replaces one.
+type tlsSettings struct {
+	batches, receiving, submission atomic.Pointer[tls.Config]
+}
+
+func (t *tlsSettings) load(c config.Config) error {
+	sc := c.TLSRPTService
+
+	batches, err := credfile.ServerTLS(c.TLS[string(sc.TLSProfile)])
+	if err != nil {
+		return fmt.Errorf("tlsrpt service: %w", err)
+	}
+
+	var receiving, submission *tls.Config
+
+	if sc.ReceiveListen != "" {
+		if receiving, err = credfile.ServerTLS(c.TLS[string(sc.ReceiveTLS)]); err != nil {
+			return fmt.Errorf("tlsrpt.receive_tls_profile_ref: %w", err)
+		}
+	}
+
+	if sc.SubmissionTLS != "" {
+		host, _, err := net.SplitHostPort(sc.Submission)
+		if err != nil {
+			return fmt.Errorf("tlsrpt.submission: %w", err)
+		}
+
+		if submission, err = credfile.ClientTLS(c.TLS[string(sc.SubmissionTLS)], host); err != nil {
+			return fmt.Errorf("tlsrpt.submission_tls_profile_ref: %w", err)
+		}
+	}
+
+	t.batches.Store(batches)
+	t.receiving.Store(receiving)
+	t.submission.Store(submission)
+
+	return nil
+}
+
+// Run is RunRole with reload. When it returns, no request, report or reload
+// runs any more, and every organization's state is closed.
 func Run(ctx context.Context, o RoleOptions) error {
 	c, log := o.Config, o.Log
 
@@ -78,9 +119,9 @@ func Run(ctx context.Context, o RoleOptions) error {
 		return errors.New("tlsrpt.service.tlsrpt.listen is required to run the reporting service")
 	}
 
-	tlsCfg, err := credfile.ServerTLS(c.TLS[string(sc.TLSProfile)])
-	if err != nil {
-		return fmt.Errorf("tlsrpt service: %w", err)
+	settings := &tlsSettings{}
+	if err := settings.load(c); err != nil {
+		return err
 	}
 
 	orgs, err := openOrganizations(c, log)
@@ -95,94 +136,59 @@ func Run(ctx context.Context, o RoleOptions) error {
 		return err
 	}
 
-	svc, receiver, err := newService(o, orgs)
+	svc, receiver, err := newService(o, orgs, settings)
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	defer receiver.close()
 
-	fatal := make(chan error, 1)
-
-	go func() {
-		select {
-		case err := <-svc.Fatal:
-			fatal <- err
-
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-
-	// The listener asks for the current TLS settings per handshake, so a
-	// reload rotates the certificate for the next connection.
-	var current atomic.Pointer[tls.Config]
-	current.Store(tlsCfg)
-
-	ln, err := tls.Listen("tcp", sc.Listen, &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return current.Load(), nil },
-	})
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", sc.Listen)
 	if err != nil {
 		return err
 	}
 
-	received, err := receiver.serve(ctx, c)
+	// A journal that fails ends the role; the cause is its error.
+	ctx, stop := context.WithCancelCause(ctx)
+
+	received, err := receiver.serve(ctx, sc.ReceiveListen, &settings.receiving)
 	if err != nil {
+		stop(nil)
+
 		_ = ln.Close()
 
 		return err
 	}
 
-	defer func() { cancel(); received() }()
+	var wg sync.WaitGroup
 
-	srv := httpServer(svc, log)
-
-	ran := make(chan struct{})
-
-	go func() {
-		defer close(ran)
-
-		svc.Run(ctx)
-	}()
-
-	defer func() { <-ran }() // before the journals close
-
-	go func() {
-		<-ctx.Done()
-
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-
-		_ = srv.Shutdown(sctx)
-	}()
-
-	// The reloader is joined before Run returns, so no reload reports
-	// after it.
-	var reloads sync.WaitGroup
-
-	defer func() {
-		cancel()
-		reloads.Wait()
-	}()
+	wg.Go(func() { svc.Run(ctx) })
+	wg.Go(func() {
+		select {
+		case err := <-svc.Fatal:
+			stop(err)
+		case <-ctx.Done():
+		}
+	})
 
 	if o.Reload != nil {
-		reloads.Go(func() { reloadLoop(ctx, o, &current) })
+		wg.Go(func() { reloadLoop(ctx, o, settings) })
 	}
 
 	log.Info("tls reporting service ready", "listen", sc.Listen, "organizations", len(orgs))
 
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	err = serveUntil(ctx, tls.NewListener(ln, following(&settings.batches)), svc, log)
+
+	stop(err)
+	wg.Wait()
+	received()
+
+	if cause := context.Cause(ctx); err == nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
+		err = cause
 	}
 
-	<-ran
-
-	select {
-	case err := <-fatal:
+	if err != nil {
 		return err
-	default:
 	}
 
 	log.Info("tls reporting service stopped")
@@ -192,7 +198,7 @@ func Run(ctx context.Context, o RoleOptions) error {
 
 // newService builds the service with its ways out and, when an organization
 // asks for it, the receiver of foreign reports.
-func newService(o RoleOptions, orgs map[string]*Organization) (*Service, *Receiver, error) {
+func newService(o RoleOptions, orgs map[string]*Organization, settings *tlsSettings) (*Service, *Receiver, error) {
 	c, sc := o.Config, o.Config.TLSRPTService
 
 	resolver, err := dnsprofile.New(c, sc.DNSProfile)
@@ -200,9 +206,9 @@ func newService(o RoleOptions, orgs map[string]*Organization) (*Service, *Receiv
 		return nil, nil, err
 	}
 
-	submission, err := newSubmission(c)
-	if err != nil {
-		return nil, nil, fmt.Errorf("tlsrpt service: %w", err)
+	var submission *Submission
+	if sc.Submission != "" {
+		submission = &Submission{Endpoint: sc.Submission, TLS: settings.submission.Load}
 	}
 
 	telemetry := NewTelemetry(o.Metrics)
@@ -286,36 +292,14 @@ func (o *Organization) transports(oc config.TLSRPTOrganization) error {
 	return err
 }
 
-func newSubmission(c config.Config) (*Submission, error) {
-	sc := c.TLSRPTService
-	if sc.Submission == "" {
-		return nil, nil
-	}
-
-	s := &Submission{Endpoint: sc.Submission}
-
-	if sc.SubmissionTLS != "" {
-		host, _, err := net.SplitHostPort(sc.Submission)
-		if err != nil {
-			return nil, err
-		}
-
-		if s.TLS, err = credfile.ClientTLS(c.TLS[string(sc.SubmissionTLS)], host); err != nil {
-			return nil, fmt.Errorf("tlsrpt.submission_tls_profile_ref: %w", err)
-		}
-	}
-
-	return s, nil
-}
-
 // reloadLoop applies candidates on SIGHUP until ctx ends.
-func reloadLoop(ctx context.Context, o RoleOptions, current *atomic.Pointer[tls.Config]) {
+func reloadLoop(ctx context.Context, o RoleOptions, settings *tlsSettings) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-o.Reload:
-			err := reload(ctx, o, current)
+			err := reload(ctx, o, settings)
 			if err != nil {
 				o.Log.Error("reload refused, keeping the active generation", "error", err)
 			} else {
@@ -330,8 +314,8 @@ func reloadLoop(ctx context.Context, o RoleOptions, current *atomic.Pointer[tls.
 }
 
 // reload refuses a candidate that changes a restart-class value of the
-// service's view and otherwise reads the TLS profile's files again.
-func reload(ctx context.Context, o RoleOptions, current *atomic.Pointer[tls.Config]) error {
+// service's view and otherwise reads the files of its TLS profiles again.
+func reload(ctx context.Context, o RoleOptions, settings *tlsSettings) error {
 	if o.Candidates == nil {
 		return errors.New("no configuration source for reload")
 	}
@@ -349,17 +333,14 @@ func reload(ctx context.Context, o RoleOptions, current *atomic.Pointer[tls.Conf
 		return fmt.Errorf("changes need a restart of the tls reporting role: %s", strings.Join(bound, ", "))
 	}
 
-	tlsCfg, err := credfile.ServerTLS(c.TLS[string(c.TLSRPTService.TLSProfile)])
-	if err != nil {
-		return fmt.Errorf("tlsrpt service: %w", err)
-	}
-
 	// A stop during the compile activates nothing.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	current.Store(tlsCfg)
+	if err := settings.load(c); err != nil {
+		return err
+	}
 
 	if o.Activated != nil {
 		o.Activated(c)

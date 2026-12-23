@@ -80,7 +80,7 @@ func TestJournal(t *testing.T) {
 
 	b := batch("mx1", 1, 3)
 	for _, want := range []string{Accepted, Duplicate} {
-		if res, _, err := j.Accept(b); err != nil || res != want {
+		if res, _, err := j.Accept(t.Context(), b); err != nil || res != want {
 			t.Fatalf("accept: %s %v, want %s", res, err, want)
 		}
 	}
@@ -106,7 +106,7 @@ func TestJournal(t *testing.T) {
 	other := b
 	other.Policies = []tlsrpt.PolicyCount{{Policy: sts, Success: 4}}
 
-	if res, _, _ := j.Accept(other); res != Conflict {
+	if res, _, _ := j.Accept(t.Context(), other); res != Conflict {
 		t.Fatalf("other content under the same ID: %s", res)
 	}
 
@@ -116,7 +116,27 @@ func TestJournal(t *testing.T) {
 
 	_ = j.Close()
 
+	checkJournalRetention(t, dir, clk)
+}
+
+func checkJournalRetention(t *testing.T, dir string, clk *clock) {
+	t.Helper()
+
 	clk.set(day0.Add(9 * 24 * time.Hour))
+
+	j, err := OpenJournal(dir, 7*24*time.Hour, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Not reported yet: the day outlives the retention.
+	if _, ok := j.Get("2026-12-18", "example.net"); !ok {
+		t.Fatal("an unreported day dropped")
+	}
+
+	finish(t, j, clk)
+
+	_ = j.Close()
 
 	j, err = OpenJournal(dir, 7*24*time.Hour, clk.now)
 	if err != nil {
@@ -127,6 +147,30 @@ func TestJournal(t *testing.T) {
 
 	if _, ok := j.Get("2026-12-18", "example.net"); ok {
 		t.Fatal("day beyond the retention kept")
+	}
+}
+
+// finish reports every day that has ended.
+func finish(t *testing.T, s Store, clk *clock) {
+	t.Helper()
+
+	if err := s.Fix(t.Context(), time.Hour, func(day, domain string) string { return day + domain }); err != nil {
+		t.Fatal(err)
+	}
+
+	for {
+		d, ok, err := s.Next(t.Context(), clk.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !ok {
+			return
+		}
+
+		if err := s.Record(t.Context(), d, StatusDelivered, time.Time{}, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -450,7 +494,7 @@ func TestJournalCompact(t *testing.T) {
 	b := batch("mx1", 1, 3)
 	b.Lost = 2
 
-	if _, _, err := j.Accept(b); err != nil {
+	if _, _, err := j.Accept(t.Context(), b); err != nil {
 		t.Fatal(err)
 	}
 
@@ -471,8 +515,9 @@ func TestJournalCompact(t *testing.T) {
 	}
 
 	clk.set(day0.Add(4 * 24 * time.Hour))
+	finish(t, j, clk)
 
-	if err := j.Compact(); err != nil {
+	if err := j.Compact(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -484,7 +529,7 @@ func TestJournalCompact(t *testing.T) {
 		t.Fatalf("lost counter %d after compaction", lost)
 	}
 
-	if res, _, _ := j.Accept(batch("mx1", 2, 1)); res != Conflict {
+	if res, _, _ := j.Accept(t.Context(), batch("mx1", 2, 1)); res != Conflict {
 		t.Fatalf("batch older than the retention: %s", res)
 	}
 }
@@ -793,7 +838,7 @@ func TestJournalCorruptLine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, _ = j.Accept(batch("mx1", 1, 1))
+	_, _, _ = j.Accept(t.Context(), batch("mx1", 1, 1))
 	_ = j.Close()
 
 	f, _ := os.OpenFile(filepath.Join(dir, journalName), os.O_APPEND|os.O_WRONLY, 0o600)
@@ -846,5 +891,39 @@ func TestBatchLongTLSA(t *testing.T) {
 
 	if code := f.post("mx1", b, "mx1/run1/1"); code != http.StatusCreated {
 		t.Fatalf("status %d", code)
+	}
+}
+
+// stopStore notes whether an outcome still can be stored.
+type stopStore struct {
+	Store
+
+	recorded []error
+	next     time.Time
+}
+
+func (s *stopStore) Record(ctx context.Context, _ Day, status string, next time.Time, _ []string) error {
+	s.recorded, s.next = append(s.recorded, ctx.Err()), next
+
+	if status != StatusPending {
+		return errors.New("a stop ended the report")
+	}
+
+	return nil
+}
+
+// TestStopDuringAttempt: an attempt the stop interrupts is recorded all the
+// same and due at once for the next service.
+func TestStopDuringAttempt(t *testing.T) {
+	f := newFixture(t)
+	org := f.svc.Orgs["example"]
+	st := &stopStore{Store: org.Journal}
+	org.Journal = st
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if !f.svc.deliver(ctx, org, Day{Day: "2026-12-18", Domain: "unknown.test"}, &hostFailures{m: map[string]error{}}) || len(st.recorded) != 1 || st.recorded[0] != nil || !st.next.Equal(f.clk.now()) {
+		t.Errorf("recorded %v, next %v", st.recorded, st.next)
 	}
 }

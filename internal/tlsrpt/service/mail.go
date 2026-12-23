@@ -7,18 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"time"
 
 	"github.com/croessner/switchpost/smtp"
 )
 
 // Submission hands reports for mailto targets to one mail server, which
-// routes them like any other mail (M12.4). TLS nil speaks cleartext, which
-// the configuration allows on loopback only.
+// routes them like any other mail (M12.4). Without TLS it speaks cleartext,
+// which the configuration allows on loopback only.
 type Submission struct {
 	Endpoint string
-	TLS      *tls.Config
+	// TLS returns the settings of the next submission.
+	TLS func() *tls.Config
 	// Timeout bounds one submission; default 1m.
 	Timeout time.Duration
 }
@@ -26,12 +26,7 @@ type Submission struct {
 // mail signs the report and submits it for one mailto target. The Message-ID
 // is the report ID, so a repeated submission after a lost reply is the same
 // message to its reader.
-func (s *Service) mail(ctx context.Context, o *Organization, d Day, u *url.URL, body []byte, name string) error {
-	to, err := mailAddress(u)
-	if err != nil {
-		return err
-	}
-
+func (s *Service) mail(ctx context.Context, o *Organization, d Day, to string, body []byte, name string) error {
 	msg, err := reportMail{
 		From: o.Contact, To: to, Domain: d.Domain, Submitter: o.submitter(), ReportID: d.ReportID, FileName: name, Report: body, Date: s.now(),
 	}.message(o.DKIM)
@@ -70,9 +65,12 @@ func (s *Submission) send(ctx context.Context, hello string, env smtp.Envelope, 
 
 	defer func() { _ = conn.Close() }()
 
-	cfg := smtp.ClientConfig{LocalName: hello}
+	cfg := smtp.ClientConfig{LocalName: hello, DataFinalTimeout: submissionReply}
+
 	if s.TLS != nil {
-		cfg.TLS = &smtp.ClientTLS{Config: s.TLS, Required: true}
+		if t := s.TLS(); t != nil {
+			cfg.TLS = &smtp.ClientTLS{Config: t, Required: true}
+		}
 	}
 
 	res := cfg.Send(ctx, conn, env, bytes.NewReader(msg), smtp.Hooks{})

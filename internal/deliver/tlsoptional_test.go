@@ -86,8 +86,8 @@ func TestMXTLSOptional(t *testing.T) {
 	}
 
 	// No TLS report counts a session that consulted no policy (RFC 8460 §3):
-	// the findings are those of dane_only, the untagged message and REQUIRETLS.
-	want := "no-policy-found unsigned.test dane-required plain.mx\ntlsa broken.test dnssec-invalid lost.mx\ntlsa mismatch.test validation-failure bad.mx"
+	// the findings are those of the untagged message and REQUIRETLS.
+	want := "tlsa broken.test dnssec-invalid lost.mx\ntlsa mismatch.test validation-failure bad.mx"
 	if k := strings.Join(got.keys(), "\n"); k != want {
 		t.Errorf("findings:\n%s", k)
 	}

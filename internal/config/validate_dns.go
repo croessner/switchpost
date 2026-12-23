@@ -160,7 +160,7 @@ func validateTLSRPT(c *Config, fail func(Code, Path, string, ...Source)) {
 func validateTLSRPTService(c *Config, fail func(Code, Path, string, ...Source)) {
 	svc, sp := c.TLSRPTService, Path{"tlsrpt.service"}
 	if svc.Listen == "" {
-		if svc.TLSProfile != "" || svc.DNSProfile != "" {
+		if (svc != TLSRPTService{FollowUp: svc.FollowUp}) {
 			fail(CodeRequired, sp.Child("tlsrpt.listen"), "the service's listen address")
 		}
 
@@ -341,7 +341,7 @@ func validateTLSRPTReceiver(c *Config, receiving bool, fail func(Code, Path, str
 		fail(CodeRequired, sp.Child("tlsrpt.receive_listen"), "the listen address for foreign reports")
 	case !known || len(p.Certificates) == 0:
 		fail(CodeRequired, sp.Child("tlsrpt.receive_tls_profile_ref"), "a tls.profiles entry with a server certificate")
-	case p.ClientAuth == "require_and_verify":
+	case p.ClientAuth != "none" || p.ClientCAFile != "" || p.ClientCRLFile != "":
 		fail(CodeConflict, sp.Child("tlsrpt.receive_tls_profile_ref"), "a profile that asks no client certificate: anyone may send a report")
 	}
 }

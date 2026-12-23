@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +62,27 @@ func (o *Organization) submitter() string {
 // ReportID is the stable report ID of one organization, policy domain
 // and day: a retry and a takeover send the same ID.
 func (o *Organization) ReportID(day, domain string) string {
-	return strings.ReplaceAll(day, "-", "") + "." + domain + "." + o.Name + "@" + o.submitter()
+	return strings.ReplaceAll(day, "-", "") + "." + domain + "." + idText(o.Name) + "@" + o.submitter()
+}
+
+// idText is a name as part of a Message-ID, a dot-atom (RFC 5322 §3.2.3). A
+// name it has to change gets a digest, so two names stay apart.
+func idText(name string) string {
+	safe := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+
+		return '-'
+	}, name)
+
+	if safe == name {
+		return name
+	}
+
+	sum := sha256.Sum256([]byte(name))
+
+	return safe + "-" + hex.EncodeToString(sum[:4])
 }
 
 // TXTResolver discovers the report targets.
@@ -174,7 +196,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, late, err := org.Journal.Accept(b)
+	res, late, err := org.Journal.Accept(r.Context(), b)
 	if err != nil {
 		s.Telemetry.batch(org.Name, "failed")
 		s.storeError(org, err)
@@ -372,77 +394,73 @@ func (s *Service) Step(ctx context.Context) {
 
 	slices.Sort(names)
 
-	for _, n := range names {
-		if s.broken.Load() || ctx.Err() != nil {
-			return
-		}
+	// An organization with many or slow reports holds up no other.
+	var wg sync.WaitGroup
 
-		s.stepOrg(ctx, s.Orgs[n])
+	for _, n := range names {
+		wg.Go(func() { s.stepOrg(ctx, s.Orgs[n]) })
 	}
+
+	wg.Wait()
 }
 
 func (s *Service) stepOrg(ctx context.Context, o *Organization) {
-	if err := o.Journal.Compact(); err != nil {
+	if s.broken.Load() || ctx.Err() != nil {
+		return
+	}
+
+	if err := o.Journal.Compact(ctx); err != nil {
 		s.storeError(o, err)
 
 		return
 	}
 
 	if !s.now().Before(s.started.Add(s.FollowUp)) {
-		if err := o.Journal.Fix(s.FollowUp, o.ReportID); err != nil {
+		if err := o.Journal.Fix(ctx, s.FollowUp, o.ReportID); err != nil {
 			s.storeError(o, err)
 
 			return
 		}
 	}
 
-	down := &hostFailures{m: map[string]error{}}
+	workers := s.Workers
+	if workers <= 0 {
+		workers = 8
+	}
 
-	// A sent report is due no more and a deferred one later, so this ends.
+	// What becomes due while the pass runs waits for the next one, so each
+	// report is tried once at most and a failed host again next time.
+	var (
+		wg   sync.WaitGroup
+		asOf = s.now()
+		down = &hostFailures{m: map[string]error{}}
+	)
+
+	for range workers {
+		wg.Go(func() { s.work(ctx, o, asOf, down) })
+	}
+
+	wg.Wait()
+}
+
+// work sends one report after another, each claimed right before.
+func (s *Service) work(ctx context.Context, o *Organization, asOf time.Time, down *hostFailures) {
 	for !s.broken.Load() && ctx.Err() == nil {
-		due, err := o.Journal.Due()
+		d, ok, err := o.Journal.Next(ctx, asOf)
 		if err != nil {
 			s.storeError(o, err)
 
 			return
 		}
 
-		if len(due) == 0 {
+		if !ok {
 			return
 		}
 
-		s.sendAll(ctx, o, due, down)
-	}
-}
-
-func (s *Service) sendAll(ctx context.Context, o *Organization, due []Day, down *hostFailures) {
-	workers := s.Workers
-	if workers <= 0 {
-		workers = 8
-	}
-
-	var (
-		wg  sync.WaitGroup
-		sem = make(chan struct{}, workers)
-	)
-
-	for _, d := range due {
-		if s.broken.Load() || ctx.Err() != nil {
-			break
+		if !s.deliver(ctx, o, d, down) {
+			return
 		}
-
-		sem <- struct{}{}
-
-		wg.Add(1)
-
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-
-			s.deliver(ctx, o, d, down)
-		}()
 	}
-
-	wg.Wait()
 }
 
 // hostFailures remembers the report hosts that failed in this step, so
@@ -466,30 +484,29 @@ func (h *hostFailures) set(host string, err error) {
 }
 
 // deliver attempts one report and records the outcome. It goes to every
-// https target the domain publishes, as with DMARC's rua (RFC 8460 §3);
-// a target that accepted it is not sent it again. Until all have, it is
-// retried with exponential backoff until the retry window from the first
-// attempt ends (§5.5).
-func (s *Service) deliver(ctx context.Context, o *Organization, d Day, down *hostFailures) {
+// target the domain publishes, as with DMARC's rua (RFC 8460 §3); a target
+// that accepted it is not sent it again. Until all have, it is retried with
+// exponential backoff until the retry window from the first attempt ends
+// (§5.5). It returns false when the state cannot be used.
+func (s *Service) deliver(ctx context.Context, o *Organization, d Day, down *hostFailures) bool {
 	if !d.First.IsZero() && !s.now().Before(d.First.Add(o.RetryWindow)) {
 		// The window ended while the service was stopped: no late send
 		// (§5.5).
-		s.Log.Warn("tls report not delivered", "organization", o.Name, "policy_domain", d.Domain, "day", d.Day, "status", StatusFailed, "error", "retry window ended")
-
-		s.Telemetry.report(o.Name, StatusFailed)
-
-		if err := o.Journal.Record(d.Day, d.Domain, StatusFailed, time.Time{}, nil); err != nil {
-			s.storeError(o, err)
-		}
-
-		return
+		return s.record(ctx, o, d, StatusFailed, time.Time{}, nil, errors.New("retry window ended"))
 	}
 
-	status, delivered, err := s.attempt(ctx, o, d, down)
+	actx, cancel := context.WithTimeout(ctx, attemptTime)
+	defer cancel()
+
+	status, delivered, err := s.attempt(actx, o, d, down)
 
 	var next time.Time
 
-	if status == StatusPending {
+	switch {
+	case status == StatusPending && ctx.Err() != nil:
+		// The service stops: the next one tries at once.
+		next = s.now()
+	case status == StatusPending:
 		first := d.First
 		if first.IsZero() {
 			first = s.now()
@@ -497,23 +514,41 @@ func (s *Service) deliver(ctx context.Context, o *Organization, d Day, down *hos
 
 		next = s.now().Add(backoff(d.Attempts))
 		if next.After(first.Add(o.RetryWindow)) {
-			status = StatusFailed
+			status, next = StatusFailed, time.Time{}
 		}
 	}
+
+	return s.record(ctx, o, d, status, next, delivered, err)
+}
+
+// record stores an outcome, also when the service is stopping.
+func (s *Service) record(ctx context.Context, o *Organization, d Day, status string, next time.Time, delivered []string, reason error) bool {
+	log := s.Log.With("organization", o.Name, "policy_domain", d.Domain, "day", d.Day)
 
 	switch status {
 	case StatusDelivered:
 	case StatusPending:
-		s.Log.Info("tls report delivery deferred", "organization", o.Name, "policy_domain", d.Domain, "day", d.Day, "error", err)
+		log.Info("tls report delivery deferred", "error", reason)
 	default:
-		s.Log.Warn("tls report not delivered", "organization", o.Name, "policy_domain", d.Domain, "day", d.Day, "status", status, "error", err)
+		log.Warn("tls report not delivered", "status", status, "error", reason)
+	}
+
+	err := o.Journal.Record(context.WithoutCancel(ctx), d, status, next, delivered)
+
+	switch {
+	case errors.Is(err, ErrClaimLost):
+		log.Warn("tls report attempt took too long, another worker has it", "status", status)
+
+		return true
+	case err != nil:
+		s.storeError(o, err)
+
+		return false
 	}
 
 	s.Telemetry.report(o.Name, status)
 
-	if rerr := o.Journal.Record(d.Day, d.Domain, status, next, delivered); rerr != nil {
-		s.storeError(o, rerr)
-	}
+	return true
 }
 
 func backoff(attempts int) time.Duration {
@@ -546,34 +581,28 @@ func (s *Service) attempt(ctx context.Context, o *Organization, d Day, down *hos
 	var (
 		delivered []string
 		last      error
-		usable    int
 		open      int
 		name      = tlsrpt.FileName(o.submitter(), d.Domain, day, "")
+		to        = s.targets(o, targets)
 	)
 
-	for _, u := range targets {
-		if !s.admits(o, u) {
+	for _, t := range to {
+		if d.Delivered[t.key] {
 			continue
 		}
 
-		usable++
-
-		if d.Delivered[u.String()] {
-			continue
-		}
-
-		if err := s.send(ctx, o, d, u, body, name, down); err != nil {
+		if err := s.send(ctx, o, d, t, body, name, down); err != nil {
 			open, last = open+1, err
 
 			continue
 		}
 
-		delivered = append(delivered, u.String())
+		delivered = append(delivered, t.key)
 	}
 
 	switch {
-	case usable == 0:
-		return StatusNoHTTPS, nil, errors.New("tlsrpt: no target of an admitted kind")
+	case len(to) == 0:
+		return StatusNoHTTPS, nil, errors.New("tlsrpt: no usable target of an admitted kind")
 	case open > 0:
 		return StatusPending, delivered, last
 	default:
@@ -581,28 +610,56 @@ func (s *Service) attempt(ctx context.Context, o *Organization, d Day, down *hos
 	}
 }
 
-// admits reports whether the organization sends reports to such a target.
-func (s *Service) admits(o *Organization, u *url.URL) bool {
-	if u.Scheme == "mailto" {
-		return s.mails(o)
+// maxTargets bounds the targets of one domain that get its report.
+const maxTargets = 10
+
+// target is one place for a report. Its key is what an accepted report is
+// remembered by; two URIs of one mailbox have one.
+type target struct {
+	key, mailbox string
+	url          *url.URL
+}
+
+// targets are the usable targets among the URIs a domain published, each once.
+func (s *Service) targets(o *Organization, uris []*url.URL) []target {
+	var out []target
+
+	for _, u := range uris {
+		t := target{key: u.String(), url: u}
+
+		if u.Scheme == "mailto" {
+			mailbox, err := mailAddress(u)
+			if err != nil || !s.mails(o) {
+				continue
+			}
+
+			local, domain, _ := strings.Cut(mailbox, "@")
+			t = target{key: "mailto:" + local + "@" + strings.ToLower(domain), mailbox: mailbox}
+		} else if u.Scheme != "https" || o.NoHTTPS || !s.portAllowed(u.Port()) {
+			continue
+		}
+
+		if !slices.ContainsFunc(out, func(x target) bool { return x.key == t.key }) && len(out) < maxTargets {
+			out = append(out, t)
+		}
 	}
 
-	return u.Scheme == "https" && !o.NoHTTPS && s.portAllowed(u.Port())
+	return out
 }
 
 // send hands the report to one target, unless its host failed in this step.
-func (s *Service) send(ctx context.Context, o *Organization, d Day, u *url.URL, body []byte, name string, down *hostFailures) error {
-	host := u.Host
-	if u.Scheme == "mailto" {
-		host = "mailto:" // one server takes them all
+func (s *Service) send(ctx context.Context, o *Organization, d Day, t target, body []byte, name string, down *hostFailures) error {
+	host := "mailto:" // one server takes them all
+	if t.mailbox == "" {
+		host = t.url.Host
 	}
 
 	if err := down.get(host); err != nil {
 		return err
 	}
 
-	if u.Scheme == "mailto" {
-		err := s.mail(ctx, o, d, u, body, name)
+	if t.mailbox != "" {
+		err := s.mail(ctx, o, d, t.mailbox, body, name)
 		if errors.Is(err, errUnreachable) {
 			down.set(host, err)
 		}
@@ -610,7 +667,7 @@ func (s *Service) send(ctx context.Context, o *Organization, d Day, u *url.URL, 
 		return err
 	}
 
-	err := s.post(ctx, u, body, name)
+	err := s.post(ctx, t.url, body, name)
 	if err != nil {
 		down.set(host, err)
 	}

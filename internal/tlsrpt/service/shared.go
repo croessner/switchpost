@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,8 +23,8 @@ import (
 // reporting services (M12.4). A batch only adds rows, under a shared lock on
 // its days, so services accept in parallel; fixing a day takes that lock
 // alone, sums its parts up and leaves the report's content final. A report
-// to send belongs to one service for claimTime, after which another one
-// takes it over.
+// to send belongs to one worker for claimTime, after which another one takes
+// it over and the first one's outcome no longer counts.
 type Shared struct {
 	pool      *pgxpool.Pool
 	org       string
@@ -35,13 +36,7 @@ type Shared struct {
 	compacted string
 }
 
-const (
-	// claimTime is longer than the attempts of claimMax reports take.
-	claimTime = 30 * time.Minute
-	claimMax  = 64
-
-	sharedMigration int32 = 0x53505231 // "SPR1", an advisory lock class
-)
+const sharedMigration int32 = 0x53505231 // "SPR1", an advisory lock class
 
 var sharedTables = []string{
 	`CREATE TABLE IF NOT EXISTS sp_tlsrpt_batch (
@@ -63,6 +58,7 @@ var sharedTables = []string{
 		first     timestamptz,
 		attempts  int    NOT NULL DEFAULT 0,
 		next      timestamptz,
+		claim     text   NOT NULL DEFAULT '',
 		claimed   timestamptz,
 		delivered text[] NOT NULL DEFAULT '{}',
 		PRIMARY KEY (org, day, domain)
@@ -100,7 +96,7 @@ func OpenShared(ctx context.Context, c pgpool.Config, org string, retention time
 
 	s := &Shared{pool: pool, org: org, retention: retention, timeout: c.ConnectTimeout + 4*c.StatementTimeout, now: now}
 
-	err = s.tx(func(ctx context.Context, tx pgx.Tx) error {
+	err = s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var there bool
 		if err := tx.QueryRow(ctx, "SELECT to_regclass('public.sp_tlsrpt_part') IS NOT NULL").Scan(&there); err != nil || there {
 			return err
@@ -128,8 +124,8 @@ func OpenShared(ctx context.Context, c pgpool.Config, org string, retention time
 }
 
 // tx runs fn in one transaction within the store's time.
-func (s *Shared) tx(fn func(ctx context.Context, tx pgx.Tx) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+func (s *Shared) tx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
 	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(ctx, tx) }); err != nil {
@@ -146,7 +142,7 @@ func unavailable(err error) error {
 	var pe *pgconn.PgError
 
 	switch {
-	case errors.Is(err, ErrUnavailable):
+	case errors.Is(err, ErrUnavailable), errors.Is(err, ErrClaimLost):
 		return err
 	case errors.As(err, &pe):
 		return fmt.Errorf("%w: SQLSTATE %s", ErrUnavailable, pe.Code)
@@ -171,7 +167,7 @@ func (s *Shared) cutoff() string {
 }
 
 // Accept implements Store.
-func (s *Shared) Accept(b tlsrpt.Batch) (string, int64, error) {
+func (s *Shared) Accept(ctx context.Context, b tlsrpt.Batch) (string, int64, error) {
 	sum, err := Sum(b)
 	if err != nil {
 		return "", 0, err
@@ -192,7 +188,7 @@ func (s *Shared) Accept(b tlsrpt.Batch) (string, int64, error) {
 		late int64
 	)
 
-	err = s.tx(func(ctx context.Context, tx pgx.Tx) error {
+	err = s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		res, late = Accepted, 0
 
 		// The same batch at another service at the same time waits here.
@@ -287,16 +283,17 @@ func parts(b tlsrpt.Batch) (domains, policies []string, sessions []int64, err er
 
 // Fix implements Store. Each day is one transaction, so services share the
 // work and a failure loses none of it.
-func (s *Shared) Fix(followUp time.Duration, reportID func(day, domain string) string) error {
+func (s *Shared) Fix(ctx context.Context, followUp time.Duration, reportID func(day, domain string) string) error {
 	last := s.now().UTC().Add(-followUp - 24*time.Hour).Format(time.DateOnly)
 
 	for {
 		found := false
 
-		err := s.tx(func(ctx context.Context, tx pgx.Tx) error {
+		err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var day, domain string
 
-			// Only unfixed days and those no other service is fixing.
+			// A day another service is fixing or storing a batch for waits
+			// for the next step.
 			err := tx.QueryRow(ctx, `SELECT day::text, domain FROM sp_tlsrpt_day WHERE org = $1 AND NOT fixed AND day <= $2::date
 				ORDER BY day, domain LIMIT 1 FOR UPDATE SKIP LOCKED`, s.org, last).Scan(&day, &domain)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -360,71 +357,69 @@ func (s *Shared) fix(ctx context.Context, tx pgx.Tx, day, domain, reportID strin
 	return err
 }
 
-// Due implements Store: it claims at most claimMax reports.
-func (s *Shared) Due() ([]Day, error) {
-	var out []Day
-
-	err := s.tx(func(ctx context.Context, tx pgx.Tx) error {
-		out = nil
+// Next implements Store.
+func (s *Shared) Next(ctx context.Context, asOf time.Time) (d Day, found bool, err error) {
+	err = s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		now := s.now().UTC()
-
-		rows, err := tx.Query(ctx, `UPDATE sp_tlsrpt_day d SET claimed = $2 FROM (
-				SELECT day, domain FROM sp_tlsrpt_day WHERE org = $1 AND fixed AND status = $4 AND (next IS NULL OR next <= $3) AND (claimed IS NULL OR claimed <= $3)
-				ORDER BY day, domain LIMIT $5 FOR UPDATE SKIP LOCKED) q
-			WHERE d.org = $1 AND d.day = q.day AND d.domain = q.domain
-			RETURNING d.day::text, d.domain, d.policies::text, d.report_id, d.first, d.attempts, d.next, d.delivered`,
-			s.org, now.Add(claimTime), now, StatusPending, claimMax)
-		if err != nil {
-			return err
-		}
+		d = Day{Fixed: true, Status: StatusPending, claim: rand.Text(), claimed: now.Add(claimTime), Policies: map[string]*tlsrpt.PolicyCount{}, Delivered: map[string]bool{}}
 
 		var (
-			d           Day
 			raw         string
 			first, next *time.Time
 			delivered   []string
 		)
 
-		_, err = pgx.ForEachRow(rows, []any{&d.Day, &d.Domain, &raw, &d.ReportID, &first, &d.Attempts, &next, &delivered}, func() error {
-			got := d
-			got.Fixed, got.Status, got.Delivered, got.Policies = true, StatusPending, map[string]bool{}, map[string]*tlsrpt.PolicyCount{}
-
-			if first != nil {
-				got.First = *first
-			}
-
-			if next != nil {
-				got.Next = *next
-			}
-
-			for _, t := range delivered {
-				got.Delivered[t] = true
-			}
-
-			var ps []tlsrpt.PolicyCount
-			if err := json.Unmarshal([]byte(raw), &ps); err != nil {
-				return errCorrupt
-			}
-
-			for _, p := range ps {
-				tlsrpt.Merge(got.Policies, p)
-			}
-
-			out = append(out, got)
+		// MATERIALIZED: a joined subquery might run once per row and claim
+		// several reports.
+		err := tx.QueryRow(ctx, `WITH q AS MATERIALIZED (
+				SELECT day, domain FROM sp_tlsrpt_day WHERE org = $1 AND fixed AND status = $6 AND (next IS NULL OR next <= $4) AND (claimed IS NULL OR claimed <= $5)
+				ORDER BY day, domain LIMIT 1 FOR UPDATE SKIP LOCKED)
+			UPDATE sp_tlsrpt_day d SET claim = $2, claimed = $3 FROM q
+			WHERE d.org = $1 AND d.day = q.day AND d.domain = q.domain
+			RETURNING d.day::text, d.domain, d.policies::text, d.report_id, d.first, d.attempts, d.next, d.delivered`,
+			s.org, d.claim, d.claimed, asOf.UTC(), now, StatusPending).Scan(&d.Day, &d.Domain, &raw, &d.ReportID, &first, &d.Attempts, &next, &delivered)
+		if errors.Is(err, pgx.ErrNoRows) {
+			found = false
 
 			return nil
-		})
+		}
 
-		return err
+		if err != nil {
+			return err
+		}
+
+		found = true
+
+		if first != nil {
+			d.First = *first
+		}
+
+		if next != nil {
+			d.Next = *next
+		}
+
+		for _, t := range delivered {
+			d.Delivered[t] = true
+		}
+
+		var ps []tlsrpt.PolicyCount
+		if err := json.Unmarshal([]byte(raw), &ps); err != nil {
+			return errCorrupt
+		}
+
+		for _, p := range ps {
+			tlsrpt.Merge(d.Policies, p)
+		}
+
+		return nil
 	})
 
-	return out, err
+	return d, found && err == nil, err
 }
 
-// Record implements Store. A report that another service finished meanwhile
-// stays finished.
-func (s *Shared) Record(day, domain, status string, next time.Time, delivered []string) error {
-	return s.tx(func(ctx context.Context, tx pgx.Tx) error {
+// Record implements Store: the claim fences a worker that took too long.
+func (s *Shared) Record(ctx context.Context, d Day, status string, next time.Time, delivered []string) error {
+	return s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var due *time.Time
 		if !next.IsZero() {
 			due = &next
@@ -434,17 +429,21 @@ func (s *Shared) Record(day, domain, status string, next time.Time, delivered []
 			delivered = []string{}
 		}
 
-		_, err := tx.Exec(ctx, `UPDATE sp_tlsrpt_day SET status = $4, next = $5, claimed = NULL, attempts = attempts + 1, first = COALESCE(first, $6),
+		tag, err := tx.Exec(ctx, `UPDATE sp_tlsrpt_day SET status = $4, next = $5, claim = '', claimed = NULL, attempts = attempts + 1, first = COALESCE(first, $6),
 				delivered = ARRAY(SELECT DISTINCT t FROM unnest(delivered || $7::text[]) AS t)
-			WHERE org = $1 AND day = $2::date AND domain = $3 AND status = $8`,
-			s.org, day, domain, status, due, s.now().UTC(), delivered, StatusPending)
+			WHERE org = $1 AND day = $2::date AND domain = $3 AND claim = $8 AND claim <> ''`,
+			s.org, d.Day, d.Domain, status, due, s.now().UTC(), delivered, d.claim)
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrClaimLost
+		}
 
 		return err
 	})
 }
 
-// Compact implements Store, once per UTC day.
-func (s *Shared) Compact() error {
+// Compact implements Store, once per UTC day. A day stays while its report is
+// not made or not done; its parts go when it is fixed.
+func (s *Shared) Compact(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -453,15 +452,14 @@ func (s *Shared) Compact() error {
 		return nil
 	}
 
-	err := s.tx(func(ctx context.Context, tx pgx.Tx) error {
-		// The days first, as Accept and Fix lock them.
-		for _, table := range []string{"sp_tlsrpt_day", "sp_tlsrpt_part", "sp_tlsrpt_batch"} {
-			if _, err := tx.Exec(ctx, "DELETE FROM "+table+" WHERE org = $1 AND day < $2::date", s.org, s.cutoff()); err != nil {
-				return err
-			}
+	err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM sp_tlsrpt_day WHERE org = $1 AND day < $2::date AND fixed AND status <> $3", s.org, s.cutoff(), StatusPending); err != nil {
+			return err
 		}
 
-		return nil
+		_, err := tx.Exec(ctx, "DELETE FROM sp_tlsrpt_batch WHERE org = $1 AND day < $2::date", s.org, s.cutoff())
+
+		return err
 	})
 	if err == nil {
 		s.compacted = today

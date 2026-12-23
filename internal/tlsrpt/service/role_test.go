@@ -162,7 +162,7 @@ func TestRunReceive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if files, _ := os.ReadDir(filepath.Join(dir, "in")); len(files) != 1 {
+	if files := kept(t, filepath.Join(dir, "in")); len(files) != 1 {
 		t.Errorf("kept %v", files)
 	}
 }
@@ -301,6 +301,51 @@ func TestRunReload(t *testing.T) {
 
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestReloadAllTLS: a reload reads the files of every TLS profile the service
+// uses, the submission server's CA included, or replaces none of them.
+func TestReloadAllTLS(t *testing.T) {
+	dir := t.TempDir()
+	ca := testpki.NewCA(t, "first")
+	chain, key := ca.Server(t, "127.0.0.1").Write(t, dir)
+	caFile := filepath.Join(dir, "ca.pem")
+
+	write := func(pem []byte) {
+		t.Helper()
+
+		if err := os.WriteFile(caFile, pem, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(ca.PEM)
+
+	srv := config.TLSProfile{Certificates: []config.TLSCertificate{{Chain: config.SecretFile(chain), PrivateKey: config.SecretFile(key)}}}
+	c := config.Config{
+		TLS:           map[string]config.TLSProfile{"srv": srv, "out": {CAFile: caFile}},
+		TLSRPTService: config.TLSRPTService{Listen: "x", TLSProfile: "srv", ReceiveListen: "y", ReceiveTLS: "srv", Submission: "mail.test:25", SubmissionTLS: "out"},
+	}
+
+	var s tlsSettings
+	if err := s.load(c); err != nil {
+		t.Fatal(err)
+	}
+
+	before := []*tls.Config{s.batches.Load(), s.receiving.Load(), s.submission.Load()}
+
+	write([]byte("no certificate"))
+
+	if err := s.load(c); err == nil || s.batches.Load() != before[0] || s.receiving.Load() != before[1] || s.submission.Load() != before[2] {
+		t.Fatalf("a refused reload changed something: %v", err)
+	}
+
+	second := testpki.NewCA(t, "second")
+	write(second.PEM)
+
+	if err := s.load(c); err != nil || s.receiving.Load() == before[1] || !s.submission.Load().RootCAs.Equal(second.Pool()) || s.submission.Load().ServerName != "mail.test" {
+		t.Errorf("after the reload: %v", err)
 	}
 }
 

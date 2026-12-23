@@ -117,7 +117,7 @@ func TestSharedServices(t *testing.T) {
 			// Two services get the same batch at once.
 			for k := range 2 {
 				wg.Go(func() {
-					res, n, err := svcs[(src+seq+k)%services].Orgs[org].Journal.Accept(b)
+					res, n, err := svcs[(src+seq+k)%services].Orgs[org].Journal.Accept(t.Context(), b)
 					if err != nil || res == Conflict {
 						t.Errorf("%s: %s %v", b.ID, res, err)
 					}
@@ -155,49 +155,14 @@ func TestSharedServices(t *testing.T) {
 	}
 }
 
-// TestSharedTakeover: a report whose service died goes to another one after
-// the claim, and a database that is away stops neither.
-func TestSharedTakeover(t *testing.T) {
+// TestSharedErrors: a database error quotes no data, and a database that is
+// away stops the service for good at no point.
+func TestSharedErrors(t *testing.T) {
 	clk := &clock{t: day0.Add(time.Hour)}
 	org := orgName(t)
-	a, b := openShared(t, org, clk), openShared(t, org, clk)
+	a := openShared(t, org, clk)
 
-	if _, _, err := a.Accept(batch("mx1", 1, 1)); err != nil {
-		t.Fatal(err)
-	}
-
-	clk.set(day0.Add(26 * time.Hour))
-
-	if err := a.Fix(time.Hour, func(string, string) string { return "id" }); err != nil {
-		t.Fatal(err)
-	}
-
-	for i, tc := range []struct {
-		s     *Shared
-		after time.Duration
-		want  int
-	}{{a, 0, 1}, {b, 0, 0}, {b, claimTime - time.Second, 0}, {b, time.Second, 1}, {a, 0, 0}} {
-		clk.set(clk.now().Add(tc.after))
-
-		if ds, err := tc.s.Due(); err != nil || len(ds) != tc.want {
-			t.Errorf("step %d: %d reports, %v, want %d", i, len(ds), err, tc.want)
-		}
-	}
-
-	// The late service's outcome does not undo the other's.
-	if err := b.Record("2026-12-18", "example.net", StatusDelivered, time.Time{}, []string{"x"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := a.Record("2026-12-18", "example.net", StatusPending, clk.now(), nil); err != nil {
-		t.Fatal(err)
-	}
-
-	if ds, err := a.Due(); err != nil || len(ds) != 0 {
-		t.Errorf("a delivered report is due again: %v %v", ds, err)
-	}
-
-	err := a.tx(func(ctx context.Context, tx pgx.Tx) error {
+	err := a.tx(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, "SELECT 'secret'::int")
 
 		return err

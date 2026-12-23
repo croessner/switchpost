@@ -22,10 +22,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
-	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/tlsrpt"
 )
 
@@ -68,9 +68,11 @@ type Inbox struct {
 	used int64
 	// have holds the names of the kept reports without their day.
 	have map[string]bool
+	lock *os.File
 }
 
-// OpenInbox opens a directory of received reports.
+// OpenInbox opens a directory of received reports. One process owns it, so
+// each of several services needs its own.
 func OpenInbox(org string, domains []string, dir string, maxBytes int64, retention time.Duration, now func() time.Time) (*Inbox, error) {
 	if now == nil {
 		now = time.Now
@@ -85,12 +87,24 @@ func OpenInbox(org string, domains []string, dir string, maxBytes int64, retenti
 		b.Domains = append(b.Domains, strings.ToLower(d))
 	}
 
-	if err := b.reclaim(); err != nil {
+	lock, err := lockDir(dir)
+	if err != nil {
 		return nil, err
 	}
 
+	if err := b.reclaim(); err != nil {
+		_ = lock.Close()
+
+		return nil, err
+	}
+
+	b.lock = lock
+
 	return b, nil
 }
+
+// close gives the directory up.
+func (b *Inbox) close() { _ = b.lock.Close() }
 
 const (
 	inboxSuffix = ".json.gz"
@@ -135,9 +149,30 @@ func (b *Inbox) reclaim() error {
 
 var errInboxFull = errors.New("tlsrpt: the directory of received reports is full")
 
-// keep stores a report once under a name made from its content alone.
+// identity is what makes two submissions the same report: their content,
+// whatever its spelling as JSON. The report ID alone would not do: nobody
+// proves who sent one, so a stranger could take an ID before its report.
+func identity(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+
+	return json.Marshal(v) // members in the order of their names
+}
+
+// keep stores a report once, durably before it returns, under a name made
+// from its content alone.
 func (b *Inbox) keep(raw []byte) (stored bool, err error) {
-	sum := sha256.Sum256(raw)
+	id, err := identity(raw)
+	if err != nil {
+		return false, err
+	}
+
+	sum := sha256.Sum256(id)
 	name := hex.EncodeToString(sum[:16]) + inboxSuffix
 
 	b.mu.Lock()
@@ -169,11 +204,7 @@ func (b *Inbox) keep(raw []byte) (stored bool, err error) {
 	}
 
 	path := filepath.Join(b.dir, b.now().UTC().Format("20060102")+"-"+name)
-	if err := os.WriteFile(path+tmpSuffix, z.Bytes(), 0o640); err != nil { //nolint:gosec // readable for the operator's group
-		return false, err
-	}
-
-	if err := os.Rename(path+tmpSuffix, path); err != nil {
+	if err := publish(path, z.Bytes()); err != nil {
 		return false, err
 	}
 
@@ -181,6 +212,33 @@ func (b *Inbox) keep(raw []byte) (stored bool, err error) {
 	b.have[name] = true
 
 	return true, nil
+}
+
+// publish writes a file and syncs it and its name.
+func publish(path string, data []byte) error {
+	f, err := os.OpenFile(path+tmpSuffix, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640) //nolint:gosec // readable for the operator's group
+	if err != nil {
+		return err
+	}
+
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+
+	if err == nil {
+		err = os.Rename(path+tmpSuffix, path)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return syncDir(filepath.Dir(path))
 }
 
 // expire applies the retention every hour until ctx ends.
@@ -408,6 +466,8 @@ func newReceiver(c config.Config, log *slog.Logger, t *Telemetry) (*Receiver, er
 
 		b, err := OpenInbox(name, oc.ReceiveDomains, oc.ReceiveDirectory, oc.ReceiveMaxBytes, oc.Retention.Std(), nil)
 		if err != nil {
+			r.close()
+
 			return nil, fmt.Errorf("tlsrpt organization %s: tlsrpt.receive_directory: %w", name, storageError(err))
 		}
 
@@ -421,65 +481,89 @@ func newReceiver(c config.Config, log *slog.Logger, t *Telemetry) (*Receiver, er
 	return r, nil
 }
 
+// close gives every directory up.
+func (r *Receiver) close() {
+	if r != nil {
+		for _, b := range r.Inboxes {
+			b.close()
+		}
+	}
+}
+
 // serve listens for foreign reports until ctx ends; wait returns after the
-// last request.
-func (r *Receiver) serve(ctx context.Context, c config.Config) (wait func(), err error) {
+// last request. current is the listener's TLS configuration, which a reload
+// replaces.
+func (r *Receiver) serve(ctx context.Context, listen string, current *atomic.Pointer[tls.Config]) (wait func(), err error) {
 	if r == nil {
 		return func() {}, nil
 	}
 
-	sc := c.TLSRPTService
-
-	// The profile picks up a renewed certificate by itself.
-	cfg, err := credfile.ServerTLS(c.TLS[string(sc.ReceiveTLS)])
-	if err != nil {
-		return nil, fmt.Errorf("tlsrpt.receive_tls_profile_ref: %w", err)
-	}
-
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", sc.ReceiveListen)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", listen)
 	if err != nil {
 		return nil, err
 	}
 
-	srv := httpServer(r, r.Log)
-	done := make(chan struct{})
+	var wg sync.WaitGroup
 
-	go func() {
-		defer close(done)
+	wg.Go(func() { r.expire(ctx) })
+	wg.Go(func() { _ = serveUntil(ctx, tls.NewListener(ln, following(current)), r, r.Log) })
 
-		go r.expire(ctx)
+	r.Log.Info("receiving tls reports", "listen", listen, "organizations", len(r.Inboxes))
 
-		stopOn(ctx, srv, func() error { return srv.Serve(tls.NewListener(ln, cfg)) })
-	}()
-
-	r.Log.Info("receiving tls reports", "listen", sc.ReceiveListen, "organizations", len(r.Inboxes))
-
-	return func() { <-done }, nil
+	return wg.Wait, nil
 }
 
-func httpServer(h http.Handler, log *slog.Logger) *http.Server {
-	return &http.Server{
-		Handler: h, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug), MaxHeaderBytes: 16 << 10,
-		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
+// following asks for the current TLS settings per handshake, so a reload
+// rotates them for the next connection.
+func following(current *atomic.Pointer[tls.Config]) *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return current.Load(), nil },
 	}
 }
 
-// stopOn runs a server until ctx ends and its requests are done.
-func stopOn(ctx context.Context, srv *http.Server, serve func() error) {
-	stopped := make(chan struct{})
+// drainTime is how long running requests may take once the service stops.
+var drainTime = 10 * time.Second // a test shortens it
 
+// serveUntil serves h until ctx ends. It returns when no request runs any
+// more: what they use may be closed then.
+func serveUntil(ctx context.Context, ln net.Listener, h http.Handler, log *slog.Logger) error {
+	var running sync.WaitGroup
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			running.Add(1)
+			defer running.Done()
+
+			h.ServeHTTP(w, r)
+		}),
+		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug), MaxHeaderBytes: 16 << 10,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
+	}
+
+	stopped := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(stopped)
 
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTime)
 		defer cancel()
 
-		_ = srv.Shutdown(sctx)
+		if srv.Shutdown(sctx) != nil {
+			_ = srv.Close() // ends their connections and contexts
+		}
 	})
 
-	_ = serve()
+	err := srv.Serve(ln)
 
 	if !stop() {
 		<-stopped
 	}
+
+	running.Wait()
+
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+
+	return err
 }

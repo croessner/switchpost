@@ -9,6 +9,8 @@ package service
 
 import (
 	"bufio"
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -63,19 +65,34 @@ type record struct {
 type Store interface {
 	// Accept stores a batch once per ID before it returns; late counts its
 	// sessions for days already fixed.
-	Accept(b tlsrpt.Batch) (res string, late int64, err error)
+	Accept(ctx context.Context, b tlsrpt.Batch) (res string, late int64, err error)
 	// Fix makes the reports final of every day that ended at least followUp
 	// ago.
-	Fix(followUp time.Duration, reportID func(day, domain string) string) error
-	// Due returns reports to send now, which are the caller's until it
-	// records their outcome; none means that nothing is left.
-	Due() ([]Day, error)
-	// Record stores the outcome of one attempt.
-	Record(day, domain, status string, next time.Time, delivered []string) error
-	// Compact drops what is older than the retention.
-	Compact() error
+	Fix(ctx context.Context, followUp time.Duration, reportID func(day, domain string) string) error
+	// Next claims a report that was due at asOf. It is the caller's alone
+	// until it records an outcome or claimTime has passed; false means that
+	// nothing is left.
+	Next(ctx context.Context, asOf time.Time) (Day, bool, error)
+	// Record stores the outcome of one attempt for the report's claim, or
+	// returns ErrClaimLost and changes nothing when another one took over.
+	Record(ctx context.Context, d Day, status string, next time.Time, delivered []string) error
+	// Compact drops what is older than the retention and has been reported.
+	Compact(ctx context.Context) error
 	Close() error
 }
+
+// claimTime is how long a report belongs to the worker that claimed it. An
+// attempt takes attemptTime at most, and submissionReply more for the mail
+// server's last answer.
+const (
+	claimTime       = 30 * time.Minute
+	attemptTime     = 10 * time.Minute
+	submissionReply = 2 * time.Minute
+)
+
+// ErrClaimLost reports an outcome that came after the claim had ended and
+// another worker had the report.
+var ErrClaimLost = errors.New("tlsrpt: another worker has the report")
 
 // ErrUnavailable wraps the failures of a shared database: they pass, and the
 // service goes on.
@@ -95,7 +112,14 @@ type Day struct {
 	// Delivered holds the report targets that accepted the report; a
 	// retry goes only to the others.
 	Delivered map[string]bool
+
+	// claim names the worker's claim and claimed when it ends.
+	claim   string
+	claimed time.Time
 }
+
+// ended reports a day with nothing left to do.
+func (d *Day) ended() bool { return d.Fixed && d.Status != StatusPending }
 
 type dayKey struct{ day, domain string }
 
@@ -138,15 +162,9 @@ func OpenJournal(dir string, retention time.Duration, now func() time.Time) (*Jo
 		return nil, err
 	}
 
-	lock, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // configured journal directory
+	lock, err := lockDir(dir)
 	if err != nil {
 		return nil, err
-	}
-
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = lock.Close()
-
-		return nil, fmt.Errorf("tlsrpt: journal %s is owned by another process: %w", dir, err)
 	}
 
 	j := &Journal{dir: dir, retention: retention, now: now, lock: lock, seen: map[string]string{}, days: map[dayKey]*Day{}}
@@ -167,9 +185,25 @@ func OpenJournal(dir string, retention time.Duration, now func() time.Time) (*Jo
 	return j, nil
 }
 
+// lockDir makes this process the owner of a directory until the file closes.
+func lockDir(dir string) (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // a configured directory
+	if err != nil {
+		return nil, err
+	}
+
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lock.Close()
+
+		return nil, fmt.Errorf("tlsrpt: directory %s is owned by another process: %w", dir, err)
+	}
+
+	return lock, nil
+}
+
 // Compact rewrites the journal without the days beyond the retention,
 // once per UTC day; the counters keep their totals.
-func (j *Journal) Compact() error {
+func (j *Journal) Compact(context.Context) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
@@ -186,11 +220,18 @@ func (j *Journal) Compact() error {
 		return err
 	}
 
-	j.seen, j.days = map[string]string{}, map[dayKey]*Day{}
+	before := j.days
 
 	kept, err := j.replay()
 	if err == nil {
 		err = j.rewrite(kept)
+	}
+
+	// Claims live in memory only.
+	for k, d := range j.days {
+		if old := before[k]; old != nil {
+			d.claim, d.claimed = old.claim, old.claimed
+		}
 	}
 
 	if err != nil {
@@ -219,8 +260,41 @@ func (j *Journal) cutoff() string {
 	return j.now().UTC().Add(-j.retention).Format(time.DateOnly)
 }
 
-// replay applies every record and returns those of retained days.
+// replay applies the records of retained days and returns them. A day beyond
+// the retention stays whole while one of its reports is still open: without
+// its other records a reported domain would look unreported.
 func (j *Journal) replay() ([]record, error) {
+	all, err := j.read()
+	if err != nil {
+		return nil, err
+	}
+
+	j.applyAll(all)
+
+	cut, open := j.cutoff(), map[string]bool{}
+
+	for k, d := range j.days {
+		if !d.ended() {
+			open[k.day] = true
+		}
+	}
+
+	kept := slices.DeleteFunc(all, func(r record) bool { return recordDay(r) < cut && !open[recordDay(r)] })
+	j.applyAll(kept)
+
+	return kept, nil
+}
+
+func (j *Journal) applyAll(rs []record) {
+	j.seen, j.days = map[string]string{}, map[dayKey]*Day{}
+	j.late, j.lost = 0, 0
+
+	for _, r := range rs {
+		j.apply(r)
+	}
+}
+
+func (j *Journal) read() ([]record, error) {
 	f, err := os.Open(filepath.Join(j.dir, journalName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -232,9 +306,8 @@ func (j *Journal) replay() ([]record, error) {
 
 	defer func() { _ = f.Close() }()
 
-	var kept []record
+	var all []record
 
-	cut := j.cutoff()
 	rd := bufio.NewReaderSize(f, 64<<10)
 
 	for n := 1; ; n++ {
@@ -246,7 +319,7 @@ func (j *Journal) replay() ([]record, error) {
 				j.Torn++
 			}
 
-			return kept, nil
+			return all, nil
 		}
 
 		if err != nil {
@@ -258,12 +331,7 @@ func (j *Journal) replay() ([]record, error) {
 			return nil, fmt.Errorf("tlsrpt: journal line %d: %w", n, err)
 		}
 
-		if recordDay(r) < cut {
-			continue
-		}
-
-		j.apply(r)
-		kept = append(kept, r)
+		all = append(all, r)
 	}
 }
 
@@ -449,7 +517,7 @@ func Sum(b tlsrpt.Batch) (string, error) {
 // Duplicate, with other content a Conflict (ARCHITECTURE "Process
 // asynchronously").
 // late counts the batch's sessions for days already fixed.
-func (j *Journal) Accept(b tlsrpt.Batch) (res string, late int64, err error) {
+func (j *Journal) Accept(_ context.Context, b tlsrpt.Batch) (res string, late int64, err error) {
 	sum, err := Sum(b)
 	if err != nil {
 		return "", 0, err
@@ -480,7 +548,7 @@ func (j *Journal) Accept(b tlsrpt.Batch) (res string, late int64, err error) {
 }
 
 // Fix implements Store.
-func (j *Journal) Fix(followUp time.Duration, reportID func(day, domain string) string) error {
+func (j *Journal) Fix(_ context.Context, followUp time.Duration, reportID func(day, domain string) string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
@@ -506,24 +574,26 @@ func (j *Journal) Fix(followUp time.Duration, reportID func(day, domain string) 
 	return j.append(fix...)
 }
 
-// Due implements Store.
-func (j *Journal) Due() ([]Day, error) {
+// Next implements Store.
+func (j *Journal) Next(_ context.Context, asOf time.Time) (Day, bool, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	return j.pendingLocked(j.now().UTC()), nil
-}
+	if j.broken != nil {
+		return Day{}, false, j.broken
+	}
 
-func (j *Journal) pendingLocked(now time.Time) []Day {
-	var out []Day
+	now := j.now()
 
 	for _, d := range j.sortedDays() {
-		if d.Fixed && d.Status == StatusPending && !now.Before(d.Next) {
-			out = append(out, j.copyDay(d))
+		if d.Fixed && d.Status == StatusPending && !asOf.Before(d.Next) && !now.Before(d.claimed) {
+			d.claim, d.claimed = rand.Text(), now.Add(claimTime)
+
+			return j.copyDay(d), true, nil
 		}
 	}
 
-	return out
+	return Day{}, false, nil
 }
 
 func (j *Journal) copyDay(d *Day) Day {
@@ -551,12 +621,19 @@ func (j *Journal) sortedDays() []*Day {
 	return out
 }
 
-// Record stores the outcome of one delivery attempt.
-func (j *Journal) Record(day, domain, status string, next time.Time, delivered []string) error {
+// Record implements Store.
+func (j *Journal) Record(_ context.Context, d Day, status string, next time.Time, delivered []string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	return j.append(record{T: "attempt", Day: day, Domain: domain, Status: status, Next: next, At: j.now().UTC(), Delivered: delivered})
+	cur := j.days[dayKey{d.Day, d.Domain}]
+	if cur == nil || cur.claim == "" || cur.claim != d.claim {
+		return ErrClaimLost
+	}
+
+	cur.claim, cur.claimed = "", time.Time{}
+
+	return j.append(record{T: "attempt", Day: d.Day, Domain: d.Domain, Status: status, Next: next, At: j.now().UTC(), Delivered: delivered})
 }
 
 // Get returns the state of a day, for tests and diagnostics.

@@ -19,6 +19,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -186,7 +188,9 @@ func TestMailReports(t *testing.T) {
 	ms := newMailServer(t, &tls.Config{Certificates: []tls.Certificate{f.ca.Server(t, "mail.example.org").Cert}, MinVersion: tls.VersionTLS12})
 	org := f.svc.Orgs["example"]
 	org.DKIM, _ = reportKey(t)
-	f.svc.Submission = &Submission{Endpoint: ms.addr, TLS: &tls.Config{ServerName: "mail.example.org", RootCAs: f.ca.Pool(), MinVersion: tls.VersionTLS12}}
+	f.svc.Submission = &Submission{Endpoint: ms.addr, TLS: func() *tls.Config {
+		return &tls.Config{ServerName: "mail.example.org", RootCAs: f.ca.Pool(), MinVersion: tls.VersionTLS12}
+	}}
 	f.txt["_smtp._tls.mailto.test"] = []string{"v=TLSRPTv1;rua=mailto:tls%2Dreports@mailto.test?subject=x,mailto:no-address"}
 
 	ms.refusing(true)
@@ -194,7 +198,7 @@ func TestMailReports(t *testing.T) {
 	b := batch("mx1", 1, 5)
 	b.Policies[0].Policy.Domain = "mailto.test"
 
-	if _, _, err := org.Journal.Accept(b); err != nil {
+	if _, _, err := org.Journal.Accept(t.Context(), b); err != nil {
 		t.Fatal(err)
 	}
 
@@ -290,9 +294,11 @@ func TestMailNeedsTLS(t *testing.T) {
 	d := Day{Day: "2026-12-18", Domain: "mailto.test", ReportID: "a@b"}
 
 	for _, s := range []*mailServer{plain, other} {
-		f.svc.Submission = &Submission{Endpoint: s.addr, TLS: &tls.Config{ServerName: "mail.example.org", RootCAs: f.ca.Pool(), MinVersion: tls.VersionTLS12}}
+		f.svc.Submission = &Submission{Endpoint: s.addr, TLS: func() *tls.Config {
+			return &tls.Config{ServerName: "mail.example.org", RootCAs: f.ca.Pool(), MinVersion: tls.VersionTLS12}
+		}}
 
-		if err := f.svc.send(t.Context(), org, d, u, []byte("x"), "n", &hostFailures{m: map[string]error{}}); err == nil || s.count() != 0 {
+		if err := f.svc.send(t.Context(), org, d, target{key: "k", mailbox: "r@mailto.test"}, []byte("x"), "n", &hostFailures{m: map[string]error{}}); err == nil || s.count() != 0 {
 			t.Errorf("%v, %d messages", err, s.count())
 		}
 	}
@@ -300,14 +306,90 @@ func TestMailNeedsTLS(t *testing.T) {
 	f.svc.Submission = &Submission{Endpoint: "127.0.0.1:1"}
 	down := &hostFailures{m: map[string]error{}}
 
-	if err := f.svc.send(t.Context(), org, d, u, []byte("x"), "n", down); err == nil || down.get("mailto:") == nil {
+	if err := f.svc.send(t.Context(), org, d, target{key: "k", mailbox: "r@mailto.test"}, []byte("x"), "n", down); err == nil || down.get("mailto:") == nil {
 		t.Errorf("an unreachable server: %v", err)
 	}
 
 	// Without a key or without mailto among the transports nothing is mailed.
 	org.DKIM = nil
-	if f.svc.admits(org, u) {
-		t.Error("mail without a signature")
+	if got := f.svc.targets(org, []*url.URL{u}); len(got) != 0 {
+		t.Errorf("mail without a signature: %v", got)
+	}
+}
+
+// TestTargets: each effective target once, whatever its spelling, and what
+// can never take a report is no target.
+func TestTargets(t *testing.T) {
+	s := &Service{Submission: &Submission{}}
+	key, _ := reportKey(t)
+	org := &Organization{DKIM: key}
+
+	uris := []string{
+		"mailto:r@Example.test", "mailto:r@example.test?subject=x", "mailto:R@example.test", "mailto:nobody", "mailto:a@b.test,c@d.test",
+		"https://a.test/x", "https://a.test/x", "https://a.test:8443/x", "http://a.test/x",
+	}
+
+	var in []*url.URL
+
+	for _, u := range uris {
+		p, err := url.Parse(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		in = append(in, p)
+	}
+
+	keys := func(ts []target) (out []string) {
+		for _, t := range ts {
+			out = append(out, t.key)
+		}
+
+		return out
+	}
+
+	if got := keys(s.targets(org, in)); !slices.Equal(got, []string{"mailto:r@example.test", "mailto:R@example.test", "https://a.test/x"}) {
+		t.Errorf("%v", got)
+	}
+
+	org.NoHTTPS = true
+	if got := s.targets(org, in); len(got) != 2 {
+		t.Errorf("mail alone: %v", got)
+	}
+
+	var many []*url.URL
+
+	for i := range 30 {
+		u, _ := url.Parse("https://h" + strconv.Itoa(i) + ".test/")
+		many = append(many, u)
+	}
+
+	org.NoHTTPS = false
+	if got := s.targets(org, many); len(got) != maxTargets {
+		t.Errorf("%d targets", len(got))
+	}
+}
+
+// TestReportIDText: the ID of a report is a Message-ID for every name an
+// organization may have, and differs between two of them.
+func TestReportIDText(t *testing.T) {
+	seen := map[string]string{}
+
+	for _, name := range []string{"example", "Example Mail", "Example-Mail", "B\u00fccher", "a..b", ".", "a>b@c"} {
+		id := (&Organization{Name: name, Contact: "r@sender.test"}).ReportID("2026-12-18", "example.net")
+		if a, err := mail.ParseAddress("<" + id + ">"); err != nil || a.Address != id {
+			t.Errorf("%s: %s %v", name, id, err)
+		}
+
+		if other, dup := seen[id]; dup {
+			t.Errorf("%s and %s share %s", name, other, id)
+		}
+
+		seen[id] = name
+	}
+
+	if id := (&Organization{Name: "example", Contact: "r@sender.test"}).ReportID("2026-12-18", "example.net"); id != "20261218.example.net.example@sender.test" {
+		t.Errorf("a plain name changed: %s", id)
 	}
 }
 

@@ -3,13 +3,16 @@ package service
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +38,22 @@ func zipped(t *testing.T, s []byte) []byte {
 	}
 
 	return b.Bytes()
+}
+
+// kept lists the report files of a directory.
+func kept(t *testing.T, dir string) []string {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(strings.ReplaceAll(dir, "[", `\[`), "*"+inboxSuffix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i, f := range files {
+		files[i] = filepath.Base(f)
+	}
+
+	return files
 }
 
 func sendReport(r *Receiver, typ string, body []byte) int {
@@ -71,6 +90,7 @@ func TestReceiveReports(t *testing.T) {
 	}{
 		{"a report", gz, zipped(t, []byte(foreignReport)), http.StatusCreated},
 		{"the same uncompressed", js, []byte(foreignReport), http.StatusOK},
+		{"the same spelled otherwise", js, []byte(`{"policies":` + foreignReport[strings.Index(foreignReport, "[{\"policy\""):len(foreignReport)-1] + `, "report-id" : "5065427c", ` + foreignReport[1:strings.Index(foreignReport, `,"report-id"`)] + "}"), http.StatusOK},
 		{"another domain", js, change("Company-Y", "company-z"), http.StatusForbidden},
 		{"no domain name", js, change("Company-Y.example", `a\nb`), http.StatusBadRequest},
 		{"a negative count", js, change("5326", "-1"), http.StatusBadRequest},
@@ -87,12 +107,12 @@ func TestReceiveReports(t *testing.T) {
 		}
 	}
 
-	files, _ := os.ReadDir(dir)
-	if len(files) != 1 || !strings.HasPrefix(files[0].Name(), "20261218-") {
+	files := kept(t, dir)
+	if len(files) != 1 || !strings.HasPrefix(files[0], "20261218-") {
 		t.Fatalf("kept %v", files)
 	}
 
-	f, _ := os.Open(filepath.Join(dir, files[0].Name()))
+	f, _ := os.Open(filepath.Join(dir, files[0]))
 	defer func() { _ = f.Close() }()
 
 	zr, err := gzip.NewReader(f)
@@ -109,6 +129,18 @@ func TestReceiveReports(t *testing.T) {
 		t.Errorf("log: %s", out)
 	}
 
+	if _, err := OpenInbox("other", nil, dir, 1<<20, time.Hour, clk.now); err == nil {
+		t.Error("two services share a directory")
+	}
+
+	b.close()
+
+	checkInboxRestart(t, dir, clk)
+}
+
+func checkInboxRestart(t *testing.T, dir string, clk *clock) {
+	t.Helper()
+
 	// The names survive a restart, the retention applies, and unfinished
 	// files go.
 	_ = os.WriteFile(filepath.Join(dir, "20261218-ab.json.gz.tmp"), nil, 0o600)
@@ -118,7 +150,7 @@ func TestReceiveReports(t *testing.T) {
 		at    time.Time
 		files int
 		have  int
-	}{{day0.Add(7 * 24 * time.Hour), 2, 1}, {day0.Add(8 * 24 * time.Hour), 1, 0}} {
+	}{{day0.Add(7 * 24 * time.Hour), 1, 1}, {day0.Add(8 * 24 * time.Hour), 0, 0}} {
 		clk.set(tc.at)
 
 		b, err := OpenInbox("example", nil, dir, 1<<20, 7*24*time.Hour, clk.now)
@@ -126,9 +158,11 @@ func TestReceiveReports(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if files, _ := os.ReadDir(dir); len(files) != tc.files || len(b.have) != tc.have {
+		if files := kept(t, dir); len(files) != tc.files || len(b.have) != tc.have {
 			t.Errorf("at %v: files %v, %d known", tc.at, files, len(b.have))
 		}
+
+		b.close()
 	}
 }
 
@@ -155,7 +189,7 @@ func TestReceiveBounds(t *testing.T) {
 		}
 	}
 
-	if files, _ := os.ReadDir(dir); len(files) != 1 {
+	if files := kept(t, dir); len(files) != 1 {
 		t.Errorf("kept %v", files)
 	}
 
@@ -176,5 +210,64 @@ func TestReceiveBounds(t *testing.T) {
 
 	if got := sendReport(r, "application/tlsrpt+json", second); got != http.StatusCreated {
 		t.Errorf("after the retention: %d", got)
+	}
+}
+
+// TestServeUntil: a stop waits for the requests that run, also when their
+// connections are closed after drainTime.
+func TestServeUntil(t *testing.T) {
+	for what, drain := range map[string]time.Duration{"within the drain time": drainTime, "beyond it": time.Millisecond} {
+		t.Run(what, func(t *testing.T) {
+			old := drainTime
+			drainTime = drain
+
+			defer func() { drainTime = old }()
+
+			stopWhileServing(t)
+		})
+	}
+}
+
+func stopWhileServing(t *testing.T) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ended atomic.Bool
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+		time.Sleep(50 * time.Millisecond)
+		ended.Store(true)
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() { done <- serveUntil(ctx, ln, h, slog.New(slog.DiscardHandler)) }()
+	go func() {
+		if resp, err := http.Get("http://" + ln.Addr().String()); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	<-entered
+	cancel()
+
+	select {
+	case err := <-done:
+		t.Fatalf("stopped while a request runs: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+
+	if err := <-done; err != nil || !ended.Load() {
+		t.Errorf("%v, request ended %v", err, ended.Load())
 	}
 }

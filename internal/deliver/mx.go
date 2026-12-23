@@ -400,6 +400,13 @@ func (a *run) viaMX(ctx context.Context, route Route, env smtp.Envelope, sendIdx
 	m := a.s.cfg.MX
 	m.DANEOnly = route.DANEOnly
 	m.TLSOptional = a.tlsOptional(route, env)
+
+	if m.TLSOptional {
+		// Nothing about a TLS report's own way goes into the next one, what
+		// dane_only finds while planning neither (RFC 8460 §3).
+		m.Report = nil
+	}
+
 	domain := env.To[0].Domain
 	sendIdx, env.To = oneDomain(domain, sendIdx, env.To, results)
 
