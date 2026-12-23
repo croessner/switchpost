@@ -23,6 +23,9 @@ const reasonMXPaused = "mx.paused"
 type exchangers struct {
 	mu    sync.Mutex
 	hosts map[linkKey]*hostState
+	// spare counts the tries of exchangers a table full of running pauses has no
+	// room for: they are bounded like probes.
+	spare hostState
 }
 
 type hostState struct {
@@ -50,6 +53,16 @@ func (e *exchangers) enter(o config.TargetOutage, k linkKey, now time.Time) (wai
 	defer e.mu.Unlock()
 
 	h := e.hosts[k]
+
+	if h == nil && o.FailureThreshold > 0 && e.full(o, now) {
+		if int64(e.spare.probes) >= max(o.MaxProbes, 1) {
+			return now.Add(probeWait), nil
+		}
+
+		e.spare.probes++
+
+		return time.Time{}, &e.spare
+	}
 
 	switch {
 	case o.FailureThreshold <= 0 || h == nil || !h.paused:
@@ -80,6 +93,11 @@ func (e *exchangers) done(o config.TargetOutage, k linkKey, probe *hostState, v 
 	defer e.mu.Unlock()
 
 	h := e.hosts[k]
+
+	if probe == &e.spare {
+		e.spare.probes--
+		probe = nil
+	}
 
 	if probe != nil {
 		probe.probes--
@@ -115,24 +133,41 @@ func (e *exchangers) done(o config.TargetOutage, k linkKey, probe *hostState, v 
 	return false
 }
 
-// add makes room for a new entry: the least recently used one goes that is
-// not paused, or whose pause ended without a probe since. A table full of
-// running pauses takes none.
+// full reports a table that has only running pauses and no room.
+func (e *exchangers) full(o config.TargetOutage, now time.Time) bool {
+	if limit := int(o.MaxTargets); limit <= 0 || len(e.hosts) < limit {
+		return false
+	}
+
+	_, found := e.idle(now)
+
+	return !found
+}
+
+// idle is the least recently used entry that is not paused, or whose pause ended
+// without a probe since.
+func (e *exchangers) idle(now time.Time) (linkKey, bool) {
+	var (
+		old   linkKey
+		found *hostState
+	)
+
+	for key, h := range e.hosts {
+		idle := !h.paused || h.probes == 0 && !now.Before(h.until)
+		if idle && (found == nil || h.used.Before(found.used)) {
+			old, found = key, h
+		}
+	}
+
+	return old, found != nil
+}
+
+// add makes room for a new entry in place of an idle one. A table full of running
+// pauses takes none.
 func (e *exchangers) add(o config.TargetOutage, k linkKey, now time.Time) *hostState {
 	if limit := int(o.MaxTargets); limit > 0 && len(e.hosts) >= limit {
-		var (
-			old   linkKey
-			found *hostState
-		)
-
-		for key, h := range e.hosts {
-			idle := !h.paused || h.probes == 0 && !now.Before(h.until)
-			if idle && (found == nil || h.used.Before(found.used)) {
-				old, found = key, h
-			}
-		}
-
-		if found == nil {
+		old, found := e.idle(now)
+		if !found {
 			return nil
 		}
 

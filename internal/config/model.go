@@ -705,7 +705,7 @@ type Instance struct {
 	// asked for the address without its extension when the full one
 	// misses, and an alias found that way passes the extension on to its
 	// targets.
-	RecipientDelimiter string `cfg:"lookup.recipient_delimiter,maxlen=8,reload=next_transaction,view=receive"`
+	RecipientDelimiter string `cfg:"lookup.recipient_delimiter,maxlen=8,reload=next_transaction,view=receive|deliver"`
 	// Canonical rewrites envelope addresses one to one
 	// (ARCHITECTURE "Canonical rewriting and automatic blind copies").
 	CanonicalClasses   []string `cfg:"canonical.classes,enum=envelope_sender|envelope_recipient|header_sender|header_recipient,max=4,reload=next_transaction,view=receive"`

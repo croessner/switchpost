@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/croessner/switchpost/internal/dane"
 	"github.com/croessner/switchpost/internal/dnsres"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
@@ -148,5 +149,25 @@ func TestMXDANEOnly(t *testing.T) {
 
 	if len(plain.messages) != 0 {
 		t.Fatal("dane_only delivered without TLSA records")
+	}
+}
+
+// TestCandidateFloor: the operator's minimum TLS version stands beside what a domain
+// publishes, and TLSA records are those of the port the session goes to.
+func TestCandidateFloor(t *testing.T) {
+	route := unverifiedTLS("", false)
+	route.Config.MinVersion = tls.VersionTLS13
+
+	for name, d := range map[string]danePolicy{"dane": {encrypt: true, records: []dane.Record{{}}, names: []string{"mx.test"}}, "sts": {pkix: true}, "unusable": {encrypt: true}, "none": {}} {
+		if ct := (target{host: "mx.test", dane: d}).clientTLS(route); ct.Config.MinVersion != tls.VersionTLS13 {
+			t.Errorf("%s: minimum %x", name, ct.Config.MinVersion)
+		}
+	}
+
+	dns := fakeDNS{secure: true, tlsa: map[string][]dnsres.TLSARecord{"_26._tcp.mx.test": {{Usage: 3, Selector: 1, MatchingType: 1, Data: make([]byte, 32)}}}}
+	for port, want := range map[uint16]bool{26: true, 0: false} {
+		if p := (MXConfig{Resolver: dns, hopPort: port}).tlsa(t.Context(), "a.test", "mx.test", danePolicy{}); p.encrypt != want {
+			t.Errorf("port %d: %+v", port, p)
+		}
 	}
 }

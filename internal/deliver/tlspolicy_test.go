@@ -100,17 +100,18 @@ func TestPolicyMapMX(t *testing.T) {
 		mx: map[string]dnsres.MX{
 			"good.test": {Kind: dnsres.MXHosts, Hosts: hosts(10, "good.mx")}, "wrong.test": {Kind: dnsres.MXHosts, Hosts: hosts(10, "wrong.mx")},
 			"other.test": {Kind: dnsres.MXHosts, Hosts: hosts(10, "wrong.mx")}, "pins.test": {Kind: dnsres.MXHosts, Hosts: hosts(10, "good.mx")},
+			"shared.test": {Kind: dnsres.MXHosts, Hosts: hosts(10, "alias.mx", 20, "good.mx")},
 		},
-		addrs: map[string][]string{"good.mx": {"198.51.100.1"}, "wrong.mx": {"198.51.100.2"}},
+		addrs: map[string][]string{"alias.mx": {"198.51.100.1"}, "good.mx": {"198.51.100.1"}, "wrong.mx": {"198.51.100.2"}},
 		tlsa:  map[string][]dnsres.TLSARecord{"_25._tcp.good.mx": {eeRecord(t, good.Cert)}},
 	}
 
 	verify := &smtp.ClientTLS{Config: &tls.Config{RootCAs: ca.Pool(), MinVersion: tls.VersionTLS12}, Required: true}
 	profiles := map[string]tlsProfile{"verified": {tls: verify}, "pinned": {tls: pinnedTLS("", []string{pinOf(t, wrong)})}}
-	policies := map[string]lookup.Map{"m": lookup.Static{"good.test": {"verified"}, "wrong.test": {"verified"}, "pins.test": {"pinned"}}}
+	policies := map[string]lookup.Map{"m": lookup.Static{"good.test": {"verified"}, "wrong.test": {"verified"}, "pins.test": {"pinned"}, "shared.test": {"verified"}}}
 
 	ids := map[string]queue.QueueID{}
-	for _, dom := range []string{"good.test", "wrong.test", "other.test", "pins.test"} {
+	for _, dom := range []string{"good.test", "wrong.test", "other.test", "pins.test", "shared.test"} {
 		ids[dom] = f.publish("a@example.test", message, "internet", "x@"+dom)
 	}
 
@@ -118,7 +119,7 @@ func TestPolicyMapMX(t *testing.T) {
 		c.Dial, c.PolicyMaps, c.TLSProfiles = d.dial, policies, profiles
 		c.MX = MXConfig{Resolver: dns, Budget: time.Second, Allow: allowAll, MaxAddresses: 10, MaxSessions: 5}
 	})
-	f.relayed(ids["good.test"], ids["other.test"])
+	f.relayed(ids["good.test"], ids["other.test"], ids["shared.test"]) // the shared address under its second name
 
 	for dom, want := range map[string]string{
 		"good.test":  "host=good.mx addr=198.51.100.1 mx=secure addr_dnssec=secure tlsa=1/1 policy=verified tls=1.3 auth=dane",

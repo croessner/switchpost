@@ -1609,6 +1609,22 @@ func SenderKey(local, domain string) string {
 	return strings.ToLower(local) + "@" + DomainKey(domain)
 }
 
+// SplitExtension separates the address extension one of the delimiters starts
+// (lookup.recipient_delimiter). A quoted local part has none.
+func SplitExtension(addr, delims string) (base, ext string, ok bool) {
+	at := strings.LastIndexByte(addr, '@')
+	if delims == "" || at < 0 || strings.HasPrefix(addr, `"`) {
+		return "", "", false
+	}
+
+	i := strings.IndexAny(addr[:at], delims)
+	if i <= 0 {
+		return "", "", false
+	}
+
+	return addr[:i] + addr[at:], addr[i:at], true
+}
+
 // mailKey is SenderKey of a whole address; other text stays as it is.
 func mailKey(k string) string {
 	at := strings.LastIndexByte(k, '@')

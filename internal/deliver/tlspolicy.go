@@ -68,7 +68,7 @@ func (a *run) withPolicy(ctx context.Context, route Route, hop string) (Route, s
 	res := m.Lookup(ctx, config.PolicyKey(hop))
 
 	switch {
-	case res.Kind == lookup.Miss && route.MX:
+	case res.Kind == lookup.Miss && route.MX && (route.Hop == nil || !route.Hop.fixed):
 		return route, ""
 	case res.Failed():
 		a.s.cfg.Log.Error("TLS policy lookup failed", "queue_id", a.l.QueueID, "route", a.l.Route, "map", route.PolicyMap, "result", res.Kind.String())

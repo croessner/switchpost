@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/queue/service"
@@ -647,10 +648,10 @@ func TestDirectRoute(t *testing.T) {
 	strict := &smtp.ClientTLS{Config: &tls.Config{RootCAs: ca.Pool(), ServerName: "secure.test", MinVersion: tls.VersionTLS12}, Required: true}
 
 	f.delivererCfg(map[string]Route{
-		"base": {NextHop: a, Networks: []netip.Prefix{local}}, "strict": {NextHop: "127.0.0.1:" + port, TLS: strict}, "login": {NextHop: a, Networks: []netip.Prefix{local}, Auth: &smtp.ClientAuth{Username: "u"}},
+		"base": {NextHop: a, Networks: []netip.Prefix{local, netip.MustParsePrefix("10.0.0.0/8")}}, "strict": {NextHop: "127.0.0.1:" + port, TLS: strict}, "login": {NextHop: a, Networks: []netip.Prefix{local}, Auth: &smtp.ClientAuth{Username: "u"}},
 	}, func(c *Config) {
 		c.Selection, c.Hooks = []Choice{{Hook: "audit"}}, []*hookhost.Reg{reg}
-		c.MX = MXConfig{Resolver: fakeDNS{addrs: map[string][]string{"secure.test": {"127.0.0.1"}, "away.test": {"10.0.0.1"}}}, Budget: time.Second, MaxAddresses: 10, MaxSessions: 5, Port: 25, STSRoots: ca.Pool()}
+		c.MX = MXConfig{Allow: func(a netip.Addr) bool { return local.Contains(a) }, Resolver: fakeDNS{addrs: map[string][]string{"secure.test": {"127.0.0.1"}, "away.test": {"10.0.0.1"}}}, Budget: time.Second, MaxAddresses: 10, MaxSessions: 5, Port: 25, STSRoots: ca.Pool()}
 	})
 
 	job := func(u string, done func(filestore.Job) bool) filestore.Job {
@@ -710,11 +711,11 @@ func TestOverridden(t *testing.T) {
 		hop  *chosenHop
 		rank string
 	}{
-		"domain on mx":     {mx, queuewire.RouteOverride{NextHop: "a.test"}, &chosenHop{"a.test", true, 25}, "opportunistic"},
-		"host on mx":       {mx, queuewire.RouteOverride{NextHop: "a.test", MXLookup: &no}, &chosenHop{"a.test", false, 25}, "opportunistic"},
-		"port on mx":       {mx, queuewire.RouteOverride{Port: 26}, &chosenHop{"", true, 26}, "opportunistic"},
-		"host on fixed":    {fixed, queuewire.RouteOverride{NextHop: "a.test"}, &chosenHop{"a.test", false, 2525}, "required"},
-		"lookup on fixed":  {fixed, queuewire.RouteOverride{MXLookup: &yes}, &chosenHop{"hub.test", true, 2525}, "required"},
+		"domain on mx":     {mx, queuewire.RouteOverride{NextHop: "a.test"}, &chosenHop{"a.test", true, 25, false}, "opportunistic"},
+		"host on mx":       {mx, queuewire.RouteOverride{NextHop: "a.test", MXLookup: &no}, &chosenHop{"a.test", false, 25, false}, "opportunistic"},
+		"port on mx":       {mx, queuewire.RouteOverride{Port: 26}, &chosenHop{"", true, 26, false}, "opportunistic"},
+		"host on fixed":    {fixed, queuewire.RouteOverride{NextHop: "a.test"}, &chosenHop{"a.test", false, 2525, true}, "required"},
+		"lookup on fixed":  {fixed, queuewire.RouteOverride{MXLookup: &yes}, &chosenHop{"hub.test", true, 2525, true}, "required"},
 		"stricter":         {fixed, queuewire.RouteOverride{TLS: "verified"}, nil, "verified"},
 		"relaxed":          {fixed, queuewire.RouteOverride{TLS: "none", Relaxed: true}, nil, "none"},
 		"source alone":     {fixed, queuewire.RouteOverride{SourceIP: "192.0.2.7"}, nil, "required"},
@@ -737,6 +738,78 @@ func TestOverridden(t *testing.T) {
 	for name, r := range map[string]Route{"lmtp": {NextHop: "a:24", LMTP: true}, "final": {NextHop: "a:25", FinalDelivery: true}, "socket": {NextHop: "unix:/s"}, "srsmail": {NextHop: "unix:/s", SRSMail: &SRSMail{}}, "relay": {NextHop: "a:1", Relay: &Relay{}}} {
 		if checkOverride(r, queuewire.RouteOverride{Port: 26}) == "" {
 			t.Errorf("%s takes direct properties", name)
+		}
+	}
+}
+
+// TestOverrideKeeps: a changed next hop takes neither the exception for private
+// networks nor the way around the route's TLS policy map along.
+func TestOverrideKeeps(t *testing.T) {
+	yes := true
+	r := Route{NextHop: "hub.test:2525", PolicyMap: "partners", Networks: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+
+	for name, tc := range map[string]struct {
+		o    queuewire.RouteOverride
+		nets int
+		key  string
+	}{
+		"port":   {queuewire.RouteOverride{Port: 26}, 1, "hub.test:26"},
+		"same":   {queuewire.RouteOverride{NextHop: "HUB.test"}, 1, "HUB.test:2525"},
+		"host":   {queuewire.RouteOverride{NextHop: "a.test"}, 0, "a.test:2525"},
+		"lookup": {queuewire.RouteOverride{MXLookup: &yes}, 0, "hub.test:2525"},
+	} {
+		got := overridden(r, tc.o, nil)
+		if len(got.Networks) != tc.nets || got.PolicyMap != "partners" || got.Hop.policyKey("x.test") != tc.key {
+			t.Errorf("%s: networks %v, map %q asked for %q", name, got.Networks, got.PolicyMap, got.Hop.policyKey("x.test"))
+		}
+	}
+
+	if checkOverride(r, queuewire.RouteOverride{TLS: "verified"}) == "" {
+		t.Error("a TLS requirement beside the policy map")
+	}
+
+	mx := overridden(Route{MX: true, NextHop: "mx", PolicyMap: "partners"}, queuewire.RouteOverride{Port: 26}, nil)
+	if got := mx.Hop.policyKey("x.test"); got != "x.test" {
+		t.Errorf("the exchangers of the domain are asked for as %q", got)
+	}
+
+	// A partner the map does not know waits also with another next hop.
+	a := &run{s: New(Config{}), g: gen{policies: map[string]lookup.Map{"partners": lookup.Static{}}}}
+	if _, why := a.withPolicy(t.Context(), overridden(r, queuewire.RouteOverride{NextHop: "a.test"}, nil), "a.test:2525"); why != reasonPolicyUnknown {
+		t.Errorf("an unknown partner: %q", why)
+	}
+
+	if _, why := a.withPolicy(t.Context(), mx, "x.test"); why != "" {
+		t.Errorf("an unknown domain: %q", why)
+	}
+}
+
+// TestTransportKeys: the order of Postfix transport(5), with the address without
+// its extension, and no parent domains of an address literal.
+func TestTransportKeys(t *testing.T) {
+	for addr, want := range map[string]string{
+		"A+x@b.c.test": "a+x@b.c.test a@b.c.test b.c.test .c.test .test *", "a@c.test": "a@c.test c.test .test *",
+		"a@[192.0.2.1]": "a@[192.0.2.1] [192.0.2.1] *", `"a+x y"@c.test`: `"a+x y"@c.test c.test .test *`,
+	} {
+		if got := strings.Join(transportKeys(addr, "+"), " "); got != want {
+			t.Errorf("%s: %s, want %s", addr, got, want)
+		}
+	}
+
+	if got := strings.Join(transportKeys("a+x@c.test", ""), " "); got != "a+x@c.test c.test .test *" {
+		t.Errorf("without a delimiter: %s", got)
+	}
+
+	if got := strings.Join(senderKeys("a+x@c.test", "+"), " "); got != "a+x@c.test a@c.test @c.test" {
+		t.Errorf("sender: %s", got)
+	}
+
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{{`"a"@c.test`, "a@C.test.", true}, {"A@c.test", "a@c.test", false}, {`"a@b"@c.test`, `"a@b"@c.test`, true}, {"a@xn--bcher-kva.test", "a@bücher.test", true}} {
+		if sameMailbox(tc.a, tc.b) != tc.same {
+			t.Errorf("%s and %s: same %t", tc.a, tc.b, !tc.same)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/croessner/switchpost/internal/hooks"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
@@ -22,7 +23,7 @@ import (
 // requirement. The choice is bound with the route, once, and every attempt
 // applies it to the route as configured then. A chosen next hop is found and
 // guarded like a mail exchanger: never this instance itself, public addresses
-// only, or those of the route's allowed networks. It gets no login and no
+// only, and those of the route's allowed networks for the route's own host. It gets no login and no
 // origin of the message, which belong to the route's own next hop.
 
 const (
@@ -37,6 +38,20 @@ type chosenHop struct {
 	name   string // a domain or host; empty for the recipient's domain
 	lookup bool   // look up the exchangers of name
 	port   uint16
+	fixed  bool // the route has a next hop of its own
+}
+
+// policyKey is what a TLS policy map is asked for: a fixed route's next hop with
+// its port, otherwise the domain whose exchangers are looked up.
+func (h *chosenHop) policyKey(domain string) string {
+	switch {
+	case h.named() && h.fixed:
+		return net.JoinHostPort(h.name, strconv.Itoa(int(h.port)))
+	case h.named():
+		return h.name
+	}
+
+	return domain
 }
 
 // named reports a host or domain of its own, for every recipient alike.
@@ -86,6 +101,8 @@ func checkOverride(r Route, o queuewire.RouteOverride) string {
 		return "a route that is no SMTP relay takes no direct properties"
 	case (r.Auth != nil || r.Provenance.XClient || r.Provenance.XForward) && (o.Hop() || rank >= 0 && rank < tlsRank(r)):
 		return "a login or the origin of the message stays with the route's own next hop and its TLS policy"
+	case rank >= 0 && r.PolicyMap != "":
+		return "the route's TLS policy map decides about TLS"
 	case rank >= 0 && rank < tlsRank(r) && !o.Relaxed:
 		return "a TLS requirement below the route's"
 	}
@@ -98,11 +115,15 @@ func overridden(r Route, o queuewire.RouteOverride, roots *x509.CertPool) Route 
 	if o.Hop() {
 		hop := chosenHop{name: o.NextHop, lookup: r.MX, port: smtpPort}
 
+		own := false
+
 		if host, port, ok := tcpHop(r.NextHop); ok && !r.MX {
-			hop.port = port
+			hop.fixed, hop.port = true, port
 			if hop.name == "" {
 				hop.name = host
 			}
+
+			own = strings.EqualFold(hop.name, host)
 		}
 
 		if o.Port != 0 {
@@ -115,7 +136,12 @@ func overridden(r Route, o queuewire.RouteOverride, roots *x509.CertPool) Route 
 
 		// The exchanger path resolves, guards and tries addresses; its target
 		// sets the name TLS verifies.
-		r.MX, r.Hop, r.NextHop, r.PolicyMap = true, &hop, "mx", ""
+		r.MX, r.Hop, r.NextHop = true, &hop, "mx"
+
+		if !own || hop.lookup {
+			r.Networks = nil // the operator's exception is for the host they named
+		}
+
 		r.Auth, r.Provenance.XClient, r.Provenance.XForward = nil, false, false
 	}
 
@@ -141,8 +167,6 @@ func withTLSRank(r Route, o queuewire.RouteOverride, roots *x509.CertPool) Route
 	if rank == tlsRank(r) {
 		return r
 	}
-
-	r.PolicyMap = ""
 
 	if rank < tlsRank(r) || o.Relaxed && rank < queuewire.TLSRank("verified") {
 		r.Unpublished, r.DANEOnly = true, false

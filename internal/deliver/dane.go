@@ -1,11 +1,13 @@
 package deliver
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"slices"
+	"strconv"
 
 	"github.com/croessner/switchpost/internal/dane"
 	"github.com/croessner/switchpost/internal/dnsres"
@@ -108,15 +110,17 @@ func (m MXConfig) applyDANE(ctx context.Context, domain string, mx dnsres.MX, le
 
 // tlsa looks up the TLSA base names of one exchanger: the CNAME-expanded
 // name first, then the original name when the expanded one has no
-// records (RFC 7672 §2.2.2), each for port 25.
+// records (RFC 7672 §2.2.2), each for the port deliveries go to.
 func (m MXConfig) tlsa(ctx context.Context, domain, host string, p danePolicy) danePolicy {
 	bases := []string{host}
 	if p.name != "" && p.name != host {
 		bases = []string{p.name, host}
 	}
 
+	service := "_" + strconv.Itoa(int(cmp.Or(m.hopPort, smtpPort))) + "._tcp."
+
 	for _, base := range bases {
-		t, err := m.Resolver.TLSA(ctx, "_25._tcp."+base)
+		t, err := m.Resolver.TLSA(ctx, service+base)
 		if err != nil {
 			p.failed, p.bogus = true, errors.Is(err, dnsres.ErrBogus)
 
@@ -165,6 +169,17 @@ func (t target) policySources() []any {
 
 // clientTLS is the TLS policy for the exchanger t.
 func (t target) clientTLS(route *smtp.ClientTLS) *smtp.ClientTLS {
+	ct := t.policyTLS(route)
+
+	// The route's minimum stands beside what the domain publishes.
+	if ct != nil && route != nil && route.Config != nil && ct.Config.MinVersion < route.Config.MinVersion {
+		ct.Config.MinVersion = route.Config.MinVersion
+	}
+
+	return ct
+}
+
+func (t target) policyTLS(route *smtp.ClientTLS) *smtp.ClientTLS {
 	switch {
 	case len(t.dane.records) > 0:
 		return both(daneVerifiedTLS(t.dane), route)

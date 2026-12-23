@@ -2,8 +2,10 @@ package config
 
 import (
 	"net"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -44,7 +46,28 @@ func validateRouteGRPC(c *Config, r Route, p Path, fail func(Code, Path, string,
 }
 
 func setsGRPC(r Route) bool {
-	return r.GRPCEndpoint != "" || r.GRPCDestination != "" || r.GRPCTLSProfile != "" || r.GRPCAuth.Method != "" || r.GRPCAuth.ServiceID != "" || r.GRPCAuth.Secret.IsSet() || r.GRPCKeepalive.Interval != 0
+	return r.GRPCEndpoint != "" || r.GRPCDestination != "" || r.GRPCTLSProfile != "" || r.GRPCAuth.Method != "" || r.GRPCAuth.ServiceID != "" || r.GRPCAuth.Secret.IsSet() || r.GRPCKeepalive.Interval != 0 || changesGRPC(r)
+}
+
+// defaultRoute is a route of which nothing was configured.
+var defaultRoute = sync.OnceValue(func() Route {
+	var r Route
+
+	sp := buildSpec(reflect.TypeFor[Route]())
+	(&decoder{}).decodeStruct(sp, nil, reflect.ValueOf(&r).Elem(), nil, nil)
+
+	return r
+})
+
+// changesGRPC reports a bound other than its default, which every route has.
+func changesGRPC(r Route) bool {
+	d := defaultRoute()
+
+	if r.GRPCTimeout == 0 {
+		return false // a built-in route, which nobody configured
+	}
+
+	return r.GRPCTimeout != d.GRPCTimeout || r.GRPCIdle != d.GRPCIdle || r.GRPCWindow != d.GRPCWindow || r.GRPCMaxCalls != d.GRPCMaxCalls || r.GRPCKeepalive != d.GRPCKeepalive
 }
 
 func setsSMTP(r Route) bool {

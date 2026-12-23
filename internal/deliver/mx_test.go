@@ -156,7 +156,7 @@ func TestMXPlan(t *testing.T) {
 		{"noaddr.test", "", &planFailure{outcome: queuewire.OutcomeDeferred, reason: reasonNoAddress}},
 		{"unknown.test", "", &planFailure{outcome: queuewire.OutcomeDeferred, reason: reasonUnresolved}},
 		{"bogus.test", "", &planFailure{outcome: queuewire.OutcomeDeferred, reason: reasonBogus}},
-		{"dup.test", "a.mx/2a00:1450::1 a.mx/8.8.8.1 a2.mx/8.8.8.4", nil},
+		{"dup.test", "a.mx/2a00:1450::1 a.mx/8.8.8.1 a2.mx/8.8.8.1 a2.mx/8.8.8.4", nil},
 		{"private.test", "", &planFailure{outcome: queuewire.OutcomeDeferred, reason: reasonBlocked}},
 		{"mixed.test", "a.mx/2a00:1450::1 a.mx/8.8.8.1", nil},
 		{"[8.8.4.4]", "[8.8.4.4]/8.8.4.4", nil},

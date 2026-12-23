@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"iter"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -57,8 +58,9 @@ type MXConfig struct {
 	// Budget bounds the whole resolution of one domain: its MX answer
 	// and every address query (docs/status.md, "five seconds total per
 	// resolution").
-	Budget time.Duration
-	Self   Self
+	Budget  time.Duration
+	Self    Self
+	hopPort uint16 // the port a scanner chose; 0 for that of SMTP
 	// Outage pauses an exchanger after repeated failures (M12.1).
 	Outage config.TargetOutage
 	// MaxAddresses bounds the distinct addresses tried per pass, failed
@@ -312,16 +314,24 @@ func toASCII(domain string) (string, error) {
 	return domain, nil
 }
 
-// flatten lists the addresses in order without duplicates.
+// flatten lists the addresses in order. An address several exchangers share stays
+// once for each, since the name decides what TLS has to prove there.
 func flatten(levels []level) []target {
 	var out []target
 
-	seen := map[netip.Addr]bool{}
+	type named struct {
+		host string
+		addr netip.Addr
+	}
+
+	seen := map[named]bool{}
 
 	for _, r := range levels {
 		for _, ip := range r.addrs {
-			if ip = ip.Unmap(); !seen[ip] {
-				seen[ip] = true
+			ip = ip.Unmap()
+			if k := (named{strings.ToLower(r.Host), ip}); !seen[k] {
+				seen[k] = true
+
 				out = append(out, target{host: r.Host, addr: ip, dane: r.dane, pref: r.Pref})
 			}
 		}
@@ -408,7 +418,7 @@ func addressLiteral(domain string) (netip.Addr, bool) {
 // stands: no fallback after an SMTP reply to the transaction or a lost
 // final reply.
 func (a *run) viaMX(ctx context.Context, route Route, env smtp.Envelope, sendIdx []int, data *queueConn, results []queuewire.Result) []queuewire.Result {
-	route, reason := a.withPolicy(ctx, route, env.To[0].Domain)
+	route, reason := a.withPolicy(ctx, route, route.Hop.policyKey(env.To[0].Domain))
 	if reason != "" {
 		return a.fill(results, sendIdx, queuewire.OutcomeDeferred, reason)
 	}
@@ -485,6 +495,11 @@ func (a *run) mxConfig() MXConfig {
 func (a *run) planConfig(route Route, env smtp.Envelope) MXConfig {
 	m := a.mxConfig()
 	m.DANEOnly = route.DANEOnly
+
+	if route.Hop != nil {
+		m.hopPort = route.Hop.port
+	}
+
 	m.TLSOptional = a.tlsOptional(route, env) || route.Unpublished
 
 	if m.TLSOptional {
@@ -591,6 +606,18 @@ func (a *run) narrowPolicy(route Route, env smtp.Envelope, targets []target, sen
 	return nil, true
 }
 
+// unsettled are the targets in order without those at an address that settled: no
+// other name changes what it answered.
+func unsettled(targets []target, settled map[netip.Addr]bool) iter.Seq[target] {
+	return func(yield func(target) bool) {
+		for _, t := range targets {
+			if !settled[t.addr] && !yield(t) {
+				return
+			}
+		}
+	}
+}
+
 // tryExchangers runs sessions over the candidates until one gets past
 // MAIL or the limits end the search. complete reports that every
 // candidate got a session and every session ended at the REQUIRETLS
@@ -609,8 +636,9 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 
 	a.reopens = time.Time{}
 	a.tried = 0
+	settled := map[netip.Addr]bool{}
 
-	for _, t := range targets {
+	for t := range unsettled(targets, settled) {
 		if a.tried >= m.MaxAddresses || sessions >= m.MaxSessions || ctx.Err() != nil {
 			return res, sessions, last, false
 		}
@@ -638,7 +666,7 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 		if err != nil {
 			a.dialFailed(ctx, key, probe, err, t)
 
-			complete = false
+			settled[t.addr], complete = true, false
 
 			continue
 		}
@@ -657,6 +685,8 @@ func (a *run) tryExchangers(ctx context.Context, route Route, env smtp.Envelope,
 			// exchanger's (M3.4 WP-8).
 			break
 		}
+
+		settled[t.addr] = smtp.TLSFailure(res.Err) == ""
 
 		// Recipients the budget held back were not in the session.
 		sent := a.sent(res, sendIdx)

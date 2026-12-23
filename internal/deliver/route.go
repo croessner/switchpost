@@ -36,7 +36,10 @@ type Choice struct {
 	Re lookup.Map
 	// BySender searches the map by the envelope sender instead of the
 	// recipient, as Postfix sender_dependent_default_transport_maps.
-	BySender       bool
+	BySender bool
+	// Delims start an address extension (lookup.recipient_delimiter): the
+	// address without it is a key of its own.
+	Delims         string
 	Sender, Domain string
 	Route          string
 	Hook           string
@@ -249,16 +252,16 @@ func staticHit(c Choice, from, addr string) (route string, hit, end bool) {
 	case c.Re != nil:
 		key := mapKey(addr)
 		if c.BySender {
-			key = senderKeys(from)[0]
+			key = senderKeys(from, "")[0]
 		}
 
 		if res := c.Re.Lookup(context.Background(), key); res.Kind == lookup.Hit && len(res.List) == 1 {
 			return res.List[0], true, false
 		}
 	case c.Map != nil:
-		keys := transportKeys(addr)
+		keys := transportKeys(addr, c.Delims)
 		if c.BySender {
-			keys = senderKeys(from)
+			keys = senderKeys(from, c.Delims)
 		}
 
 		if r, ok := staticLookup(c.Map, keys); ok {
@@ -282,13 +285,22 @@ func matches(c Choice, from, addr string) bool {
 	return c.Domain == "" || strings.EqualFold(budgetDomain(addrDomain(addr)), budgetDomain(c.Domain))
 }
 
-// sameMailbox compares two mailboxes: the local part exactly, the
-// domain without regard to case.
+// sameMailbox compares two mailboxes: the local part exactly, whatever quoting
+// SMTP allows for it, and the domain in its canonical form.
 func sameMailbox(a, b string) bool {
-	al, ad, _ := strings.Cut(a, "@")
-	bl, bd, _ := strings.Cut(b, "@")
+	al, ad := splitMailbox(a)
+	bl, bd := splitMailbox(b)
 
-	return al == bl && strings.EqualFold(ad, bd)
+	return al == bl && ad == bd
+}
+
+func splitMailbox(addr string) (local, domain string) {
+	i := strings.LastIndexByte(addr, '@')
+	if i < 0 {
+		return addr, ""
+	}
+
+	return smtp.CanonicalLocal(addr[:i]), budgetDomain(addr[i+1:])
 }
 
 // staticLookup returns the route of the first key m holds.
@@ -303,15 +315,21 @@ func staticLookup(m map[string]string, keys []string) (string, bool) {
 }
 
 // transportKeys are the keys of a recipient in the Postfix transport(5)
-// order on the lower-cased address: the full address, the domain, its
-// parent domains as ".suffix" from longest to shortest, then "*". The
-// address without its extension is not tried.
-func transportKeys(addr string) []string {
+// order on the lower-cased address: the full address, the address without its
+// extension, the domain, its parent domains as ".suffix" from longest to
+// shortest, then "*". An address literal has no parents.
+func transportKeys(addr, delims string) []string {
 	addr = mapKey(addr)
 	d := addrDomain(addr)
-	keys := []string{addr, d}
+	keys := []string{addr}
 
-	for rest := d; ; {
+	if base, _, ok := config.SplitExtension(addr, delims); ok {
+		keys = append(keys, base)
+	}
+
+	keys = append(keys, d)
+
+	for rest := d; !strings.HasPrefix(d, "["); {
 		_, parent, found := strings.Cut(rest, ".")
 		if !found || parent == "" {
 			break
@@ -325,17 +343,21 @@ func transportKeys(addr string) []string {
 }
 
 // senderKeys are the keys of an envelope sender in the order of Postfix
-// sender_dependent_default_transport_maps: the lower-cased address, then
-// @domain; the null sender is "<>". The address without its extension is
-// not tried.
-func senderKeys(from string) []string {
+// sender_dependent_default_transport_maps: the lower-cased address, the address
+// without its extension, then @domain; the null sender is "<>".
+func senderKeys(from, delims string) []string {
 	if from == "" {
 		return []string{"<>"}
 	}
 
 	from = mapKey(from)
+	keys := []string{from}
 
-	return []string{from, "@" + addrDomain(from)}
+	if base, _, ok := config.SplitExtension(from, delims); ok {
+		keys = append(keys, base)
+	}
+
+	return append(keys, "@"+addrDomain(from))
 }
 
 // mapRoute searches a transport map behind a lookup connection for
@@ -354,9 +376,9 @@ func (a *run) mapRoute(k int, c Choice) (string, bool) {
 		return "", true
 	}
 
-	keys := transportKeys(a.l.Recipients[k].Address)
+	keys := transportKeys(a.l.Recipients[k].Address, c.Delims)
 	if c.BySender {
-		keys = senderKeys(a.l.From)
+		keys = senderKeys(a.l.From, c.Delims)
 	}
 
 	ctx := a.ctx
@@ -844,7 +866,7 @@ func routeSelection(ic config.Instance) []Choice {
 
 // mapChoice is the entry of a transport map.
 func mapChoice(ic config.Instance, e config.RouteChoice) Choice {
-	c := Choice{BySender: e.LookupKey == "sender", Final: e.FinalRecipients}
+	c := Choice{BySender: e.LookupKey == "sender", Final: e.FinalRecipients, Delims: ic.RecipientDelimiter}
 
 	switch m := ic.Maps[e.MapRef]; {
 	case m.Dynamic():

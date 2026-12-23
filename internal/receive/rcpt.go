@@ -142,17 +142,7 @@ func addressMap(m config.LookupMap, dynamic lookup.Map) lookup.Map {
 // without the extension, and the extension with its delimiter. A quoted
 // local part or one that starts with a delimiter is not split.
 func (r *rules) extension(addr string) (base, ext string, ok bool) {
-	at := strings.LastIndexByte(addr, '@')
-	if r.delimiters == "" || at < 0 || strings.HasPrefix(addr, `"`) {
-		return "", "", false
-	}
-
-	i := strings.IndexAny(addr[:at], r.delimiters)
-	if i <= 0 {
-		return "", "", false
-	}
-
-	return addr[:i] + addr[at:], addr[i:at], true
+	return config.SplitExtension(addr, r.delimiters)
 }
 
 func recipientKey(addr string) string {

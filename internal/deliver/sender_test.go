@@ -214,8 +214,8 @@ func TestExchangers(t *testing.T) {
 
 	later := now.Add(2 * time.Minute)
 
-	w, probe := e.enter(o, k, later)
-	if !w.IsZero() || probe == nil {
+	open, probe := e.enter(o, k, later)
+	if !open.IsZero() || probe == nil {
 		t.Error("no probe after the pause")
 	}
 
@@ -235,6 +235,8 @@ func TestExchangers(t *testing.T) {
 		t.Errorf("table %v", e.hosts)
 	}
 
+	checkFullTable(t, o, now)
+
 	// Pauses that ended without a probe make room as well.
 	e.done(o, linkKey{host: "c"}, nil, hostFailed, later)
 
@@ -246,6 +248,29 @@ func TestExchangers(t *testing.T) {
 
 	if e.hosts[linkKey{host: "d"}] == nil {
 		t.Error("ended pauses keep the table full")
+	}
+}
+
+// checkFullTable: while running pauses fill the table, others are tried one at a
+// time.
+func checkFullTable(t *testing.T, o config.TargetOutage, now time.Time) {
+	t.Helper()
+
+	full := newExchangers()
+	for _, h := range []string{"p", "q"} {
+		full.done(o, linkKey{host: h}, nil, hostFailed, now)
+		full.done(o, linkKey{host: h}, nil, hostFailed, now)
+	}
+
+	w, spare := full.enter(o, linkKey{host: "r"}, now)
+	if second, _ := full.enter(o, linkKey{host: "s"}, now); !w.IsZero() || second.IsZero() {
+		t.Error("a full table does not bound new targets")
+	}
+
+	full.done(o, linkKey{host: "r"}, spare, hostReached, now)
+
+	if w, spare := full.enter(o, linkKey{host: "s"}, now); !w.IsZero() || spare == nil {
+		t.Error("the bound stays after the try")
 	}
 }
 
