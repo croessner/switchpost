@@ -27,8 +27,10 @@ func validateDKIM2(c *Config, fail func(Code, Path, string, ...Source)) {
 			continue
 		}
 
-		if !validDKIM2Endpoint(d.Endpoint) {
-			fail(CodeInvalidValue, p.Child("dkim2.endpoint"), "http://<loopback IP>:<port> without a path: the daemon's loopback listener")
+		validateDKIM2Endpoint(d, p, c.TLS, fail)
+
+		if len(d.NullSenderAccounts) > 0 && !d.Sign {
+			fail(CodeConflict, p.Child("dkim2.null_sender_accounts"), "dkim2.sign: true")
 		}
 
 		if !dkim2Tenant.MatchString(d.Tenant) {
@@ -110,14 +112,51 @@ func warnSigningLimit(d *decoder, in Instance, ip Path, at func(Path) Source) {
 // base64 JSON request and the signed result (deliver.signCharge).
 const signCharge = 4
 
-// validDKIM2Endpoint accepts http://<loopback literal>:<port>.
-func validDKIM2Endpoint(s string) bool {
+// validateDKIM2Endpoint accepts the daemon's two listeners: http on a
+// loopback address, or https on a private one with the name and CA to verify
+// it by.
+func validateDKIM2Endpoint(d DKIM2Daemon, p Path, tls map[string]TLSProfile, fail func(Code, Path, string, ...Source)) {
+	scheme, a, valid := dkim2Endpoint(d.Endpoint)
+
+	switch {
+	case valid && scheme == "http" && a.IsLoopback():
+		if d.TLSProfile != "" || d.ServerName != "" {
+			fail(CodeConflict, p.Child("dkim2.tls_profile_ref"), "an https endpoint on a private address")
+		}
+
+		return
+	case !valid || scheme != "https" || !a.IsPrivate():
+		fail(CodeInvalidValue, p.Child("dkim2.endpoint"), "http://<loopback IP>:<port> or https://<private IP>:<port> without a path: the daemon's listeners")
+
+		return
+	}
+
+	if d.SignReports {
+		fail(CodeConflict, p.Child("dkim2.sign_reports"), "a loopback endpoint: the daemon signs reports on its loopback listener only")
+	}
+
+	if d.ServerName == "" {
+		fail(CodeRequired, p.Child("dkim2.server_name"), "the DNS name in the daemon's certificate")
+	}
+
+	switch t, known := tls[string(d.TLSProfile)]; {
+	case !known:
+		fail(CodeRequired, p.Child("dkim2.tls_profile_ref"), "the name of a tls.profiles entry")
+	case t.CAFile == "":
+		fail(CodeRequired, Path{"tls.profiles", string(d.TLSProfile), "tls.ca_file"}, "the internal CA of the DKIM2 daemon")
+	}
+}
+
+// dkim2Endpoint splits <scheme>://<IP literal>:<port>, as the daemon client
+// does.
+func dkim2Endpoint(s string) (scheme string, a netip.Addr, ok bool) {
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "http" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return false
+	if err != nil || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", netip.Addr{}, false
 	}
 
 	ap, err := netip.ParseAddrPort(u.Host)
+	a = ap.Addr()
 
-	return err == nil && ap.Addr().IsLoopback() && ap.Addr().Zone() == "" && !ap.Addr().Is4In6() && ap.Port() != 0
+	return u.Scheme, a, err == nil && a.Zone() == "" && !a.Is4In6() && ap.Port() != 0
 }

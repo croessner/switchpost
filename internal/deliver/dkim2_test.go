@@ -123,13 +123,13 @@ const signedFields = "Message-Instance: v=1; i=1\r\nDKIM2-Signature: i=1; d=orig
 func signFixture(t *testing.T, signer Signer) (*fixture, *peer) {
 	t.Helper()
 
-	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.SignSubmitted = true })
+	f := newQueueFixture(t, func(s queue.Store) queue.Store { return s }, func(c *service.Config) { c.SignSubmitted, c.SignNullSender = true, []string{"mailbox"} })
 	p := &peer{size: true, rcpt: func(string) string { return "250 2.1.5 ok" }, final: func([]string) []string { return []string{"250 2.0.0 queued"} }}
 	addr := p.listen(t, "tcp", "127.0.0.1:0")
 
 	f.delivererCfg(map[string]Route{"relay": {NextHop: addr}}, func(c *Config) {
 		if signer != nil {
-			c.DKIM2 = &DKIM2{Signer: signer, Submitted: true, Tenant: "main"}
+			c.DKIM2 = &DKIM2{Signer: signer, Submitted: true, NullSender: true, Tenant: "main"}
 		}
 	})
 
@@ -257,6 +257,79 @@ func TestDKIM2Unsigned(t *testing.T) {
 	for _, m := range p.messages {
 		if m != message {
 			t.Fatalf("unsigned copy changed: %q", m)
+		}
+	}
+}
+
+// TestDKIM2NullSender (M12.5): automatic mail of a trusted account is signed
+// for its author's domain. Without such an author, and when the daemon does
+// not admit it, the message leaves unsigned; an outage still defers it.
+func TestDKIM2NullSender(t *testing.T) {
+	const auto = "From: Out of office <A@Origin.example.test>\r\n" + message
+
+	s := &fakeSigner{res: signedPlan}
+	f, p := signFixture(t, s)
+	send := func(account, msg string) {
+		t.Helper()
+
+		if j := f.waitFinal(f.publishEnv(queue.Envelope{Account: account}, msg, "relay", "x@remote.test"), allFinal); j.Rcpts[0].State != queue.StateRelayed {
+			t.Fatalf("%+v", j.Rcpts[0])
+		}
+	}
+
+	send("mailbox", auto)
+	send("acct-1", auto)
+	send("mailbox", message)
+
+	s.mu.Lock()
+	s.res, s.err = dkim2.Result{}, dkim2.ErrRefused
+	s.mu.Unlock()
+	send("mailbox", auto)
+
+	calls := s.seen()
+	if len(calls) != 2 || calls[0].domain != "origin.example.test" || calls[0].env.MailFrom != "" || calls[0].msg != auto {
+		t.Fatalf("%+v", calls)
+	}
+
+	p.mu.Lock()
+	got := slices.Clone(p.messages)
+	p.mu.Unlock()
+
+	if !slices.Equal(got, []string{signedFields + auto, auto, message, auto}) {
+		t.Errorf("%q", got)
+	}
+
+	s.mu.Lock()
+	s.err = dkim2.ErrTemporary
+	s.mu.Unlock()
+
+	j := f.waitFinal(f.publishEnv(queue.Envelope{Account: "mailbox"}, auto, "relay", "x@remote.test"), func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 })
+	if j.Rcpts[0].State.Final() || j.Rcpts[0].Reason != reasonDKIM2Unavailable {
+		t.Errorf("an outage: %+v", j.Rcpts[0])
+	}
+}
+
+// TestAuthorDomain: only one plain author names a signing domain, and never
+// in a message with signatures or reports the daemon signs elsewhere.
+func TestAuthorDomain(t *testing.T) {
+	for head, want := range map[string]string{
+		"From: a@B.test\r\n":                            "b.test",
+		"From: \"x, y\" <a@b.test>\r\nTo: z@c.test\r\n": "b.test",
+		"From: a@b.test\r\nContent-Type: multipart/report; report-type=disposition-notification; boundary=x\r\n": "b.test",
+		"From: a@b.test\r\nContent-Type: Multipart/Report; Report-Type=\"Delivery-Status\"; boundary=x\r\n":      "",
+		"From: a@b.test\r\nContent-Type: text/plain\r\nContent-Type: text/html\r\n":                              "",
+		"From: a@b.test\r\nContent-Type: ;;\r\n":                                                                 "",
+		"From: a@b.test, c@d.test\r\n":                                                                           "",
+		"From: group: a@b.test;\r\n":                                                                             "",
+		"From: a@b.test\r\nFrom: c@d.test\r\n":                                                                   "",
+		"From: a@[192.0.2.1]\r\n":                                                                                "",
+		"From: \xc3\xa4@b.test\r\n":                                                                              "",
+		"From: a@b.test\r\nDKIM2-Signature: i=1\r\n":                                                             "",
+		"From: a@b.test\r\nmessage-instance: v=1; i=1\r\n":                                                       "",
+		"Subject: none\r\n":                                                                                      "",
+	} {
+		if got, plain := authorDomain([]byte(head + "\r\nbody\r\n")); got != want || plain != (want == "") {
+			t.Errorf("%q: %q %v", head, got, plain)
 		}
 	}
 }
@@ -671,7 +744,7 @@ func TestOpenDKIM2(t *testing.T) {
 			d.ReviseCapability = config.SecretFile(filepath.Join(dir, "revise"))
 		}
 
-		got, err := openDKIM2(d)
+		got, err := openDKIM2(d, nil)
 
 		switch {
 		case err != nil:
@@ -686,7 +759,7 @@ func TestOpenDKIM2(t *testing.T) {
 	checkOpenBatch(t, dir)
 
 	d := config.DKIM2Daemon{Enabled: true, Endpoint: "http://127.0.0.1:9", Forward: true, ReviseCapability: config.SecretFile(filepath.Join(dir, "none"))}
-	if _, err := openDKIM2(d); err == nil || !strings.Contains(err.Error(), "dkim2.revise_capability") {
+	if _, err := openDKIM2(d, nil); err == nil || !strings.Contains(err.Error(), "dkim2.revise_capability") {
 		t.Fatalf("missing revise capability: %v", err)
 	}
 }
@@ -879,17 +952,17 @@ func checkOpenBatch(t *testing.T, dir string) {
 		Enabled: true, Endpoint: "http://127.0.0.1:9", Forward: true, WorkingSetBytes: 1 << 20,
 		ReviseCapability: config.SecretFile(filepath.Join(dir, "revise")), BatchReviseCapability: config.SecretFile(filepath.Join(dir, "batch")),
 	}
-	if got, err := openDKIM2(d); err != nil || !got.Batch {
+	if got, err := openDKIM2(d, nil); err != nil || !got.Batch {
 		t.Fatalf("batch: %+v, %v", got, err)
 	}
 
 	d.BatchReviseCapability = config.SecretFile(filepath.Join(dir, "none"))
-	if _, err := openDKIM2(d); err == nil || !strings.Contains(err.Error(), "dkim2.batch_revise_capability") {
+	if _, err := openDKIM2(d, nil); err == nil || !strings.Contains(err.Error(), "dkim2.batch_revise_capability") {
 		t.Fatalf("missing batch capability: %v", err)
 	}
 
 	d.BatchReviseCapability = config.Secret{}
-	if got, err := openDKIM2(d); err != nil || got.Batch {
+	if got, err := openDKIM2(d, nil); err != nil || got.Batch {
 		t.Fatalf("without batch: %+v, %v", got, err)
 	}
 }

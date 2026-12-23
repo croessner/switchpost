@@ -223,7 +223,7 @@ func TestOpenReportSigning(t *testing.T) {
 		Tenant: "main", SignReports: true, DSNCapability: config.SecretFile(path),
 	}
 
-	g, err := openReportSigning(d, log)
+	g, err := openReportSigning(d, nil, log)
 	if err != nil || g == nil || g.Signer == nil || g.Tenant != "main" || g.MessageBytes != 100 || g.Budget.Free() != 1<<20 || g.OnUnsigned == nil {
 		t.Fatalf("signing %+v, %v", g, err)
 	}
@@ -235,13 +235,13 @@ func TestOpenReportSigning(t *testing.T) {
 		o := d
 		mutate(&o)
 
-		if g, err := openReportSigning(o, log); g != nil || err != nil {
+		if g, err := openReportSigning(o, nil, log); g != nil || err != nil {
 			t.Errorf("%s: %+v, %v", name, g, err)
 		}
 	}
 
 	d.DSNCapability = config.SecretFile(filepath.Join(dir, "missing"))
-	if _, err := openReportSigning(d, log); err == nil {
+	if _, err := openReportSigning(d, nil, log); err == nil {
 		t.Fatal("a missing DSN capability started")
 	}
 }

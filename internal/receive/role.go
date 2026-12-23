@@ -19,6 +19,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/dkim2"
+	"github.com/croessner/switchpost/internal/dkim2/daemonconf"
 	"github.com/croessner/switchpost/internal/dnsprofile"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
@@ -155,7 +156,7 @@ func rolePolicy(o RoleOptions) (*Policy, *lookups, error) {
 	p.OriginalTo = originalTo(o.Routes)
 	p.Rules = compileRules(o.Config, lk, o.Log)
 
-	if p.DKIM2, err = openVerifier(o.Config, o.Log, o.verifyBudget); err != nil {
+	if p.DKIM2, err = openVerifier(o.Config, o.TLS, o.Log, o.verifyBudget); err != nil {
 		lk.close()
 
 		return nil, nil, err
@@ -167,7 +168,7 @@ func rolePolicy(o RoleOptions) (*Policy, *lookups, error) {
 // openVerifier builds the daemon client of an instance that verifies
 // (M3.5 WP-7c3); nil without verification. The capability file holds
 // the daemon's 32 raw bytes.
-func openVerifier(ic config.Instance, log *slog.Logger, budget *dkim2.Budget) (*Verifier, error) {
+func openVerifier(ic config.Instance, profiles map[string]config.TLSProfile, log *slog.Logger, budget *dkim2.Budget) (*Verifier, error) {
 	d := ic.DKIM2
 	if !d.Enabled || !d.Verify {
 		return nil, nil //nolint:nilnil // no verification is no error
@@ -178,9 +179,9 @@ func openVerifier(ic config.Instance, log *slog.Logger, budget *dkim2.Budget) (*
 		return nil, fmt.Errorf("dkim2.process_capability: %w", err)
 	}
 
-	c, err := dkim2.New(dkim2.Config{Endpoint: d.Endpoint, Timeout: d.Timeout.Std(), Capabilities: map[dkim2.Route]dkim2.Capability{dkim2.RouteProcess: capability}})
+	c, err := daemonconf.Open(d, profiles, map[dkim2.Route]dkim2.Capability{dkim2.RouteProcess: capability})
 	if err != nil {
-		return nil, fmt.Errorf("dkim2.daemon: %w", err)
+		return nil, err
 	}
 
 	return &Verifier{

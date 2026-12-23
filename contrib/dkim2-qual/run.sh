@@ -6,7 +6,7 @@
 # DKIM2_SRC is a dkim2 checkout and DKIM2_REV the revision to test. The
 # checkout is only read: the revision is exported with git archive and
 # dkim2d is built from its vendor directory in a container without
-# network. The test runs in a second container without network as the
+# network. The test runs in a second container without a way out as the
 # invoking user; it starts one dkim2d per synthetic domain and a DNS authority on
 # 127.0.0.1:53 for their keys. Every key, address and message is
 # synthetic. The run directory is removed on exit.
@@ -21,9 +21,13 @@ GO_IMAGE=${QUAL_GO_IMAGE:-golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd8
 PLATFORM=${QUAL_PLATFORM:-linux/$("$DOCKER" version -f '{{.Server.Arch}}')}
 : "${DKIM2_SRC:?set DKIM2_SRC to a dkim2 checkout}"
 
+net=switchpost-dkim2qual-$$
 run=$(mktemp -d "${TMPDIR:-/tmp}/dkim2qual.XXXXXX")
 # shellcheck disable=SC2329 # invoked by the EXIT trap
-cleanup() { rm -rf "$run"; }
+cleanup() {
+	"$DOCKER" network rm "$net" >/dev/null 2>&1 || true
+	rm -rf "$run"
+}
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
@@ -41,8 +45,11 @@ echo "qual: building dkim2d (no network)"
 	-e CGO_ENABLED=0 -e GOFLAGS="-mod=vendor -buildvcs=false" -e GOPROXY=off -e GOTOOLCHAIN=local -e GOCACHE=/tmp/gocache -e HOME=/tmp \
 	-w /src "$GO_IMAGE" go build -trimpath -o /out/dkim2d ./cmd/dkim2d
 
-echo "qual: tests (no network)"
-"$DOCKER" run --rm --platform "$PLATFORM" --network none --user "$user" \
+# An internal network has no way out; it only gives the container the private
+# address the daemon's TLS listener needs (M12.5).
+echo "qual: tests (internal network)"
+"$DOCKER" network create --internal "$net" >/dev/null
+"$DOCKER" run --rm --platform "$PLATFORM" --network "$net" --user "$user" \
 	--sysctl net.ipv4.ip_unprivileged_port_start=53 --tmpfs "/run/dkim2:uid=$(id -u),gid=$(id -g),mode=0700" \
 	-v "$run/resolv.conf":/etc/resolv.conf:ro \
 	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro -v "$run/bin":/dkim2:ro \

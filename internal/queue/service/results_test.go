@@ -35,8 +35,9 @@ func TestResultsDelayAt(t *testing.T) {
 // or automatic copies, and only with dkim2.sign; a signed candidate
 // keeps one recipient (M3.5 WP-7c2).
 func TestSigned(t *testing.T) {
-	on, off := &Service{cfg: Config{SignSubmitted: true}}, &Service{}
-	sub := queue.Job{Env: queue.Envelope{Account: "acct-1"}}
+	on, off := &Service{cfg: Config{SignSubmitted: true, SignNullSender: []string{"mailbox"}}}, &Service{cfg: Config{SignNullSender: []string{"mailbox"}}}
+	sub := queue.Job{Env: queue.Envelope{Account: "acct-1", From: "a@x.test"}}
+	auto := queue.Job{Env: queue.Envelope{Account: "mailbox"}}
 	rep := queue.Job{Env: queue.Envelope{Account: "acct-1", Report: &queue.ReportOf{QueueID: "Q0", Alert: true}}}
 
 	switch {
@@ -44,7 +45,11 @@ func TestSigned(t *testing.T) {
 		t.Error("submitted mail not signed")
 	case off.signed(sub, queue.Candidate{}):
 		t.Error("signed without dkim2.sign")
-	case on.signed(queue.Job{}, queue.Candidate{}):
+	case !on.signed(auto, queue.Candidate{}), off.signed(auto, queue.Candidate{}):
+		t.Error("automatic mail of a trusted account")
+	case on.signed(queue.Job{Env: queue.Envelope{Account: "acct-1"}}, queue.Candidate{}):
+		t.Error("a null sender of any account signed")
+	case on.signed(queue.Job{Env: queue.Envelope{From: "a@x.test"}}, queue.Candidate{}):
 		t.Error("mail nobody submitted signed")
 	case on.signed(rep, queue.Candidate{}):
 		t.Error("a generated report or alert signed")

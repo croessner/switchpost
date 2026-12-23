@@ -65,6 +65,9 @@ type Config struct {
 	// submitted for DKIM2 signing in deliver and gives each of them one
 	// recipient (dkim2.sign, M3.5 WP-7c2).
 	SignSubmitted bool
+	// SignNullSender names the accounts whose mail with the null
+	// reverse-path is signed for its author's domain (M12.5).
+	SignNullSender []string
 	// ForwardReturn is the local part of the forwarder-owned reverse-path
 	// a forwarded copy leaves with, at the received recipient's domain;
 	// empty revises nothing (dkim2.forward, M3.5 WP-7c4b). FinalRoutes

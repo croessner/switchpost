@@ -22,6 +22,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/dkim2"
+	"github.com/croessner/switchpost/internal/dkim2/daemonconf"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/pgpool"
@@ -114,7 +115,7 @@ func Run(ctx context.Context, o Options) error {
 		return fmt.Errorf("core.queue_deliver_peer_uids: %w", err)
 	}
 
-	sign, err := openReportSigning(ic.DKIM2, o.Log)
+	sign, err := openReportSigning(ic.DKIM2, o.TLS, o.Log)
 	if err != nil {
 		return err
 	}
@@ -192,7 +193,7 @@ func Run(ctx context.Context, o Options) error {
 	svc := service.New(service.Config{
 		Reports: reports,
 		Advice:  lua, Classes: classLimits(ic),
-		OnPublish: tel.onPublish, OnReplay: tel.onReplay, OnReport: tel.onReport, OnCopyFailure: tel.copyFailed, OneDomain: mx, SignSubmitted: ic.DKIM2.Enabled && ic.DKIM2.Sign, ForwardReturn: forwardReturn(ic.DKIM2), ForwardBatch: forwardBatch(ic.DKIM2), FinalRoutes: finalRoutes(o.Routes), SRSModes: srsModes(o.Routes), SRSMarkers: srsMarkers(o.Routes), OneRecipient: perRecipient(o.Routes), RecipientCaps: recipientCaps(o.Routes), Bindings: bindings, OnBindingWait: tel.onBindingWait,
+		OnPublish: tel.onPublish, OnReplay: tel.onReplay, OnReport: tel.onReport, OnCopyFailure: tel.copyFailed, OneDomain: mx, SignSubmitted: ic.DKIM2.Enabled && ic.DKIM2.Sign, SignNullSender: ic.DKIM2.NullSenderAccounts, ForwardReturn: forwardReturn(ic.DKIM2), ForwardBatch: forwardBatch(ic.DKIM2), FinalRoutes: finalRoutes(o.Routes), SRSModes: srsModes(o.Routes), SRSMarkers: srsMarkers(o.Routes), OneRecipient: perRecipient(o.Routes), RecipientCaps: recipientCaps(o.Routes), Bindings: bindings, OnBindingWait: tel.onBindingWait,
 		Store: st, Retry: policy, SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Instance: o.Instance, Generation: o.Generation, Drain: ShutdownBudget,
 		Outage: service.Outage{
 			Threshold: int(ic.TargetOutage.FailureThreshold), Pause: ic.TargetOutage.Pause.Std(), MaxProbes: int(ic.TargetOutage.MaxProbes),
@@ -407,7 +408,7 @@ func delayAfter(d config.DelayNotice) time.Duration {
 // openReportSigning reads the DSN capability when the instance signs its
 // reports (dkim2.sign_reports, M3.5 WP-7c4a): only the queue manager,
 // which generates them, holds it. nil when it does not sign.
-func openReportSigning(d config.DKIM2Daemon, log *slog.Logger) (*service.ReportSigning, error) {
+func openReportSigning(d config.DKIM2Daemon, profiles map[string]config.TLSProfile, log *slog.Logger) (*service.ReportSigning, error) {
 	if !d.Enabled || !d.SignReports {
 		return nil, nil //nolint:nilnil // no signing is no error
 	}
@@ -417,9 +418,9 @@ func openReportSigning(d config.DKIM2Daemon, log *slog.Logger) (*service.ReportS
 		return nil, fmt.Errorf("dkim2.dsn_capability: %w", err)
 	}
 
-	c, err := dkim2.New(dkim2.Config{Endpoint: d.Endpoint, Timeout: d.Timeout.Std(), Capabilities: map[dkim2.Route]dkim2.Capability{dkim2.RouteReport: capability}})
+	c, err := daemonconf.Open(d, profiles, map[dkim2.Route]dkim2.Capability{dkim2.RouteReport: capability})
 	if err != nil {
-		return nil, fmt.Errorf("dkim2.daemon: %w", err)
+		return nil, err
 	}
 
 	return &service.ReportSigning{

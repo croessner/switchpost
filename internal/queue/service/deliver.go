@@ -448,9 +448,12 @@ func (s *Service) lastAttempts(ctx context.Context, qid queue.QueueID, rcpts []i
 
 // signed reports a lease deliver signs: mail an authenticated account
 // submitted, never a generated report or alert and never automatic
-// copies, which leave with the null reverse-path (M3.5 WP-7c2).
+// copies, which leave with the null reverse-path (M3.5 WP-7c2). A message
+// submitted with the null reverse-path has no signing domain but its
+// author's, for which only the configured accounts are trusted (M12.5).
 func (s *Service) signed(j queue.Job, c queue.Candidate) bool {
-	return s.cfg.SignSubmitted && j.Env.Account != "" && j.Env.Report == nil && !c.Hidden
+	return s.cfg.SignSubmitted && j.Env.Account != "" && j.Env.Report == nil && !c.Hidden &&
+		(j.Env.From != "" || slices.Contains(s.cfg.SignNullSender, j.Env.Account))
 }
 
 // capRecipients keeps the candidate's first n recipients; the others

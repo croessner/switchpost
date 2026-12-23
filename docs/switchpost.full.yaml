@@ -2546,10 +2546,15 @@ core.instances:
     # The process capability is the daemon's process.cap, its own file, readable by receive alone.
     dkim2.daemon:
       dkim2.enabled: false
+      # Or the daemon's private-network listener (M12.5), without dkim2.sign_reports: "https://10.73.0.2:8443" with
+      # dkim2.server_name: dkim2d-inbound and dkim2.tls_profile_ref, a profile with the internal CA.
       dkim2.endpoint: "http://127.0.0.1:9080"
       dkim2.tenant: main
       dkim2.sign: true
       dkim2.sign_capability: "${file:/run/secrets/dkim2-sign-capability}"
+      # Automatic replies with the null reverse-path are signed for their From domain when these accounts send them
+      # (M12.5). They may write any author; the daemon needs signing.policy.originator.null_sender: header_from.
+      dkim2.null_sender_accounts: ["mailbox-server"]
       dkim2.timeout: "3s"
       # The daemon's server.message_bytes; larger submitted mail fails without a daemon call.
       dkim2.message_bytes: 33554432

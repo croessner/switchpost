@@ -3,6 +3,7 @@ package dkim2
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -550,5 +551,48 @@ func TestRevisePlan(t *testing.T) {
 		if _, err := checkPlan(c.in, true, c.kind); (err == nil) != c.ok {
 			t.Fatalf("%v kind %d: %v", c.in, c.kind, err)
 		}
+	}
+}
+
+// TestPrivateEndpoint (M12.5): the private-network mode takes https on a
+// private address only, with a name to verify.
+func TestPrivateEndpoint(t *testing.T) {
+	named := &tls.Config{ServerName: "dkim2d-inbound"}
+
+	for _, e := range []string{"https://10.73.0.2:8443", "https://[fd00::2]:8443/"} {
+		c, err := New(Config{Endpoint: e, TLS: named})
+		if err != nil || c.base != "https://dkim2d-inbound:8443" {
+			t.Errorf("%s: %+v %v", e, c, err)
+		}
+	}
+
+	for _, e := range []string{"http://10.73.0.2:8443", "https://127.0.0.1:8443", "https://192.0.2.1:8443", "https://dkim2d:8443", "https://10.73.0.2", "https://10.73.0.2:8443/v1"} {
+		if _, err := New(Config{Endpoint: e, TLS: named}); err == nil {
+			t.Errorf("%s accepted", e)
+		}
+	}
+
+	for _, c := range []*tls.Config{{}, {ServerName: "x", InsecureSkipVerify: true}} {
+		if _, err := New(Config{Endpoint: "https://10.73.0.2:8443", TLS: c}); err == nil {
+			t.Error("a server nobody verifies accepted")
+		}
+	}
+}
+
+// TestNullSender (M12.5): the null reverse-path goes with its declaration,
+// any other without.
+func TestNullSender(t *testing.T) {
+	f, c := startFake(t, func(string) (int, map[string]string, string) {
+		return http.StatusOK, nil, op("sign", "pass", "accept", signedPlan)
+	})
+
+	for _, from := range []string{"", "a@origin.example.test"} {
+		if _, err := c.Sign(t.Context(), []byte("From: a@origin.example.test\r\n\r\n"), Envelope{MailFrom: from, RcptTo: []string{"x@y.test"}}, "main", "origin.example.test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if f.body[0]["null_sender"] != "header_from" || f.body[1]["null_sender"] != nil {
+		t.Errorf("null_sender %v and %v", f.body[0]["null_sender"], f.body[1]["null_sender"])
 	}
 }

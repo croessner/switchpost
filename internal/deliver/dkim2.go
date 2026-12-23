@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mime"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -31,7 +33,11 @@ type DKIM2 struct {
 	// Submitted, Forwarded and Batch name the routes deliver holds a
 	// capability for; a lease marked for another defers.
 	Submitted, Forwarded, Batch bool
-	Tenant                      string
+	// NullSender signs a marked copy with the null reverse-path for the
+	// domain of its From field (M12.5); the queue marks only those of
+	// trusted accounts.
+	NullSender bool
+	Tenant     string
 	// MessageBytes is the largest copy signed; 0 means 32 MiB. Budget
 	// bounds what all attempts hold for signing; nil is unbounded
 	// (tests).
@@ -178,7 +184,7 @@ func (a *run) batchCharge() int64 {
 // recipient's domain for a forwarded copy, else the reverse-path's;
 // false leaves the copy unsigned.
 func (a *run) leaseDomain(env *smtp.Envelope) (string, bool) {
-	if a.l.Revise == nil {
+	if a.l.Revise == nil && !env.From.Null {
 		return signingDomain(env)
 	}
 
@@ -186,6 +192,11 @@ func (a *run) leaseDomain(env *smtp.Envelope) (string, bool) {
 		if p.NonASCII() {
 			return "", false
 		}
+	}
+
+	if a.l.Revise == nil {
+		// Known once the copy has been read.
+		return fromAuthor, a.s.cfg.DKIM2.NullSender
 	}
 
 	return a.l.Revise.Domain, a.l.Revise.Domain != ""
@@ -215,8 +226,10 @@ func (a *run) signCopy(ctx context.Context, data *queueConn, env *smtp.Envelope,
 	}
 
 	// A forwarded copy without DKIM2 evidence leaves as classic mail:
-	// the daemon revises only what it can verify.
-	if a.l.Revise != nil && !hasDKIM2(body) {
+	// the daemon revises only what it can verify. An automatic message
+	// whose author gives no signing domain leaves unsigned.
+	domain, plain := a.unsigned(body, domain)
+	if plain {
 		if a.signShrink != nil {
 			a.signShrink(a.l.Length)
 			a.signShrink = nil
@@ -228,6 +241,10 @@ func (a *run) signCopy(ctx context.Context, data *queueConn, env *smtp.Envelope,
 	}
 
 	fields, res, fail := a.daemonFields(ctx, body, out, domain)
+
+	// The daemon may not admit null senders, or not this one: the message
+	// then leaves unsigned, as without the setting.
+	fail = admitted(env.From.Null, fail)
 
 	// The request and the answer are gone: keep only the copy's share.
 	if a.signShrink != nil {
@@ -475,6 +492,69 @@ func hasDKIM2(msg []byte) bool {
 	}
 
 	return false
+}
+
+// unsigned reports a copy that leaves without asking the daemon, and
+// otherwise its signing domain.
+func (a *run) unsigned(body []byte, domain string) (string, bool) {
+	if domain == fromAuthor {
+		return authorDomain(body)
+	}
+
+	return domain, a.l.Revise != nil && !hasDKIM2(body)
+}
+
+func admitted(null bool, fail string) string {
+	if null && (fail == reasonDKIM2Rejected || fail == reasonDKIM2Refused) {
+		return ""
+	}
+
+	return fail
+}
+
+// fromAuthor stands for the signing domain of a copy with the null
+// reverse-path until its From field has been read.
+const fromAuthor = "<author>"
+
+// authorDomain is the domain of the one ASCII mailbox in a message's From
+// field, the signing domain of automatic mail with the null reverse-path
+// (draft -11 §10.8). plain reports a message without one, one already signed
+// with DKIM2 and a delivery status report, which the daemon signs on routes
+// of their own only.
+func authorDomain(msg []byte) (domain string, plain bool) {
+	m, err := mail.ReadMessage(bytes.NewReader(msg))
+	if err != nil || len(m.Header["From"]) != 1 || len(m.Header["Content-Type"]) > 1 || len(m.Header["Dkim2-Signature"]) > 0 || len(m.Header["Message-Instance"]) > 0 ||
+		maybeDSN(m.Header.Get("Content-Type")) {
+		return "", true
+	}
+
+	// ParseAddress takes a group of one, which the daemon refuses; only a
+	// group has a semicolon outside quotes.
+	from := m.Header.Get("From")
+
+	a, err := mail.ParseAddress(from)
+	if err != nil || strings.Contains(from, ";") {
+		return "", true
+	}
+
+	p, err := smtp.ParseMailbox(a.Address)
+	if err != nil || p.NonASCII() || p.Domain == "" || strings.HasPrefix(p.Domain, "[") {
+		return "", true
+	}
+
+	return strings.ToLower(p.Domain), false
+}
+
+// maybeDSN reports a delivery status report's type, or one that cannot be
+// read.
+func maybeDSN(contentType string) bool {
+	if contentType == "" {
+		return false
+	}
+
+	typ, params, err := mime.ParseMediaType(contentType)
+
+	return err != nil || typ == "multipart/report" && strings.EqualFold(params["report-type"], "delivery-status")
 }
 
 // bare is a path as dkim2.Envelope takes it: the RFC 5321 path without

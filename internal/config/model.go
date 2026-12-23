@@ -1545,9 +1545,14 @@ type SenderRoute struct {
 // Deliver signs mail an authenticated account submitted before it
 // leaves (ARCHITECTURE "DKIM2 adapter qualification").
 type DKIM2Daemon struct {
-	Enabled  bool     `cfg:"dkim2.enabled,default=false,reload=restart"`
-	Endpoint string   `cfg:"dkim2.endpoint,maxlen=64,reload=restart"`
-	Timeout  Duration `cfg:"dkim2.timeout,min=100ms,max=30s,default=3s,reload=restart"`
+	Enabled bool `cfg:"dkim2.enabled,default=false,reload=restart"`
+	// Endpoint is the daemon's loopback listener over http, or over https
+	// its private-network listener, whose certificate TLSProfile's CA must
+	// verify for ServerName (M12.5).
+	Endpoint   string   `cfg:"dkim2.endpoint,maxlen=64,reload=restart"`
+	TLSProfile Ref      `cfg:"dkim2.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	ServerName string   `cfg:"dkim2.server_name,format=hostname,maxlen=253,reload=restart"`
+	Timeout    Duration `cfg:"dkim2.timeout,min=100ms,max=30s,default=3s,reload=restart"`
 	// MessageBytes is the largest copy deliver signs: the daemon's
 	// server.message_bytes (default 32 MiB, at most 128 MiB). A larger
 	// submitted message fails without being read.
@@ -1562,6 +1567,10 @@ type DKIM2Daemon struct {
 	// file of exactly 32 random bytes.
 	Sign           bool   `cfg:"dkim2.sign,default=false,reload=restart"`
 	SignCapability Secret `cfg:"dkim2.sign_capability,reload=restart"`
+	// NullSenderAccounts are the accounts whose mail with the null
+	// reverse-path, such as a mailbox server's automatic replies, is signed
+	// for the domain of its From field (M12.5). They may write any author.
+	NullSenderAccounts []string `cfg:"dkim2.null_sender_accounts,max=64,maxlen=320,reload=restart"`
 	// Verify has receive process every message no account submitted
 	// through the daemon before anything changes it, with
 	// ProcessCapability, a protected file of 32 random bytes (M3.5

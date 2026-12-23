@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/dkim2"
+	"github.com/croessner/switchpost/internal/dkim2/daemonconf"
 	"github.com/croessner/switchpost/internal/dnsprofile"
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/ipc"
@@ -212,7 +213,7 @@ func openHooks(ic config.Instance, profiles map[string]config.TLSProfile) ([]*ho
 // openDKIM2 builds the daemon client of an instance that signs
 // (M3.5 WP-7c2); nil without signing. The capability file holds the
 // daemon's 32 raw bytes, read once at start.
-func openDKIM2(d config.DKIM2Daemon) (*DKIM2, error) {
+func openDKIM2(d config.DKIM2Daemon, profiles map[string]config.TLSProfile) (*DKIM2, error) {
 	if !d.Enabled || (!d.Sign && !d.Forward) {
 		return nil, nil //nolint:nilnil // no signing is no error
 	}
@@ -241,13 +242,14 @@ func openDKIM2(d config.DKIM2Daemon) (*DKIM2, error) {
 		caps[r.route] = capability
 	}
 
-	c, err := dkim2.New(dkim2.Config{Endpoint: d.Endpoint, Timeout: d.Timeout.Std(), Capabilities: caps})
+	c, err := daemonconf.Open(d, profiles, caps)
 	if err != nil {
-		return nil, fmt.Errorf("dkim2.daemon: %w", err)
+		return nil, err
 	}
 
 	return &DKIM2{
 		Signer: c, Submitted: d.Sign, Forwarded: d.Forward, Batch: caps[dkim2.RouteBatch] != nil, Tenant: d.Tenant,
+		NullSender:   d.Sign && len(d.NullSenderAccounts) > 0,
 		MessageBytes: d.MessageBytes, Budget: dkim2.NewBudget(d.WorkingSetBytes),
 	}, nil
 }
@@ -448,7 +450,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 
 	mx.Report = report
 
-	signer, err := openDKIM2(ic.DKIM2)
+	signer, err := openDKIM2(ic.DKIM2, o.Config.TLS)
 	if err != nil {
 		closeHooks(0, gen{hooks: regs})
 

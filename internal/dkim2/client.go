@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -108,8 +109,12 @@ var unsignedReasons = []string{"unsigned_original", "delivery_status_identity_un
 // Config configures a client.
 type Config struct {
 	// Endpoint is http://<loopback IP literal>:<port>, without a path:
-	// the daemon's loopback listener mode.
+	// the daemon's loopback listener mode. With TLS it is
+	// https://<private IP literal>:<port>, its private-network mode.
 	Endpoint string
+	// TLS verifies the private-network listener: ServerName is the one DNS
+	// name of its certificate. TLS 1.3 is the least the client speaks.
+	TLS *tls.Config `json:"-"`
 	// Capabilities are the raw 32-byte values per route; a route
 	// without one is not called.
 	Capabilities map[Route]Capability
@@ -126,12 +131,26 @@ type Client struct {
 
 // New checks the configuration and builds a client. It does not dial.
 func New(cfg Config) (*Client, error) {
-	base, err := loopbackEndpoint(cfg.Endpoint)
+	addr, err := endpoint(cfg.Endpoint, cfg.TLS != nil)
 	if err != nil {
 		return nil, err
 	}
 
-	c := &Client{base: base}
+	c := &Client{base: "http://" + addr.String()}
+
+	var tlsConf *tls.Config
+
+	if cfg.TLS != nil {
+		if cfg.TLS.InsecureSkipVerify || cfg.TLS.ServerName == "" {
+			return nil, errors.New("dkim2: the private-network daemon needs a verified server name")
+		}
+
+		tlsConf = cfg.TLS.Clone()
+		tlsConf.MinVersion = tls.VersionTLS13
+		// The daemon's HTTP authority is its certificate's name with the
+		// port; the address itself is dialed, never looked up.
+		c.base = "https://" + net.JoinHostPort(cfg.TLS.ServerName, strconv.Itoa(int(addr.Port())))
+	}
 
 	for r, v := range cfg.Capabilities {
 		if r < 0 || r >= numRoutes {
@@ -163,8 +182,11 @@ func New(cfg Config) (*Client, error) {
 	c.http = &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
-			Proxy:             nil, // never a proxy in front of the daemon
-			DialContext:       (&net.Dialer{Timeout: timeout}).DialContext,
+			Proxy: nil, // never a proxy in front of the daemon
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr.String())
+			},
+			TLSClientConfig:   tlsConf,
 			DisableKeepAlives: true,
 			// The size cap applies to the bytes on the wire.
 			DisableCompression: true,
@@ -178,19 +200,35 @@ func New(cfg Config) (*Client, error) {
 	return c, nil
 }
 
-// loopbackEndpoint accepts http://<loopback literal>:<port> only.
-func loopbackEndpoint(s string) (string, error) {
+// endpoint accepts http://<loopback literal>:<port>, or for the
+// private-network mode https://<private literal>:<port>.
+func endpoint(s string, private bool) (netip.AddrPort, error) {
+	scheme, where := "http", "a loopback"
+	if private {
+		scheme, where = "https", "a private"
+	}
+
+	bad := fmt.Errorf("dkim2: endpoint must be %s://<IP>:<port> with %s address", scheme, where)
+
+	got, ap, ok := parseEndpoint(s)
+	if !ok || got != scheme || private && !ap.Addr().IsPrivate() || !private && !ap.Addr().IsLoopback() {
+		return netip.AddrPort{}, bad
+	}
+
+	return ap, nil
+}
+
+// parseEndpoint splits <scheme>://<IP literal>:<port>; anything more is no
+// endpoint.
+func parseEndpoint(s string) (scheme string, ap netip.AddrPort, ok bool) {
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "http" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("dkim2: endpoint must be http://<loopback IP>:<port>")
+	if err != nil || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", netip.AddrPort{}, false
 	}
 
-	ap, err := netip.ParseAddrPort(u.Host)
-	if err != nil || !ap.Addr().IsLoopback() || ap.Addr().Zone() != "" || ap.Addr().Is4In6() || ap.Port() == 0 {
-		return "", errors.New("dkim2: endpoint must be a loopback IP literal with a port")
-	}
+	ap, err = netip.ParseAddrPort(u.Host)
 
-	return "http://" + ap.String(), nil
+	return u.Scheme, ap, err == nil && ap.Addr().Zone() == "" && !ap.Addr().Is4In6() && ap.Port() != 0
 }
 
 // MaxRecipients is the most RCPT addresses the daemon takes in one
@@ -247,17 +285,24 @@ func (r Result) Accepted() bool {
 	return r.Signed && r.Result == "pass" && r.Disposition == "accept"
 }
 
-// Sign asks for originator signing of an outgoing message.
+// Sign asks for originator signing of an outgoing message. With the null
+// reverse-path domain is that of the message's one From mailbox, and the
+// daemon must admit it (signing.policy.originator.null_sender).
 func (c *Client) Sign(ctx context.Context, msg []byte, out Envelope, tenant, domain string) (Result, error) {
 	smtp, err := out.wire()
 	if err != nil {
 		return Result{}, err
 	}
 
-	return c.operation(ctx, RouteSign, wireRequest{
+	req := wireRequest{
 		APIVersion: apiVersion, Draft: Draft, Message: wireMessage{Raw: msg, Fidelity: rawFidelity}, SMTP: &smtp,
 		Context: &wireContext{Tenant: tenant, Domain: domain},
-	})
+	}
+	if out.MailFrom == "" {
+		req.NullSender = "header_from"
+	}
+
+	return c.operation(ctx, RouteSign, req)
 }
 
 // Revise asks for transit revision: in is the envelope the message was
@@ -458,6 +503,7 @@ type wireRequest struct {
 	OuterSMTP  *wireSMTP      `json:"outer_smtp,omitempty"`
 	Reporting  *wireReporting `json:"reporting,omitempty"`
 	Context    *wireContext   `json:"context,omitempty"`
+	NullSender string         `json:"null_sender,omitempty"`
 }
 
 type wireAction struct {

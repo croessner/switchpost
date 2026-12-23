@@ -14,6 +14,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -40,6 +42,7 @@ func TestDKIM2Qualification(t *testing.T) {
 		{Name: "fwd1", Domain: "fwd1.test", Tenant: "t-fwd1", Port: 8402},
 		{Name: "fwd2", Domain: "fwd2.test", Tenant: "t-fwd2", Port: 8403},
 		{Name: "dest", Domain: "dest.test", Tenant: "t-dest", Port: 8404},
+		{Name: "auto", Domain: "auto.test", Tenant: "t-auto", Port: 8405, Private: privateAddress(t), NullSender: true},
 	}
 
 	zone := &dkim2qual.Zone{}
@@ -62,7 +65,81 @@ func TestDKIM2Qualification(t *testing.T) {
 	t.Run("refusals", q.refusals)
 	t.Run("retry", q.retry)
 	t.Run("utf8", q.utf8)
+	t.Run("private listener and null sender", func(t *testing.T) { q.automatic(t, hosts[4]) })
 	t.Run("key rotation", func(t *testing.T) { q.keyRotation(t, zone, bin, root) })
+}
+
+// privateAddress is this machine's address on the test's internal network.
+func privateAddress(t *testing.T) string {
+	t.Helper()
+
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && p.Addr().IsPrivate() {
+			return p.Addr().String()
+		}
+	}
+
+	t.Fatal("no private address: the test needs an internal network")
+
+	return ""
+}
+
+// automatic (M12.5): over the daemon's private TLS listener, an automatic
+// reply and a disposition notification with the null reverse-path are signed
+// for their author's domain and verify at the destination. The daemon refuses
+// another author's domain, a delivery status report and, without its policy,
+// every null sender; a client that expects another server name gets nothing.
+func (q qual) automatic(t *testing.T, h *dkim2qual.Host) {
+	msg := func(typ string) []byte {
+		m := bytes.Replace(qualMessage("x@dest.test"), []byte("a@origin.test"), []byte("a@auto.test"), 1)
+
+		return bytes.Replace(m, []byte("text/plain; charset=us-ascii"), []byte(typ), 1)
+	}
+
+	out := env("", "x@dest.test")
+
+	for _, typ := range []string{"text/plain; charset=us-ascii", `multipart/report; report-type=disposition-notification; boundary="b"`} {
+		m := msg(typ)
+
+		res, err := h.Client.Sign(t.Context(), m, out, h.Tenant, h.Domain)
+		if err != nil || !res.Accepted() {
+			t.Fatalf("%s: %+v %v", typ, res, err)
+		}
+
+		if v := verify(t, q.dest, prepend(t, res.Actions, m), out); v.Disposition != "accept" || !arPass(v) {
+			t.Errorf("%s at the destination: %+v", typ, v)
+		}
+	}
+
+	foreign := bytes.Replace(msg("text/plain"), []byte("a@auto.test"), []byte("a@origin.test"), 1)
+	if res, err := h.Client.Sign(t.Context(), foreign, out, h.Tenant, h.Domain); !errors.Is(err, dkim2.ErrRefused) {
+		t.Errorf("another author's domain: %+v %v", res, err)
+	}
+
+	if res, err := h.Client.Sign(t.Context(), msg(`multipart/report; report-type=delivery-status; boundary="b"`), out, h.Tenant, h.Domain); !errors.Is(err, dkim2.ErrRefused) {
+		t.Errorf("a delivery status report: %+v %v", res, err)
+	}
+
+	if res, err := q.origin.Client.Sign(t.Context(), qualMessage("x@dest.test"), out, q.origin.Tenant, q.origin.Domain); !errors.Is(err, dkim2.ErrRefused) {
+		t.Errorf("without the policy: %+v %v", res, err)
+	}
+
+	other := h.TLS()
+	other.ServerName = "other"
+
+	c, err := dkim2.New(dkim2.Config{Endpoint: h.Endpoint(), TLS: other, Capabilities: h.Caps, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.Sign(t.Context(), msg("text/plain"), out, h.Tenant, h.Domain); err == nil {
+		t.Error("a server of another name was used")
+	}
 }
 
 // keyRotation (release gate 8): the originator changes its keys, their

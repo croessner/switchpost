@@ -410,7 +410,7 @@ func testOpenVerifierShared(t *testing.T, ic config.Instance) {
 	ic.DKIM2.AuthservID = "Auth.Example.Test"
 	shared := dkim2.NewBudget(1 << 20)
 
-	if v, _ := openVerifier(ic, quiet, shared); v == nil || v.AuthservID != "auth.example.test" || v.Budget != shared {
+	if v, _ := openVerifier(ic, nil, quiet, shared); v == nil || v.AuthservID != "auth.example.test" || v.Budget != shared {
 		t.Fatalf("configured authserv-id: %+v", v)
 	}
 }
@@ -438,7 +438,7 @@ func TestOpenVerifier(t *testing.T) {
 		WorkingSetBytes: 1 << 20, Tenant: "main", Verify: true, ProcessCapability: config.SecretFile(path),
 	}
 
-	v, err := openVerifier(ic, quiet, nil)
+	v, err := openVerifier(ic, nil, quiet, nil)
 	if err != nil || v == nil || v.AuthservID != "mx.example.test" || v.Tenant != "main" || v.MessageBytes != 100 || v.Budget.Free() != 1<<20 {
 		t.Fatalf("verifier %+v, %v", v, err)
 	}
@@ -452,13 +452,13 @@ func TestOpenVerifier(t *testing.T) {
 		d := ic
 		mutate(&d.DKIM2)
 
-		if v, err := openVerifier(d, quiet, nil); v != nil || err != nil {
+		if v, err := openVerifier(d, nil, quiet, nil); v != nil || err != nil {
 			t.Errorf("%s: %+v, %v", name, v, err)
 		}
 	}
 
 	ic.DKIM2.ProcessCapability = config.SecretFile(filepath.Join(t.TempDir(), "missing"))
-	if _, err := openVerifier(ic, quiet, nil); err == nil || strings.Contains(err.Error(), "kkkk") {
+	if _, err := openVerifier(ic, nil, quiet, nil); err == nil || strings.Contains(err.Error(), "kkkk") {
 		t.Fatalf("missing capability: %v", err)
 	}
 }

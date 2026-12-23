@@ -8,15 +8,20 @@ package dkim2qual
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -44,6 +49,13 @@ type Host struct {
 	Client               *dkim2.Client
 	// Dir is the host's directory below the root, set by Prepare.
 	Dir string
+	// Private is a private address of this machine for the daemon's TLS
+	// listener; empty listens on loopback. NullSender admits the null
+	// reverse-path of automatic mail on the sign route.
+	Private    string
+	NullSender bool
+
+	ca *x509.CertPool
 
 	rotation int
 	stop     func()
@@ -69,8 +81,103 @@ func (h *Host) CapFile(r dkim2.Route) string {
 	return filepath.Join(h.Dir, generation(h.rotation), capFiles[r])
 }
 
-// Endpoint is the daemon's loopback URL.
-func (h *Host) Endpoint() string { return fmt.Sprintf("http://127.0.0.1:%d", h.Port) }
+// Endpoint is the daemon's URL: loopback, or with Private its TLS listener.
+func (h *Host) Endpoint() string {
+	if h.Private != "" {
+		return fmt.Sprintf("https://%s:%d", h.Private, h.Port)
+	}
+
+	return fmt.Sprintf("http://127.0.0.1:%d", h.Port)
+}
+
+// TLS verifies the private listener by its name; nil on loopback.
+func (h *Host) TLS() *tls.Config {
+	if h.Private == "" {
+		return nil
+	}
+
+	return &tls.Config{ServerName: h.serverName(), RootCAs: h.ca, MinVersion: tls.VersionTLS13}
+}
+
+func (h *Host) serverName() string { return h.Name + "-dkim2d" }
+
+// identity issues the listener's certificate below an intermediate CA: the
+// daemon refuses a leaf the root signed itself.
+func (h *Host) identity(t testing.TB) (chain, keyPEM, root []byte) {
+	t.Helper()
+
+	var (
+		parent    *x509.Certificate
+		parentKey *ecdsa.PrivateKey
+		der       [][]byte
+	)
+
+	for i, name := range []string{"internal root", "internal issuing", h.serverName()} {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		c := &x509.Certificate{
+			SerialNumber: big.NewInt(int64(i + 1)), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+			KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, IsCA: true, BasicConstraintsValid: true,
+		}
+		if i == 2 {
+			c.KeyUsage, c.IsCA, c.DNSNames, c.ExtKeyUsage = x509.KeyUsageDigitalSignature, false, []string{name}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		}
+
+		if parent == nil {
+			parent, parentKey = c, key
+		}
+
+		raw, err := x509.CreateCertificate(rand.Reader, c, parent, &key.PublicKey, parentKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if parent, err = x509.ParseCertificate(raw); err != nil {
+			t.Fatal(err)
+		}
+
+		parentKey, der = key, append(der, raw)
+	}
+
+	block := func(raw []byte) []byte { return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}) }
+
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(parentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return append(block(der[2]), block(der[1])...), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}), block(der[0])
+}
+
+// listener is the server section's address and mode, with a certificate for
+// the private one.
+func (h *Host) listener(t testing.TB, gen string) string {
+	t.Helper()
+
+	if h.Private == "" {
+		return fmt.Sprintf("  listen: 127.0.0.1:%d\n", h.Port)
+	}
+
+	chain, key, root := h.identity(t)
+	write(t, filepath.Join(gen, "server-cert.pem"), chain)
+	write(t, filepath.Join(gen, "server-key.pem"), key)
+	write(t, filepath.Join(gen, "server-ca.pem"), root)
+
+	h.ca = x509.NewCertPool()
+	h.ca.AppendCertsFromPEM(root)
+
+	return fmt.Sprintf(`  listen: %s:%d
+  listener_mode: tls_private_network
+  tls:
+    certificate_file: %[3]s/server-cert.pem
+    private_key_file: %[3]s/server-key.pem
+    ca_file: %[3]s/server-ca.pem
+    server_name: %[4]s
+`, h.Private, h.Port, gen, h.serverName())
+}
 
 // Prepare writes a host's protected generation and configuration and
 // returns the TXT records of its keys.
@@ -134,6 +241,19 @@ func (h *Host) Prepare(t testing.TB, root string) map[string]string {
 	writeJSON(t, filepath.Join(gen, "datasource"), map[string]any{"version": "dkim2-datasource-v1", "handles": handles, "profiles": profiles, "policies": policies})
 	writeJSON(t, filepath.Join(gen, "private-manifest"), map[string]any{"version": "dkim2-private-keys-v1", "entries": entries})
 
+	listener := h.listener(t, gen)
+
+	// The daemon signs SwitchPost's reports on loopback only.
+	reports := fmt.Sprintf("  switchpost_dsn_sign_capability_file: %s/switchpost-dsn-sign-capability\n", gen)
+	if h.Private != "" {
+		reports = ""
+	}
+
+	policy := ""
+	if h.NullSender {
+		policy = "  policy:\n    originator:\n      null_sender: header_from\n"
+	}
+
 	if err := os.Chmod(gen, 0o500); err != nil { //nolint:gosec // an owner-only directory: read and search for its owner
 		t.Fatal(err)
 	}
@@ -149,13 +269,11 @@ func (h *Host) Prepare(t testing.TB, root string) map[string]string {
 protected:
   generation: %[1]s
 server:
-  listen: 127.0.0.1:%[3]d
-  capability_file: %[2]s/capability
+%[3]s  capability_file: %[2]s/capability
   sign_capability_file: %[2]s/sign-capability
   revise_capability_file: %[2]s/revise-capability
   batch_revise_capability_file: %[2]s/batch-revise-capability
-  switchpost_dsn_sign_capability_file: %[2]s/switchpost-dsn-sign-capability
-process:
+%[6]sprocess:
   default_tenant: %[4]s
 replay:
   backend: memory
@@ -165,7 +283,7 @@ signing:
   backend: flat_file
   datasource_file: %[2]s/datasource
   private_manifest_file: %[2]s/private-manifest
-`, generation(h.rotation), gen, h.Port, h.Tenant)
+%[5]s`, generation(h.rotation), gen, listener, h.Tenant, policy, reports)
 	write(t, filepath.Join(dir, "dkim2d.yaml"), []byte(config))
 
 	return records
@@ -199,7 +317,7 @@ func (h *Host) Start(t testing.TB, bin, root string) {
 	})
 
 	for deadline := time.Now().Add(30 * time.Second); ; {
-		resp, err := http.Get(h.Endpoint() + "/readyz")
+		resp, err := h.ready()
 		if err == nil {
 			_ = resp.Body.Close()
 
@@ -215,12 +333,28 @@ func (h *Host) Start(t testing.TB, bin, root string) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	c, err := dkim2.New(dkim2.Config{Endpoint: h.Endpoint(), Capabilities: h.Caps, Timeout: 20 * time.Second})
+	c, err := dkim2.New(dkim2.Config{Endpoint: h.Endpoint(), TLS: h.TLS(), Capabilities: h.Caps, Timeout: 20 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	h.Client = c
+}
+
+func (h *Host) ready() (*http.Response, error) {
+	if h.Private == "" {
+		return http.Get(h.Endpoint() + "/readyz")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, h.Endpoint()+"/readyz", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Host = fmt.Sprintf("%s:%d", h.serverName(), h.Port)
+	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: h.TLS(), DisableKeepAlives: true}, Timeout: 5 * time.Second}
+
+	return cl.Do(req)
 }
 
 // Restart stops the daemon and starts it again, which empties its caches.
