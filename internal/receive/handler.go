@@ -181,6 +181,8 @@ type session struct {
 	end        time.Time               // the session deadline
 	sid        string                  // random session ID for external entries
 	qid        string                  // the transaction's queue ID, reserved at MAIL
+	rcptParams []smtp.Param            // those of the RCPT under way
+	mailParams []smtp.Param            // the parameters of the transaction's MAIL
 	txn        int                     // MAIL commands so far, numbering instances
 	size       int64                   // the MAIL SIZE declaration, 0 without one
 	verb       string                  // the accepted hello verb, upper case
@@ -275,6 +277,9 @@ func (s *session) TLSStarted(_ context.Context, st tls.ConnectionState) {
 	}
 
 	s.certPresented = len(st.PeerCertificates) > 0
+	if s.hooks != nil {
+		s.hooks.cert = certificateOf(st.PeerCertificates, s.verified)
+	}
 
 	if s.p.Rules.hasCalls("inbound.tls_ready") {
 		s.p.Rules.callNotice("inbound.tls_ready", s.facts(), extRequest{stage: "tls_ready"})
@@ -414,6 +419,7 @@ func (s *session) mail(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 	// The message's queue ID from here on (ARCHITECTURE "Milter protocol 6
 	// and standard macros"); it confirms no acceptance (M13.2).
 	s.qid = queuewire.NewID()
+	s.mailParams = from.Params
 
 	s.prepend = &prependSet{log: s.logger(), noBcc: s.removeBcc}
 	// A fresh budget: an observation of the last message still queued
@@ -507,7 +513,7 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	// limit.
 	counted := s.adm != nil && s.account() == "" && !s.admExempt
 
-	s.rcptOptions = mailOptions(to.Params)
+	s.rcptOptions, s.rcptParams = mailOptions(to.Params), to.Params
 
 	raw, dropped := s.rcpt(ctx, to), false
 	if raw.Code == 0 {
@@ -524,14 +530,36 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	// Hooks see the reply the client got.
 	rp := s.rcptReply(raw, to)
 
-	code := rp.Code
-	if code == 0 {
-		code = 250
+	sent := rp
+	if sent.Code == 0 {
+		sent = smtp.Reply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, Lines: []string{"OK"}}
 	}
 
-	s.hooks.recordRcpt(strings.Trim(to.Path.String(), "<>"), code, dropped)
+	s.hooks.recordRcpt(to, sent, dropped, s.expansion(sent.Code))
 
 	return rp
+}
+
+// expansion are the addresses the RCPT just accepted resolves to, nil where it
+// is delivered as given.
+func (s *session) expansion(code int) []string {
+	if code != 250 || s.origins == 0 {
+		return nil
+	}
+
+	var out []string
+
+	for _, r := range s.rcpts {
+		if slices.ContainsFunc(r.Via, func(v queuewire.Via) bool { return v.Origin == s.origins-1 }) {
+			out = append(out, r.Effective)
+		}
+	}
+
+	if len(out) == 1 && sameAddress(out[0], s.sources[s.origins-1].received) {
+		return nil
+	}
+
+	return out
 }
 
 // rcptGate stops RCPT at the most the DKIM2 daemon verifies: later
@@ -1000,6 +1028,10 @@ func (s *session) Data(ctx context.Context, body io.Reader) smtp.DataResult {
 func (s *session) replied(verb string, code int, took time.Duration) {
 	s.tel.reply(timing.With(context.Background(), s.trace), s.listener, verb, code, took)
 
+	if s.hooks != nil {
+		s.hooks.counters.count(verb, code, took)
+	}
+
 	if verb == "MAIL" && code/100 != 2 {
 		s.endTrace()
 	}
@@ -1444,7 +1476,7 @@ func (s *session) stageFacts() stageFacts {
 	f := stageFacts{
 		sessionFacts: s.facts(), helo: s.helo, inMail: s.inMail, sender: s.from, effSender: s.sender, rcpts: s.origins,
 		proto: s.protocol, instance: s.sid + "." + strconv.Itoa(s.txn), heloVerb: s.verb, size: s.size,
-		qid: s.qid, sid: s.sid, hostname: s.p.Hostname, rcptOptions: s.rcptOptions, limits: s.luaLimits(),
+		qid: s.qid, mailParams: s.mailParams, rcptParams: s.rcptParams, sid: s.sid, hostname: s.p.Hostname, rcptOptions: s.rcptOptions, limits: s.luaLimits(),
 	}
 
 	if s.auth != nil && s.auth.account != "" {

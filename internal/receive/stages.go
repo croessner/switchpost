@@ -61,18 +61,19 @@ type stageFacts struct {
 	rcpts     int // accepted RCPTs
 	// What external entries may also see: the hello verb's protocol, a
 	// message instance ID and the negotiated TLS.
-	proto, instance       string
-	tlsVersion, tlsCipher string
-	heloVerb              string                   // HELO, EHLO or LHLO
-	kind                  string                   // message or dsn, at the end of the message
-	size                  int64                    // declared at MAIL, received at end of message
-	offers                func() smtp.Capabilities // what the hello under way would get, at helo
-	qid                   string                   // the message's queue ID, from MAIL on
-	sid, hostname, mech   string                   // session ID, core.hostname, AUTH mechanism
-	recipients            []string                 // the transaction's accepted recipients, effective form
-	final                 []cleanupwire.Recipient  // the same with their RCPTs, read only
-	rcptOptions           []string                 // the parameter names of the current RCPT
-	limits                map[string]int64
+	proto, instance        string
+	tlsVersion, tlsCipher  string
+	heloVerb               string                   // HELO, EHLO or LHLO
+	kind                   string                   // message or dsn, at the end of the message
+	size                   int64                    // declared at MAIL, received at end of message
+	offers                 func() smtp.Capabilities // what the hello under way would get, at helo
+	mailParams, rcptParams []smtp.Param             // of the MAIL and of the RCPT under way
+	qid                    string                   // the message's queue ID, from MAIL on
+	sid, hostname, mech    string                   // session ID, core.hostname, AUTH mechanism
+	recipients             []string                 // the transaction's accepted recipients, effective form
+	final                  []cleanupwire.Recipient  // the same with their RCPTs, read only
+	rcptOptions            []string                 // the parameter names of the current RCPT
+	limits                 map[string]int64
 }
 
 // luaMode is a rule's mode: a Lua entry takes its binding's.

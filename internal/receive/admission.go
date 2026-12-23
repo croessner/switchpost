@@ -345,6 +345,23 @@ func (b *admission) take(client string, a config.Admission, limit string, max in
 	return ""
 }
 
+// active counts the open connections of client, 0 when it is not counted.
+func (b *admission) active(client string) int64 {
+	key, ok := clientKey(client)
+	if b == nil || !ok {
+		return 0
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if c := b.clients[key]; c != nil {
+		return c.open
+	}
+
+	return 0
+}
+
 // connect admits a new connection of client: its open connections and
 // its connection starts. On success the returned function ends the
 // connection; on refusal it names the limit.

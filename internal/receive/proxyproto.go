@@ -53,6 +53,22 @@ type proxiedConn struct {
 
 func (c *proxiedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
+// hookProxy describes the header to MTA hooks. One without a client conveyed
+// nothing.
+func (c *proxiedConn) hookProxy(version string) hookProxy {
+	p := hookProxy{protocol: "proxy-" + version}
+
+	if ap, err := netip.ParseAddrPort(c.Conn.RemoteAddr().String()); err == nil {
+		p.port = ap.Port()
+	}
+
+	if c.client.IsValid() {
+		p.overridden = []string{"/session/client/ip", "/session/client/port"}
+	}
+
+	return p
+}
+
 // RemoteAddr is the client the header names; without one an empty
 // address that matches no prefix, so relay rights of the proxy network
 // never apply to it.

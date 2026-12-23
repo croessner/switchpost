@@ -56,6 +56,12 @@ func catalogKey(phase string, rp smtp.Reply) string {
 // finish turns the original reply of phase into the one the client sees:
 // soft bounce, then the footer of the original key.
 func (s *session) finish(phase string, rp smtp.Reply) smtp.Reply {
+	if own, ok := s.hooks.override(rp); ok {
+		s.refusalKey = ""
+
+		return s.soft(phase, own) // a scanner's text has no key and no footer
+	}
+
 	key := catalogKey(phase, rp)
 
 	switch s.refusalKey {

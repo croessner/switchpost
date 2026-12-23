@@ -133,6 +133,14 @@ type hookSession struct {
 	rcpts      []any          // Recipient objects of the RCPT commands so far
 	decider    string         // label of a hook that decided the current RCPT
 	conn       hookConn
+	counters   hookCounters
+	cert       *hookCert
+	proxy      hookProxy
+	adm        *admission
+	rules      *rules
+	reversed   netip.Addr // the client reverse is about
+	reverse    reverse
+	reply      smtp.Reply        // the reply a scanner chose for the command under way
 	caps       smtp.Capabilities // what the scanners left of the hello's offer; nil all of it
 }
 
@@ -180,8 +188,9 @@ func (h *hookSession) setExt(stage string, ext map[string]any) {
 	h.txnExt = ext
 }
 
-// recordRcpt notes the outcome of an RCPT command for later requests.
-func (h *hookSession) recordRcpt(addr string, code int, dropped bool) {
+// recordRcpt notes the outcome of an RCPT command for later requests: the
+// reply the client got and what the recipient expands to.
+func (h *hookSession) recordRcpt(to smtp.RcptTo, rp smtp.Reply, dropped bool, expansion []string) {
 	if h == nil {
 		return
 	}
@@ -189,9 +198,9 @@ func (h *hookSession) recordRcpt(addr string, code int, dropped bool) {
 	status := "accepted"
 
 	switch {
-	case code >= 500:
+	case rp.Code >= 500:
 		status = "failed"
-	case code >= 400:
+	case rp.Code >= 400:
 		status = "deferred"
 	case dropped:
 		status = "discarded"
@@ -203,7 +212,21 @@ func (h *hookSession) recordRcpt(addr string, code int, dropped bool) {
 	}
 
 	h.decider = ""
-	h.rcpts = append(h.rcpts, map[string]any{"address": addr, "parameters": map[string]any{}, "status": status, "decidedBy": by, "response": nil})
+
+	r := map[string]any{
+		"address": strings.Trim(to.Path.String(), "<>"), "parameters": esmtpParameters(to.Params), "status": status, "decidedBy": by, "response": hookReply(rp), "expansion": nil,
+	}
+
+	if expansion != nil {
+		list := make([]any, len(expansion))
+		for i, a := range expansion {
+			list[i] = a
+		}
+
+		r["expansion"] = list
+	}
+
+	h.rcpts = append(h.rcpts, r)
 }
 
 // capabilities is the offer of the hello under way, as the scanners before left
@@ -280,23 +303,23 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 	case idx < 0:
 		return extResult{action: "continue"}, nil
 	case err != nil:
-		return h.failed(idx, "content", err)
+		return h.failed(stage, req, idx, "content", err)
 	}
 
-	state, orig, err := h.state(stage, req, hs, &h.r.Subs[idx], m)
+	state, orig, err := h.state(ctx, stage, req, hs, &h.r.Subs[idx], m)
 	if errors.Is(err, errHeaderTooLarge) {
 		// The client chose the size: refusing it keeps a sender from
 		// skipping a continue scanner.
 		return extResult{action: "reject"}, nil
 	} else if err != nil {
-		return h.failed(idx, "content", err)
+		return h.failed(stage, req, idx, "content", err)
 	}
 
 	id := rand.Text()
 
 	patch, sub, err := h.r.Client.Invoke(ctx, hooks.Invocation{Sub: idx, State: state, Size: messageSize(stage, req), Context: req.facts.sid, RequestID: id})
 	if err != nil {
-		return h.failed(idx, "", err)
+		return h.failed(stage, req, idx, "", err)
 	}
 
 	res, err := sub.Check(stage, orig, patch, hookLimits(sub, orig))
@@ -304,7 +327,7 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 
 	if err != nil {
 		// §6.2: an invalid patch is logged with its request identifier.
-		return h.failed(idx, hooks.CauseInvalidPatch+" (request "+id+")", err)
+		return h.failed(stage, req, idx, hooks.CauseInvalidPatch+" (request "+id+")", err)
 	}
 
 	hooks.MarkDecided(orig, res, h.r.Label)
@@ -314,13 +337,39 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 
 	if !req.observe {
 		if err := h.apply(ctx, sub, stage, req, hs, m, orig, root); err != nil {
-			return h.failed(idx, hooks.CauseInvalidPatch, err)
+			return h.failed(stage, req, idx, hooks.CauseInvalidPatch, err)
 		}
 
 		h.wholeMessage(&sub, stage, orig, action, req.facts.prepend)
 	}
 
+	if own, ok := scannerReply(stage, action, root["response"]); ok && !req.observe {
+		hs.reply = own
+	}
+
 	return extResult{action: hookAction(stage, action, root["response"])}, nil
+}
+
+// connections counts the client's open connections, null when SwitchPost does
+// not count it.
+func (h *hookSession) connections(f stageFacts) any {
+	if h.adm == nil || !f.client.IsValid() {
+		return nil
+	}
+
+	if n := h.adm.active(f.client.String()); n > 0 {
+		return jsonInt(n)
+	}
+
+	return nil
+}
+
+func orNull(s string) any {
+	if s == "" {
+		return nil
+	}
+
+	return s
 }
 
 // subscription is the first one for the stage whose filter matches (§4.1), or
@@ -374,7 +423,7 @@ func (h *hookEntry) wholeMessage(sub *hooks.Subscription, stage string, orig any
 
 // failed applies the subscription's onFailure (§7.3) and logs a fixed
 // cause, never scanner text.
-func (h *hookEntry) failed(idx int, cause string, err error) (extResult, error) {
+func (h *hookEntry) failed(stage string, req extRequest, idx int, cause string, err error) (extResult, error) {
 	var he *hooks.Error
 	if errors.As(err, &he) {
 		cause = he.Cause
@@ -386,6 +435,10 @@ func (h *hookEntry) failed(idx int, cause string, err error) (extResult, error) 
 
 	if h.r.Subs[idx].OnFailure == "continue" {
 		return extResult{}, fmt.Errorf("%w: mta hook %s: %s", errContinue, h.r.Name, cause)
+	}
+
+	if !req.observe {
+		req.facts.hooks.reply = failureReply(stage)
 	}
 
 	return extResult{}, fmt.Errorf("%w: %s: %s", errHookFailed, h.r.Name, cause)
@@ -549,14 +602,24 @@ func defaultResponse(stage, hostname string) map[string]any {
 // state builds the hook state of a stage (§5.2): every property
 // SwitchPost provides; the client sends only what the subscription
 // covers. orig is a copy to validate the patch against.
-func (h *hookEntry) state(stage string, req extRequest, hs *hookSession, sub *hooks.Subscription, m *mailobj.Message) (map[string]any, any, error) {
+func (h *hookEntry) state(ctx context.Context, stage string, req extRequest, hs *hookSession, sub *hooks.Subscription, m *mailobj.Message) (map[string]any, any, error) {
 	f := req.facts
 
 	st := map[string]any{
 		"stage": stage, "action": hooks.ActionAccept, "decidedBy": "mta",
 		"timestamp": time.Now().UTC().Format(time.RFC3339), "timeoutMs": json.Number("0"),
 		"traceId": nil, "response": defaultResponse(stage, f.hostname),
-		"session": h.session(f, hs), "ext": hooks.Clone(hs.ext(stage)),
+		"session": h.session(ctx, stage, f, hs, sub), "ext": hooks.Clone(hs.ext(stage)),
+	}
+
+	if sub.Reads("senderAuth") {
+		st["senderAuth"] = map[string]any{
+			"iprev": orNull(hs.clientReverse(ctx, hs.rules, f.client).iprev), "spfHelo": nil, "spfMailFrom": nil, "dkim": nil, "dkim2": nil, "dmarc": nil,
+		}
+	}
+
+	if f.qid != "" && stage == hooks.StageData {
+		st["queue"] = map[string]any{"id": f.qid, "expiresAt": nil}
 	}
 
 	// A quarantine is kept for the later stages of the transaction (§6.4).
@@ -572,12 +635,22 @@ func (h *hookEntry) state(stage string, req extRequest, hs *hookSession, sub *ho
 		st["envelope"] = hookEnvelopeOf(stage, req, hs)
 	}
 
+	if err := h.describe(st, stage, req, sub, m); err != nil {
+		return nil, nil, err
+	}
+
+	return st, hooks.Clone(st), nil
+}
+
+// describe adds the message at data: whole, or its header fields and size
+// where nothing else is asked for.
+func (h *hookEntry) describe(st map[string]any, stage string, req extRequest, sub *hooks.Subscription, m *mailobj.Message) error {
 	if m != nil {
 		sub.PutMessage(st, m)
 	} else if stage == hooks.StageData && req.content != nil {
-		fields, _, err := currentFields(req.content, req.size, f.edits())
+		fields, _, err := currentFields(req.content, req.size, req.facts.edits())
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 
 		list := make([]any, 0, len(fields))
@@ -588,7 +661,7 @@ func (h *hookEntry) state(stage string, req extRequest, hs *hookSession, sub *ho
 		st["message"] = map[string]any{"headers": list, "size": json.Number(strconv.FormatInt(req.size, 10))}
 	}
 
-	return st, hooks.Clone(st), nil
+	return nil
 }
 
 // hookEnvelopeOf is the envelope a stage from mail on shows (§5.4).
@@ -606,7 +679,7 @@ func hookEnvelopeOf(stage string, req extRequest, hs *hookSession) map[string]an
 	}
 
 	if stage == hooks.StageRcpt {
-		to = append(to, map[string]any{"address": req.rcpt, "parameters": map[string]any{}, "status": "pending", "decidedBy": "mta", "response": nil})
+		to = append(to, map[string]any{"address": req.rcpt, "parameters": esmtpParameters(f.rcptParams), "status": "pending", "decidedBy": "mta", "response": nil, "expansion": nil})
 	}
 
 	// At data the envelope shows the changes of earlier entries
@@ -620,10 +693,15 @@ func hookEnvelopeOf(stage string, req extRequest, hs *hookSession) map[string]an
 		to = hookRecipients(hs.rcpts, v)
 	}
 
-	return map[string]any{"from": map[string]any{"address": from, "parameters": map[string]any{}}, "to": to}
+	return map[string]any{"from": map[string]any{"address": from, "parameters": esmtpParameters(f.mailParams)}, "to": to}
 }
 
-func (h *hookEntry) session(f stageFacts, hs *hookSession) map[string]any {
+func (h *hookEntry) session(ctx context.Context, stage string, f stageFacts, hs *hookSession, sub *hooks.Subscription) map[string]any {
+	ptr := orNull(f.clientName)
+	if ptr == nil && wantsReverse(sub) && hs.rules != nil {
+		ptr = orNull(hs.clientReverse(ctx, hs.rules, f.client).name)
+	}
+
 	var helo any
 	if f.helo != "" {
 		helo = f.helo
@@ -631,8 +709,9 @@ func (h *hookEntry) session(f stageFacts, hs *hookSession) map[string]any {
 
 	s := map[string]any{
 		"id": f.sid, "startedAt": hs.conn.started.UTC().Format(time.RFC3339),
-		"client": map[string]any{"ip": addrString(f), "port": json.Number(strconv.Itoa(int(hs.conn.clientPort))), "ptr": nil, "ehlo": helo},
-		"tls":    nil, "auth": nil, "counters": map[string]any{},
+		"client": map[string]any{"ip": addrString(f), "port": json.Number(strconv.Itoa(int(hs.conn.clientPort))), "ptr": ptr, "ehlo": helo,
+			"asn": nil, "country": nil, "activeConnections": hs.connections(f), "proxy": hs.proxy.object(f.peer)},
+		"tls": nil, "auth": nil, "counters": hs.counters.object(stage), "server": nil,
 	}
 
 	if hs.conn.server.IsValid() {
@@ -640,7 +719,7 @@ func (h *hookEntry) session(f stageFacts, hs *hookSession) map[string]any {
 	}
 
 	if f.tlsVersion != "" {
-		s["tls"] = map[string]any{"version": strings.Replace(f.tlsVersion, "TLS ", "TLSv", 1), "cipher": f.tlsCipher, "peerCertificate": nil}
+		s["tls"] = map[string]any{"version": strings.Replace(f.tlsVersion, "TLS ", "TLSv", 1), "cipher": f.tlsCipher, "peerCertificate": hs.cert.object(), "policy": nil, "failure": nil}
 	}
 
 	if f.account != "" {

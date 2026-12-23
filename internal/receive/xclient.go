@@ -70,6 +70,9 @@ func (s *session) XClient(ctx context.Context, x smtp.XClient) smtp.Reply {
 		s.admRelease = release
 	}
 
+	s.hooks.proxy.xclient(x.Attrs, s.hooks.conn.clientPort)
+	s.hooks.cert = nil // the intermediary's
+
 	s.client, s.clientAddr, s.clientName, s.hooks.conn.clientPort, s.delegated = client, addr, name, port, true
 	s.certFP, s.spki = "", "" // the certificate is the intermediary's, not the named client's
 	s.admExempt = rcptExempt(client, s.admLimits.RcptExemptClientIPs)

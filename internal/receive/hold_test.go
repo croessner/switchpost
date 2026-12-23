@@ -218,7 +218,7 @@ func TestHookHold(t *testing.T) {
 		{"rcpt", "quarantine", named, "hook:scanner", "250 2.0.0 Queued"},
 		{"data", "quarantine", named, "hook:scanner", "250 2.0.0 Queued"},
 		{"data", "discard", named, "", "250 2.0.0 Message accepted"},
-		{"data", "quarantine", grants("/action")[0], "", "451 4.7.1"},
+		{"data", "quarantine", grants("/action")[0], "", "451 4.3.0"},
 	} {
 		mu.Lock()
 		stage, action = tc.stage, tc.action

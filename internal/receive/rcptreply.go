@@ -83,6 +83,10 @@ func (s *session) rcptReply(rp smtp.Reply, to smtp.RcptTo) smtp.Reply {
 		out smtp.Reply
 	)
 
+	if own, ok := s.hooks.override(rp); ok {
+		return s.soft(phaseRcpt, own)
+	}
+
 	if out, ok := s.dnsReason(phaseRcpt, rp); ok {
 		return out
 	}

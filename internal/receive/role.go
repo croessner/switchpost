@@ -489,7 +489,11 @@ func busy(c net.Conn, sent func()) {
 
 // connAddrs records the client port and the server address the hooks
 // name for the connection.
-func (s *session) connAddrs(c net.Conn) {
+func (s *session) connAddrs(c net.Conn, proxy string) {
+	if pc, ok := c.(*proxiedConn); ok {
+		s.hooks.proxy = pc.hookProxy(proxy)
+	}
+
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
 		s.hooks.conn.clientPort = ap.Port()
 	}
@@ -542,6 +546,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 	sess.peer, sess.proxied, sess.hideClient = peer, isProxied(c), lc.TraceClient == "hide"
 	sess.gens = r.gens
 	sess.tel = r.tel
+	sess.hooks.adm, sess.hooks.rules = r.adm, g.p.Rules
 	sess.adm, sess.admLimits, sess.admExempt = r.adm, ic.Admission, rcptExempt(client, ic.Admission.RcptExemptClientIPs)
 
 	defer r.tel.connected(l.name)()
@@ -557,7 +562,7 @@ func (r *role) serve(ctx context.Context, l *listener, c net.Conn) {
 
 	sess.maxMessage, sess.maxRecipients = ic.Limits.MaxMessageBytes, int(ic.Limits.MaxAcceptedRecipients)
 
-	sess.connAddrs(c)
+	sess.connAddrs(c, lc.ProxyProtocol.Version)
 
 	defer sess.milters.close()
 

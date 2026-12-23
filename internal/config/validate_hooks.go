@@ -51,7 +51,7 @@ func validateHookEntry(in Instance, ref, stage string, p Path, fail func(Code, P
 
 // hookProperties are the property paths SwitchPost fills at inbound
 // stages (draft-03 §5.2); a path below one of them is accepted.
-var hookProperties = []string{"/session", "/envelope", "/message", "/rawMessage", "/ext", "/traceId", "/capabilities"}
+var hookProperties = []string{"/session", "/envelope", "/message", "/rawMessage", "/ext", "/traceId", "/capabilities", "/senderAuth", "/queue"}
 
 // hookGrantable are the grant paths whose changes SwitchPost carries
 // out; changes elsewhere are refused at load rather than dropped.

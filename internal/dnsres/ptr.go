@@ -15,26 +15,35 @@ import (
 // (RFC 2317). NXDOMAIN and an answer without PTR records are a
 // conclusive no; every other outcome is a temporary error.
 func (r *Resolver) HasPTR(ctx context.Context, addr netip.Addr) (bool, error) {
+	names, err := r.PTR(ctx, addr)
+
+	return len(names) > 0, err
+}
+
+// PTR returns the names in the PTR records of addr, without the final dot.
+func (r *Resolver) PTR(ctx context.Context, addr netip.Addr) ([]string, error) {
 	n := ReverseName(addr)
 
 	a, err := r.Query(ctx, n, dnsmessage.TypePTR)
 
 	switch {
 	case err != nil:
-		return false, err
+		return nil, err
 	case a.Status == Bogus:
-		return false, fmt.Errorf("%w: PTR %s", ErrBogus, n)
+		return nil, fmt.Errorf("%w: PTR %s", ErrBogus, n)
 	}
 
 	owner := target(a.Answers, fqdn(n))
 
+	var out []string
+
 	for _, rr := range a.Answers {
-		if _, ok := rr.Body.(*dnsmessage.PTRResource); ok && strings.EqualFold(rr.Header.Name.String(), owner) {
-			return true, nil
+		if p, ok := rr.Body.(*dnsmessage.PTRResource); ok && strings.EqualFold(rr.Header.Name.String(), owner) {
+			out = append(out, strings.TrimSuffix(p.PTR.String(), "."))
 		}
 	}
 
-	return false, nil
+	return out, nil
 }
 
 // ReverseName is the in-addr.arpa name of an IPv4 address, also of an

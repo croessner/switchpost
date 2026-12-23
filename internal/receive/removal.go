@@ -379,7 +379,7 @@ func hookRecipients(rcpts []any, v envView) []any {
 			status = "discarded"
 		}
 
-		to = append(to, map[string]any{"address": a, "parameters": map[string]any{}, "status": status, "decidedBy": v.addedBy[i], "response": nil})
+		to = append(to, map[string]any{"address": a, "parameters": map[string]any{}, "status": status, "decidedBy": v.addedBy[i], "response": nil, "expansion": nil})
 	}
 
 	return to

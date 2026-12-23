@@ -35,6 +35,8 @@ type dnsChecker interface {
 	A(ctx context.Context, host string) ([]netip.Addr, error)
 	// HasPTR reports whether addr has a PTR record.
 	HasPTR(ctx context.Context, addr netip.Addr) (bool, error)
+	// PTR are the names of addr.
+	PTR(ctx context.Context, addr netip.Addr) ([]string, error)
 }
 
 // resolverChecker asks a configured resolver profile.
@@ -54,6 +56,10 @@ func (c resolverChecker) A(ctx context.Context, host string) ([]netip.Addr, erro
 
 func (c resolverChecker) HasPTR(ctx context.Context, addr netip.Addr) (bool, error) {
 	return c.r.HasPTR(ctx, addr)
+}
+
+func (c resolverChecker) PTR(ctx context.Context, addr netip.Addr) ([]string, error) {
+	return c.r.PTR(ctx, addr)
 }
 
 // dnsMemo keeps one session's conclusive results; failures are asked

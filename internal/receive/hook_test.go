@@ -2,12 +2,15 @@ package receive
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +20,8 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
-	"github.com/croessner/switchpost/internal/queue"
+	"github.com/croessner/switchpost/internal/dnsres"
+	"github.com/croessner/switchpost/internal/hooks"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/receive/milter"
 	"github.com/croessner/switchpost/internal/receive/milter/miltertest"
@@ -179,7 +183,7 @@ func TestHookStages(t *testing.T) {
 	expect(t, c.cmd("EHLO client.example.test"), "250 ")
 	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
 	expect(t, c.cmd("RCPT TO:<bad@example.test>"), "550 5.7.1")
-	expect(t, c.cmd("RCPT TO:<later@example.test>"), "450 4.7.1")
+	expect(t, c.cmd("RCPT TO:<later@example.test>"), "451 4.7.1 later")
 	expect(t, c.cmd("RCPT TO:<good@example.test>"), "250 ")
 
 	got := sendMessage(t, c, "From:  a@example.org\r\nSubject: hi\r\n folded\r\n\r\nbody\r\n")
@@ -237,7 +241,7 @@ func TestHookStages(t *testing.T) {
 
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 
-	if line, _ := bufio.NewReader(conn).ReadString('\n'); line != "421 Service not available, closing connection\r\n" {
+	if line, _ := bufio.NewReader(conn).ReadString('\n'); line != "421 bye\r\n" {
 		t.Errorf("connect disconnect: %q", line)
 	}
 
@@ -253,7 +257,7 @@ func TestHookStages(t *testing.T) {
 	s.mu.Unlock()
 
 	c = dial(t, addrs["mx"])
-	if got := c.cmd("EHLO client.example.test"); got != "421 Service not available, closing connection" {
+	if got := c.cmd("EHLO client.example.test"); got != "421 bye" {
 		t.Errorf("ehlo disconnect: %q", got)
 	}
 }
@@ -313,9 +317,9 @@ func TestHookFailures(t *testing.T) {
 		down            bool
 		want            string
 	}{
-		"invalid tempfail":  {onFailure: "tempfail", mode: "enforce", want: "451 4.7.1"},
+		"invalid tempfail":  {onFailure: "tempfail", mode: "enforce", want: "451 4.3.0"},
 		"invalid continue":  {onFailure: "continue", mode: "enforce", want: "250 2.0.0"},
-		"down tempfail":     {onFailure: "tempfail", mode: "enforce", down: true, want: "451 4.7.1"},
+		"down tempfail":     {onFailure: "tempfail", mode: "enforce", down: true, want: "451 4.3.0"},
 		"down continue":     {onFailure: "continue", mode: "enforce", down: true, want: "250 2.0.0"},
 		"observed rejected": {onFailure: "tempfail", mode: "observe", want: "250 2.0.0"},
 	} {
@@ -474,7 +478,7 @@ func TestHookMailStage(t *testing.T) {
 
 	c := dial(t, addrs["mx"])
 	expect(t, c.cmd("EHLO client.example.test"), "250 ")
-	expect(t, c.cmd("MAIL FROM:<bad@example.org>"), "553 5.7.1")
+	expect(t, c.cmd("MAIL FROM:<bad@example.org>"), "550 5.7.1 no")
 	expect(t, c.cmd("MAIL FROM:<later@example.org>"), "451 4.7.1")
 	expect(t, c.cmd("MAIL FROM:<other@example.net>"), "250 ")
 	expect(t, c.cmd("RSET"), "250 ")
@@ -646,7 +650,7 @@ func TestHookContent(t *testing.T) {
 		t.Helper()
 		expect(t, got, "250 2.0.0 Queued as ")
 
-		return queuedContent(t, st, queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+		return readContent(t, st, strings.TrimPrefix(got, "250 2.0.0 Queued as "))
 	}
 
 	if got := queued(send(addr, "[]")); !strings.HasSuffix(got, content) {
@@ -743,31 +747,152 @@ func TestHookCapabilities(t *testing.T) {
 	}
 }
 
-// queuedContent leases a queued message and reads it.
-func queuedContent(t *testing.T, st *filestore.Store, qid queue.QueueID) string {
-	t.Helper()
+// TestHookSession (M14.2, draft-03 §§5.3, 5.4, 5.7): a scanner sees the
+// counters, the parameters, the reply each recipient got, what an alias
+// resolves to, and the queue ID the client is told in the end.
+func TestHookSession(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		last map[string]any
+	)
 
-	list := st.Select(100, func(c *filestore.Candidate) bool { return c.QID == qid })
-	if len(list) == 0 {
-		t.Fatalf("%s is not in the queue", qid)
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		last = body
+
+		return 204, ""
+	})
+
+	reg := hookRegistration(t, s, config.HookSub{Stages: []string{"data"}, OnFailure: "tempfail", Properties: []string{"/session", "/envelope", "/queue", "/senderAuth"}})
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		removalConfig(ic)
+
+		ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+		ic.EndOfMessageRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	c.ehlo()
+	expect(t, c.cmd("BOGUS"), "500 ")
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RSET"), "250 ")
+	expect(t, c.cmd("MAIL FROM:<a@example.org> SIZE=100 ENVID=a+2Bb RET=HDRS"), "250 ")
+	expect(t, c.cmd("RCPT TO:<team@example.test> NOTIFY=NEVER ORCPT=rfc822;x+2By@example.test"), "250 ")
+	expect(t, c.cmd("RCPT TO:<nobody@example.test>"), "550 ")
+
+	got := sendMessage(t, c, "Subject: t\r\n\r\nbody\r\n")
+	expect(t, got, "250 2.0.0 Queued as ")
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	at := func(path string) string {
+		ptr, _ := hooks.ParsePointer(path)
+		v, _ := hooks.Get(last, ptr)
+		b, _ := json.Marshal(v)
+
+		return string(b)
 	}
 
-	l, err := st.Lease(list[0])
-	if err != nil {
-		t.Fatal(err)
+	for path, want := range map[string]string{
+		"/session/counters/commands": "8", "/session/counters/errors": "2", "/session/counters/invalidCommands": "1", "/session/counters/rsets": "1",
+		"/session/counters/transactions": "2", "/session/counters/messagesAccepted": "0", "/session/client/proxy": "null", "/session/tls": "null",
+		"/envelope/from/parameters": `{"ENVID":"a+b","RET":"HDRS","SIZE":"100"}`, "/envelope/to/0/parameters": `{"NOTIFY":"NEVER","ORCPT":"rfc822;x+y@example.test"}`,
+		"/envelope/to/0/response/code": "250", "/envelope/to/1/response/code": "550", "/envelope/to/1/response/enhancedCode": `"5.0.0"`,
+		"/envelope/to/0/expansion": `["user@example.test","extra@example.test"]`, "/envelope/to/1/expansion": "null",
+		"/queue/id": `"` + strings.TrimPrefix(got, "250 2.0.0 Queued as ") + `"`, "/senderAuth/iprev": "null",
+	} {
+		if at(path) != want {
+			t.Errorf("%s: %s, want %s", path, at(path), want)
+		}
+	}
+}
+
+// TestScannerReply: a scanner's reply is sent where it suits the action and is
+// plain text (§6.4), else SwitchPost's own.
+func TestScannerReply(t *testing.T) {
+	r := func(code, enhanced, text string) map[string]any {
+		m := map[string]any{"code": json.Number(code), "message": text, "enhancedCode": nil}
+		if enhanced != "" {
+			m["enhancedCode"] = enhanced
+		}
+
+		return m
 	}
 
-	rc, _, _, err := st.OpenContent(queue.Token(l.Token))
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		stage, action string
+		response      map[string]any
+		want          string
+	}{
+		{"data", "reject", r("550", "5.7.1", "Virus found"), "550 5.7.1 Virus found"},
+		{"data", "reject", r("452", "", "Busy"), "452 4.0.0 Busy"},
+		{"data", "reject", r("250", "2.0.0", "OK"), ""},
+		{"data", "reject", r("421", "4.3.0", "Bye"), ""},
+		{"data", "reject", r("550", "4.7.1", "Mixed"), ""},
+		{"data", "reject", r("550", "5.7", "Short"), ""},
+		{"data", "reject", r("550", "5.7.1", "a\r\n250 ok"), ""},
+		{"data", "reject", r("550", "5.7.1", strings.Repeat("x", 401)), ""},
+		{"data", "reject", r("550", "5.7.1", ""), ""},
+		{"connect", "reject", r("554", "", "Go away"), "554 5.0.0 Go away"},
+		{"connect", "reject", r("550", "", "Go away"), ""},
+		{"rcpt", "disconnect", r("421", "4.7.0", "Bye"), "421 4.7.0 Bye"},
+		{"rcpt", "disconnect", r("550", "5.7.1", "Bye"), ""},
+	} {
+		rp, ok := scannerReply(tc.stage, tc.action, tc.response)
+
+		got := ""
+		if ok {
+			got = fmt.Sprintf("%d %s %s", rp.Code, rp.Enhanced, rp.Lines[0])
+		}
+
+		if got != tc.want {
+			t.Errorf("%s at %s with %v: %q, want %q", tc.action, tc.stage, tc.response, got, tc.want)
+		}
+	}
+}
+
+// TestReverseOf: the PTR name and iprev (RFC 8601 §3).
+func TestReverseOf(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+
+	for name, tc := range map[string]struct {
+		dns  reverseDNS
+		want reverse
+	}{
+		"pass":      {reverseDNS{names: []string{"a.test", "b.test"}, addrs: map[string]string{"a.test": "192.0.2.9", "b.test": "192.0.2.1"}}, reverse{"b.test", "pass"}},
+		"fail":      {reverseDNS{names: []string{"a.test"}, addrs: map[string]string{"a.test": "192.0.2.9"}}, reverse{"a.test", "fail"}},
+		"none":      {reverseDNS{}, reverse{"", "permerror"}},
+		"unknown":   {reverseDNS{names: []string{"a.test"}}, reverse{"a.test", "temperror"}},
+		"no answer": {reverseDNS{err: errors.New("timeout")}, reverse{"", "temperror"}},
+	} {
+		if got := (&rules{dns: tc.dns}).reverseOf(t.Context(), addr); got != tc.want {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 
-	defer func() { _ = rc.Close() }()
+	if got := (&rules{}).reverseOf(t.Context(), addr); got != (reverse{}) {
+		t.Errorf("without a resolver: %+v", got)
+	}
+}
 
-	b, err := io.ReadAll(rc)
-	if err != nil {
-		t.Fatal(err)
+type reverseDNS struct {
+	*fakeDNS
+
+	names []string
+	addrs map[string]string
+	err   error
+}
+
+func (d reverseDNS) PTR(context.Context, netip.Addr) ([]string, error) { return d.names, d.err }
+
+func (d reverseDNS) Addrs(_ context.Context, host string) (dnsres.Addrs, error) {
+	if a, ok := d.addrs[host]; ok {
+		return dnsres.Addrs{IPs: []netip.Addr{netip.MustParseAddr(a)}}, nil
 	}
 
-	return string(b)
+	return dnsres.Addrs{}, errors.New("no answer")
 }

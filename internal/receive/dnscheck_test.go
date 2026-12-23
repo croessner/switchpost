@@ -58,6 +58,14 @@ func (f *fakeDNS) A(ctx context.Context, h string) ([]netip.Addr, error) {
 	return a.IPs, err
 }
 
+func (f *fakeDNS) PTR(ctx context.Context, a netip.Addr) ([]string, error) {
+	if ok, err := f.HasPTR(ctx, a); !ok || err != nil {
+		return nil, err
+	}
+
+	return []string{"client.example.org"}, nil
+}
+
 func (f *fakeDNS) HasPTR(_ context.Context, a netip.Addr) (bool, error) {
 	f.asked++
 	if f.fail[a.String()] {
