@@ -1,7 +1,7 @@
 #!/bin/sh
 # M10.5: qualify the lookup helper's LDAP, MySQL, MariaDB and Redis maps
 # against real servers, through SwitchPost's own Socketmap client, and the
-# PostgreSQL connection over TCP (M12.3).
+# PostgreSQL connection over TCP (M12.3) with a queue store on it (M15.3).
 #
 # OpenLDAP (built from contrib/lookup-qual/Dockerfile, the only step with
 # outside access), MySQL, MariaDB, Redis and the tests run on an internal
@@ -64,7 +64,7 @@ start mysql -e MYSQL_RANDOM_ROOT_PASSWORD=1 -v "$run/sql":/docker-entrypoint-ini
 start mariadb -e MARIADB_RANDOM_ROOT_PASSWORD=1 -v "$run/sql":/docker-entrypoint-initdb.d:ro --entrypoint sh "$MARIADB_IMAGE" -c "$own mariadbd $tls"
 # Only TLS connections with a password reach the database.
 printf 'local all all trust\nhostssl maps maps all scram-sha-256\n' >"$run/q/pg_hba.conf"
-printf "CREATE ROLE maps LOGIN PASSWORD '%s';\n" "$password" >"$run/q/role.sql"
+printf "CREATE ROLE maps LOGIN PASSWORD '%s';\nGRANT USAGE, CREATE ON SCHEMA public TO maps;\n" "$password" >"$run/q/role.sql"
 chmod 0644 "$run/q/pg_hba.conf" "$run/q/role.sql"
 start postgres --network-alias postgres-alias -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=maps -v "$run/q/role.sql":/docker-entrypoint-initdb.d/role.sql:ro --entrypoint sh "$POSTGRES_IMAGE" -c 'cp /q/server.pem /q/server-key.pem /tmp/ && chown postgres /tmp/*.pem && chmod 0600 /tmp/server-key.pem && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server-key.pem -c hba_file=/q/pg_hba.conf'
 start redis "$REDIS_IMAGE" redis-server --port 0 --tls-port 6379 --tls-cert-file /q/server.pem --tls-key-file /q/server-key.pem --tls-ca-cert-file /q/ca.pem --tls-auth-clients no --aclfile /q/users.acl --save ''
@@ -74,7 +74,7 @@ echo "qual: tests (uid 1000, internal network)"
 	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro -v "$run/q":/qdir:ro \
 	-e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS="-mod=readonly -buildvcs=false" \
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local -e SWITCHPOST_QUAL_DIR=/qdir \
-	-w /src "$GO_IMAGE" go test -count=1 -tags lookupqual -run 'TestReal' -v ./internal/lookuphelper/ ./internal/pgpool/ >"$run/test.out" 2>&1 &&
+	-w /src "$GO_IMAGE" go test -count=1 -tags lookupqual -run 'TestReal' -v ./internal/lookuphelper/ ./internal/pgpool/ ./internal/queue/pgstore/ >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
 grep -E '^(=== RUN|[[:space:]]*--- |PASS|FAIL|ok|[[:space:]]+[^[:space:]]+_test\.go)' "$run/test.out" || tail -20 "$run/test.out"
 exit "$status"

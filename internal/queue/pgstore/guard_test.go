@@ -16,10 +16,10 @@ import (
 // those functions touches the pool or starts a transaction at all.
 func TestTransactionsOnlyInInTx(t *testing.T) {
 	allowed := map[string]map[string]bool{
-		"inTx":  {"pool.Begin": true},
-		"Open":  {},
-		"Close": {"pool.Close": true},
-		"found": {"BeginFunc": true},
+		"inTx":   {"pool.Begin": true},
+		"Open":   {},
+		"Close":  {"pool.Close": true},
+		"repair": {"BeginFunc": true},
 	}
 
 	files, err := filepath.Glob("*.go")

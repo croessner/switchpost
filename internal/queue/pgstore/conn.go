@@ -46,6 +46,14 @@ type Config struct {
 	// Shared lets several processes own the namespace at once (M15.2); without
 	// it a second one is refused.
 	Shared bool
+	// Durability is the level of every commit: local, remote_write or
+	// remote_apply; empty is local. AcceptTimeline is the history the operator
+	// checked (durability.go).
+	Durability     string
+	AcceptTimeline int64
+	// ReservedDispatch are the pool's connections accepting mail never takes; 0
+	// is a quarter.
+	ReservedDispatch int
 	// Tuning are the settings of queue.store and queue.lease (M15.1).
 	Tuning queue.Tuning
 	// PingInterval checks the lock connection and the server's durability
@@ -85,8 +93,15 @@ type Store struct {
 	// me names this process among the managers; offset is how far the
 	// database's clock is ahead of this host's, which only managers that share
 	// a namespace need (shared.go).
-	me     string
-	offset atomic.Int64
+	me string
+	// timeline is the history of the server this owner writes on.
+	timeline int64
+	offset   atomic.Int64
+
+	// accepting bounds the transactions of accepted mail (M15.3); lagging are
+	// connections whose commit was not confirmed by a standby.
+	accepting chan struct{}
+	lagging   sync.Map
 
 	mu     sync.Mutex
 	failed error
@@ -160,12 +175,16 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, err
 	}
 
+	s := &Store{cfg: cfg, me: string(queue.NewAcceptanceID()), writing: map[string]*write{}, stop: make(chan struct{}), done: make(chan struct{})}
+	s.accepting = make(chan struct{}, acceptingSlots(int(pc.MaxConns), cfg.ReservedDispatch))
+	pc.ConnConfig.OnNotice = s.notice
+
 	lock, err := pgx.ConnectConfig(ctx, pc.ConnConfig.Copy())
 	if err != nil {
 		return nil, fmt.Errorf("%w: connect: %s", queue.ErrUnavailable, sqlState(err))
 	}
 
-	s := &Store{cfg: cfg, lock: lock, me: string(queue.NewAcceptanceID()), writing: map[string]*write{}, stop: make(chan struct{}), done: make(chan struct{})}
+	s.lock = lock
 
 	if err := s.claim(ctx); err != nil {
 		_ = lock.Close(context.Background())
@@ -182,6 +201,14 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 
 	s.pool = pool
 
+	if err := s.replicated(ctx); err != nil {
+		pool.Close()
+
+		_ = lock.Close(context.Background())
+
+		return nil, fmt.Errorf("%w: %w", queue.ErrUnavailable, err)
+	}
+
 	// The watcher outlives Open's context: it runs until Close.
 	go s.watch() //nolint:gosec // G118: bounded by s.stop, not by the caller's context
 
@@ -191,7 +218,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 // claim checks durability, takes the namespace lock, migrates and raises
 // the owner epoch on the lock connection.
 func (s *Store) claim(ctx context.Context) error {
-	if err := durable(ctx, s.lock); err != nil {
+	if err := s.durable(ctx, s.lock); err != nil {
 		return err
 	}
 
@@ -218,12 +245,35 @@ func (s *Store) claim(ctx context.Context) error {
 // found prepares the namespace as its only owner: schema, repairs and a new
 // epoch, which fences every earlier owner.
 func (s *Store) found(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, s.repairTime())
+	defer cancel()
+
+	if err := s.repair(ctx); err != nil {
+		return err
+	}
+
+	if _, lagging := s.lagging.LoadAndDelete(s.lock.PgConn()); lagging && s.remote() {
+		return errNoStandby
+	}
+
+	return nil
+}
+
+func (s *Store) repair(ctx context.Context) error {
 	return pgx.BeginFunc(ctx, s.lock, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, 0)", migrationClass); err != nil {
 			return err
 		}
 
+		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit = "+s.level()); err != nil {
+			return err
+		}
+
 		if err := migrate(ctx, tx); err != nil {
+			return err
+		}
+
+		if err := s.history(ctx, tx); err != nil {
 			return err
 		}
 
@@ -235,35 +285,13 @@ func (s *Store) found(ctx context.Context) error {
 			return err
 		}
 
-		if err := tx.QueryRow(ctx, `INSERT INTO sp_owner (namespace, epoch, shared) VALUES ($1, 1, $2)
-			ON CONFLICT (namespace) DO UPDATE SET epoch = sp_owner.epoch + 1, shared = $2, leader = '', leader_until = 0 RETURNING epoch`, s.cfg.Namespace, s.cfg.Shared).Scan(&s.epoch); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO sp_owner (namespace, epoch, shared, timeline) VALUES ($1, 1, $2, $3)
+			ON CONFLICT (namespace) DO UPDATE SET epoch = sp_owner.epoch + 1, shared = $2, timeline = $3, leader = '', leader_until = 0 RETURNING epoch`, s.cfg.Namespace, s.cfg.Shared, s.timeline).Scan(&s.epoch); err != nil {
 			return err
 		}
 
 		return reconcile(ctx, tx, s.cfg.Namespace)
 	})
-}
-
-// durable refuses a server that does not make commits durable.
-func durable(ctx context.Context, c *pgx.Conn) error {
-	var fsync, fpw string
-
-	var recovery bool
-
-	if err := c.QueryRow(ctx, "SELECT current_setting('fsync'), current_setting('full_page_writes'), pg_is_in_recovery()").Scan(&fsync, &fpw, &recovery); err != nil {
-		return fmt.Errorf("%w: durability check: %s", queue.ErrUnavailable, sqlState(err))
-	}
-
-	switch {
-	case fsync != "on":
-		return fmt.Errorf("%w: the server runs with fsync off", queue.ErrFailed)
-	case fpw != "on":
-		return fmt.Errorf("%w: the server runs with full_page_writes off", queue.ErrFailed)
-	case recovery:
-		return fmt.Errorf("%w: the server is in recovery", queue.ErrFailed)
-	}
-
-	return nil
 }
 
 // watch pings the lock connection and re-checks durability; a failure
@@ -274,6 +302,8 @@ func (s *Store) watch() {
 	t := time.NewTicker(s.cfg.PingInterval)
 	defer t.Stop()
 
+	absent := 0
+
 	for {
 		select {
 		case <-s.stop:
@@ -283,7 +313,16 @@ func (s *Store) watch() {
 
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Conn.StatementTimeout)
 
-		err := durable(ctx, s.lock)
+		err := s.durable(ctx, s.lock)
+
+		// A standby that restarts is no reason to stop: every commit waits for
+		// it and says so when it does not come back.
+		if absent++; !errors.Is(err, errNoStandby) {
+			absent = 0
+		} else if time.Duration(absent)*s.cfg.PingInterval < standbyGrace {
+			err = nil
+		}
+
 		if err == nil {
 			err = s.syncClock(ctx)
 		}
@@ -353,6 +392,12 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(pgx.Tx) error) erro
 		return err
 	}
 
+	done, err := s.admit(ctx, op)
+	if err != nil {
+		return err
+	}
+	defer done()
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %s: begin: %s", queue.ErrUnavailable, op, sqlState(err))
@@ -360,6 +405,31 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(pgx.Tx) error) erro
 
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
+	if err := s.fence(ctx, op, tx); err != nil {
+		return err
+	}
+
+	if err := fn(tx); err != nil {
+		if sentinel(err) {
+			return err
+		}
+
+		return fmt.Errorf("%w: %s: %s", queue.ErrUnavailable, op, sqlState(err))
+	}
+
+	if op == "publish" {
+		failpoint.Hit(failpoint.QueueBeforeReleaseRecord)
+	}
+
+	if s.beforeCommit != nil {
+		s.beforeCommit(op, tx)
+	}
+
+	return s.end(ctx, op, tx)
+}
+
+// fence checks in tx that this owner still is one and sets the commit level.
+func (s *Store) fence(ctx context.Context, op string, tx pgx.Tx) error {
 	// The fence also stops this process once a newer binary has moved the
 	// schema on.
 	var epoch, version int64
@@ -380,33 +450,31 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(pgx.Tx) error) erro
 		return errSchemaMoved
 	}
 
-	if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit = on"); err != nil {
+	if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit = "+s.level()); err != nil {
 		return fmt.Errorf("%w: %s: %s", queue.ErrUnavailable, op, sqlState(err))
 	}
 
-	if err := fn(tx); err != nil {
-		if sentinel(err) {
-			return err
-		}
+	return nil
+}
 
-		return fmt.Errorf("%w: %s: %s", queue.ErrUnavailable, op, sqlState(err))
-	}
+// end commits tx and says what is known of it.
+func (s *Store) end(ctx context.Context, op string, tx pgx.Tx) error {
+	conn := tx.Conn().PgConn()
+	s.lagging.Delete(conn)
 
-	if op == "publish" {
-		failpoint.Hit(failpoint.QueueBeforeReleaseRecord)
-	}
-
-	if s.beforeCommit != nil {
-		s.beforeCommit(op, tx)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
+	if err := s.commit(ctx, tx); err != nil {
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) {
 			return fmt.Errorf("%w: %s: commit refused: %s", queue.ErrUnavailable, op, pe.Code)
 		}
 
 		return fmt.Errorf("%w: %s: commit: %s", queue.ErrUnknownOutcome, op, sqlState(err))
+	}
+
+	if _, lagging := s.lagging.LoadAndDelete(conn); lagging && s.remote() {
+		s.fail(errNotReplicated)
+
+		return fmt.Errorf("%w: %s: %w", queue.ErrUnknownOutcome, op, errNotReplicated)
 	}
 
 	if s.afterCommit != nil {

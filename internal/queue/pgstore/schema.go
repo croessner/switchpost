@@ -12,7 +12,7 @@ import (
 
 // schemaVersion is the schema this binary writes. A newer schema in the
 // database stops the store.
-const schemaVersion = 44
+const schemaVersion = 45
 
 // Times are Unix microseconds, durations nanoseconds.
 // Every table carries the namespace, so several logical queues share one
@@ -355,6 +355,10 @@ var schema = []string{
 		route text NOT NULL,
 		next bigint NOT NULL,
 		PRIMARY KEY (namespace, route))`,
+
+	// Version 45 (M15.4): the server's history the last owner wrote on; 0 for
+	// one before it was kept.
+	`ALTER TABLE sp_owner ADD COLUMN IF NOT EXISTS timeline bigint NOT NULL DEFAULT 0`,
 }
 
 // migrate creates or checks the schema under the migration lock.

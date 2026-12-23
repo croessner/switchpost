@@ -328,13 +328,45 @@ func openStore(ctx context.Context, o Options, policy queue.RetryPolicy, copyEnd
 			return nil, err
 		}
 
-		return pgstore.Open(ctx, pgstore.Config{
-			Conn: conn, Namespace: sc.Namespace, Shared: sc.Shared,
+		return waitStore(ctx, o, pgstore.Config{
+			Conn: conn, Namespace: sc.Namespace, Shared: sc.Shared, Durability: p.Durability, AcceptTimeline: sc.AcceptTimeline, ReservedDispatch: int(p.ReservedDispatch),
 			Clock: clock.System{}, Retry: policy, MaxMessages: sc.MaxMessages, MaxBytes: sc.MaxBytes, Tuning: tuning(o.Config), Hold: holdLimits(o.Config), Quotas: quotas(o),
 			CopyEnded: copyEnded,
 		})
 	default:
 		return nil, fmt.Errorf("queue.type %q is not implemented", sc.Type)
+	}
+}
+
+// storeRetry spaces the attempts to reach the database at the start.
+const storeRetry = time.Second
+
+// waitStore opens the PostgreSQL store. A server that is not there, still a
+// standby or without its synchronous standby may be one that is being switched:
+// the role waits for it, serving nothing, and is ready within a second of the new
+// primary (M15.4). Anything else ends the start.
+func waitStore(ctx context.Context, o Options, cfg pgstore.Config) (queue.Store, error) {
+	for told := false; ; {
+		st, err := pgstore.Open(ctx, cfg)
+		if err == nil {
+			return st, nil
+		}
+
+		if !errors.Is(err, queue.ErrUnavailable) {
+			return nil, err
+		}
+
+		if !told {
+			o.Log.Warn("queue store not available, waiting for it", "cause", err)
+
+			told = true
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(storeRetry):
+		}
 	}
 }
 

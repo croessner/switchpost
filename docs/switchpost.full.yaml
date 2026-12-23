@@ -260,7 +260,9 @@ postgresql.profiles:
     postgresql.connect_timeout: "2s"
     postgresql.statement_timeout: "3s"
     postgresql.pool_size: 16
+    # M15.3: accepting mail never takes these; 0 or omitted is a quarter of the pool.
     postgresql.reserved_dispatch_connections: 4
+    # M15.4: local, or a commit level a synchronous standby confirms: remote_write or remote_apply.
     postgresql.durability: remote_apply
 
 # Alternative only. This profile does not select a store. See section 11 for the replacement block.

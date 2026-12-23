@@ -3470,3 +3470,23 @@ func TestSharedQueue(t *testing.T) {
 		t.Errorf("a shared file store: %v", d)
 	}
 }
+
+// TestPostgreSQLReserve (M15.3, M15.4): accepting mail always keeps a connection
+// too, and every durability level is known.
+func TestPostgreSQLReserve(t *testing.T) {
+	base := submissionConfig(t, t.TempDir()) + `postgresql.profiles:
+  main:
+    postgresql.endpoint: /run/postgresql/.s.PGSQL.5432
+    postgresql.database: q
+    postgresql.username: q
+    postgresql.durability: remote_apply
+    postgresql.reserved_dispatch_connections: `
+
+	if _, d := compileString(base + "7\n"); d.HasErrors() {
+		t.Errorf("seven of eight reserved: %v", d)
+	}
+
+	if _, d := compileString(base + "8\n"); !hasDiag(d, CodeConflict, "postgresql.profiles/main/postgresql.reserved_dispatch_connections") {
+		t.Errorf("all reserved: %v", d)
+	}
+}

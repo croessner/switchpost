@@ -1277,7 +1277,14 @@ type PostgreSQLProfile struct {
 	ConnectTimeout   Duration `cfg:"postgresql.connect_timeout,min=100ms,max=1m,default=2s,reload=restart"`
 	StatementTimeout Duration `cfg:"postgresql.statement_timeout,min=100ms,max=10m,default=3s,reload=restart"`
 	PoolSize         int64    `cfg:"postgresql.pool_size,min=2,max=1000,default=8,reload=restart"`
-	Durability       string   `cfg:"postgresql.durability,enum=local,later=remote_write|remote_apply,default=local,reload=restart"`
+	// ReservedDispatch are the connections of the pool that accepting mail
+	// never takes, so that leases, renewals and results always get one; 0 is
+	// a quarter of the pool (M15.3).
+	ReservedDispatch int64 `cfg:"postgresql.reserved_dispatch_connections,min=0,max=999,default=0,reload=restart"`
+	// Durability is what a confirmed write survives: local a crash of the
+	// server, the remote levels also its loss, confirmed by a synchronous
+	// standby that has written or applied it (M15.4).
+	Durability string `cfg:"postgresql.durability,enum=local|remote_write|remote_apply,default=local,reload=restart"`
 }
 
 // LDAPProfile is a directory of the lookup helper (M10.5). The endpoints
@@ -1341,6 +1348,10 @@ type QueueStore struct {
 	// Shared lets several queue processes serve one PostgreSQL namespace at
 	// once (M15.2); each needs the same setting.
 	Shared bool `cfg:"queue.shared,default=false,reload=restart"`
+	// AcceptTimeline names the database's history the operator has checked
+	// after a promotion or a restore that may have lost confirmed writes
+	// (M15.4); without it the queue stays closed.
+	AcceptTimeline int64 `cfg:"queue.accept_timeline,min=0,max=4294967295,default=0,reload=restart"`
 	// MaxStagedBytes bounds the content of messages that are not published
 	// yet, a part of MaxBytes; 0 sets no bound of its own (M15.1).
 	MaxStagedBytes int64 `cfg:"queue.max_staged_bytes,min=0,max=1125899906842624,default=10737418240,reload=restart"`
