@@ -254,7 +254,8 @@ func (r *reloader) control() *manage.Control[Candidate] {
 
 			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "cleanup", r.o.Instance, bound, nil), nil
 		},
-		Build: r.build, Changed: r.o.Reloaded,
+		Build: r.build, Changed: r.o.Reloaded, Draining: r.svc.gens.Draining,
+		Bounds: func(c Candidate) config.ReloadBounds { return manage.Bounds(c.Gen) },
 	}, Candidate{Config: r.o.Config, Gen: r.o.Gen, LogLevel: manage.LogLevel(r.o.Gen, "cleanup")}, r.o.Log)
 
 	return c

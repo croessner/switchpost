@@ -3,14 +3,19 @@
 package manage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/generation"
 )
 
 // desk is a role whose configuration is one word.
@@ -311,5 +316,78 @@ func TestControlExpired(t *testing.T) {
 
 	if id, rev := c.Serving(); id != 1 || rev != "rev-one" {
 		t.Errorf("serving %d %s", id, rev)
+	}
+}
+
+// TestControlBounds (M18): a change waits for room among the generations in use and
+// is refused with the reason once its time is over; what serves on beyond the
+// drain time is shown and reported once.
+func TestControlBounds(t *testing.T) {
+	d, c := newDesk()
+
+	var (
+		mu   sync.Mutex
+		old  []generation.Draining
+		logs bytes.Buffer
+	)
+
+	inUse := func(list ...generation.Draining) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		old = list
+	}
+
+	c.log = slog.New(slog.NewTextHandler(&logs, nil))
+	c.o.Bounds = func(string) config.ReloadBounds {
+		return config.ReloadBounds{Generations: 3, Reload: 200 * time.Millisecond, Drain: time.Minute}
+	}
+	c.o.Draining = func() []generation.Draining {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return old
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() { c.Run(ctx, nil); close(done) }()
+
+	d.disk = "two"
+
+	inUse(generation.Draining{ID: 1, Since: time.Now(), Users: 2})
+
+	if _, err := c.Activate(t.Context(), "1"); err != nil {
+		t.Fatalf("with room for one more: %v", err)
+	}
+
+	d.disk = "three"
+
+	inUse(generation.Draining{ID: 1, Since: time.Now().Add(-time.Hour), Users: 2}, generation.Draining{ID: 2, Since: time.Now(), Users: 1})
+
+	if _, err := c.Activate(t.Context(), "2"); !errors.Is(err, ErrReloaderBusy) || !strings.Contains(err.Error(), "generation 1 still has 2 users") || d.serving != "two" || d.open["three"] != 0 {
+		t.Errorf("without room: %v, serving %s", err, d.serving)
+	}
+
+	if got := c.Draining(); len(got) != 2 || !got[0].Overdue || got[1].Overdue || got[0].Generation != "1" || got[0].Users != 2 {
+		t.Errorf("draining %+v", got)
+	}
+
+	time.AfterFunc(80*time.Millisecond, func() { inUse(generation.Draining{ID: 2, Since: time.Now(), Users: 1}) })
+
+	if _, err := c.Activate(t.Context(), "2"); err != nil || d.serving != "three" {
+		t.Errorf("once the oldest ended: %v, serving %s", err, d.serving)
+	}
+
+	stop()
+	<-done
+
+	inUse(generation.Draining{ID: 1, Since: time.Now().Add(-time.Hour), Users: 2})
+	c.watchDraining()
+	c.watchDraining()
+
+	if n := strings.Count(logs.String(), "still in use after core.drain_timeout"); n != 1 {
+		t.Errorf("reported %d times:\n%s", n, logs.String())
 	}
 }

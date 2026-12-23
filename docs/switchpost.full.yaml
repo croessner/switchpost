@@ -85,9 +85,11 @@ core.condition_sets:
     internal_clients: ["10.20.0.0/16"]
   core.strings:
     internal_listeners: [internal-hub]
-core.drain_timeout: "5m"  # draft
-core.max_generations: 3  # draft
-core.reload_timeout: "30s"  # draft
+# A reload prepares the next configuration within core.reload_timeout and is refused while core.max_generations are in
+# use, the active one included. Sessions of a replaced one start no transaction after core.drain_timeout.
+core.drain_timeout: "5m"
+core.max_generations: 3
+core.reload_timeout: "30s"
 logging.format: text
 
 # Apply after the merged file tree. This explicit patch changes text to JSON. Never sample operational logs.

@@ -474,6 +474,10 @@ func (s *Server) status(w http.ResponseWriter, _ *http.Request, p Peer) {
 
 		id, st.Revision = c.Serving()
 		st.Generation = strconv.FormatUint(id, 10)
+	}
+
+	if c, ok := s.Config.(interface{ Draining() []DrainingGeneration }); ok {
+		st.Draining = c.Draining()
 	} else {
 		if s.Generation != nil {
 			st.Generation = strconv.FormatUint(s.Generation(), 10)

@@ -320,7 +320,8 @@ func (r *role) control() *manage.Control[Candidate] {
 		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
 			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "receive", r.o.Instance, restartBound(r.o, n), manage.RenewsTLS(r.o.Gen)), nil
 		},
-		Build: r.build, Changed: r.o.Reloaded,
+		Build: r.build, Changed: r.o.Reloaded, Draining: r.gens.draining,
+		Bounds: func(c Candidate) config.ReloadBounds { return manage.Bounds(c.Gen) },
 	}, Candidate{Config: r.o.Config, TLS: r.o.TLS, Nauthilus: r.o.Nauthilus, Routes: r.o.Routes, DNS: r.o.DNS, Gen: r.o.Gen, LogLevel: manage.LogLevel(r.o.Gen, "receive")}, r.o.Log)
 
 	return c
@@ -483,7 +484,7 @@ func refusePrepared(c net.Conn, lc config.Listener, client, hostname string, imp
 
 // configure gives the session what its listener and generation say.
 func (s *session) configure(g *generation, name string, lc config.Listener, log *slog.Logger) {
-	s.listener, s.ingress, s.admitted = name, lc.Protocol, lc
+	s.home, s.listener, s.ingress, s.admitted = g, name, lc.Protocol, lc
 
 	s.milterService, s.removeBcc, s.addMissingHeaders, s.prepared = lc.MilterService, lc.RemoveBcc, lc.AddMissingHeaders, lc.Prepared
 	s.grant.key, s.grant.log = g.grantKeys[name], log.With("listener", name)

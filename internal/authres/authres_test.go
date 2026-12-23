@@ -20,6 +20,7 @@ func TestParse(t *testing.T) {
 		"\"mx one\" ; SPF=Fail SMTP.MailFrom=x.test":                         {"mx one", "spf=fail smtp.mailfrom=x.test"},
 		"a.test;\r\n\tdkim=fail reason=\"bad; signature\" header.i=@b.test;": {"a.test", "dkim=fail header.i=@b.test"},
 		"a.test (c (nested) \\) c) 1 ; dkim / 1 = pass policy.x = \"a b\"":   {"a.test", `dkim=pass policy.x="a b"`},
+		"a.test; spf=pass smtp (x) . (y) mailfrom (z) = a@b.test":            {"a.test", "spf=pass smtp.mailfrom=a@b.test"},
 		"a.test; arc=pass (i=1 spf=pass dkim=pass)":                          {"a.test", "arc=pass"},
 	} {
 		id, rs, err := Parse(in)
@@ -48,7 +49,7 @@ func TestParse(t *testing.T) {
 func TestParseRefuses(t *testing.T) {
 	for _, in := range []string{
 		"", ";", "; dkim=pass", "a.test 2; dkim=pass", "a.test dkim=pass", "a.test; dkim", "a.test; dkim=", "a.test; =pass", "a.test; dkim=pass header.d", "a.test; dkim=pass header.d=",
-		"a.test; dkim=pass foo=bar", "a.test; dkim=pass (open", "a.test; dkim=pass header.d=\"open", "a.test; d/2=pass", "a.test; dk\x01im=pass", "a.test; dkim=pass header.d=\"a\x00b\"",
+		"a.test; dkim=pass foo=bar", "a.test; none; dkim=pass", "a.test; dkim=pass; none", "a.test; none; none", "a.test; dkim=pass header.=x", "a.test; dkim=pass .d=x", "a.test; dkim=pass a.b.c=x", "a.test; dkim=pass (open", "a.test; dkim=pass header.d=\"open", "a.test; d/2=pass", "a.test; dk\x01im=pass", "a.test; dkim=pass header.d=\"a\x00b\"",
 		"a.test" + strings.Repeat("; dkim=pass", maxResults+1),
 	} {
 		if id, rs, err := Parse(in); err == nil {

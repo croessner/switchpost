@@ -67,11 +67,24 @@ func Parse(v string) (string, []Result, error) {
 		}
 	}
 
-	var out []Result
+	out, ok := s.results()
+	if !ok {
+		return "", nil, ErrSyntax
+	}
+
+	return id, out, nil
+}
+
+// results reads the results behind the authserv-id.
+func (s *scanner) results() ([]Result, bool) {
+	var (
+		out  []Result
+		none bool
+	)
 
 	for s.skip(); !s.done(); s.skip() {
 		if s.v[0] != ';' {
-			return "", nil, ErrSyntax
+			return nil, false
 		}
 
 		s.v = s.v[1:]
@@ -81,16 +94,16 @@ func Parse(v string) (string, []Result, error) {
 		}
 
 		r, ok := s.result()
-		if !ok || len(out) == maxResults {
-			return "", nil, ErrSyntax
+		if !ok || none || len(out) == maxResults || r.Method == "" && len(out) > 0 {
+			return nil, false // "none" stands alone
 		}
 
-		if r.Method != "" {
+		if none = r.Method == ""; !none {
 			out = append(out, r)
 		}
 	}
 
-	return id, out, nil
+	return out, true
 }
 
 // String writes a result without comments: a value that is no token is quoted.
@@ -254,26 +267,41 @@ func (s *scanner) result() (Result, bool) {
 
 // property reads ptype.property=value, or a reason, which comes back empty.
 func (s *scanner) property() (Prop, bool) {
-	name, ok := s.value("=;")
-	if !ok || !s.equals() {
+	kind, ok := s.value(".=;")
+	if !ok {
 		return Prop{}, false
 	}
 
-	value, ok := s.value(";")
-	if !ok || !printable(value) {
+	p := Prop{Type: strings.ToLower(kind)}
+
+	// White space and comments may stand around the dot.
+	s.skip()
+
+	dotted := strings.HasPrefix(s.v, ".")
+	if dotted {
+		s.v = s.v[1:]
+
+		name, ok := s.value(".=;")
+		if !ok || !keyword(kind) || !keyword(name) {
+			return Prop{}, false
+		}
+
+		p.Name = strings.ToLower(name)
+	}
+
+	if !s.equals() {
 		return Prop{}, false
 	}
 
-	kind, prop, dotted := strings.Cut(strings.ToLower(name), ".")
-
-	switch {
-	case !dotted:
-		return Prop{}, kind == "reason" || kind == "action"
-	case !keyword(kind) || !keyword(prop):
+	if p.Value, ok = s.value(";"); !ok || !printable(p.Value) {
 		return Prop{}, false
 	}
 
-	return Prop{Type: kind, Name: prop, Value: value}, true
+	if !dotted {
+		return Prop{}, p.Type == "reason" || p.Type == "action"
+	}
+
+	return p, true
 }
 
 func keyword(s string) bool {

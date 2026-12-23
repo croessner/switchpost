@@ -134,10 +134,15 @@ func (m *msg) signatures(st *staged, fields []luahost.Field) ([]byte, error) {
 	return out, nil
 }
 
-// arcSet seals a message that is passed on. A chain that cannot go on leaves the
+// arcSet seals a message that is passed on, after the before_queue rules, which may
+// have removed the last recipient elsewhere. A chain that cannot go on leaves the
 // message as it is, and so does a DKIM2 message, which names its hops itself.
 func (m *msg) arcSet(st *staged, header []string, now time.Time) ([]byte, error) {
-	if m.dkim2 {
+	leaves := slices.ContainsFunc(m.b.Recipients, func(r cleanupwire.Recipient) bool {
+		return r.Removed == nil && slices.Contains(m.b.SealRoutes, r.Route)
+	})
+
+	if m.dkim2 || !leaves {
 		return nil, nil
 	}
 

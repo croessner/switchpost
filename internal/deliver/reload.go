@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/manage"
 )
@@ -46,7 +47,8 @@ func (r *reloader) control() *manage.Control[Candidate] {
 
 			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "deliver", r.o.Instance, bound, manage.RenewsTLS(r.o.Gen, r.fixedTLS()...)), nil
 		},
-		Build: r.build, Changed: r.o.Reloaded,
+		Build: r.build, Changed: r.o.Reloaded, Draining: r.svc.gens.Draining,
+		Bounds: func(c Candidate) config.ReloadBounds { return manage.Bounds(c.Gen) },
 	}, Candidate{Config: r.o.Config, Gen: r.o.Gen, LogLevel: r.o.Config.LogLevel}, r.o.Log)
 
 	return c

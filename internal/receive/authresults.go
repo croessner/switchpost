@@ -182,13 +182,21 @@ const maxAuthResults = 8 << 10
 // authResults are the findings for an ARC set (RFC 8617 §4.1.1): for a message
 // from outside of which a copy leaves for another host. Nothing is sealed without
 // a finding, or on mail one of our own submitted.
-func (s *session) authResults() string {
+func (s *session) authResults() (string, []string) {
 	if s.p.Findings == nil || s.checked == nil || len(s.checked.list) == 0 || s.account() != "" || s.prepared {
-		return ""
+		return "", nil
 	}
 
-	if !slices.ContainsFunc(s.rcpts, func(r cleanupwire.Recipient) bool { return r.Removed == nil && s.p.Onward[r.Route] }) {
-		return ""
+	var routes []string
+
+	for _, r := range s.rcpts {
+		if r.Removed == nil && s.p.Onward[r.Route] && !slices.Contains(routes, r.Route) {
+			routes = append(routes, r.Route)
+		}
+	}
+
+	if len(routes) == 0 {
+		return "", nil
 	}
 
 	out := []string{s.p.Findings.id}
@@ -198,10 +206,70 @@ func (s *session) authResults() string {
 
 	v := strings.Join(out, "; ")
 	if len(v) > maxAuthResults {
-		return ""
+		return "", nil
 	}
 
-	return v
+	return v, routes
+}
+
+// arcFields are the ARC fields of the spooled message, for a comparison.
+func (sp *spool) arcFields() (string, error) {
+	fields, _, err := parseHeader(sp.f, sp.n)
+	if err != nil {
+		return "", err
+	}
+
+	var b strings.Builder
+
+	for _, f := range fields {
+		if len(f.name) >= 4 && strings.EqualFold(f.name[:4], "ARC-") {
+			b.Write(f.raw)
+		}
+	}
+
+	return b.String(), nil
+}
+
+// arcChain are the message's ARC fields before any filter ran, for keepARC.
+func (s *session) arcChain(sp *spool) (string, smtp.Reply) {
+	if s.p.Findings == nil || sp == nil {
+		return "", smtp.Reply{}
+	}
+
+	chain, err := sp.arcFields()
+	if err != nil {
+		return "", replyDataDefer
+	}
+
+	return chain, smtp.Reply{}
+}
+
+// orReply is first, or what next says when first lets the message through.
+func orReply(first smtp.Reply, next func() smtp.Reply) smtp.Reply {
+	if first.Code != 0 {
+		return first
+	}
+
+	return next()
+}
+
+// keepARC gives up what a filter found about the ARC chain when the chain is no
+// longer the one it saw: another filter, a hook or the filter itself changed it.
+func (s *session) keepARC(sp *spool, before string) smtp.Reply {
+	if s.p.Findings == nil || sp == nil || s.checked.result("arc") == unknownResult {
+		return smtp.Reply{}
+	}
+
+	now, err := sp.arcFields()
+	if err != nil {
+		return replyDataDefer
+	}
+
+	if now != before {
+		s.checked.list = slices.DeleteFunc(s.checked.list, func(c authCheck) bool { return c.Method == "arc" })
+	}
+
+	return smtp.Reply{}
 }
 
 // onward names the routes that lead to another host's mail system.

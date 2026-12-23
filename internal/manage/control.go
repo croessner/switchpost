@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/generation"
 )
 
 // Control changes a role's configuration (M16.3; ARCHITECTURE "Operations, rollout
@@ -39,6 +42,8 @@ type Control[C any] struct {
 	history  []ConfigChange
 
 	ready *prepared[C] // the loop's own
+	// late are the generations whose drain time was reported as over.
+	late map[uint64]bool
 }
 
 // Loader is a role's part of a change.
@@ -59,7 +64,20 @@ type Loader[C any] struct {
 	// Trusts refuses a candidate from disk that the active one does not trust
 	// (config.Generation.AllowsNext); nil trusts all. A rollback is not asked.
 	Trusts func(active, next C) error
-	Now    func() time.Time
+	// Bounds are the active candidate's, nil sets none; Draining lists the replaced
+	// generations still in use, nil for a role that keeps none.
+	Bounds   func(C) config.ReloadBounds
+	Draining func() []generation.Draining
+	Now      func() time.Time
+}
+
+// Bounds are those of a compiled configuration, none without one.
+func Bounds(g *config.Generation) config.ReloadBounds {
+	if g == nil {
+		return config.ReloadBounds{}
+	}
+
+	return g.ReloadBounds()
 }
 
 // Ready is a built candidate.
@@ -86,6 +104,9 @@ const (
 	keepChanges = 100
 	// keepPrepared is how long a prepared candidate holds its resources.
 	keepPrepared = time.Hour
+	// watchDrain is how often replaced generations are looked at, waitDrain how
+	// often a change that waits for one looks.
+	watchDrain, waitDrain = time.Second, 50 * time.Millisecond
 )
 
 // NewControl starts at generation 1, built from active.
@@ -108,6 +129,9 @@ func (c *Control[C]) Run(ctx context.Context, signal <-chan struct{}) {
 	idle := time.NewTicker(time.Minute)
 	defer idle.Stop()
 
+	watch := time.NewTicker(watchDrain)
+	defer watch.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -117,6 +141,8 @@ func (c *Control[C]) Run(ctx context.Context, signal <-chan struct{}) {
 				c.drop()
 				c.log.Info("prepared configuration dropped, nobody published it")
 			}
+		case <-watch.C:
+			c.watchDraining()
 		case <-signal:
 			_, _ = c.activate(ctx, "SIGHUP", "")
 		case f := <-c.work:
@@ -391,11 +417,89 @@ func (c *Control[C]) trusts(n C) error {
 	return c.o.Trusts(c.active, n)
 }
 
+// bounds are the active configuration's.
+func (c *Control[C]) bounds() config.ReloadBounds {
+	if c.o.Bounds == nil {
+		return config.ReloadBounds{}
+	}
+
+	return c.o.Bounds(c.Active())
+}
+
+// Draining lists the replaced generations still in use, and which of them are over
+// their time.
+func (c *Control[C]) Draining() []DrainingGeneration {
+	out := []DrainingGeneration{}
+
+	if c.o.Draining == nil {
+		return out
+	}
+
+	limit := c.bounds().Drain
+
+	for _, g := range c.o.Draining() {
+		out = append(out, DrainingGeneration{
+			Generation: strconv.FormatUint(g.ID, 10), Since: g.Since.UTC(), Users: g.Users, Overdue: limit > 0 && time.Since(g.Since) > limit,
+		})
+	}
+
+	return out
+}
+
+// watchDraining reports each generation whose time is over once.
+func (c *Control[C]) watchDraining() {
+	late := map[uint64]bool{}
+
+	for _, g := range c.Draining() {
+		id, _ := strconv.ParseUint(g.Generation, 10, 64)
+
+		if late[id] = g.Overdue; g.Overdue && !c.late[id] {
+			c.log.Warn("an earlier configuration is still in use after core.drain_timeout", "generation", g.Generation, "since", g.Since, "users", g.Users)
+		}
+	}
+
+	c.late = late
+}
+
+// room waits until the next generation fits beside those in use.
+func (c *Control[C]) room(ctx context.Context) error {
+	limit := c.bounds().Generations
+	if limit == 0 || c.o.Draining == nil {
+		return nil
+	}
+
+	for {
+		old := c.o.Draining()
+		if len(old)+2 <= limit { // the active and the next one
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: core.max_generations is %d, and generation %d still has %d users since %s", ErrReloaderBusy, limit, old[0].ID, old[0].Users, old[0].Since.UTC().Format(time.RFC3339))
+		case <-time.After(waitDrain):
+		}
+	}
+}
+
+// build prepares a candidate within core.reload_timeout, the wait for room
+// included.
 func (c *Control[C]) build(ctx context.Context, n C) (*prepared[C], error) {
 	p := &prepared[C]{kept: kept[C]{n, c.o.Revision(n)}, base: c.id, at: c.o.Now()}
 
+	if limit := c.bounds().Reload; limit > 0 {
+		var cancel context.CancelFunc
+
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+
 	var err error
 	if p.plan, err = c.judge(ctx, n); err != nil {
+		return p, err
+	}
+
+	if err := c.room(ctx); err != nil {
 		return p, err
 	}
 

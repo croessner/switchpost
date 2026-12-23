@@ -37,6 +37,10 @@ import (
 // receive role does not link the queue.
 const submitClaim = 7 * 24 * time.Hour
 
+// submitSettle is how long beyond queue.handoff_timeout a publication may take
+// that nobody waits for any more; tests shorten it.
+var submitSettle = clarifyWindow
+
 // submitAccess is what a generation decides about native submissions.
 type submitAccess struct {
 	submitters *relay.Registry
@@ -91,7 +95,7 @@ func (r *role) pinSubmit() relay.SubmitGeneration {
 	return relay.SubmitGeneration{
 		Registry: g.submitters, Release: func() { r.gens.release(g) },
 		Open:   func(ctx context.Context, svc *relay.Service) relay.Submission { return r.openSubmit(ctx, g, svc) },
-		Retain: j.ReplayWindow.Std(), Idle: j.Timeout.Std(), Settle: g.cfg.HandoffTimeout.Std() + clarifyWindow,
+		Retain: j.ReplayWindow.Std(), Idle: j.Timeout.Std(), Settle: g.cfg.HandoffTimeout.Std() + submitSettle,
 		MaxBytes: g.cfg.Limits.MaxMessageBytes, MaxRecipients: int(g.cfg.Limits.MaxAcceptedRecipients), MaxLine: int(g.cfg.Limits.MaxDataLineBytes),
 	}
 }

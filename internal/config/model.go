@@ -11,8 +11,16 @@ const SchemaVersion = "m1.3-1"
 type Config struct {
 	Postmaster string `cfg:"core.postmaster,format=address,maxlen=320,reload=next_session,view=receive"`
 
+	// MaxGenerations bounds the configurations in use at once in a process, the
+	// active one included; ReloadTimeout is how long a change may take to prepare
+	// and to wait for an earlier one to end, and DrainTimeout how long that may
+	// serve on before its sessions are asked to leave (M18).
+	MaxGenerations int64    `cfg:"core.max_generations,min=2,max=64,default=3,reload=next_session,view=receive|cleanup|queue|deliver"`
+	ReloadTimeout  Duration `cfg:"core.reload_timeout,min=1s,max=10m,default=30s,reload=next_session,view=receive|cleanup|queue|deliver"`
+	DrainTimeout   Duration `cfg:"core.drain_timeout,min=1s,max=24h,default=5m,reload=next_session,view=receive|cleanup|queue|deliver"`
+
 	LogFormat string `cfg:"logging.format,env,flag=log-format,enum=text|json,default=text,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
-	LogLevel  string `cfg:"logging.level,draft,env,flag=log-level,enum=debug|info|warn|error,default=info,reload=next_session,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
+	LogLevel  string `cfg:"logging.level,env,flag=log-level,enum=debug|info|warn|error,default=info,reload=next_session,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
 
 	// LogOutput is where the operational log goes: stderr, stdout, or a
 	// directory with one file per role (M16.4).
@@ -672,11 +680,11 @@ type Instance struct {
 	LookupWait     Duration `cfg:"lookup.wait_timeout,min=1ms,max=10s,default=200ms,reload=next_transaction,view=receive|deliver"`
 	// AliasMap names the lookup.maps entry that expands addresses at
 	// served domains into direct targets (docs/addresses-and-provenance.md).
-	AliasMap    string      `cfg:"lookup.alias_map_ref,draft,maxlen=255,reload=next_transaction,view=receive"`
-	AliasLimits AliasLimits `cfg:"lookup.alias_limits,draft,reload=next_transaction,view=receive"`
+	AliasMap    string      `cfg:"lookup.alias_map_ref,maxlen=255,reload=next_transaction,view=receive"`
+	AliasLimits AliasLimits `cfg:"lookup.alias_limits,reload=next_transaction,view=receive"`
 	// AliasForwardDomains are the external domains an alias may forward
 	// to (proposal); an external target elsewhere is a broken mapping.
-	AliasForwardDomains []string `cfg:"lookup.alias_forward_domains,draft,format=hostname,max=1024,reload=next_transaction,view=receive"`
+	AliasForwardDomains []string `cfg:"lookup.alias_forward_domains,format=hostname,max=1024,reload=next_transaction,view=receive"`
 	// AliasForwardAny (M5.3) lets an alias forward to any external
 	// domain through the relay host, like a Postfix virtual alias.
 	AliasForwardAny bool `cfg:"lookup.alias_forward_any,default=false,reload=next_transaction,view=receive"`
@@ -706,7 +714,7 @@ type Instance struct {
 	CanonicalMap       string   `cfg:"canonical.map_ref,maxlen=255,reload=next_transaction,view=receive"`
 	// BccRules add hidden automatic copies (ARCHITECTURE "Canonical
 	// rewriting and automatic blind copies").
-	BccRules        []BccRule       `cfg:"bcc.rules,draft,max=64,reload=next_transaction,view=receive"`
+	BccRules        []BccRule       `cfg:"bcc.rules,max=64,reload=next_transaction,view=receive"`
 	RoutingDefaults RoutingDefaults `cfg:"routing.defaults,reload=next_transaction,view=receive|queue"`
 
 	// Authentication selects the service that checks SMTP AUTH; the
@@ -824,13 +832,13 @@ type Instance struct {
 	MXLimits MXLimits `cfg:"smtp.mx_limits,reload=next_attempt,view=deliver"`
 	// TargetOutage pauses an endpoint after consecutive connection or
 	// handshake failures; the queue manager applies it (M2.4).
-	TargetOutage TargetOutage `cfg:"smtp.target_outage,draft,reload=restart,view=queue|deliver"`
+	TargetOutage TargetOutage `cfg:"smtp.target_outage,reload=restart,view=queue|deliver"`
 
-	RuntimeDirectory string   `cfg:"core.runtime_directory,draft,format=abspath,reload=restart,view=receive|cleanup|queue|deliver"`
-	IPC              IPCPeers `cfg:"core.ipc,draft,reload=restart,view=receive|cleanup|queue|deliver"`
+	RuntimeDirectory string   `cfg:"core.runtime_directory,format=abspath,reload=restart,view=receive|cleanup|queue|deliver"`
+	IPC              IPCPeers `cfg:"core.ipc,reload=restart,view=receive|cleanup|queue|deliver"`
 	// MetricsFile is where the queue role writes its bounded metrics for
 	// a Prometheus textfile collector (M1), an alternative to scraping.
-	MetricsFile string `cfg:"prometheus.textfile,draft,format=abspath,reload=restart,view=queue"`
+	MetricsFile string `cfg:"prometheus.textfile,format=abspath,reload=restart,view=queue"`
 	// Prometheus names each role's scrape listener (M4.5 WP-4); a role
 	// without one serves no metrics over HTTP.
 	Prometheus PrometheusListeners `cfg:"prometheus.listeners,reload=restart,view=receive|cleanup|queue|deliver"`

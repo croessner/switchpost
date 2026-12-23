@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestLifetime: a replaced generation closes after its last user, the
@@ -124,5 +125,29 @@ func TestSwapAfterShutdown(t *testing.T) {
 
 	if !slices.Equal(closed, []uint64{1, 2}) {
 		t.Fatalf("closed twice: %v", closed)
+	}
+}
+
+// TestDraining: a replaced generation is listed until its last user is gone.
+func TestDraining(t *testing.T) {
+	s := New(1, "one", nil)
+	a, b := s.Acquire(), s.Acquire()
+
+	if len(s.Draining()) != 0 {
+		t.Error("the active generation drains")
+	}
+
+	s.Swap(2, "two")
+	s.Swap(3, "three")
+
+	if d := s.Draining(); len(d) != 1 || d[0].ID != 1 || d[0].Users != 2 || time.Since(d[0].Since) > time.Minute {
+		t.Errorf("%+v", d)
+	}
+
+	s.Release(a)
+	s.Release(b)
+
+	if d := s.Draining(); len(d) != 0 {
+		t.Errorf("%+v", d)
 	}
 }

@@ -143,14 +143,15 @@ func (s *SubmitServer) end(id string, known bool, settle time.Duration) {
 }
 
 // settled reports that no earlier call for the job can still queue it, also
-// none of the process before this one.
-func (s *SubmitServer) settled(id *queuewire.Submission, settle time.Duration) bool {
+// none of the process before this one. The producer's clock says nothing about
+// that: it may be ahead.
+func (s *SubmitServer) settled(id string, settle time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := s.cfg.Now()
 
-	return !now.Before(s.jobs[id.ID].open) && (id.FirstDispatch.After(s.started) || now.Sub(s.started) >= settle)
+	return !now.Before(s.jobs[id].open) && now.Sub(s.started) >= settle
 }
 
 // maxAhead is how far a first dispatch may lie in this clock's future.
@@ -242,7 +243,12 @@ func resultOf(r *submissionv1.SubmitResponse) string {
 	}
 }
 
-var errOpen = status.Error(codes.Unavailable, "the outcome is not known; repeat the job")
+// errOpen ends a call whose publication could not be resolved, errUnsettled one
+// that queued nothing while it is not sure of another, or of the queue.
+var (
+	errOpen      = status.Error(codes.Unavailable, "the outcome is not known; repeat the job")
+	errUnsettled = status.Error(codes.Unavailable, "no final answer yet; repeat the job")
+)
 
 // submit answers one submission. An accepted one is answered from its record
 // before anything else is asked, so that neither a rule, a quota nor the
@@ -263,8 +269,8 @@ func (s *SubmitServer) submit(ctx context.Context, g SubmitGeneration, svc *Serv
 		return out, err
 	}
 
-	if !s.settled(id, g.Settle) {
-		return nil, errOpen
+	if !s.settled(id.ID, g.Settle) {
+		return nil, errUnsettled
 	}
 
 	return out, nil
@@ -313,8 +319,8 @@ func (s *SubmitServer) first(ctx context.Context, g SubmitGeneration, svc *Servi
 // reconciled answers a submission whose publication could not be resolved: by
 // its record, or not at all.
 func (s *SubmitServer) reconciled(ctx context.Context, id *queuewire.Submission) (*submissionv1.SubmitResponse, error) {
-	if out, err := s.recorded(ctx, id); out != nil || err != nil {
-		return out, err
+	if out, _ := s.recorded(ctx, id); out != nil {
+		return out, nil
 	}
 
 	return nil, errOpen
@@ -377,7 +383,7 @@ func (s *SubmitServer) recorded(ctx context.Context, id *queuewire.Submission) (
 	case err != nil:
 		s.log.Warn("submission record not available", "submission", id.ID, "error", err)
 
-		return nil, errOpen
+		return nil, errUnsettled
 	case r == nil:
 		return nil, nil //nolint:nilnil // no record is no answer
 	case r.Binding != id.Binding:

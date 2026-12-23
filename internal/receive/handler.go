@@ -239,7 +239,9 @@ type session struct {
 	trace *timing.Span
 	// grant is the check of a prepared copy's grant (M6.1).
 	grant copyCheck
-	// admitted is the listener as it was when the session began.
+	// home is the generation the connection was accepted under, admitted the
+	// listener as it was then.
+	home     *generation
 	admitted config.Listener
 	// redirectAccounts is the listener's smtpd.redirect_accounts (M6.1).
 	redirectAccounts []string
@@ -433,7 +435,7 @@ func (s *session) mailFrom(ctx context.Context, from smtp.MailFrom) smtp.Reply {
 
 	s.pinTransaction()
 
-	if s.fixed == nil && s.txGen != nil && s.moved(s.txGen.cfg) {
+	if s.fixed == nil && s.txGen != nil && (s.moved(s.txGen.cfg) || s.gens.overdue(s.home)) {
 		s.refusalKey = noKey
 
 		return s.finish(phaseMail, replyDisconnect)
@@ -957,10 +959,12 @@ func (s *session) dataStarts(ctx context.Context) smtp.Reply {
 // begin dials cleanup if needed and sends Begin with the recipients.
 // beginFrame is the transaction's Begin without its recipients.
 func (s *session) beginFrame() cleanupwire.Begin {
+	results, sealRoutes := s.authResults()
+
 	return cleanupwire.Begin{
 		QueueID: s.qid,
 		Trace:   s.trace.SpanContext().String(), Provenance: s.provenance(), HookData: s.hooks.kept(), Service: s.sourceService(), ClientAddress: s.client, Helo: s.helo, HideClient: s.hideClient, Protocol: s.protocol, Ingress: s.ingress, NoBcc: s.removeBcc, TLS: s.tls, From: s.from, Sender: s.sender, EightBit: s.eightBit, SMTPUTF8: s.smtputf8, RequireTLS: s.requireTLS, Ret: s.ret, EnvID: s.envID,
-		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), Submission: s.submission, AuthResults: s.authResults(), RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
+		Deadline: s.end.Add(s.p.HandoffTimeout + clarifyWindow), MaxReceived: s.p.MaxReceived, Parse: s.p.Parse, Findings: s.facts().findings(), Account: s.account(), Prepend: s.prependList(), Prepared: s.prepared, Copy: s.grant.wire(), Submission: s.submission, AuthResults: results, SealRoutes: sealRoutes, RedirectInput: s.redirectInput(), RedirectMarker: s.redirectMarkerName(), RedirectRoute: s.redirectRouteName(),
 	}
 }
 
@@ -1286,6 +1290,11 @@ func (s *session) beforePublication(ctx context.Context, scan *headerScan, sp *s
 		return r, rp
 	}
 
+	chain, rp := s.arcChain(sp)
+	if rp.Code != 0 {
+		return r, rp
+	}
+
 	// Filters, hooks and signers see the added fields.
 	added, rp := s.addMissing(sp)
 	if rp.Code != 0 {
@@ -1315,7 +1324,7 @@ func (s *session) beforePublication(ctx context.Context, scan *headerScan, sp *s
 	}
 
 	// After the last content change, before cleanup and any signer.
-	return r, s.stripBcc(sp)
+	return r, orReply(s.keepARC(sp, chain), func() smtp.Reply { return s.stripBcc(sp) })
 }
 
 // handoffSpool opens the transaction at cleanup, verifies with the

@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/croessner/switchpost/internal/yamlsrc"
 )
@@ -416,6 +417,18 @@ func (sp *spec) anyInView(role string) bool {
 	return false
 }
 
+// ReloadBounds are the bounds on a change of the configuration and on what it
+// replaces.
+type ReloadBounds struct {
+	Generations   int
+	Reload, Drain time.Duration
+}
+
+// ReloadBounds returns the generation's own.
+func (g *Generation) ReloadBounds() ReloadBounds {
+	return ReloadBounds{Generations: int(g.model.MaxGenerations), Reload: g.model.ReloadTimeout.Std(), Drain: g.model.DrainTimeout.Std()}
+}
+
 // Leaves returns the compiled values visible to role ("" for all), sorted
 // by path.
 func (g *Generation) Leaves(role string) []Leaf {
@@ -432,9 +445,6 @@ func (g *Generation) Leaves(role string) []Leaf {
 
 // ReloadClass returns when a change of the leaf takes effect.
 func (l Leaf) ReloadClass() string { return l.spec.reload }
-
-// Draft reports whether the leaf is proposed syntax.
-func (l Leaf) Draft() bool { return l.spec.draft }
 
 // Protected reports whether the leaf is a redacted protected value.
 func (l Leaf) Protected() bool { return l.spec.kind == kSecret }

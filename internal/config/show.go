@@ -48,10 +48,6 @@ func (g *Generation) WriteText(w io.Writer, o ShowOptions) error {
 
 	for _, l := range g.selected(o) {
 		notes := []string{"reload " + l.ReloadClass()}
-		if l.Draft() {
-			notes = append(notes, "draft")
-		}
-
 		if o.Provenance {
 			if l.Source.Label != "" {
 				notes = append(notes, l.Origin) // environment or option
@@ -79,7 +75,6 @@ type JSONValue struct {
 	Path      Path     `json:"path"`
 	Value     any      `json:"value"`
 	Reload    string   `json:"reload"`
-	Draft     bool     `json:"draft,omitempty"`
 	Protected bool     `json:"protected,omitempty"`
 	Origin    string   `json:"origin,omitempty"`
 	Source    Source   `json:"source,omitzero"`
@@ -116,7 +111,7 @@ func WriteJSON(w io.Writer, g *Generation, diags Diagnostics, o ShowOptions, val
 
 	if g != nil && values {
 		for _, l := range g.selected(o) {
-			v := JSONValue{Path: l.Path, Value: l.typed, Reload: l.ReloadClass(), Draft: l.Draft(), Protected: l.Protected()}
+			v := JSONValue{Path: l.Path, Value: l.typed, Reload: l.ReloadClass(), Protected: l.Protected()}
 			if o.Provenance {
 				v.Origin, v.Source, v.Displaced = l.Origin, l.Source, l.Displaced
 			}

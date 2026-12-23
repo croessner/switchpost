@@ -34,7 +34,13 @@ const jmapBody = "From: anna@example.test\r\nTo: rcpt@example.test\r\nBcc: hidde
 func jmapPipeline(t *testing.T, mutate func(*config.Instance)) (*jmapClient, *fakePaths, *filestore.Store) {
 	t.Helper()
 
+	window := submitSettle
+	submitSettle = 0
+
+	t.Cleanup(func() { submitSettle = window })
+
 	addrs, ca, f, _, st := authPipelineStore(t, "request", func(ic *config.Instance) {
+		ic.HandoffTimeout = config.Duration(time.Second)
 		ic.JMAPSubmit = config.JMAPSubmit{
 			Enabled: true, Listen: "127.0.0.1:0", TLSProfile: "mail", ServiceID: "shardpost", AuthorizedSAN: "shardpost.example.test", AccountDomains: []string{"example.test"},
 			ReplayWindow: config.Duration(queue.SubmissionClaim), Timeout: config.Duration(5 * time.Second), MaxActive: 4,
@@ -49,6 +55,10 @@ func jmapPipeline(t *testing.T, mutate func(*config.Instance)) (*jmapClient, *fa
 
 	return &jmapClient{t: t, addr: addrs[config.JMAPListener], relay: addrs[config.GRPCListener], ca: ca, name: "shardpost.example.test", open: map[string]submissionv1.SubmissionServiceClient{}}, f, st
 }
+
+// settle waits until a refusal can be final: no publication of a process before
+// this one can still succeed.
+func settle() { time.Sleep(1100 * time.Millisecond) }
 
 type jmapClient struct {
 	t    *testing.T
@@ -212,6 +222,8 @@ func checkJMAPJob(t *testing.T, st *filestore.Store, qid string) {
 func TestJMAPSubmitRefused(t *testing.T) {
 	c, _, st := jmapPipeline(t, nil)
 
+	settle()
+
 	refused := func(name string, b *submissionv1.Begin, body string, code uint32, rcpts ...uint32) {
 		t.Helper()
 
@@ -269,6 +281,8 @@ func TestJMAPSubmitDiscarded(t *testing.T) {
 		ic.EndOfMessageRules = []config.StageRule{{ID: "scan", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, MilterRef: "m"}}
 		ic.DiscardSources = []config.FilterSource{{MilterRef: "m"}}
 	})
+
+	settle()
 
 	if r := c.want(jmapBegin("d", jmapBody, "rcpt@example.test"), jmapBody, submissionv1.Outcome_OUTCOME_REFUSED); r.GetReply().GetCode() != 550 || jobs(t, st) != 0 {
 		t.Errorf("discarded: %v", r)
@@ -483,6 +497,8 @@ func TestNativeCalls(t *testing.T) {
 			"source": {Methods: []string{"shared_secret"}, Permissions: []string{"submit"}, Secret: config.SecretFile(key), SourceInstances: []string{"mx0"}},
 		}}
 	})
+
+	settle()
 
 	small := jmapBegin("small", jmapBody, "rcpt@example.test", "two@example.test")
 	if r := c.want(small, jmapBody, submissionv1.Outcome_OUTCOME_REFUSED); r.GetReply().GetCode() != 451 || jobs(t, st) != 0 {

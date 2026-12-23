@@ -132,6 +132,29 @@ func TestFindingResult(t *testing.T) {
 	}
 }
 
+// TestKeepARC: a finding about a chain that changed since is given up, one about a
+// message that changed elsewhere stays.
+func TestKeepARC(t *testing.T) {
+	const chain = "ARC-Seal: i=1; b=x\r\nARC-Message-Signature: i=1\r\nARC-Authentication-Results: i=1; none\r\n"
+
+	for after, want := range map[string]string{
+		"X: added\r\n" + chain + "Subject: other\r\n\r\nbody\r\n":              "pass",
+		strings.Replace(chain, "b=x", "b=y", 1) + "Subject: s\r\n\r\nbody\r\n": unknownResult,
+		"ARC-Seal: i=2; b=x\r\n" + chain + "Subject: s\r\n\r\nbody\r\n":        unknownResult,
+	} {
+		s := &session{p: &Policy{Findings: &findingPolicy{id: "mx.a.test"}}, checked: &authChecks{list: []authCheck{{Result: authres.Result{Method: "arc", Value: "pass"}}, {Result: authres.Result{Method: "spf", Value: "pass"}}}}}
+
+		before, err := spoolOf(t, chain+"Subject: s\r\n\r\nbody\r\n").arcFields()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if rp := s.keepARC(spoolOf(t, after), before); rp.Code != 0 || s.checked.result("arc") != want || s.checked.result("spf") != "pass" {
+			t.Errorf("%q: %v, arc=%s", after, rp, s.checked.result("arc"))
+		}
+	}
+}
+
 // TestAuthResults: cleanup gets the results only for mail from outside of which a
 // copy leaves for another host.
 func TestAuthResults(t *testing.T) {
@@ -141,17 +164,17 @@ func TestAuthResults(t *testing.T) {
 		rcpts:   []cleanupwire.Recipient{{Route: "mailbox"}, {Route: "relay"}},
 	}
 
-	if got := s.authResults(); got != "mx.a.test; spf=pass; dkim=none" {
-		t.Errorf("results %q", got)
+	if got, routes := s.authResults(); got != "mx.a.test; spf=pass; dkim=none" || len(routes) != 1 || routes[0] != "relay" {
+		t.Errorf("results %q, routes %v", got, routes)
 	}
 
 	s.auth = &sessionAuth{account: "u"}
-	if got := s.authResults(); got != "" {
+	if got, routes := s.authResults(); got != "" || routes != nil {
 		t.Errorf("a submission: %q", got)
 	}
 
 	s.auth, s.rcpts = nil, s.rcpts[:1]
-	if got := s.authResults(); got != "" {
+	if got, routes := s.authResults(); got != "" || routes != nil {
 		t.Errorf("a local copy only: %q", got)
 	}
 }

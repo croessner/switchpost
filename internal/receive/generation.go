@@ -1,9 +1,12 @@
 package receive
 
 import (
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
+	pins "github.com/croessner/switchpost/internal/generation"
 	"github.com/croessner/switchpost/internal/manage"
 )
 
@@ -53,6 +56,9 @@ type generation struct {
 	closed  func(id uint64) // test hook
 	refs    int             // guarded by gens.mu
 	retired bool            // guarded by gens.mu
+	since   time.Time       // when it was replaced, guarded by gens.mu
+	// drain is core.drain_timeout, which bounds the generations before it.
+	drain time.Duration
 }
 
 func (g *generation) close() {
@@ -72,6 +78,29 @@ func (g *generation) close() {
 type gens struct {
 	mu  sync.Mutex
 	cur *generation
+	// old are the replaced generations still in use.
+	old []*generation
+}
+
+// draining lists the replaced generations still in use, oldest first.
+func (s *gens) draining() []pins.Draining {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]pins.Draining, len(s.old))
+	for i, g := range s.old {
+		out[i] = pins.Draining{ID: g.id, Since: g.since, Users: g.refs}
+	}
+
+	return out
+}
+
+// overdue reports a generation that was replaced longer ago than it may serve on.
+func (s *gens) overdue(g *generation) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return g != nil && g.retired && s.cur.drain > 0 && time.Since(g.since) > s.cur.drain
 }
 
 // acquire pins the active generation.
@@ -93,6 +122,11 @@ func (s *gens) release(g *generation) {
 	s.mu.Lock()
 	g.refs--
 	done := g.retired && g.refs == 0
+
+	if done {
+		s.old = slices.DeleteFunc(s.old, func(o *generation) bool { return o == g })
+	}
+
 	s.mu.Unlock()
 
 	if done {
@@ -105,8 +139,13 @@ func (s *gens) swap(next *generation) {
 	s.mu.Lock()
 	prev := s.cur
 	s.cur = next
-	prev.retired = true
+	prev.retired, prev.since = true, time.Now()
 	done := prev.refs == 0
+
+	if !done {
+		s.old = append(s.old, prev)
+	}
+
 	s.mu.Unlock()
 
 	if done {
@@ -176,7 +215,7 @@ func buildGeneration(o RoleOptions, id uint64) (*generation, error) {
 	// Load binds a redirect input to an srsmail relay host (M6.1).
 	marker := o.Routes[string(o.Config.RoutingDefaults.RelayHost)].SRSMail.MarkerField
 
-	g := &generation{handoffAccess: handoffs, submitAccess: submits, id: id, revision: manage.Revision(o.Gen), cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), keepOrigin: passesOrigin(o.Routes), grantKeys: keys}
+	g := &generation{drain: manage.Bounds(o.Gen).Drain, handoffAccess: handoffs, submitAccess: submits, id: id, revision: manage.Revision(o.Gen), cfg: o.Config, p: p, lk: lk, tls: tlsByListener, auth: auth, closed: o.closed, redirectMarker: marker, srsModes: srsModes(o.Routes), srsBindings: srsBindings(o.Routes, o.Config), keepOrigin: passesOrigin(o.Routes), grantKeys: keys}
 
 	if o.built != nil {
 		o.built(g)

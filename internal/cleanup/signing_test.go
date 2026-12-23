@@ -247,7 +247,7 @@ func TestSeals(t *testing.T) {
 		t.Helper()
 
 		qid, reason := sendStaged(t, f.dial(), body, func(b *cleanupwire.Begin) {
-			b.AuthResults = "mx.example.test; spf=pass smtp.mailfrom=example.org"
+			b.AuthResults, b.SealRoutes = "mx.example.test; spf=pass smtp.mailfrom=example.org", []string{"local"}
 			if arc != "" {
 				b.Findings = []cleanupwire.Finding{{Source: "milter:scan", Check: "arc", Result: arc}}
 			}
@@ -282,11 +282,34 @@ func TestSeals(t *testing.T) {
 	if got := pass("DKIM2-Signature: i=1; d=x\r\n"+foreign, "none"); strings.Contains(got, "ARC-Seal") {
 		t.Errorf("a DKIM2 message is sealed:\n%s", got)
 	}
+}
+
+// TestSealsOnly: a seal needs a copy that leaves for another host, results that read
+// as such, and somebody else's message.
+func TestSealsOnly(t *testing.T) {
+	keys, _ := testSigning(t)
+	dir := shortDir(t)
+	qs, st := realQueue(t, dir)
+	f := newCleanup(t, dir, qs, func(c *Config) { c.Signing, c.StagingDir, c.StagingMax = keys, t.TempDir(), 1<<20 })
+
+	// Only a copy to another host is worth a seal.
+	qid, reason := sendStaged(t, f.dial(), strings.Replace(authored, "example.test", "author.test", 1), func(b *cleanupwire.Begin) {
+		b.AuthResults, b.SealRoutes = "mx.example.test; spf=pass", []string{"relay"}
+	})
+	if reason != "" || strings.Contains(readAll(t, st, qid), "ARC-Seal") {
+		t.Errorf("sealed for a local copy: %s", reason)
+	}
 
 	// Never with a user's own mail, and nothing that could end the field.
 	for name, edit := range map[string]func(*cleanupwire.Begin){
-		"a user": func(b *cleanupwire.Begin) { submitted(b); b.AuthResults = "mx.example.test; spf=pass" }, "a line break": func(b *cleanupwire.Begin) { b.AuthResults = "mx.example.test; spf=pass\r\nX: y" },
-		"no results": func(b *cleanupwire.Begin) { b.AuthResults = "mx.example.test; none" },
+		"a user": func(b *cleanupwire.Begin) {
+			submitted(b)
+			b.AuthResults, b.SealRoutes = "mx.example.test; spf=pass", []string{"local"}
+		}, "a line break": func(b *cleanupwire.Begin) {
+			b.AuthResults, b.SealRoutes = "mx.example.test; spf=pass\r\nX: y", []string{"local"}
+		},
+		"no results": func(b *cleanupwire.Begin) { b.AuthResults, b.SealRoutes = "mx.example.test; none", []string{"local"} },
+		"no route":   func(b *cleanupwire.Begin) { b.AuthResults = "mx.example.test; spf=pass" },
 	} {
 		b := begin("one@example.test")
 		edit(&b)
@@ -363,7 +386,7 @@ func TestSignQual(t *testing.T) {
 	write("keys", records.String())
 
 	passed := func(b *cleanupwire.Begin) {
-		b.AuthResults = "mx.example.test; spf=pass smtp.mailfrom=a@author.test; dkim=none"
+		b.AuthResults, b.SealRoutes = "mx.example.test; spf=pass smtp.mailfrom=a@author.test; dkim=none", []string{"local"}
 		b.Findings = []cleanupwire.Finding{{Source: "milter:scan", Check: "arc", Result: "pass"}}
 	}
 

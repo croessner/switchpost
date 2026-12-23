@@ -638,11 +638,24 @@ components:
         role: {type: string, description: "The program that answers."}
         revision: {type: string, pattern: "^[0-9a-f]{12}$", description: "The active settings, the same on every node that runs them."}
         generation: {type: string}
+        draining:
+          type: array
+          description: "Replaced generations that sessions or deliveries begun under them still use, oldest first."
+          items: {$ref: "#/components/schemas/DrainingGeneration"}
         uid: {type: integer, minimum: 0, description: "A local caller's user ID; absent for a remote caller."}
         principal: {type: string, description: "A remote caller's matched certificate names, comma-separated; absent for a local caller."}
         permissions:
           type: array
           items: {type: string, enum: [inspect, queue_mutate, queue_cancel, simulate, activate]}
+    DrainingGeneration:
+      type: object
+      additionalProperties: false
+      required: [generation, since, users]
+      properties:
+        generation: {type: string}
+        since: {type: string, format: date-time, description: "When it was replaced."}
+        users: {type: integer, minimum: 1}
+        overdue: {type: boolean, description: "core.drain_timeout is over."}
     Job:
       type: object
       additionalProperties: false

@@ -145,7 +145,7 @@ func TestSeal(t *testing.T) {
 		for hop, want := range []string{"none", "none pass", "none pass pass"} {
 			header, body := split(t, msg)
 
-			set, err := sealOnce(s, header, body, `mx.example.test; spf=fail smtp.mailfrom=a@author.test; dkim=pass header.b="x; y"`, true)
+			set, err := sealOnce(s, header, body, `mx.example.test; spf=fail smtp.mailfrom=a@author.test; dkim=pass header.b="x; y" policy.long=`+strings.Repeat("x", 100)+` policy.longer=`+strings.Repeat("y", 100), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,7 +156,7 @@ func TestSeal(t *testing.T) {
 				t.Errorf("hop %d: chain %s, want %s", hop+1, got, want)
 			}
 
-			if !strings.Contains(Unfold([]byte(set)), `; mx.example.test;	 spf=fail smtp.mailfrom=a@author.test;	 dkim=pass header.b="x; y"`) {
+			if !strings.Contains(Unfold([]byte(set)), `; mx.example.test;	 spf=fail smtp.mailfrom=a@author.test;	 dkim=pass header.b="x; y"`) || !strings.Contains(set, "\r\n\t policy.longer=y") {
 				t.Errorf("report in %q", set)
 			}
 

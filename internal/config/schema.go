@@ -17,7 +17,6 @@ import (
 //
 //	required        the field must be present (after defaults)
 //	nullable        an explicit null is a value that clears the field
-//	draft           the field is proposed syntax; accepted and shown as such
 //	nonempty        a list or map must have at least one element
 //	scalar          a single scalar is accepted as a one-element list
 //	min=N, max=N    integer range, element count for lists and maps, or a
@@ -68,7 +67,6 @@ type spec struct {
 	kind     kind
 	required bool
 	nullable bool
-	draft    bool
 	nonempty bool
 	scalar   bool   // a scalar stands for a one-element list
 	min, max *int64 // integers, element counts, or nanoseconds for durations
@@ -266,7 +264,7 @@ func elemSpec(parent *spec, t reflect.Type) *spec {
 	e := &spec{
 		key: parent.key, module: parent.module, maxLen: parent.maxLen, enum: parent.enum,
 		later: parent.later, format: parent.format, ref: parent.ref, reload: parent.reload,
-		views: parent.views, draft: parent.draft, scalar: parent.scalar,
+		views: parent.views, scalar: parent.scalar,
 	}
 	fillType(e, t)
 
@@ -329,8 +327,6 @@ func (sp *spec) setFlag(name string) {
 		sp.required = true
 	case "nullable":
 		sp.nullable = true
-	case "draft":
-		sp.draft = true
 	case "nonempty":
 		sp.nonempty = true
 	case "scalar":

@@ -1086,8 +1086,8 @@ const maxAuthResults = 8 << 10
 // validAuthResults checks the results cleanup writes into an ARC set: mail from
 // outside only, and one line that reads as Authentication-Results.
 func validAuthResults(b cleanupwire.Begin) bool {
-	if b.AuthResults == "" {
-		return true
+	if b.AuthResults == "" || len(b.SealRoutes) == 0 {
+		return b.AuthResults == "" && len(b.SealRoutes) == 0
 	}
 
 	_, results, err := authres.Parse(b.AuthResults)

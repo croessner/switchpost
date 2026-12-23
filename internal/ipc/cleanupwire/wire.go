@@ -162,6 +162,9 @@ type Begin struct {
 	// that is passed on (M17.4): an Authentication-Results value; empty seals
 	// nothing. An older cleanup refuses the field as unknown.
 	AuthResults string `json:"auth_results,omitempty"`
+	// SealRoutes are the recipients' routes to other hosts, set exactly with
+	// AuthResults: without a recipient left on one, nothing is sealed.
+	SealRoutes []string `json:"seal_routes,omitempty"`
 	// RedirectInput marks a message a redirect account submitted
 	// (smtpd.redirect_accounts, M6.1), recorded with the job; an older
 	// cleanup refuses the field as unknown.

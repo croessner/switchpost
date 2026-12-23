@@ -95,7 +95,7 @@ func TestSubmitRefusalIsFinal(t *testing.T) {
 		s.end(id.ID, !errors.Is(err, errOpen), g.Settle)
 
 		got := resultOf(out)
-		if errors.Is(err, errOpen) {
+		if errors.Is(err, errOpen) || errors.Is(err, errUnsettled) {
 			got, err = "open", nil
 		}
 
@@ -103,6 +103,8 @@ func TestSubmitRefusalIsFinal(t *testing.T) {
 			t.Errorf("%s: %s %v, want %s", name, got, err, result)
 		}
 	}
+
+	s.started = now.Add(-time.Hour)
 
 	b, id := job("new", now.Add(time.Second))
 	want("a new job", "refused", b, id, jobRun{admit: denial})
@@ -114,7 +116,12 @@ func TestSubmitRefusalIsFinal(t *testing.T) {
 
 	want("a refusal right after it", "open", b, id, jobRun{admit: denial})
 
-	now = now.Add(2 * time.Minute)
+	// Asking again does not put the answer off.
+	now = now.Add(40 * time.Second)
+
+	want("a refusal still too early", "open", b, id, jobRun{admit: denial})
+
+	now = now.Add(30 * time.Second)
 
 	want("a refusal once it is over", "refused", b, id, jobRun{admit: denial})
 
@@ -128,6 +135,6 @@ func TestSubmitRefusalIsFinal(t *testing.T) {
 	// The process before this one may have begun the job.
 	s.started = now
 
-	b, id = job("before", now.Add(-time.Second))
+	b, id = job("before", now.Add(2*time.Minute)) // by a clock that is ahead
 	want("a refusal right after the start", "open", b, id, jobRun{admit: denial})
 }

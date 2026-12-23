@@ -102,11 +102,23 @@ type Status struct {
 	Role       string `json:"role"`
 	Revision   string `json:"revision,omitempty"`
 	Generation string `json:"generation"`
+	// Draining are the replaced generations that sessions or deliveries begun under
+	// them still use.
+	Draining []DrainingGeneration `json:"draining,omitempty"`
 	// UID is a local peer's user ID; Principal a remote peer's verified
 	// certificate names (M4.5 WP-2d). Exactly one is set.
 	UID         *uint32  `json:"uid,omitempty"`
 	Principal   string   `json:"principal,omitempty"`
 	Permissions []string `json:"permissions"`
+}
+
+// DrainingGeneration is a replaced configuration still in use. Overdue says that
+// core.drain_timeout is over.
+type DrainingGeneration struct {
+	Generation string    `json:"generation"`
+	Since      time.Time `json:"since"`
+	Users      int       `json:"users"`
+	Overdue    bool      `json:"overdue,omitempty"`
 }
 
 // Problem is every error body.

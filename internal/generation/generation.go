@@ -4,7 +4,11 @@
 // the replaced one closes once its last user released it.
 package generation
 
-import "sync"
+import (
+	"slices"
+	"sync"
+	"time"
+)
 
 // Pin is one generation in use.
 type Pin[T any] struct {
@@ -13,6 +17,7 @@ type Pin[T any] struct {
 
 	refs    int  // guarded by Set.mu
 	retired bool // guarded by Set.mu
+	since   time.Time
 	closed  bool // guarded by Set.mu
 }
 
@@ -24,6 +29,15 @@ type Set[T any] struct {
 	// down is set by Shutdown: a later Swap closes its value at once, so a
 	// reload that finishes during shutdown leaks nothing.
 	down bool
+	// old are the replaced generations still in use.
+	old []*Pin[T]
+}
+
+// Draining is a replaced generation that work begun under it still uses.
+type Draining struct {
+	ID    uint64
+	Since time.Time
+	Users int
 }
 
 // New starts a set with generation id; close runs once per generation
@@ -54,6 +68,11 @@ func (s *Set[T]) Release(p *Pin[T]) {
 	p.refs--
 	done := p.retired && p.refs == 0 && !p.closed
 	p.closed = p.closed || done
+
+	if done {
+		s.old = slices.DeleteFunc(s.old, func(o *Pin[T]) bool { return o == p })
+	}
+
 	s.mu.Unlock()
 
 	if done {
@@ -78,6 +97,19 @@ func (s *Set[T]) Swap(id uint64, v T) {
 	s.mu.Unlock()
 
 	s.retire(old)
+}
+
+// Draining lists the replaced generations still in use, oldest first.
+func (s *Set[T]) Draining() []Draining {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]Draining, len(s.old))
+	for i, p := range s.old {
+		out[i] = Draining{ID: p.ID, Since: p.since, Users: p.refs}
+	}
+
+	return out
 }
 
 // Current returns the active generation without pinning it.
@@ -108,9 +140,14 @@ func (s *Set[T]) retire(p *Pin[T]) {
 		return
 	}
 
-	p.retired = true
+	p.retired, p.since = true, time.Now()
 	done := p.refs == 0 && !p.closed
 	p.closed = p.closed || done
+
+	if !done {
+		s.old = append(s.old, p)
+	}
+
 	s.mu.Unlock()
 
 	if done {

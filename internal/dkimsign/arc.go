@@ -135,21 +135,27 @@ func (s *Signer) Seal(header []string, bodyHash []byte, results string, valid bo
 	return slices.Concat(seal, message, []byte(report)), nil
 }
 
-// foldResults breaks a results value after each semicolon outside a quoted string.
+// foldResults breaks a results value after each semicolon, and before a property
+// that would make the line long, never inside a quoted string.
 func foldResults(v string) string {
 	var b strings.Builder
 
-	quoted := false
+	quoted, width := false, 0
 
 	for i := range len(v) {
+		if v[i] == ' ' && !quoted && i > 0 && (v[i-1] == ';' || width > 60) {
+			b.WriteString("\r\n\t")
+
+			width = 8
+		}
+
+		if v[i] == '"' && (i == 0 || v[i-1] != '\\') {
+			quoted = !quoted
+		}
+
 		b.WriteByte(v[i])
 
-		switch {
-		case v[i] == '"' && (i == 0 || v[i-1] != '\\'):
-			quoted = !quoted
-		case v[i] == ';' && !quoted && i+1 < len(v) && v[i+1] == ' ':
-			b.WriteString("\r\n\t")
-		}
+		width++
 	}
 
 	return b.String()

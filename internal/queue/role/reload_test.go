@@ -94,6 +94,7 @@ func TestQueueLeavesClassified(t *testing.T) {
 	}
 	refused := []string{"core.instances/*/queue.store/"} // startView
 	unused := []string{
+		"core.max_generations", "core.reload_timeout", "core.drain_timeout", // read by the reload itself
 		"admin.manifest/", // held against a candidate before the role judges it
 		// Deliver's and receive's values the queue view carries.
 		"routing.routes/*/smtp.tls_", "routing.routes/*/smtp.auth/", "routing.routes/*/forwarding.srsmail/", "routing.routes/*/smtp.temporary_replies", "routing.routes/*/smtp.chunking", "routing.routes/*/smtp.connection_reuse/", "routing.routes/*/smtp.provenance/", "routing.routes/*/routing.allowed_networks", "routing.routes/*/smtp.spki_sha256", "routing.routes/*/smtp.policy_map_ref", "routing.routes/*/smtp.destination_limit_map_ref", "routing.routes/*/smtp.default_destination_limit_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipients_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.domain_map_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipient_service_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.route_allowlist_ref", "core.instances/*/smtpd.inbound_domains/*/smtpd.recipient_class",

@@ -91,6 +91,7 @@ func (r *reloader) control() *manage.Control[Candidate] {
 		},
 		Trusts: func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
 		Judge:  r.judge, Build: r.build,
+		Bounds: func(c Candidate) config.ReloadBounds { return manage.Bounds(c.Gen) },
 		Changed: func(_ uint64, err error) {
 			if r.o.Reloaded != nil {
 				r.o.Reloaded(err)
