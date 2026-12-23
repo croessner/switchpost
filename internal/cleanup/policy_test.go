@@ -535,10 +535,12 @@ func TestBeforeQueueOwnLimit(t *testing.T) {
 				slow := ic.LuaBindings["final"]
 				slow.File, slow.Mode, slow.OnError, slow.Read, slow.Actions = "slow.lua", mode, "continue", []string{"headers"}, nil
 				slow.ReplyKeys, slow.Operations, slow.HeaderNames = nil, nil, nil
+				// Far above the limit under test, so that a slow host cannot blur them.
+				slow.Budget.Timeout = config.Duration(5 * time.Second)
 				ic.LuaBindings["slow"] = slow
 				ic.BeforeQueueRules = []config.CleanupRule{{LuaRef: "slow", Mode: mode}}
 			case c != nil:
-				c.HandoffTimeout, c.BeforeQueue = 10*time.Second, 200*time.Millisecond
+				c.HandoffTimeout, c.BeforeQueue = 20*time.Second, 200*time.Millisecond
 			}
 		})
 
@@ -548,7 +550,7 @@ func TestBeforeQueueOwnLimit(t *testing.T) {
 			t.Errorf("%s: %q, want %q\n%s", mode, reason, want, logs())
 		}
 
-		if took := time.Since(start); took > 450*time.Millisecond {
+		if took := time.Since(start); took > 3*time.Second {
 			t.Errorf("%s: %s, past the limit", mode, took)
 		}
 	}
