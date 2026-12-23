@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
@@ -282,6 +283,22 @@ func (f *fakeConfig) Activate(_ context.Context, expected string) (ConfigPlan, e
 	return p, nil
 }
 
+func (f *fakeConfig) Prepare(ctx context.Context) (ConfigPlan, error) { return f.Check(ctx) }
+
+func (f *fakeConfig) Publish(ctx context.Context, expected, _ string) (ConfigPlan, error) {
+	return f.Activate(ctx, expected)
+}
+
+func (f *fakeConfig) Rollback(ctx context.Context, expected string) (ConfigPlan, error) {
+	return f.Activate(ctx, expected)
+}
+
+func (f *fakeConfig) Discard(context.Context) error { return nil }
+
+func (f *fakeConfig) Changes() []manage.ConfigChange {
+	return []manage.ConfigChange{{At: time.Unix(1700000000, 0).UTC(), Operation: "start", Outcome: "activated", Generation: "1"}}
+}
+
 func (h *harness) do(uid uint32, method, path string, body any) (int, []byte) {
 	h.t.Helper()
 
@@ -299,7 +316,7 @@ func (h *harness) do(uid uint32, method, path string, body any) (int, []byte) {
 
 	req := httptest.NewRequest(method, path, rd)
 	if uid != 0 {
-		req = req.WithContext(context.WithValue(req.Context(), uidKey{}, uid))
+		req = req.WithContext(manage.WithUID(req.Context(), uid))
 	}
 
 	w := httptest.NewRecorder()

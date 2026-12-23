@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/luareg"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/metrics"
 )
 
@@ -44,6 +45,10 @@ type RoleOptions struct {
 	Reloaded func(id uint64, err error)
 	// Activated is called with each activated candidate.
 	Activated func(Candidate)
+	// AdminRoles grant users rights on the role's management socket (M16.3);
+	// Audit receives its records past every logging.level.
+	AdminRoles map[string]config.AdminRole
+	Audit      *slog.Logger
 	// Metrics receives the role's metric families (M4.5 WP-4b).
 	Metrics *metrics.Registry
 }
@@ -164,23 +169,12 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 
 	o.Log.Info("cleanup role ready", "instance", o.Instance)
 
-	// The reload loop ends before the service closes its generation.
-	var reloads sync.WaitGroup
-	defer reloads.Wait()
-
-	if o.Reload != nil {
-		review, err := luahost.NewReviewer(o.Instance, ic, o.Gen, o.Log)
-		if err != nil {
-			return fmt.Errorf("cleanup: lua: %w", err)
-		}
-
-		r := &reloader{o: o, svc: svc, review: review}
-
-		reloads.Go(func() {
-			r.loop(ctx)
-			r.review.Close()
-		})
+	// The control ends before the service closes its generation.
+	stop, err := startControl(ctx, o, svc)
+	if err != nil {
+		return err
 	}
+	defer stop()
 
 	err = svc.Run(ctx, l)
 
@@ -189,100 +183,98 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 	return err
 }
 
-// reloader builds and activates candidates; the active generation stays
-// on any failure (POLICY "Preserve the last valid generation").
+// startControl serves SIGHUP and the role's management socket until ctx ends; stop
+// waits for both.
+func startControl(ctx context.Context, o RoleOptions, svc *Service) (stop func(), err error) {
+	if o.Reload == nil && len(o.AdminRoles) == 0 {
+		return func() {}, nil
+	}
+
+	review, err := luahost.NewReviewer(o.Instance, o.Config, o.Gen, o.Log)
+	if err != nil {
+		return nil, fmt.Errorf("cleanup: lua: %w", err)
+	}
+
+	r := &reloader{o: o, svc: svc, review: review}
+
+	var wg sync.WaitGroup
+
+	manage.Watch(ctx, &wg, manage.RoleOptions{Role: "cleanup", Instance: o.Instance, Directory: o.Config.RuntimeDirectory, Roles: o.AdminRoles, Log: o.Log, Audit: o.Audit}, r.control(), o.Reload, nil)
+
+	return func() {
+		wg.Wait()
+		r.review.Close()
+	}, nil
+}
+
+// reloader is the role's part of a configuration change (manage.Control); the
+// active generation stays on any failure (POLICY "Preserve the last valid
+// generation").
 type reloader struct {
-	o    RoleOptions
-	svc  *Service
-	next uint64
+	o   RoleOptions
+	svc *Service
 	// review runs the active generation's config.check bindings over a
 	// candidate (M7.1).
 	review *luahost.Reviewer
 }
 
-func (r *reloader) loop(ctx context.Context) {
-	r.next = 2
+func (r *reloader) control() *manage.Control[Candidate] {
+	var c *manage.Control[Candidate]
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.o.Reload:
-			err := r.reload(ctx)
-			if err == nil {
-				r.next++
+	c = manage.NewControl(manage.Loader[Candidate]{
+		Load: func() (Candidate, error) {
+			if r.o.Candidates == nil {
+				return Candidate{}, errors.New("no configuration source for reload")
 			}
 
-			id := r.svc.Generation()
-			if err != nil {
-				r.o.Log.Error("reload refused, keeping the active generation", "generation", id, "error", err)
-			} else {
-				r.o.Log.Info("reload activated", "generation", id)
+			return r.o.Candidates()
+		},
+		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
+		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
+			bound := fixedChanges(r.o.Config, n.Config)
+			// The scrape listener's TLS profile is outside the cleanup view
+			// but serves this process: a change to it needs a restart too.
+			if r.o.Gen != nil && n.Gen != nil && scrapeTLSChanged(r.o.Gen.ScrapeProfiles(), n.Gen.ScrapeProfiles()) {
+				bound = append(bound, "prometheus.tls_profile_ref")
 			}
 
-			if r.o.Reloaded != nil {
-				r.o.Reloaded(id, err)
-			}
-		}
-	}
+			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "cleanup", r.o.Instance, bound), nil
+		},
+		Build: r.build, Changed: r.o.Reloaded,
+	}, Candidate{Config: r.o.Config, Gen: r.o.Gen, LogLevel: manage.LogLevel(r.o.Gen, "cleanup")}, r.o.Log)
+
+	return c
 }
 
-func (r *reloader) reload(ctx context.Context) error {
-	if r.o.Candidates == nil {
-		return errors.New("no configuration source for reload")
-	}
-
-	c, err := r.o.Candidates()
-	if err != nil {
-		return err
-	}
-
-	bound := fixedChanges(r.o.Config, c.Config)
-	// Restart-class values compare with the start generation, not the
-	// active one: only a restart can change them.
-	if r.o.Gen != nil && c.Gen != nil {
-		bound = append(bound, config.RestartChanges(r.o.Gen, c.Gen, "cleanup", r.o.Instance)...)
-
-		// The scrape listener's TLS profile is outside the cleanup view
-		// but serves this process: a change to it needs a restart too.
-		if scrapeTLSChanged(r.o.Gen.ScrapeProfiles(), c.Gen.ScrapeProfiles()) {
-			bound = append(bound, "prometheus.tls_profile_ref")
-		}
-	}
-
-	if len(bound) > 0 {
-		slices.Sort(bound)
-
-		return fmt.Errorf("changes need a restart: %s", strings.Join(slices.Compact(bound), ", "))
-	}
-
+func (r *reloader) build(ctx context.Context, c Candidate, id uint64) (*manage.Ready, error) {
 	review, err := r.review.Next(ctx, c.Config, c.Gen, r.svc.Generation())
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	rt, err := luahost.Open(r.o.Instance, c.Config, nil, luareg.RoleCleanup)
 	if err != nil {
 		review.Close()
 
-		return fmt.Errorf("cleanup: %w", err)
+		return nil, fmt.Errorf("cleanup: %w", err)
 	}
 
 	policy := NewPolicy(c.Config, rt, r.o.Log)
-	if policy == nil {
-		rt.Close()
-	}
 
-	r.svc.Activate(Update{ID: r.next, Policy: policy, MaxRecipients: int(c.Config.MaxFinalRecipient), StagingMax: c.Config.Staging.MaxBytes, Handoff: c.Config.HandoffTimeout.Std(), BeforeQueue: c.Config.Timeouts.BeforeQueue.Std()})
+	return &manage.Ready{Drop: func() { review.Close(); rt.Close() }, Publish: func() {
+		if policy == nil {
+			rt.Close()
+		}
 
-	r.review.Close()
-	r.review = review
+		r.svc.Activate(Update{ID: id, Policy: policy, MaxRecipients: int(c.Config.MaxFinalRecipient), StagingMax: c.Config.Staging.MaxBytes, Handoff: c.Config.HandoffTimeout.Std(), BeforeQueue: c.Config.Timeouts.BeforeQueue.Std()})
 
-	if r.o.Activated != nil {
-		r.o.Activated(c)
-	}
+		r.review.Close()
+		r.review = review
 
-	return nil
+		if r.o.Activated != nil {
+			r.o.Activated(c)
+		}
+	}}, nil
 }
 
 // fixedChanges lists values the running service cannot take over although

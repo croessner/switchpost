@@ -3490,3 +3490,29 @@ func TestPostgreSQLReserve(t *testing.T) {
 		t.Errorf("all reserved: %v", d)
 	}
 }
+
+// TestRevision (M16.1): the same settings have the same revision however they are
+// written, and any other setting has another one.
+func TestRevision(t *testing.T) {
+	fx := submissionConfig(t, t.TempDir())
+
+	rev := func(text string) string {
+		t.Helper()
+
+		g, d := compileString(text)
+		if g == nil || d.HasErrors() {
+			t.Fatal(d)
+		}
+
+		return g.Revision()
+	}
+
+	one := rev(fx)
+	if len(one) != 12 || rev("# a comment\n"+fx) != one {
+		t.Errorf("revision %s", one)
+	}
+
+	if rev(strings.Replace(fx, "    smtpd.inbound_domains:\n", "    core.soft_bounce: true\n    smtpd.inbound_domains:\n", 1)) == one {
+		t.Error("another setting, the same revision")
+	}
+}

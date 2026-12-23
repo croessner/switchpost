@@ -79,6 +79,7 @@ func (a *run) evidence(route Route, t *target, conn net.Conn, ct *smtp.ClientTLS
 	port, source := endpoints(conn)
 	add("port", port)
 	add("source", source)
+	add("config", a.g.revision)
 
 	return b.String()
 }

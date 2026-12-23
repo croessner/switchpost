@@ -3,17 +3,12 @@
 package role
 
 import (
-	"context"
-	"errors"
-	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
-	"github.com/croessner/switchpost/internal/queue/admin"
-	"github.com/croessner/switchpost/internal/queue/service"
 )
 
 // TestStartView (M4.5 WP-1): the values the queue role builds at start
@@ -125,65 +120,5 @@ func TestQueueLeavesClassified(t *testing.T) {
 		if !in(refused, l.Path) && !in(unused, l.Path) {
 			t.Errorf("%s (%s) is not classified for the queue reload", l.Path, l.Reload)
 		}
-	}
-}
-
-// A check gives up with its caller while the candidate is still loading,
-// and an activation planned against another generation is refused before
-// the candidate is read.
-func TestReloadCalls(t *testing.T) {
-	release := make(chan struct{})
-	loads := make(chan struct{}, 4)
-	o := Options{Log: slog.New(slog.DiscardHandler), Gen: &config.Generation{}, Candidates: func() (Candidate, error) {
-		loads <- struct{}{}
-
-		<-release
-
-		return Candidate{}, errors.New("synthetic candidate")
-	}}
-
-	r := newReloader(o, nil, service.Reports{})
-	r.generation = func() uint64 { return 1 }
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-
-		r.loop(ctx)
-	}()
-
-	cctx, ccancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer ccancel()
-
-	if _, err := r.call(cctx, ctx, true, ""); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, admin.ErrReloaderBusy) {
-		t.Fatalf("check while the candidate loads: %v", err)
-	}
-
-	<-loads
-	close(release)
-
-	if _, err := r.call(t.Context(), ctx, false, "7"); !errors.Is(err, admin.ErrStaleGeneration) {
-		t.Fatalf("stale activation: %v", err)
-	}
-
-	select {
-	case <-loads:
-		t.Fatal("a stale activation read the candidate")
-	default:
-	}
-
-	if _, err := r.call(t.Context(), ctx, false, "1"); err == nil || !strings.Contains(err.Error(), "synthetic candidate") {
-		t.Fatalf("activation: %v", err)
-	}
-
-	cancel()
-	<-done
-
-	if _, err := r.call(t.Context(), ctx, true, ""); !errors.Is(err, admin.ErrReloaderBusy) {
-		t.Fatalf("a call after the stop: %v", err)
 	}
 }

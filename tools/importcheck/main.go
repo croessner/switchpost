@@ -49,8 +49,9 @@ var shared = []string{"internal/buildinfo", "internal/cli", "internal/clock", "i
 var thirdParty = map[string][]string{
 	"cmd": {"github.com/spf13/cobra"},
 	// The generated command reference reads the flag sets.
-	"internal/cli":     {"github.com/spf13/cobra", "github.com/spf13/pflag"},
-	"internal/yamlsrc": {"go.yaml.in/yaml/v4"},
+	"internal/cli":       {"github.com/spf13/cobra", "github.com/spf13/pflag"},
+	"internal/managecli": {"github.com/spf13/cobra"},
+	"internal/yamlsrc":   {"go.yaml.in/yaml/v4"},
 	// Only the Lua VM wrapper, run by switchpost-lua alone, imports the
 	// interpreter (ARCHITECTURE "Isolation and failure contract").
 	"internal/luavm":     {"github.com/yuin/gopher-lua", "github.com/yuin/gopher-lua/parse"},
@@ -109,11 +110,11 @@ var testOnly = []string{"internal/queue/storetest", "internal/testpki", "interna
 // import (prefixes, relative to the module). Roles absent from the
 // repository are reported as not applicable.
 var allowed = map[string][]string{
-	"receive": {"internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/mailobj", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
+	"receive": {"internal/manage", "internal/managecli", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/receive", "internal/copygrant", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/nauthilus", "internal/hooks", "internal/hookhost", "internal/mailobj", "internal/credfile", "internal/luaapi", "internal/luahost", "smtp"},
 	// A Lua host resolves the scripts' map lookups (internal/lookup).
-	"cleanup": {"internal/diskfree", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
-	"queue":   {"internal/diskfree", "internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
-	"deliver": {"internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/mailobj", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
+	"cleanup": {"internal/manage", "internal/managecli", "internal/diskfree", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/credfile", "internal/cleanup", "internal/ipc", "internal/luaapi", "internal/luahost", "internal/lookup"},
+	"queue":   {"internal/manage", "internal/managecli", "internal/diskfree", "internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/queue", "internal/dkim2", "internal/ipc", "internal/credfile", "internal/metrics", "internal/luaapi", "internal/luahost", "internal/lookup"},
+	"deliver": {"internal/manage", "internal/managecli", "internal/pgpool", "internal/lmdb", "internal/scrape", "internal/timing", "internal/metrics", "internal/deliver", "internal/clientcreds", "internal/relay", "internal/dkim2", "internal/ipc", "internal/hooks", "internal/hookhost", "internal/mailobj", "internal/credfile", "internal/lookup", "internal/lookupconn", "internal/dnsres", "internal/dnssec", "internal/dnsprofile", "internal/dane", "internal/mtasts", "internal/tlsrpt", "internal/luaapi", "internal/luahost", "smtp"},
 	"lua":     {"internal/luaapi", "internal/luavm"},
 	"tlsrpt":  {"internal/pgpool", "internal/dkimsign", "internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnssec", "internal/dnsprofile"},
 	"lookup":  {"internal/pgpool", "internal/lookuphelper", "internal/credfile", "internal/ipc"},

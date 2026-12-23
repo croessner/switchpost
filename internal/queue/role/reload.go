@@ -16,6 +16,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/luahost"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/queue/admin"
 	"github.com/croessner/switchpost/internal/queue/service"
 )
@@ -26,8 +27,8 @@ type Candidate struct {
 	Gen    *config.Generation
 }
 
-// reloader applies candidates on SIGHUP and on the management API's
-// requests, one at a time; a failed reload keeps the active values.
+// reloader is the queue role's part of a configuration change (manage.Control); a
+// failed one keeps the active values.
 type reloader struct {
 	o      Options
 	svc    *service.Service
@@ -36,15 +37,10 @@ type reloader struct {
 	// cur is the active generation, the base of the live changes a plan
 	// lists.
 	cur *config.Generation
-	// activated counts an activation; nil counts none.
-	activated func()
 	// admission learns of a change of the overload state (M15.1).
 	admission func(service.Admission, int64)
 	// generation reports the active generation's sequence number.
 	generation func() uint64
-	// requests carries the management API's check and activate calls
-	// (M4.5 WP-2b).
-	requests chan reloadRequest
 	// lua holds the active generation's config.check and ops.explain
 	// runtime (M4.5 WP-3); nil runs none.
 	lua *luaHolder
@@ -53,157 +49,113 @@ type reloader struct {
 	digests map[string]string
 }
 
-// reloadRequest is one management call; dry only plans.
-type reloadRequest struct {
-	ctx context.Context
-	dry bool
-	// expected, for an activation, is the generation the plan was made
-	// against.
-	expected string
-	reply    chan reloadAnswer
-}
-
-type reloadAnswer struct {
-	plan admin.ConfigPlan
-	err  error
-}
-
 func newReloader(o Options, svc *service.Service, base service.Reports) *reloader {
-	return &reloader{o: o, svc: svc, base: base, cur: o.Gen, requests: make(chan reloadRequest)}
+	return &reloader{
+		o: o, svc: svc, base: base, cur: o.Gen, generation: func() uint64 { return 1 },
+		active: startView(o.Config, o.Routes, o.Profiles, o.Quotas), digests: luahost.Digests(o.Config),
+	}
 }
 
-func (r *reloader) loop(ctx context.Context) {
-	r.active = startView(r.o.Config, r.o.Routes, r.o.Profiles, r.o.Quotas)
-	r.digests = luahost.Digests(r.o.Config)
+// started is the configuration the role runs from its start, to which a rollback
+// may return.
+func started(o Options) Candidate {
+	if o.Gen == nil {
+		return Candidate{}
+	}
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.o.Reload:
-			_, err := r.reload(ctx, false)
-			r.logged(err)
-		case req := <-r.requests:
-			if !req.dry && r.generation != nil && req.expected != strconv.FormatUint(r.generation(), 10) {
-				req.reply <- reloadAnswer{plan: admin.ConfigPlan{Generation: strconv.FormatUint(r.generation(), 10), Changed: []string{}, Restart: []string{}}, err: admin.ErrStaleGeneration}
+	return Candidate{Config: o.Gen.View("queue"), Gen: o.Gen}
+}
 
-				continue
+// control serves SIGHUP and the management API over r.
+func (r *reloader) control() *manage.Control[Candidate] {
+	c := manage.NewControl(manage.Loader[Candidate]{
+		Load: func() (Candidate, error) {
+			if r.o.Candidates == nil || r.o.Gen == nil {
+				return Candidate{}, errors.New("no configuration source for reload")
 			}
 
-			// A stop of the role also stops an API request before it
-			// activates, as for SIGHUP.
-			rctx, cancel := context.WithCancel(req.ctx)
-			stop := context.AfterFunc(ctx, cancel)
-			plan, err := r.reload(rctx, req.dry)
-
-			stop()
-			cancel()
-
-			if !req.dry {
-				r.logged(err)
+			return r.o.Candidates()
+		},
+		Revision: func(c Candidate) string {
+			if c.Gen == nil {
+				return ""
 			}
 
-			req.reply <- reloadAnswer{plan: plan, err: err}
-		}
-	}
+			return c.Gen.Revision()
+		},
+		Judge: r.judge, Build: r.build,
+		Changed: func(_ uint64, err error) {
+			if r.o.Reloaded != nil {
+				r.o.Reloaded(err)
+			}
+		},
+	}, started(r.o), r.o.Log)
+	r.generation = c.Generation
+
+	return c
 }
 
-func (r *reloader) logged(err error) {
-	if err != nil {
-		r.o.Log.Error("reload refused, keeping the active generation", "error", err)
-	} else {
-		r.o.Log.Info("reload activated")
-	}
-
-	if r.o.Reloaded != nil {
-		r.o.Reloaded(err)
-	}
-}
-
-// call hands a request to the loop and waits for its answer; ctx bounds
-// the wait, and a stop of the loop answers unavailable.
-func (r *reloader) call(ctx, stop context.Context, dry bool, expected string) (admin.ConfigPlan, error) {
-	req := reloadRequest{ctx: ctx, dry: dry, expected: expected, reply: make(chan reloadAnswer, 1)}
-
-	select {
-	case r.requests <- req:
-	case <-ctx.Done():
-		return admin.ConfigPlan{}, fmt.Errorf("%w: %w", admin.ErrReloaderBusy, ctx.Err())
-	case <-stop.Done():
-		return admin.ConfigPlan{}, fmt.Errorf("%w: queue manager stopping", admin.ErrReloaderBusy)
-	}
-
-	// An activation, once taken, is waited for to its outcome; a check
-	// gives up with its caller, and its buffered answer is dropped.
-	if !dry {
-		a := <-req.reply
-
-		return a.plan, a.err
-	}
-
-	select {
-	case a := <-req.reply:
-		return a.plan, a.err
-	case <-ctx.Done():
-		return admin.ConfigPlan{}, fmt.Errorf("%w: %w", admin.ErrReloaderBusy, ctx.Err())
-	case <-stop.Done():
-		return admin.ConfigPlan{}, fmt.Errorf("%w: queue manager stopping", admin.ErrReloaderBusy)
-	}
-}
-
-// reload plans the candidate and, unless dry, activates it. The plan
-// lists the paths of the queue view that differ from the active
-// generation and the values that need a restart; any of the latter
-// refuses the activation.
-func (r *reloader) reload(ctx context.Context, dry bool) (admin.ConfigPlan, error) {
-	plan := admin.ConfigPlan{Changed: []string{}, Restart: []string{}}
-	if r.generation != nil {
-		plan.Generation = strconv.FormatUint(r.generation(), 10)
-	}
-
-	if r.o.Candidates == nil || r.o.Gen == nil {
-		return plan, errors.New("no configuration source for reload")
-	}
-
-	c, err := r.o.Candidates()
-	if err != nil {
-		return plan, err
-	}
+// judge plans the candidate: the paths of the queue view that differ from the
+// active generation, the values that need a restart, and what the active
+// generation's own checks find.
+func (r *reloader) judge(ctx context.Context, c Candidate) (admin.ConfigPlan, error) {
+	plan := admin.ConfigPlan{Generation: strconv.FormatUint(r.generation(), 10)}
 
 	ic, ok := c.Config.Instances[r.o.Instance]
 	if !ok || c.Gen == nil {
 		return plan, errors.New("queue: unknown instance")
 	}
 
-	next := r.plan(&plan, c, ic)
+	r.plan(&plan, c, ic)
 
 	if len(plan.Restart) > 0 {
-		return plan, fmt.Errorf("changes need a restart of the queue role: %s", strings.Join(plan.Restart, ", "))
+		return plan, nil
 	}
 
-	digests := luahost.Digests(ic)
-
-	if err := r.review(ctx, c, digests, &plan); err != nil {
+	if err := r.review(ctx, c, luahost.Digests(ic), &plan); err != nil {
 		return plan, err
+	}
+
+	if ic.TemplateRef != "" && template(ic.TemplateRef, c.Config.DSNTemplates) == nil {
+		return plan, fmt.Errorf("dsn.template_ref %q names no dsn.templates entry", ic.TemplateRef)
+	}
+
+	return plan, nil
+}
+
+// build starts the candidate's own Lua bindings; a script that cannot start
+// refuses it.
+func (r *reloader) build(_ context.Context, c Candidate, _ uint64) (*manage.Ready, error) {
+	ic := c.Config.Instances[r.o.Instance]
+
+	lg, err := openLuaGen(r.o.Instance, ic)
+	if err != nil {
+		return nil, fmt.Errorf("lua: %w", err)
 	}
 
 	reports := r.base
 	liveReports(&reports, ic, c.Config.DSNTemplates)
 
-	if ic.TemplateRef != "" && reports.Template == nil {
-		return plan, fmt.Errorf("dsn.template_ref %q names no dsn.templates entry", ic.TemplateRef)
+	closeLua := func() {
+		if lg != nil {
+			lg.rt.Close()
+		}
 	}
 
-	if dry {
-		return plan, nil
-	}
+	return &manage.Ready{Drop: closeLua, Publish: func() {
+		r.svc.Reload(service.Live{SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Reports: &reports, Classes: classLimits(ic), Overload: overload(ic, r.admission)})
+		r.active, r.cur, r.digests = startView(ic, c.Config.Routes, c.Config.PostgreSQL, c.Config.InboundRateLimits), c.Gen, luahost.Digests(ic)
 
-	plan, err = r.activate(ctx, c, ic, next, reports, plan)
-	if err == nil {
-		r.digests = digests
-	}
+		if r.lua != nil {
+			r.lua.swap(lg)
+		} else {
+			closeLua()
+		}
 
-	return plan, err
+		if r.o.Activated != nil {
+			r.o.Activated(c)
+		}
+	}}, nil
 }
 
 // review runs the active generation's config.check bindings over the
@@ -218,61 +170,8 @@ func (r *reloader) review(ctx context.Context, c Candidate, digests map[string]s
 	return err
 }
 
-// activate starts the candidate's Lua runtime and makes c the active
-// generation.
-func (r *reloader) activate(ctx context.Context, c Candidate, ic config.Instance, next map[string]any, reports service.Reports, plan admin.ConfigPlan) (admin.ConfigPlan, error) {
-	// A stop during the compile activates nothing.
-	if err := ctx.Err(); err != nil {
-		return plan, err
-	}
-
-	// The candidate's own bindings start before it activates; a script
-	// that cannot start refuses the candidate.
-	lg, err := openLuaGen(r.o.Instance, ic)
-	if err != nil {
-		return plan, fmt.Errorf("lua: %w", err)
-	}
-
-	// Starting workers takes time of its own: a stop or an expired
-	// request meanwhile activates nothing.
-	if err := ctx.Err(); err != nil {
-		if lg != nil {
-			lg.rt.Close()
-		}
-
-		return plan, err
-	}
-
-	r.svc.Reload(service.Live{SoftBounce: ic.SoftBounce, DSNMaxAge: ic.Retry.DSNMaxAge.Std(), Reports: &reports, Classes: classLimits(ic), Overload: overload(ic, r.admission)})
-	r.active, r.cur = next, c.Gen
-
-	switch {
-	case r.lua != nil:
-		r.lua.swap(lg)
-	case lg != nil:
-		lg.rt.Close()
-	}
-
-	if r.activated != nil {
-		r.activated()
-	}
-
-	if r.generation != nil {
-		plan.Generation = strconv.FormatUint(r.generation(), 10)
-	}
-
-	plan.Activated = true
-
-	if r.o.Activated != nil {
-		r.o.Activated(c)
-	}
-
-	return plan, nil
-}
-
-// plan fills the restart reasons and changed paths of candidate c and
-// returns its start view.
-func (r *reloader) plan(plan *admin.ConfigPlan, c Candidate, ic config.Instance) map[string]any {
+// plan fills the restart reasons and changed paths of candidate c.
+func (r *reloader) plan(plan *admin.ConfigPlan, c Candidate, ic config.Instance) {
 	// Restart-class values compare with the start generation; the values
 	// the role builds once at start compare with the active ones.
 	bound := slices.DeleteFunc(config.RestartChanges(r.o.Gen, c.Gen, "queue", r.o.Instance), r.foreign)
@@ -290,8 +189,6 @@ func (r *reloader) plan(plan *admin.ConfigPlan, c Candidate, ic config.Instance)
 	if r.cur != nil {
 		plan.Changed = append(plan.Changed, slices.DeleteFunc(config.Changes(r.cur, c.Gen, "queue", r.o.Instance), r.foreign)...)
 	}
-
-	return next
 }
 
 // foreign reports a path of the queue view that this instance does not

@@ -3,141 +3,136 @@ package deliver
 import (
 	"context"
 	"errors"
-	"fmt"
-	"slices"
-	"strings"
 	"time"
 
-	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/luahost"
+	"github.com/croessner/switchpost/internal/manage"
 )
 
-// reloader builds and activates candidates; the active generation stays
-// on any failure (POLICY "Preserve the last valid generation").
+// reloader is the role's part of a configuration change (manage.Control); the
+// active generation stays on any failure (POLICY "Preserve the last valid
+// generation").
 type reloader struct {
 	o       RoleOptions
 	svc     *Service
 	budgets *Budgets
 	// active are the routes of the active generation.
 	active map[string]Route
-	next   uint64
 	// review runs the active generation's config.check bindings over a
 	// candidate (M7.1).
 	review *luahost.Reviewer
 }
 
-func (r *reloader) loop(ctx context.Context) {
-	r.next = 2
+func (r *reloader) control() *manage.Control[Candidate] {
+	var c *manage.Control[Candidate]
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.o.Reload:
-			err := r.reload(ctx)
-			if err == nil {
-				r.next++
+	c = manage.NewControl(manage.Loader[Candidate]{
+		Load: func() (Candidate, error) {
+			if r.o.Candidates == nil {
+				return Candidate{}, errors.New("no configuration source for reload")
 			}
 
-			id := r.svc.Generation()
+			return r.o.Candidates()
+		},
+		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
+		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
+			routes, bound, err := r.routes(n)
+			closeRelays(routes)
+
 			if err != nil {
-				r.o.Log.Error("reload refused, keeping the active generation", "generation", id, "error", err)
-			} else {
-				r.o.Log.Info("reload activated", "generation", id)
+				return manage.ConfigPlan{}, err
 			}
 
-			if r.o.Reloaded != nil {
-				r.o.Reloaded(id, err)
-			}
-		}
-	}
+			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "deliver", r.o.Instance, bound), nil
+		},
+		Build: r.build, Changed: r.o.Reloaded,
+	}, Candidate{Config: r.o.Config, Gen: r.o.Gen, LogLevel: r.o.Config.LogLevel}, r.o.Log)
+
+	return c
 }
 
-func (r *reloader) reload(ctx context.Context) error {
-	if r.o.Candidates == nil {
-		return errors.New("no configuration source for reload")
-	}
-
-	c, err := r.o.Candidates()
-	if err != nil {
-		return err
-	}
-
+// routes builds the candidate's routes and names what of them the running role
+// cannot take over.
+func (r *reloader) routes(c Candidate) (map[string]Route, []string, error) {
 	ic, ok := c.Config.Instances[r.o.Instance]
 	if !ok {
-		return errors.New("deliver: unknown instance")
-	}
-
-	var bound []string
-	// Restart-class values compare with the start generation, not the
-	// active one: only a restart can change them.
-	if r.o.Gen != nil && c.Gen != nil {
-		bound = config.RestartChanges(r.o.Gen, c.Gen, "deliver", r.o.Instance)
+		return nil, nil, errors.New("deliver: unknown instance")
 	}
 
 	routes, err := buildRoutes(c.Config, ic, r.svc.cfg.RelayGate)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-
-	active := false
-
-	defer func() {
-		if !active {
-			closeRelays(routes)
-		}
-	}()
 
 	horizon, err := routeLimits(c.Config, ic, routes)
 	if err != nil {
-		return err
+		return routes, nil, err
 	}
 
-	bound = append(bound, sharedChanges(r.active, routes)...)
-	bound = append(bound, shareBudgets(r.active, routes)...)
+	bound := append(sharedChanges(r.active, routes), shareBudgets(r.active, routes)...)
 
 	if horizon > r.horizon() {
 		bound = append(bound, "smtp.destination_limit_map (a window beyond the open egress budgets)")
 	}
 
-	if len(bound) > 0 {
-		slices.Sort(bound)
+	return routes, bound, nil
+}
 
-		return fmt.Errorf("changes need a restart: %s", strings.Join(slices.Compact(bound), ", "))
+func (r *reloader) build(ctx context.Context, c Candidate, id uint64) (*manage.Ready, error) {
+	// Judged just before: nothing here is bound to a restart.
+	routes, _, err := r.routes(c)
+	if err != nil {
+		closeRelays(routes)
+
+		return nil, err
 	}
+
+	ic := c.Config.Instances[r.o.Instance]
 
 	review, err := r.review.Next(ctx, ic, c.Gen, r.svc.Generation())
 	if err != nil {
-		return err
+		closeRelays(routes)
+
+		return nil, err
 	}
 
 	regs, err := openHooks(ic, c.Config.TLS)
 	if err != nil {
+		closeRelays(routes)
 		review.Close()
 
-		return err
+		return nil, err
 	}
 
 	plan, err := openPlans(r.o.Instance, ic, c.Config.Routes, c.Config.TLS, r.o.Log)
 	if err != nil {
+		closeRelays(routes)
 		closeHooks(0, gen{hooks: regs})
 		review.Close()
 
-		return err
+		return nil, err
 	}
 
-	r.svc.cfg.Telemetry.prime(routes)
-	r.svc.Activate(Update{ID: r.next, Routes: routes, Selection: plan.sel, Senders: plan.senders, Maps: plan.maps, LimitMaps: plan.limits, Policies: plan.policies, Profiles: plan.profiles, Hooks: regs, LocalName: localName(ic), Timeouts: ic.SMTPTimeouts, Lua: plan.lua})
-	r.active, active = routes, true
+	next := gen{routes: routes, hooks: regs, maps: plan.maps, lua: plan.lua}
 
-	r.review.Close()
-	r.review = review
+	return &manage.Ready{
+		Drop: func() {
+			closeHooks(id, next)
+			review.Close()
+		},
+		Publish: func() {
+			r.svc.cfg.Telemetry.prime(routes)
+			r.svc.Activate(Update{ID: id, Routes: routes, Selection: plan.sel, Senders: plan.senders, Maps: plan.maps, LimitMaps: plan.limits, Policies: plan.policies, Profiles: plan.profiles, Hooks: regs, LocalName: localName(ic), Timeouts: ic.SMTPTimeouts, Lua: plan.lua, Revision: manage.Revision(c.Gen), Instance: ic})
+			r.active = routes
 
-	if r.o.Activated != nil {
-		r.o.Activated(c)
-	}
+			r.review.Close()
+			r.review = review
 
-	return nil
+			if r.o.Activated != nil {
+				r.o.Activated(c)
+			}
+		},
+	}, nil
 }
 
 // horizon is the longest window the open egress budgets keep.

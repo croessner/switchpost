@@ -3,7 +3,11 @@
 package e2e
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -213,5 +217,134 @@ func TestQueueReload(t *testing.T) {
 
 	if d := e.lmtp.wait(t, 2)[1]; !strings.Contains(d.data, "Subject: Zustellung fehlgeschlagen\r\n") {
 		t.Fatalf("report after refusals:\n%s", d.data)
+	}
+}
+
+// TestConfigSteps (M16.3): every role prepares, publishes and rolls back a
+// configuration through its own management socket, with one revision for all of
+// them; a candidate that needs a restart is refused, and a map answers as the
+// active generation has it.
+func TestConfigSteps(t *testing.T) {
+	const users = "    lookup.maps:\n      users:\n        lookup.type: static\n        lookup.entries:\n          \"user@example.test\": \"one\"\n"
+
+	e := startConfig(t, "1m", func(cfg, _ string) string {
+		return strings.Replace(cfg, `    core.hostname: "mx.example.test"`+"\n", `    core.hostname: "mx.example.test"`+"\n"+users, 1) +
+			fmt.Sprintf("admin.roles:\n  ops:\n    admin.permissions: [inspect, simulate, activate]\n    admin.users: [\"%d\"]\n", os.Getuid())
+	})
+	e.dialWhenReady()
+
+	first, err := os.ReadFile(e.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := &desk{t: t, bin: build(t), config: e.config}
+	one := d.revision()
+
+	e.writeConfig(t, strings.Replace(string(first), `"one"`, `"two"`, 1))
+	d.all("config-prepare")
+
+	if got := d.revision(); got != one {
+		t.Errorf("prepared configuration is active: %s", got)
+	}
+
+	two := fmt.Sprint(d.must("receive", "config-check")["revision"])
+
+	// What is on disk by now has no part in it.
+	e.writeConfig(t, strings.Replace(string(first), `"one"`, `"three"`, 1))
+	d.all("activate", "--revision", two, "--generation", "1", "--reason", "rollout")
+
+	if got := d.revision(); got != two || got == one {
+		t.Errorf("revision %s after the rollout of %s", got, two)
+	}
+
+	d.entry("two")
+	d.all("rollback", "--generation", "2", "--reason", "back again")
+	d.entry("one")
+
+	if got := d.revision(); got != one {
+		t.Errorf("revision %s after the rollback to %s", got, one)
+	}
+
+	e.writeConfig(t, strings.Replace(string(first), "core.runtime_directory: \"", "core.runtime_directory: \"/tmp/other", 1))
+
+	socket := []string{"--socket", filepath.Join(e.dir, "run", "admin-receive.sock")}
+	if _, err := d.ask("receive", append([]string{"config-prepare"}, socket...)...); err == nil || !strings.Contains(err.Error(), "need a restart: core.instances/mx1/core.runtime_directory") {
+		t.Errorf("a candidate that needs a restart: %v", err)
+	}
+
+	expect(t, e.sendTo(t, "user@example.test", "still serving"), "250 ")
+
+	h, err := d.ask("receive", append([]string{"config-history"}, socket...)...)
+	if text := fmt.Sprint(h); err != nil || !strings.Contains(text, "generation:3") || !strings.Contains(text, "reason:rollout") || !strings.Contains(text, "outcome:refused") {
+		t.Errorf("history: %v\n%s", err, text)
+	}
+}
+
+// desk asks the roles of an instance through their programs.
+type desk struct {
+	t           *testing.T
+	bin, config string
+}
+
+func (d *desk) ask(role string, args ...string) (map[string]any, error) {
+	d.t.Helper()
+
+	args = append([]string{"admin"}, append(args, "--config", d.config, "--instance", "mx1", "--json")...)
+
+	var errOut strings.Builder
+
+	cmd := exec.Command(filepath.Join(d.bin, "switchpost-"+role), args...)
+	cmd.Stderr = &errOut
+
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s %v: %w: %s", role, args, err, errOut.String())
+	}
+
+	var v map[string]any
+
+	return v, json.Unmarshal(out, &v)
+}
+
+func (d *desk) must(role string, args ...string) map[string]any {
+	d.t.Helper()
+
+	v, err := d.ask(role, args...)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+
+	return v
+}
+
+func (d *desk) all(args ...string) {
+	d.t.Helper()
+
+	for _, r := range roles {
+		d.must(r, args...)
+	}
+}
+
+// revision is the one that every role runs.
+func (d *desk) revision() string {
+	d.t.Helper()
+
+	one := fmt.Sprint(d.must("queue", "status")["revision"])
+
+	for _, r := range roles {
+		if got := fmt.Sprint(d.must(r, "status")["revision"]); got != one || len(got) != 12 {
+			d.t.Fatalf("%s runs revision %s, the queue %s", r, got, one)
+		}
+	}
+
+	return one
+}
+
+func (d *desk) entry(want string) {
+	d.t.Helper()
+
+	if v := d.must("receive", "map", "users", "user@example.test"); fmt.Sprint(v["values"]) != "["+want+"]" || v["live"] != false {
+		d.t.Errorf("map: %v, want %s", v, want)
 	}
 }

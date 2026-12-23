@@ -26,6 +26,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/lookup"
 	"github.com/croessner/switchpost/internal/lookupconn"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/internal/worker"
 	"github.com/croessner/switchpost/smtp"
@@ -119,8 +120,12 @@ type Route struct {
 
 // Config configures the deliver service.
 type Config struct {
-	Instance    string
-	Generation  string
+	Instance   string
+	Generation string
+	// Revision is config.Generation.Revision, recorded with each attempt.
+	Revision string
+	// Active is the instance's configuration at the start.
+	Active      config.Instance
 	QueueSocket string
 	// QueueUID is the user that must serve QueueSocket.
 	QueueUID  uint32
@@ -207,6 +212,9 @@ type gen struct {
 	// policies are the TLS policy maps, tlsProfiles what they name (M12.2).
 	policies    map[string]lookup.Map
 	tlsProfiles map[string]tlsProfile
+	// revision names the configuration in each attempt's record (M16.1).
+	revision string
+	instance config.Instance // whose maps an operator may ask
 }
 
 // Update is a reload's part for the deliver service.
@@ -223,11 +231,25 @@ type Update struct {
 	LocalName string
 	Timeouts  config.SMTPTimeouts
 	Lua       *luaStages
+	Revision  string
+	Instance  config.Instance
 }
 
 // Activate makes u the generation of new attempts.
 func (s *Service) Activate(u Update) {
-	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, senders: u.Senders, maps: u.Maps, limits: u.LimitMaps, policies: u.Policies, tlsProfiles: u.Profiles, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua})
+	s.gens.Swap(u.ID, gen{routes: u.Routes, selection: u.Selection, senders: u.Senders, maps: u.Maps, limits: u.LimitMaps, policies: u.Policies, tlsProfiles: u.Profiles, hooks: u.Hooks, local: u.LocalName, timeouts: u.Timeouts, lua: u.Lua, revision: u.Revision, instance: u.Instance})
+}
+
+// askMap answers an operator's question to a map of the active generation.
+func (s *Service) askMap(ctx context.Context, name, key string) (manage.MapAnswer, bool) {
+	pin := s.gens.Acquire()
+	defer s.gens.Release(pin)
+
+	g := pin.Value
+
+	res, live, ok := g.maps.Query(ctx, g.instance, name, key)
+
+	return manage.Answered(res, live), ok
 }
 
 // Generation is the id of the active generation.
@@ -319,7 +341,7 @@ func New(cfg Config) *Service {
 	}
 
 	s.cfg, s.links, s.hosts = cfg, newLinks(cfg.Parallel), newExchangers()
-	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, senders: cfg.Senders, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, policies: cfg.PolicyMaps, tlsProfiles: cfg.TLSProfiles, hooks: cfg.Hooks, local: cfg.LocalName, timeouts: cfg.Timeouts, lua: cfg.Lua}, func(id uint64, g gen) {
+	s.gens = generation.New(1, gen{routes: cfg.Routes, selection: cfg.Selection, senders: cfg.Senders, maps: cfg.SelectionMaps, limits: cfg.LimitMaps, policies: cfg.PolicyMaps, tlsProfiles: cfg.TLSProfiles, hooks: cfg.Hooks, local: cfg.LocalName, timeouts: cfg.Timeouts, lua: cfg.Lua, revision: cfg.Revision, instance: cfg.Active}, func(id uint64, g gen) {
 		closeHooks(id, g)
 
 		if s.closed != nil {

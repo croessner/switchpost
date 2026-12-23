@@ -22,6 +22,7 @@ import (
 	"github.com/croessner/switchpost/internal/hookhost"
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/luahost"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/mtasts"
 	"github.com/croessner/switchpost/internal/mtasts/pgsts"
@@ -51,6 +52,10 @@ type RoleOptions struct {
 	// Activated is called with each activated candidate.
 	Reloaded  func(id uint64, err error)
 	Activated func(Candidate)
+	// AdminRoles grant users rights on the role's management socket (M16.3);
+	// Audit receives its records past every logging.level.
+	AdminRoles map[string]config.AdminRole
+	Audit      *slog.Logger
 	// Metrics is the registry the role counts into (M4.5 WP-4b); nil
 	// counts nothing.
 	Metrics *metrics.Registry
@@ -468,7 +473,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		DKIM2:    signer,
 		MX:       mx,
 		Instance: o.Instance, QueueSocket: filepath.Join(ic.RuntimeDirectory, QueueSocket), QueueUID: ipc.ServerUID(ic.IPC.QueueUID),
-		LocalName: local, Timeouts: ic.SMTPTimeouts, RenewInterval: ic.Lease.RenewInterval.Std(), Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, Senders: plan.senders, SelectionMaps: plan.maps, LimitMaps: plan.limits, PolicyMaps: plan.policies, TLSProfiles: plan.profiles, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
+		LocalName: local, Timeouts: ic.SMTPTimeouts, RenewInterval: ic.Lease.RenewInterval.Std(), Revision: manage.Revision(o.Gen), Active: ic, Parallel: int(ic.MaxParallel), Routes: routes, Selection: plan.sel, Senders: plan.senders, SelectionMaps: plan.maps, LimitMaps: plan.limits, PolicyMaps: plan.policies, TLSProfiles: plan.profiles, Hooks: regs, Lua: plan.lua, Log: o.Log, SourceLimits: src, Budgets: budgets, Telemetry: tel, RelayGate: gate, Own: ownEndpoints(ic),
 		OnError: func(component string, err error) {
 			o.Log.Warn("delivery slot failed", "component", component, "error", err)
 		},
@@ -508,7 +513,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 
 // startReloads serves the role's reload requests until ctx ends.
 func startReloads(ctx context.Context, wg *sync.WaitGroup, r *reloader, ic config.Instance) error {
-	if r.o.Reload == nil {
+	if r.o.Reload == nil && len(r.o.AdminRoles) == 0 {
 		return nil
 	}
 
@@ -519,10 +524,8 @@ func startReloads(ctx context.Context, wg *sync.WaitGroup, r *reloader, ic confi
 
 	r.review = review
 
-	wg.Go(func() {
-		r.loop(ctx)
-		r.review.Close()
-	})
+	manage.Watch(ctx, wg, manage.RoleOptions{Role: "deliver", Instance: r.o.Instance, Directory: ic.RuntimeDirectory, Roles: r.o.AdminRoles, Log: r.o.Log, Audit: r.o.Audit},
+		r.control(), r.o.Reload, func(s *manage.Server) { s.AddMaps(r.svc.askMap) })
 
 	return nil
 }

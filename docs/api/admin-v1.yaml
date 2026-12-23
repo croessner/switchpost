@@ -1,12 +1,16 @@
 openapi: 3.1.0
 info:
-  title: SwitchPost queue management API
+  title: SwitchPost management API
   version: "1"
   description: |
     Served by each instance's queue manager on the Unix socket
-    `<core.runtime_directory>/admin.sock` (M4.5 WP-2, ARCHITECTURE "CLI and access").
+    `<core.runtime_directory>/admin.sock` (M4.5 WP-2, ARCHITECTURE "CLI and access"), and
+    since M16.3 by its receive, cleanup and deliver roles on `admin-receive.sock`,
+    `admin-cleanup.sock` and `admin-deliver.sock`. Every role answers `/v1/status` and
+    `/v1/config/...` about itself; the queue manager alone has the operations on jobs and
+    copy failures, and `x-roles` names the roles of any other operation.
     The socket identifies the peer by its user ID; `admin.roles` grants that user
-    `inspect`, `queue_mutate`, `simulate` or `activate` for the instance.
+    `inspect`, `queue_mutate`, `queue_cancel`, `simulate` or `activate` for the instance.
     With `admin.remote` for the instance, the same API is also served over HTTPS with
     mutual TLS (M4.5 WP-2d): the peer is identified by the common name or a DNS name
     of its verified client certificate, granted by `admin.principals` of a role and
@@ -298,6 +302,101 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
         "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/config/prepare:
+    post:
+      operationId: configPrepare
+      summary: Build the configuration candidate on disk without serving it (M16.3).
+      description: |
+        The candidate is compiled, judged and built, everything but served, and replaces one
+        prepared before. It waits an hour for an activation that names its `revision`. A
+        candidate that needs a restart, does not compile or cannot be built is refused.
+      x-permission: activate
+      responses:
+        "200":
+          description: The answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigPlan"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/config/rollback:
+    post:
+      operationId: configRollback
+      summary: Serve the configuration before the active one again, as a new generation (M16.3).
+      description: |
+        The role keeps the last three configurations it served since its start. A rollback is
+        judged and built like any candidate, and a further one goes back further. It takes
+        back no delivery and no queue state.
+      x-permission: activate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Activation"}
+      responses:
+        "200":
+          description: The answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigPlan"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/config/discard:
+    post:
+      operationId: configDiscard
+      summary: Drop a prepared candidate, if there is one (M16.3).
+      description: |
+        The answer is the history, as after any step.
+      x-permission: activate
+      responses:
+        "200":
+          description: The answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigHistory"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/config/history:
+    get:
+      operationId: configHistory
+      summary: What happened to the configuration since the start, newest first (M16.3).
+      description: |
+        At most 100 entries: the start, prepared and discarded candidates, activations by
+        SIGHUP or through this API, rollbacks, and refusals with their cause.
+      x-permission: inspect
+      responses:
+        "200":
+          description: The answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigHistory"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/maps/{name}:
+    get:
+      operationId: map
+      summary: What a map of the active generation says of one key (M16.1).
+      description: |
+        The key is asked as it stands. `live` marks an answer another service gave just now;
+        otherwise the role holds the data. A miss is an answer, `failed` says that there is
+        none.
+      x-permission: inspect
+      x-roles: [receive, deliver]
+      parameters:
+        - {name: name, in: path, required: true, description: "A lookup.maps entry of the instance.", schema: {type: string, maxLength: 64}}
+        - {name: key, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 1024}}
+      responses:
+        "200":
+          description: The answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MapAnswer"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
 components:
   parameters:
     QueueID:
@@ -340,15 +439,17 @@ components:
     Status:
       type: object
       additionalProperties: false
-      required: [instance, generation, permissions]
+      required: [instance, role, generation, permissions]
       properties:
         instance: {type: string}
+        role: {type: string, description: "The program that answers."}
+        revision: {type: string, pattern: "^[0-9a-f]{12}$", description: "The active settings, the same on every node that runs them."}
         generation: {type: string}
         uid: {type: integer, minimum: 0, description: "A local caller's user ID; absent for a remote caller."}
         principal: {type: string, description: "A remote caller's matched certificate names, comma-separated; absent for a local caller."}
         permissions:
           type: array
-          items: {type: string, enum: [inspect, queue_mutate, simulate, activate]}
+          items: {type: string, enum: [inspect, queue_mutate, queue_cancel, simulate, activate]}
     Job:
       type: object
       additionalProperties: false
@@ -502,6 +603,7 @@ components:
       additionalProperties: false
       required: [generation, activated, changed, restart]
       properties:
+        revision: {type: string, pattern: "^[0-9a-f]{12}$", description: "The candidate's settings; absent where nothing was compiled."}
         generation: {type: string, description: "The active generation after the call: 1 at start, plus one per activation."}
         activated: {type: boolean}
         changed:
@@ -559,6 +661,7 @@ components:
       required: [reason, expected_generation]
       properties:
         reason: {type: string, minLength: 1, maxLength: 200, description: "Audited; printable characters only."}
+        revision: {type: string, pattern: "^[0-9a-f]{12}$", description: "Publish the prepared candidate with these settings instead of the one on disk; not for a rollback."}
         expected_generation: {type: string, description: "The generation the plan was made against; another activation since is refused with stale_version."}
     Problem:
       type: object
@@ -572,3 +675,37 @@ components:
           properties:
             code: {type: string, enum: [invalid_request, forbidden, not_found, stale_version, locks_full, reload_refused, unavailable]}
             message: {type: string}
+    ConfigChange:
+      type: object
+      additionalProperties: false
+      required: [at, operation, outcome, generation]
+      properties:
+        at: {type: string, format: date-time}
+        operation: {type: string, enum: [start, SIGHUP, prepare, discard, activate, publish, rollback]}
+        outcome: {type: string, enum: [activated, ready, dropped, refused]}
+        generation: {type: string, description: "The generation active afterwards."}
+        revision: {type: string}
+        by: {type: string, description: "The user ID or certificate names that asked."}
+        reason: {type: string}
+        error: {type: string}
+    ConfigHistory:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          items: {$ref: "#/components/schemas/ConfigChange"}
+    MapAnswer:
+      type: object
+      additionalProperties: false
+      required: [map, key, result, live]
+      properties:
+        map: {type: string}
+        key: {type: string}
+        result: {type: string, enum: [hit, miss, failed]}
+        values:
+          type: array
+          items: {type: string}
+        live: {type: boolean}
+        detail: {type: string}

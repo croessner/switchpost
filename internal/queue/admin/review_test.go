@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
@@ -170,23 +170,23 @@ func (b *blockStore) Job(ctx context.Context, qid queue.QueueID) (queue.Job, boo
 	return b.fakeStore.Job(ctx, qid)
 }
 
-// More than MaxInflight concurrent requests are refused as unavailable
+// More than manage.MaxInflight concurrent requests are refused as unavailable
 // instead of queueing on the store.
 func TestBusy(t *testing.T) {
-	st := &blockStore{fakeStore: &fakeStore{jobs: map[string]queue.Job{"Q1": testJob()}}, entered: make(chan struct{}, MaxInflight), release: make(chan struct{})}
+	st := &blockStore{fakeStore: &fakeStore{jobs: map[string]queue.Job{"Q1": testJob()}}, entered: make(chan struct{}, manage.MaxInflight), release: make(chan struct{})}
 	s := &Server{Store: st, Instance: "mx1", Log: slog.New(slog.DiscardHandler), Grants: map[uint32][]string{100: {PermInspect}}}
 	h := &harness{t: t, h: s.Handler()}
 
-	done := make(chan int, MaxInflight)
+	done := make(chan int, manage.MaxInflight)
 
-	for range MaxInflight {
+	for range manage.MaxInflight {
 		go func() {
 			code, _ := h.do(100, http.MethodGet, "/v1/jobs/Q1", nil)
 			done <- code
 		}()
 	}
 
-	for range MaxInflight {
+	for range manage.MaxInflight {
 		<-st.entered
 	}
 
@@ -196,7 +196,7 @@ func TestBusy(t *testing.T) {
 
 	close(st.release)
 
-	for range MaxInflight {
+	for range manage.MaxInflight {
 		if code := <-done; code != http.StatusOK {
 			t.Fatalf("bounded request: %d", code)
 		}
@@ -253,61 +253,5 @@ func TestServeDrains(t *testing.T) {
 
 	if err := <-got; err != nil {
 		t.Fatalf("the drained request failed: %v", err)
-	}
-}
-
-// TestServeDrainsAfterListenerFailure: when the last listener fails, the
-// server closes and joins the running handler before it returns, so the
-// store is never closed under it.
-func TestServeDrainsAfterListenerFailure(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	st := &blockStore{fakeStore: &fakeStore{jobs: map[string]queue.Job{"Q1": testJob()}}, entered: make(chan struct{}, 1), release: make(chan struct{})}
-	s := &Server{Store: st, Instance: "mx1", Log: slog.New(slog.DiscardHandler), Grants: map[uint32][]string{7: {PermInspect}}}
-
-	served := make(chan error, 1)
-
-	go func() {
-		served <- s.serve(t.Context(), l, func(ctx context.Context, _ net.Conn) context.Context {
-			return context.WithValue(ctx, uidKey{}, uint32(7))
-		})
-	}()
-
-	// The request's own answer does not matter: the HTTP shutdown closes
-	// its connection after five seconds; the handler is joined anyway.
-	got := make(chan struct{})
-
-	go func() {
-		defer close(got)
-
-		if resp, err := http.Get("http://" + l.Addr().String() + "/v1/jobs/Q1"); err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-
-	<-st.entered
-
-	_ = l.Close() // the listener fails while the handler is in the store
-
-	// The HTTP shutdown waits up to five seconds for the connection.
-	select {
-	case err := <-served:
-		t.Fatalf("serve returned with a request in the store: %v", err)
-	case <-time.After(5500 * time.Millisecond):
-	}
-
-	close(st.release)
-
-	if err := <-served; err == nil {
-		t.Fatal("a failed listener was not reported")
-	}
-
-	<-got
-
-	if !s.closed {
-		t.Fatal("the server stays open after its last listener ended")
 	}
 }

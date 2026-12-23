@@ -117,7 +117,7 @@ func TestDeliverReload(t *testing.T) {
 
 	r := &reloader{o: RoleOptions{Instance: "mx1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Candidates: func() (Candidate, error) {
 		return Candidate{Config: next}, loadErr
-	}}, svc: svc, active: routes, next: 2}
+	}}, svc: svc, active: routes}
 
 	with := func(edit func(*config.Config)) config.Config {
 		c := base
@@ -258,4 +258,18 @@ func TestPeerLimitsNoProgress(t *testing.T) {
 	if r := j.Rcpts[1]; r.Attempts != 0 || r.Failures != 0 || !r.Due.After(time.Now()) {
 		t.Fatalf("limited recipient %+v", r)
 	}
+}
+
+// reload activates the candidate as SIGHUP does.
+func (r *reloader) reload(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	c := r.control()
+
+	go c.Run(ctx, nil)
+
+	_, err := c.Activate(ctx, "1")
+
+	return err
 }

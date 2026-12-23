@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/manage"
 )
 
 // TestGrants (M4.5 WP-2): roles limited to other instances grant nothing,
@@ -19,7 +20,7 @@ func TestGrants(t *testing.T) {
 		"ghost":   {Permissions: []string{"inspect"}, Users: []string{"no-such-user-switchpost"}},
 	}
 
-	got := grants(roles, "mx1", slog.New(slog.DiscardHandler))
+	got := manage.Grants(roles, "mx1", slog.New(slog.DiscardHandler))
 	want := map[uint32][]string{1001: {"inspect", "queue_mutate"}, 1002: {"inspect"}}
 
 	if !reflect.DeepEqual(got, want) {
@@ -39,14 +40,14 @@ func TestPrincipals(t *testing.T) {
 		"support": {Permissions: []string{"inspect"}, Principals: []string{"ops.example.test"}, Instances: []string{"mx1"}},
 	}
 
-	got := principals(roles, "mx1", []string{"inspect", "queue_mutate"})
+	got := manage.Principals(roles, "mx1", []string{"inspect", "queue_mutate"})
 	want := map[string][]string{"ops.example.test": {"inspect", "queue_mutate"}, "ci.example.test": {}}
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("principals %v, want %v", got, want)
 	}
 
-	if got := principals(roles, "mx1", nil); !reflect.DeepEqual(got["ops.example.test"], []string{"inspect"}) {
+	if got := manage.Principals(roles, "mx1", nil); !reflect.DeepEqual(got["ops.example.test"], []string{"inspect"}) {
 		t.Fatalf("default cap: %v", got)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/croessner/switchpost/internal/cli"
+	"github.com/croessner/switchpost/internal/managecli"
 	"github.com/croessner/switchpost/internal/receive"
 	"github.com/croessner/switchpost/internal/scrape"
 )
@@ -37,6 +38,8 @@ func main() {
 		level.Set(cli.Level(l.Config.LogLevel))
 		log := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, level).With("role", "receive")
 		slog.SetDefault(log) // shared packages without a logger of their own
+		// Management audit records pass every logging.level.
+		audit := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, new(slog.LevelVar)).With("role", "receive")
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
@@ -81,13 +84,14 @@ func main() {
 
 		return receive.RunRole(ctx, receive.RoleOptions{
 			Instance: l.Name, Config: l.Instance, TLS: l.Config.TLS, Nauthilus: l.Config.Nauthilus, Routes: l.Config.Routes, DNS: l.Config.DNS, Log: log,
-			Reload: reload, Candidates: candidates, Gen: l.Gen, Metrics: reg,
+			Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, Audit: audit, Metrics: reg,
 			Activated: func(c receive.Candidate) { level.Set(cli.Level(c.LogLevel)) },
 		})
 	})
 
 	sf = cli.AddServeFlags(root)
 	cli.AddConfigCommands(root, "receive")
+	managecli.Add(root, "receive", true)
 
 	os.Exit(cli.Run(root, os.Args[1:], os.Stdout, os.Stderr))
 }

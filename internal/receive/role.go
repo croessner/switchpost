@@ -24,6 +24,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/luahost"
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/nauthilus"
 	"github.com/croessner/switchpost/internal/worker"
@@ -87,6 +88,10 @@ type RoleOptions struct {
 	// and the refusal, nil on success.
 	Reloaded func(id uint64, err error)
 
+	// AdminRoles grant users rights on the role's management socket (M16.3);
+	// Audit receives its records past every logging.level.
+	AdminRoles map[string]config.AdminRole
+	Audit      *slog.Logger
 	// authHook lets tests replace the Nauthilus paths.
 	authHook func(*authService)
 	// dns lets tests replace the resolver of smtpd.dns_profile_ref.
@@ -253,7 +258,10 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 		wg.Go(func() { r.accept(ctx, &lns[i], &wg) })
 	}
 
-	r.reloadLoop(ctx)
+	manage.Watch(ctx, &wg, manage.RoleOptions{Role: "receive", Instance: o.Instance, Directory: ic.RuntimeDirectory, Roles: o.AdminRoles, Log: o.Log, Audit: o.Audit},
+		r.control(), o.Reload, func(s *manage.Server) { s.AddMaps(r.askMap) })
+
+	<-ctx.Done()
 
 	for _, l := range lns {
 		_ = l.l.Close()
@@ -314,68 +322,51 @@ type role struct {
 	review *luahost.Reviewer
 }
 
-// reloadLoop serves reload requests until ctx ends.
-func (r *role) reloadLoop(ctx context.Context) {
-	var next uint64 = 2
+// control serves SIGHUP and the management API over the role (M16.3); a failed
+// candidate keeps the active generation (POLICY "Preserve the last valid
+// generation").
+func (r *role) control() *manage.Control[Candidate] {
+	var c *manage.Control[Candidate]
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.o.Reload:
-			err := r.reload(ctx, next)
-			if err == nil {
-				next++
+	c = manage.NewControl(manage.Loader[Candidate]{
+		Load: func() (Candidate, error) {
+			if r.o.Candidates == nil {
+				return Candidate{}, errors.New("no configuration source for reload")
 			}
 
-			id := r.gens.current()
-			if err != nil {
-				r.o.Log.Error("reload refused, keeping the active generation", "generation", id, "error", err)
-			} else {
-				r.o.Log.Info("reload activated", "generation", id)
-			}
+			return r.o.Candidates()
+		},
+		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
+		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
+			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "receive", r.o.Instance, restartBound(r.o, n)), nil
+		},
+		Build: r.build, Changed: r.o.Reloaded,
+	}, Candidate{Config: r.o.Config, TLS: r.o.TLS, Nauthilus: r.o.Nauthilus, Routes: r.o.Routes, DNS: r.o.DNS, Gen: r.o.Gen, LogLevel: manage.LogLevel(r.o.Gen, "receive")}, r.o.Log)
 
-			if r.o.Reloaded != nil {
-				r.o.Reloaded(id, err)
-			}
-		}
-	}
+	return c
 }
 
-// reload builds and activates a candidate; the active generation stays
-// on any failure (POLICY "Preserve the last valid generation").
-func (r *role) reload(ctx context.Context, id uint64) error {
-	if r.o.Candidates == nil {
-		return errors.New("no configuration source for reload")
-	}
-
-	c, err := r.o.Candidates()
-	if err != nil {
-		return err
-	}
-
-	bound := restartBound(r.o, c)
-	if r.o.Gen != nil && c.Gen != nil {
-		bound = append(bound, config.RestartChanges(r.o.Gen, c.Gen, "receive", r.o.Instance)...)
-	}
-
-	if len(bound) > 0 {
-		return fmt.Errorf("changes need a restart: %s", strings.Join(bound, ", "))
-	}
-
+// build makes a candidate ready; it replaces the active generation at once when it
+// is published.
+func (r *role) build(ctx context.Context, c Candidate, id uint64) (*manage.Ready, error) {
 	o := r.o
 	o.Config, o.TLS, o.Nauthilus, o.Routes, o.DNS = c.Config, c.TLS, c.Nauthilus, c.Routes, c.DNS
 
 	review, err := r.review.Next(ctx, c.Config, c.Gen, r.gens.current())
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	g, err := buildGeneration(o, id)
 	if err != nil {
 		review.Close()
 
-		return err
+		return nil, err
+	}
+
+	drop := func() {
+		review.Close()
+		g.close()
 	}
 
 	active := r.gens.acquire()
@@ -383,21 +374,30 @@ func (r *role) reload(ctx context.Context, id uint64) error {
 	r.gens.release(active)
 
 	if err != nil {
-		review.Close()
-		g.close()
+		drop()
 
-		return err
+		return nil, err
 	}
 
-	r.gens.swap(g)
-	r.review.Close()
-	r.review = review
+	return &manage.Ready{Drop: drop, Publish: func() {
+		r.gens.swap(g)
+		r.review.Close()
+		r.review = review
 
-	if r.o.Activated != nil {
-		r.o.Activated(c)
-	}
+		if r.o.Activated != nil {
+			r.o.Activated(c)
+		}
+	}}, nil
+}
 
-	return nil
+// askMap answers an operator's question to a map of the active generation.
+func (r *role) askMap(ctx context.Context, name, key string) (manage.MapAnswer, bool) {
+	g := r.gens.acquire()
+	defer r.gens.release(g)
+
+	res, live, ok := g.lk.set.Query(ctx, g.cfg, name, key)
+
+	return manage.Answered(res, live), ok
 }
 
 // accept admits connections within the listener and instance limits

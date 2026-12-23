@@ -18,6 +18,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/cleanup"
 	"github.com/croessner/switchpost/internal/cli"
+	"github.com/croessner/switchpost/internal/managecli"
 	"github.com/croessner/switchpost/internal/scrape"
 )
 
@@ -36,6 +37,8 @@ func main() {
 		level := new(slog.LevelVar)
 		level.Set(cli.Level(l.Config.LogLevel))
 		log := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, level).With("role", "cleanup")
+		// Management audit records pass every logging.level.
+		audit := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, new(slog.LevelVar)).With("role", "cleanup")
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
@@ -65,13 +68,14 @@ func main() {
 
 		defer func() { stop(); <-scraped; finish() }()
 
-		return cleanup.RunRole(ctx, cleanup.RoleOptions{Metrics: reg, Instance: l.Name, Config: l.Instance, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen,
+		return cleanup.RunRole(ctx, cleanup.RoleOptions{Metrics: reg, Instance: l.Name, Config: l.Instance, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, Audit: audit,
 			Activated: func(c cleanup.Candidate) { level.Set(cli.Level(c.LogLevel)) },
 		})
 	})
 
 	sf = cli.AddServeFlags(root)
 	cli.AddConfigCommands(root, "cleanup")
+	managecli.Add(root, "cleanup", false)
 
 	os.Exit(cli.Run(root, os.Args[1:], os.Stdout, os.Stderr))
 }

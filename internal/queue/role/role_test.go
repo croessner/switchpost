@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -344,5 +345,32 @@ func TestForwardBatch(t *testing.T) {
 		if forwardBatch(off) {
 			t.Errorf("%+v planned", off)
 		}
+	}
+}
+
+// TestPreviewReport (M16.1): each kind renders with the instance's own texts.
+func TestPreviewReport(t *testing.T) {
+	ic := config.Instance{Hostname: "mx.example.test", TemplateRef: "de"}
+	ic.Retry.MaxAge = config.Duration(time.Hour)
+	tpl := map[string]config.DSNTemplate{"de": {Failure: config.DSNText{Subject: "Nicht zugestellt {queue_id}", Body: "An {recipient}: {reason} ({status_code})"}}}
+
+	for kind, want := range map[string][]string{
+		"failure": {"Subject: Nicht zugestellt 0123456789abcdef", "An unknown@example.org: ", "Action: failed", "Status: 5.1.1"},
+		"delay":   {"Action: delayed", "Will-Retry-Until: "}, "success": {"Action: delivered", "Action: relayed"},
+	} {
+		b, err := PreviewReport(ic, tpl, kind)
+		if err != nil {
+			t.Fatal(kind, err)
+		}
+
+		for _, w := range want {
+			if !strings.Contains(string(b), w) {
+				t.Errorf("%s lacks %q:\n%s", kind, w, b)
+			}
+		}
+	}
+
+	if _, err := PreviewReport(ic, tpl, "other"); err == nil {
+		t.Error("an unknown kind")
 	}
 }

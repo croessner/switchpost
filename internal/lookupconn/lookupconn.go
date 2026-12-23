@@ -276,3 +276,58 @@ func Endpoint(e string) (network, address string) {
 
 	return "tcp", e
 }
+
+// Query asks the map name of ic for key as it stands, for an operator (M16.1): the
+// members of a list in order, a static or regexp map by its entries. live reports
+// that another service answered. ok is false for a name ic does not have.
+func (s *Set) Query(ctx context.Context, ic config.Instance, name, key string) (res lookup.Result, live, ok bool) {
+	m, ok := ic.Maps[name]
+	if !ok {
+		return res, false, false
+	}
+
+	if m.List() {
+		for _, ref := range m.MapsRef {
+			var l bool
+
+			res, l, _ = s.Query(ctx, ic, ref, key)
+			if live = live || l; res.Kind != lookup.Miss {
+				break
+			}
+		}
+
+		return res, live, true
+	}
+
+	if c, open := s.Maps[name]; open {
+		return c.Lookup(ctx, key), m.ConnectionRef != "", true
+	}
+
+	return Local(m).Lookup(ctx, key), false, true
+}
+
+// Local is a map held in the configuration, whose keys and patterns the compiler
+// has checked.
+func Local(m config.LookupMap) lookup.Map {
+	if m.Type != "regexp" {
+		return lookup.Static(m.Entries)
+	}
+
+	ps := make([]lookup.Pattern, 0, len(m.Patterns))
+	for _, p := range m.Patterns {
+		ps = append(ps, lookup.Pattern{Expr: p.Expr, Values: p.Values})
+	}
+
+	r, err := lookup.NewRegexp(ps)
+	if err != nil {
+		return failed{}
+	}
+
+	return r
+}
+
+type failed struct{}
+
+func (failed) Lookup(context.Context, string) lookup.Result {
+	return lookup.Result{Kind: lookup.Config, Detail: "unusable patterns"}
+}

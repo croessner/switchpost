@@ -33,6 +33,7 @@ func (lk *lookups) build(ic config.Instance, name string, b member) lookup.Map {
 }
 
 type lookups struct {
+	set     *lookupconn.Set                 // every open map, for an operator's question
 	maps    map[string]lookup.Map           // maps with a connection
 	senders map[string]lookup.SenderChecker // maps with lookup.service: sender
 	// policies are the policy.services clients; they share the
@@ -63,7 +64,7 @@ func openLookups(instance string, ic config.Instance, tlsProfiles map[string]con
 		return nil, err
 	}
 
-	l.maps, l.senders = set.Maps, set.Senders
+	l.set, l.maps, l.senders = set, set.Maps, set.Senders
 	l.closers = append(l.closers, set.Close)
 
 	var closers []func()

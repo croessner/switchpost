@@ -80,7 +80,7 @@ func main() {
 
 	sf = cli.AddServeFlags(root)
 	cli.AddConfigCommands(root, "queue")
-	root.AddCommand(moveCommand())
+	root.AddCommand(moveCommand(), dsnCommand())
 	addAdminCommands(root)
 
 	os.Exit(cli.Run(root, os.Args[1:], os.Stdout, os.Stderr))

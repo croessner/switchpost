@@ -42,7 +42,7 @@ func (g *Generation) WriteText(w io.Writer, o ShowOptions) error {
 		role = "all roles"
 	}
 
-	if _, err := fmt.Fprintf(w, "# SwitchPost configuration: %s\n# schema %s, view: %s\n", CandidateNotice, SchemaVersion, role); err != nil {
+	if _, err := fmt.Fprintf(w, "# SwitchPost configuration: %s\n# schema %s, revision %s, view: %s\n", CandidateNotice, SchemaVersion, g.Revision(), role); err != nil {
 		return err
 	}
 
@@ -92,6 +92,7 @@ type JSONValue struct {
 type JSONOutput struct {
 	Format        string      `json:"format"`
 	SchemaVersion string      `json:"schema_version"`
+	Revision      string      `json:"revision,omitempty"`
 	Status        string      `json:"status"`
 	Valid         bool        `json:"valid"`
 	Role          string      `json:"role,omitempty"`
@@ -107,6 +108,10 @@ func WriteJSON(w io.Writer, g *Generation, diags Diagnostics, o ShowOptions, val
 	out := JSONOutput{
 		Format: JSONFormat, SchemaVersion: SchemaVersion, Status: CandidateNotice,
 		Valid: g != nil && !diags.HasErrors(), Role: o.Role, Diagnostics: diags,
+	}
+
+	if g != nil {
+		out.Revision = g.Revision()
 	}
 
 	if g != nil && values {

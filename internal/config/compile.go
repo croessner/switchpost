@@ -217,6 +217,20 @@ func (g Generation) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(g.String
 // LogValue implements slog.LogValuer.
 func (g Generation) LogValue() slog.Value { return slog.StringValue(g.String()) }
 
+// Revision names the settings of the generation, the same on every node and in
+// every role that compiled the same ones, defaults included: twelve hexadecimal
+// digits over each path and value (M16.1). A protected value counts by its
+// reference, never by its content, and a script or map by its path.
+func (g *Generation) Revision() string {
+	h := sha256.New()
+
+	for _, l := range g.leaves {
+		_, _ = fmt.Fprintf(h, "%s=%s\n", l.Path, l.Value)
+	}
+
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
 // ScrapeProfiles returns the TLS profile the scrape listeners serve, if
 // prometheus.tls_profile_ref names one, keyed by its name. A role whose
 // view has no TLS profiles, such as cleanup, gets this one profile only,

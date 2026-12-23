@@ -3,6 +3,7 @@ package receive
 import (
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -311,5 +312,19 @@ func TestReloadCertificates(t *testing.T) {
 
 	if got := serial(c); got != want {
 		t.Error("the refused certificate is served")
+	}
+}
+
+// TestControlStart (M16.3): a rollback to the start returns to everything the role
+// started with.
+func TestControlStart(t *testing.T) {
+	o := RoleOptions{
+		Config: config.Instance{Hostname: "mx.example.test"}, TLS: map[string]config.TLSProfile{"a": {}}, Nauthilus: map[string]config.NauthilusProfile{"b": {}},
+		Routes: map[string]config.Route{"c": {}}, DNS: map[string]config.DNSProfile{"d": {}}, Log: slog.New(slog.DiscardHandler),
+	}
+
+	got := (&role{o: o}).control().Active()
+	if got.Config.Hostname != "mx.example.test" || len(got.TLS)+len(got.Nauthilus)+len(got.Routes)+len(got.DNS) != 4 {
+		t.Errorf("start %+v", got)
 	}
 }

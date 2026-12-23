@@ -42,18 +42,19 @@ Flags:
 
 ## switchpost-queue admin activate
 
-Activate the configuration on disk in the running queue manager.
+Activate the configuration on disk, or the prepared one of a revision.
 
 ```text
-switchpost-queue admin activate --reason TEXT --generation N [flags]
+switchpost-queue admin activate --reason TEXT --generation N [--revision R] [flags]
 ```
 
 Flags:
 
 | Flag | Meaning |
 |---|---|
-| `--generation string` | the generation config-check planned against; another activation since is refused |
+| `--generation string` | the generation config-check showed; another active one is refused |
 | `--reason string` | audited reason (1 to 200 characters) |
+| `--revision string` | publish the prepared configuration of this revision instead of the one on disk |
 
 Inherited flags:
 
@@ -261,10 +262,73 @@ Inherited flags:
 
 ## switchpost-queue admin config-check
 
-Plan the configuration on disk against the running generation without activating it.
+Plan the configuration on disk against the active generation without changing anything.
 
 ```text
 switchpost-queue admin config-check [flags]
+```
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin config-discard
+
+Drop a prepared configuration.
+
+```text
+switchpost-queue admin config-discard [flags]
+```
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin config-history
+
+List what happened to the configuration since the start, newest first.
+
+```text
+switchpost-queue admin config-history [flags]
+```
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
+## switchpost-queue admin config-prepare
+
+Build the configuration on disk and keep it ready, without serving it.
+
+```text
+switchpost-queue admin config-prepare [flags]
 ```
 
 Inherited flags:
@@ -507,6 +571,34 @@ Inherited flags:
 | `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
 | `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
 
+## switchpost-queue admin rollback
+
+Return to the configuration before the active one.
+
+```text
+switchpost-queue admin rollback --reason TEXT --generation N [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--generation string` | the generation config-check showed; another active one is refused |
+| `--reason string` | audited reason (1 to 200 characters) |
+
+Inherited flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance to address (required when the configuration has more than one) |
+| `--json` | write the API's JSON answer |
+| `--queue-uid int64` | with --socket when the configuration on disk is invalid: the user ID the socket must belong to (default: your own); default `-1` |
+| `--remote string` | host:port of an admin.remote listener, called over mutual TLS instead of the socket |
+| `--server-name string` | with --remote: the name the server certificate must carry (default: the host of --remote) |
+| `--socket string` | management socket (default: admin.sock in the instance's runtime directory) |
+| `--tls-profile string` | with --remote: the tls.profiles entry with the client certificate and the CA that verifies the server |
+
 ## switchpost-queue admin status
 
 Show the instance, generation and the caller's permissions.
@@ -587,6 +679,29 @@ Inherited flags:
 | `--log-format string` | override logging.format (highest priority) |
 | `--log-level string` | override logging.level (highest priority) |
 | `--offline` | report unavailable protected files as not verified instead of failing (startup never does this) |
+
+## switchpost-queue dsn
+
+Show delivery reports as the configuration words them.
+
+```text
+switchpost-queue dsn [flags]
+```
+
+## switchpost-queue dsn preview
+
+Write one report about a synthetic message; nothing is read from the queue or sent.
+
+```text
+switchpost-queue dsn preview failure|delay|success [flags]
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--config string` | main configuration file; default `/etc/switchpost/switchpost.yaml` |
+| `--instance string` | instance (required when the configuration has more than one) |
 
 ## switchpost-queue move-store
 

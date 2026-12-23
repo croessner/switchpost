@@ -13,48 +13,64 @@ package admin
 import (
 	"time"
 
+	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/queue"
 )
 
-// Socket is the management socket's name in the instance's runtime
-// directory.
-const Socket = "admin.sock"
+type (
+	// APIError is the common part's (internal/manage).
+	APIError = manage.APIError
+	// Peer is the common part's (internal/manage).
+	Peer = manage.Peer
+	// ConfigControl is the common part's (internal/manage).
+	ConfigControl = manage.ConfigControl
+	// ConfigPlan is the common part's (internal/manage).
+	ConfigPlan = manage.ConfigPlan
+	// ConfigFinding is the common part's (internal/manage).
+	ConfigFinding = manage.ConfigFinding
+	// Activation is the common part's (internal/manage).
+	Activation = manage.Activation
+	// Status is the common part's (internal/manage).
+	Status = manage.Status
+	// Problem is the common part's (internal/manage).
+	Problem = manage.Problem
+	// ProblemDetail is the common part's (internal/manage).
+	ProblemDetail = manage.ProblemDetail
+)
 
-// InstanceHeader names the instance a client means; a queue manager of
-// another instance refuses the request as forbidden.
-const InstanceHeader = "SwitchPost-Instance"
+// Permissions and error codes.
+const (
+	PermInspect  = manage.PermInspect
+	PermMutate   = manage.PermMutate
+	PermCancel   = manage.PermCancel
+	PermSimulate = manage.PermSimulate
+	PermActivate = manage.PermActivate
 
-// MaxRemoteConns bounds the open connections of a remote listener, so
-// peers without a certificate cannot hold unbounded handshakes.
-const MaxRemoteConns = 32
+	CodeInvalid     = manage.CodeInvalid
+	CodeForbidden   = manage.CodeForbidden
+	CodeNotFound    = manage.CodeNotFound
+	CodeStale       = manage.CodeStale
+	CodeLocksFull   = manage.CodeLocksFull
+	CodeRefused     = manage.CodeRefused
+	CodeUnavailable = manage.CodeUnavailable
+
+	InstanceHeader = manage.InstanceHeader
+	MaxReason      = manage.MaxReason
+)
+
+// Refusals of an activation.
+var (
+	ErrStaleGeneration = manage.ErrStaleGeneration
+	ErrReloaderBusy    = manage.ErrReloaderBusy
+)
+
+// Socket is the management socket's name in the instance's runtime directory.
+var Socket = manage.Socket("queue")
 
 // Lock is the hold lock operators set and remove. Other locks, such as
 // the integrity lock of content that failed its checksum, are not theirs
 // to release.
 const Lock = "operator"
-
-// Permissions.
-const (
-	PermInspect  = "inspect"
-	PermMutate   = "queue_mutate"
-	PermCancel   = "queue_cancel"
-	PermSimulate = "simulate"
-	PermActivate = "activate"
-)
-
-// Error codes of the contract, with their HTTP status.
-const (
-	CodeInvalid     = "invalid_request" // 400
-	CodeForbidden   = "forbidden"       // 403
-	CodeNotFound    = "not_found"       // 404
-	CodeStale       = "stale_version"   // 409
-	CodeLocksFull   = "locks_full"      // 409
-	CodeRefused     = "reload_refused"  // 409
-	CodeUnavailable = "unavailable"     // 503
-)
-
-// MaxReason bounds an audited reason.
-const MaxReason = 200
 
 // Listing bounds: a page holds DefaultPage jobs unless the caller asks
 // for up to MaxPage.
@@ -105,30 +121,6 @@ type CopyFailure struct {
 	Enhanced  string    `json:"enhanced,omitempty"`
 	Reason    string    `json:"reason"`
 	Escalated bool      `json:"escalated"`
-}
-
-// ConfigPlan answers POST /v1/config/check and /v1/config/activate: the
-// paths of the queue view that differ from the active generation, the
-// values that need a restart (any refuses activation) and whether the
-// candidate was activated.
-type ConfigPlan struct {
-	Generation string   `json:"generation"`
-	Activated  bool     `json:"activated"`
-	Changed    []string `json:"changed"`
-	Restart    []string `json:"restart"`
-	// Findings are the advisory warnings the active generation's
-	// config.check bindings raised and the queue manager verified (M4.5
-	// WP-3); a finding never refuses a candidate.
-	Findings []ConfigFinding `json:"findings,omitempty"`
-}
-
-// ConfigFinding is one verified config.check suggestion: a granted
-// finding key at a path of the candidate.
-type ConfigFinding struct {
-	Binding string `json:"binding"`
-	Finding string `json:"finding"`
-	Path    string `json:"path"`
-	Reason  string `json:"reason"`
 }
 
 // Explained is the answer of GET /v1/jobs/{qid}/explain (M4.5 WP-3):
@@ -188,25 +180,6 @@ type Event struct {
 	// Evidence says how an attempt's peer was found and secured, as
 	// key=value pairs (M12.3).
 	Evidence string `json:"evidence,omitempty"`
-}
-
-// Activation is the body of POST /v1/config/activate: the audited reason
-// and the generation the operator planned against; another activation in
-// between makes the request stale.
-type Activation struct {
-	Reason             string `json:"reason"`
-	ExpectedGeneration string `json:"expected_generation"`
-}
-
-// Status is GET /v1/status.
-type Status struct {
-	Instance   string `json:"instance"`
-	Generation string `json:"generation"`
-	// UID is a local peer's user ID; Principal a remote peer's verified
-	// certificate names (M4.5 WP-2d). Exactly one is set.
-	UID         *uint32  `json:"uid,omitempty"`
-	Principal   string   `json:"principal,omitempty"`
-	Permissions []string `json:"permissions"`
 }
 
 // Job is GET /v1/jobs/{qid}: the job's envelope metadata and per-recipient
@@ -277,17 +250,6 @@ type Mutation struct {
 type Result struct {
 	Changed []int  `json:"changed"`
 	Version string `json:"version"`
-}
-
-// Problem is every error body.
-type Problem struct {
-	Error ProblemDetail `json:"error"`
-}
-
-// ProblemDetail is a stable code and a human message.
-type ProblemDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
 }
 
 // Version is the job's state version (queue.HoldVersion): a lease, a

@@ -221,3 +221,18 @@ func (f *ClientFlags) TLSProfile(cmd *cobra.Command, role, name string) (string,
 func LoadFile(cmd *cobra.Command, path, instance, role string) (Loaded, error) {
 	return (&ServeFlags{flags: configFlags{path: path}, instance: instance}).Load(cmd, role)
 }
+
+// AddPreviewFlags adds the flags LoadPreview reads.
+func AddPreviewFlags(cmd *cobra.Command) {
+	cmd.Flags().String("config", DefaultConfigPath, "main configuration file")
+	cmd.Flags().String("instance", "", "instance (required when the configuration has more than one)")
+}
+
+// LoadPreview compiles the configuration offline, as a candidate that never becomes
+// the running generation, and returns the view of role for the selected instance.
+func LoadPreview(cmd *cobra.Command, role string) (Loaded, error) {
+	path, _ := cmd.Flags().GetString("config")
+	instance, _ := cmd.Flags().GetString("instance")
+
+	return (&ServeFlags{flags: configFlags{path: path, offline: true}, instance: instance}).Load(cmd, role)
+}

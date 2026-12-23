@@ -1,6 +1,7 @@
 package cleanup
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -108,7 +109,7 @@ func TestReloadRefused(t *testing.T) {
 
 	r := &reloader{o: RoleOptions{Instance: "mx1", Config: base, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Candidates: func() (Candidate, error) {
 		return Candidate{Config: next}, loadErr
-	}}, svc: svc, next: 2}
+	}}, svc: svc}
 
 	loadErr = io.ErrUnexpectedEOF
 
@@ -247,4 +248,18 @@ func TestScrapeTLSChanged(t *testing.T) {
 	if !scrapeTLSChanged(nil, map[string]config.TLSProfile{"scrape": p}) {
 		t.Error("a profile added to none")
 	}
+}
+
+// reload activates the candidate as SIGHUP does.
+func (r *reloader) reload(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	c := r.control()
+
+	go c.Run(ctx, nil)
+
+	_, err := c.Activate(ctx, "1")
+
+	return err
 }

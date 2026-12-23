@@ -20,6 +20,7 @@ import (
 	"github.com/croessner/switchpost/internal/cli"
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/deliver"
+	"github.com/croessner/switchpost/internal/managecli"
 	"github.com/croessner/switchpost/internal/scrape"
 )
 
@@ -38,6 +39,9 @@ func main() {
 		level := new(slog.LevelVar)
 		level.Set(cli.Level(l.Config.LogLevel))
 		log := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, level).With("role", "deliver")
+		// Management audit records pass every logging.level.
+		audit := cli.LoggerVar(cmd.ErrOrStderr(), l.Config.LogFormat, new(slog.LevelVar)).With("role", "deliver")
+
 		slog.SetDefault(log) // shared packages without a logger of their own
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
@@ -70,13 +74,14 @@ func main() {
 
 		return deliver.RunRole(ctx, deliver.RoleOptions{
 			Metrics:  reg,
-			Instance: l.Name, Config: l.Config, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen,
+			Instance: l.Name, Config: l.Config, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, Audit: audit,
 			Activated: func(c deliver.Candidate) { level.Set(cli.Level(c.LogLevel)) },
 		})
 	})
 
 	sf = cli.AddServeFlags(root)
 	cli.AddConfigCommands(root, "deliver")
+	managecli.Add(root, "deliver", true)
 
 	var sender, recipient, route string
 

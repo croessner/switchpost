@@ -20,7 +20,6 @@ import (
 	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/admin"
-	"github.com/croessner/switchpost/internal/queue/service"
 )
 
 // buildLuaWorker builds cmd/switchpost-lua once and points luahost at it.
@@ -364,39 +363,6 @@ func TestExplainFields(t *testing.T) {
 }
 
 // laterCancel reports cancellation from its second check on, as if the
-// request expired while the candidate's workers started.
-type laterCancel struct {
-	context.Context
-
-	checks int
-}
-
-func (c *laterCancel) Err() error {
-	c.checks++
-	if c.checks > 1 {
-		return context.Canceled
-	}
-
-	return nil
-}
-
-// TestActivateCancelledDuringLuaStart: a request that
-// ends while the candidate's Lua runtime starts activates nothing.
-func TestActivateCancelledDuringLuaStart(t *testing.T) {
-	cur := &config.Generation{}
-	r := newReloader(Options{Log: slog.New(slog.DiscardHandler), Gen: cur}, nil, service.Reports{})
-
-	ctx := &laterCancel{Context: t.Context()}
-
-	if _, err := r.activate(ctx, Candidate{Gen: &config.Generation{}}, config.Instance{}, nil, service.Reports{}, admin.ConfigPlan{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("activation after the request ended: %v", err)
-	}
-
-	if r.cur != cur || ctx.checks != 2 {
-		t.Fatalf("generation changed: %v, checks %d", r.cur != cur, ctx.checks)
-	}
-}
-
 // TestLuaReviewOutOfTime: an enforced review that runs
 // out of request time judged nothing and answers busy, not a refusal.
 func TestLuaReviewOutOfTime(t *testing.T) {

@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/croessner/switchpost/internal/config"
@@ -25,7 +24,6 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/queue"
-	"github.com/croessner/switchpost/internal/queue/admin"
 	"github.com/croessner/switchpost/internal/queue/dsn"
 	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/queue/pgstore"
@@ -226,23 +224,14 @@ func Run(ctx context.Context, o Options) error {
 
 	var reloads sync.WaitGroup
 
-	// active counts the activated generations since start, 1 for the
-	// start generation; the management status reports it.
-	var active atomic.Uint64
-
-	active.Store(1)
-
-	// SIGHUP and the management API's check and activate calls share one
-	// reloader, so candidates are planned and activated one at a time.
-	var control admin.ConfigControl
+	// SIGHUP and the management API's calls share one control, so candidates are
+	// judged and activated one at a time.
+	r := newReloader(o, svc, *reports)
+	r.admission, r.lua = tel.onAdmission, lua
+	control := r.control()
 
 	if o.Reload != nil {
-		r := newReloader(o, svc, *reports)
-		r.admission = tel.onAdmission
-		r.activated, r.generation, r.lua = func() { active.Add(1) }, active.Load, lua
-		control = configControl{r: r, stop: ctx}
-
-		reloads.Go(func() { r.loop(ctx) })
+		reloads.Go(func() { control.Run(ctx, o.Reload) })
 	}
 
 	reloads.Go(func() { newHoldWatch(o, st, svc).run(ctx) })
@@ -250,7 +239,7 @@ func Run(ctx context.Context, o Options) error {
 	// The management socket serves beside the service; a failure to bind
 	// it is logged and mail keeps flowing.
 	reloads.Go(func() {
-		_ = serveAdmin(ctx, o, st, active.Load, control, lua) // each listener logs its own failure
+		_ = serveAdmin(ctx, o, st, control, lua) // each listener logs its own failure
 	})
 
 	_ = svc.Run(ctx, in, de)

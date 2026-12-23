@@ -104,7 +104,7 @@ type Config struct {
 	// AdminRoles grant local operators rights on the management socket
 	// each instance's queue manager serves (M4.5 WP-2, ARCHITECTURE "CLI
 	// and access"). Without a role the socket admits nobody.
-	AdminRoles map[string]AdminRole `cfg:"admin.roles,max=32,reload=restart,view=queue"`
+	AdminRoles map[string]AdminRole `cfg:"admin.roles,max=32,reload=restart,view=queue|receive|cleanup|deliver"`
 
 	// AdminRemote opts an instance's queue manager into remote
 	// administration over mutual TLS (M4.5 WP-2d), keyed by instance:

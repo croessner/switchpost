@@ -17,6 +17,8 @@ import (
 	"github.com/croessner/switchpost/internal/cli"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/ipc"
+	"github.com/croessner/switchpost/internal/manage"
+	"github.com/croessner/switchpost/internal/managecli"
 	"github.com/croessner/switchpost/internal/queue/admin"
 )
 
@@ -119,13 +121,18 @@ func addAdminCommands(root *cobra.Command) {
 		},
 	}
 
-	adm.AddCommand(listCommand(client, write), configCommand("check", client, write), configCommand("activate", client, write), historyCommand(client, write), explainCommand(client, write), copyFailuresCommand(client, write))
+	adm.AddCommand(listCommand(client, write), historyCommand(client, write), explainCommand(client, write), copyFailuresCommand(client, write))
 	adm.AddCommand(status, inspect, bulkCommand(client, write))
 
 	for _, name := range []string{"hold", "release", "retry", "cancel"} {
 		adm.AddCommand(mutateCommand(name, client, write))
 	}
 
+	adm.AddCommand(managecli.Commands(func(cmd *cobra.Command) (*manage.Client, error) {
+		c, err := client(cmd)
+
+		return (*manage.Client)(c), err
+	}, write, false)...)
 	root.AddCommand(adm)
 }
 
@@ -332,67 +339,8 @@ func copyFailuresCommand(client func(*cobra.Command) (*admin.Client, error), wri
 	return cmd
 }
 
-// configCommand is "config-check" (simulate) or "activate": the running
-// queue manager plans or activates the configuration on disk.
-func configCommand(op string, client func(*cobra.Command) (*admin.Client, error), write func(io.Writer, any, func(io.Writer)) error) *cobra.Command {
-	var reason, generation string
-
-	use, short := "config-check", "Plan the configuration on disk against the running generation without activating it"
-	if op == "activate" {
-		use, short = "activate --reason TEXT --generation N", "Activate the configuration on disk in the running queue manager"
-	}
-
-	cmd := &cobra.Command{
-		Use:   use,
-		Short: short,
-		Args:  noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if op == "activate" && (reason == "" || generation == "") {
-				return cli.UsageError(errors.New("--reason and --generation are required"))
-			}
-
-			c, err := client(cmd)
-			if err != nil {
-				return err
-			}
-
-			var p admin.ConfigPlan
-			if op == "activate" {
-				p, err = c.Activate(cmd.Context(), reason, generation)
-			} else {
-				p, err = c.CheckConfig(cmd.Context())
-			}
-
-			if err != nil {
-				return err
-			}
-
-			return write(cmd.OutOrStdout(), p, func(w io.Writer) {
-				_, _ = fmt.Fprintf(w, "generation %s, activated %t, %d changed\n", p.Generation, p.Activated, len(p.Changed))
-
-				for _, c := range p.Changed {
-					_, _ = fmt.Fprintf(w, "  changed %s\n", c)
-				}
-
-				for _, r := range p.Restart {
-					_, _ = fmt.Fprintf(w, "  needs a restart: %s\n", r)
-				}
-
-				for _, f := range p.Findings {
-					_, _ = fmt.Fprintf(w, "  warning %s at %s (binding %s, reason %s)\n", f.Finding, f.Path, f.Binding, f.Reason)
-				}
-			})
-		},
-	}
-
-	if op == "activate" {
-		cmd.Flags().StringVar(&reason, "reason", "", "audited reason (1 to 200 characters)")
-		cmd.Flags().StringVar(&generation, "generation", "", "the generation config-check planned against; another activation since is refused")
-	}
-
-	return cmd
-}
-
+// remoteClient calls an admin.remote listener (M4.5 WP-2d) with the
+// client certificate of a TLS profile; the server is always verified.
 // writeHistory prints one line per recorded outcome, oldest first.
 func writeHistory(w io.Writer, h admin.History) {
 	defer func() {

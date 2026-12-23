@@ -59,6 +59,10 @@ func TestContract(t *testing.T) {
 	for _, p := range keys(get(doc, "paths")) {
 		for _, m := range keys(get(get(doc, "paths"), p)) {
 			op := get(get(get(doc, "paths"), p), m)
+			if get(op, "x-roles") != nil {
+				continue // other roles serve it (internal/manage)
+			}
+
 			documented++
 
 			path := strings.ReplaceAll(p, "{qid}", "Q1")
@@ -101,8 +105,8 @@ func TestContract(t *testing.T) {
 		}
 	}
 
-	if documented != 12 {
-		t.Errorf("%d documented operations, the server has 12", documented)
+	if documented != 16 {
+		t.Errorf("%d documented operations, the server has 16", documented)
 	}
 }
 
@@ -220,6 +224,23 @@ func TestContractResponses(t *testing.T) {
 		},
 	}
 
+	cases["/v1/config/prepare post"] = map[string]call{
+		"200": {uid: 500, path: "/v1/config/prepare"}, "403": {uid: 400, path: "/v1/config/prepare"},
+		"409": {uid: 500, path: "/v1/config/prepare", refuse: errors.New("candidate does not compile")}, "503": {uid: 500, path: "/v1/config/prepare", noCheck: true},
+	}
+	cases["/v1/config/rollback post"] = map[string]call{
+		"200": {uid: 500, path: "/v1/config/rollback", body: Activation{Reason: "contract", ExpectedGeneration: "1"}}, "400": {uid: 500, path: "/v1/config/rollback", body: `{}`},
+		"403": {uid: 400, path: "/v1/config/rollback", body: Activation{Reason: "contract", ExpectedGeneration: "1"}},
+		"409": {uid: 500, path: "/v1/config/rollback", body: Activation{Reason: "contract", ExpectedGeneration: "1"}, refuse: errors.New("no earlier configuration")},
+		"503": {uid: 500, path: "/v1/config/rollback", body: Activation{Reason: "contract", ExpectedGeneration: "1"}, noCheck: true},
+	}
+	cases["/v1/config/discard post"] = map[string]call{
+		"200": {uid: 500, path: "/v1/config/discard"}, "403": {uid: 100, path: "/v1/config/discard"}, "503": {uid: 500, path: "/v1/config/discard", noCheck: true},
+	}
+	cases["/v1/config/history get"] = map[string]call{
+		"200": {uid: 100, path: "/v1/config/history"}, "403": {uid: 500, path: "/v1/config/history"}, "503": {uid: 100, path: "/v1/config/history", noCheck: true},
+	}
+
 	for op, uid := range map[string]uint32{"hold": 300, "release": 300, "retry": 300, "cancel": 600} {
 		p, ok, stale := "/v1/jobs/Q1/"+op, ok, stale
 		if op == "cancel" {
@@ -238,6 +259,10 @@ func TestContractResponses(t *testing.T) {
 	for _, p := range keys(get(doc, "paths")) {
 		for _, m := range keys(get(get(doc, "paths"), p)) {
 			responses := get(get(get(get(doc, "paths"), p), m), "responses")
+			if get(get(get(get(doc, "paths"), p), m), "x-roles") != nil {
+				continue
+			}
+
 			calls := cases[p+" "+m]
 
 			for _, status := range keys(responses) {
@@ -280,8 +305,8 @@ func TestContractResponses(t *testing.T) {
 		}
 	}
 
-	if seen != 2+5+5+5+6+6+6+6+4+4+4+5 {
-		t.Errorf("%d statuses driven, want 58", seen)
+	if seen != 2+5+5+5+6+6+6+6+4+4+4+5+4+5+3+3 {
+		t.Errorf("%d statuses driven, want 73", seen)
 	}
 }
 
@@ -413,7 +438,7 @@ func noConfig(t *testing.T) *harness {
 	t.Helper()
 
 	h := newHarness(t)
-	s := &Server{Store: h.store, Instance: "mx1", Log: slog.New(slog.DiscardHandler), Grants: map[uint32][]string{400: {PermSimulate}, 500: {PermActivate}}}
+	s := &Server{Store: h.store, Instance: "mx1", Log: slog.New(slog.DiscardHandler), Grants: map[uint32][]string{100: {PermInspect}, 400: {PermSimulate}, 500: {PermActivate}}}
 	h.h = s.Handler()
 
 	return h
