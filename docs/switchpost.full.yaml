@@ -13,7 +13,7 @@
 #   04 Admission and delivery rates    09 gateway    Trusted peers and pins
 #   05 Routes, defaults and DSNs       10 egress     Shared queue and Internet SMTP
 #   11 Substitutions and callback index (comments only)
-#   12 Mailstack migration overlay (comments only)
+#   12 Overlay for an existing mail system (comments only)
 #   13 Canonical and automatic BCC (comments only)
 #
 # Every active field below is implemented; "switchpost-receive config check --offline"
@@ -2936,7 +2936,7 @@ core.instances:
 # - docs/configuration-reference.md lists every field; the tests check that this
 #   file, its commented parts included, names no other.
 
-# 12 | Mailstack migration overlay (optional, not active)
+# 12 | Overlay for an existing mail system (optional, not active)
 # Merge these named blocks with the base fixture, including the existing ingress pfxhttp connection.
 # Replace the mailbox route for this trace only. Require actual action receipts from the mailbox adapter.
 # Private peer credentials, service ACLs and mailbox integration are deployment prerequisites.

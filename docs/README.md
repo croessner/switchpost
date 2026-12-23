@@ -18,7 +18,7 @@
 | 09 · gateway | Client certificate identity, trusted internal hop, partner pin rotation and an explicit DSN lifetime override |
 | 10 · egress | Shared PostgreSQL queue, lease and hold limits, stable routes, local IP budgets, TLS policy and reporting |
 | 11 · alternatives | Commented substitutions A–Z and the Lua v1 callback index. Replace the indicated subtree rather than pasting a second definition |
-| 12 · [Mailstack migration](../ARCHITECTURE.md#mailstack-migration-gates) | Optional overlay for observed mailbox delivery, archives and paced transport. Merge by named block in a separate test configuration. |
+| 12 · [Joining an existing mail system](../ARCHITECTURE.md#joining-an-existing-mail-system) | Optional overlay for observed mailbox delivery, archives and paced transport. Merge by named block in a separate test configuration. |
 | 13 · [Canonical and automatic BCC](../ARCHITECTURE.md#canonical-rewriting-and-automatic-blind-copies) | Independent submission overlay with separate envelope and header scopes, unconditional and map-selected copies. |
 
 **Production safeguards.** See [SMTP framing and admission](../ARCHITECTURE.md#smtp-framing-and-admission-safeguards), [Postmaster delivery](../ARCHITECTURE.md#receiving-mail-for-postmaster) and [network boundaries and MX selection](../ARCHITECTURE.md#network-boundaries-and-mx-selection). Sections 07–09 show pre-acceptance budgets separately from quotas. Section 07 shows a role mailbox. Sections 07–10 show MX and outage budgets. Section 05 restricts fixed internal relays to example networks. Replace the subnets and provision the actual role mailbox before qualification.

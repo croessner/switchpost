@@ -47,7 +47,7 @@ In this example the store connects over the server's Unix socket with peer authe
 - peer authentication resolves the client's UID in the server's container, so the server's container defines `sp-queue` with UID 2003 too;
 - a one-time initialization script creates the role `sp-queue` with `LOGIN` and grants `USAGE` and `CREATE` on the schema `public`. The store creates and migrates its tables itself.
 
-The server keeps `fsync` and `full_page_writes` on; the store checks them every second. Put the data volume on protected storage and include it in backups. The [M5.2 baseline](developers/m5.2-baseline.md) records the durability contract.
+The server keeps `fsync` and `full_page_writes` on; the store checks them every second. Put the data volume on protected storage and include it in backups. An acknowledged message then survives a crash of any role, of PostgreSQL and of the host as long as the server's disk survives; against the loss of that disk only a replica helps.
 
 ## Start, stop and drain
 
