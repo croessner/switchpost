@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -141,7 +142,7 @@ func TestDKIM2RoleChain(t *testing.T) {
 
 	origin := &dkim2qual.Host{Name: "origin", Domain: "origin.test", Tenant: "t-origin", Port: 8411}
 	idn := &dkim2qual.Host{Name: "idn", Domain: aOrigin, Tenant: "t-idn", Port: 8412}
-	f1 := &dkim2qual.Host{Name: "fwd1", Domain: "fwd1.test", Tenant: "t-fwd1", Port: 8413}
+	f1 := &dkim2qual.Host{Name: "fwd1", Domain: "fwd1.test", Tenant: "t-fwd1", Port: 8413, Propagate: true}
 	f2 := &dkim2qual.Host{Name: "fwd2", Domain: "fwd2.test", Tenant: "t-fwd2", Port: 8414}
 	dest := &dkim2qual.Host{Name: "dest", Domain: "dest.test", Tenant: "t-dest", Port: 8415}
 	daemons := []*dkim2qual.Host{origin, idn, f1, f2, dest}
@@ -163,20 +164,35 @@ func TestDKIM2RoleChain(t *testing.T) {
 		"alias@fwd2.test": {"final@dest.test"},
 		"one@fwd2.test":   {"x@dest.test"},
 		"two@fwd2.test":   {"y@dest.test"},
+		"lost@fwd2.test":  {"secret@dest.test"},
 	}, "relay", ""))}
 	fwd2.e.relay.mu.Lock()
 	fwd2.e.relay.limits = "RCPTMAX=1"
+	fwd2.e.relay.rcpt = func(addr string) string {
+		if strings.HasPrefix(addr, "secret@") {
+			return "550 5.1.1 no such user secret@dest.test"
+		}
+
+		return "250 2.1.5 ok"
+	}
 	fwd2.e.relay.mu.Unlock()
 
-	next := "  next:\n    routing.transport: smtp\n    smtp.next_hop: \"" + fwd2.e.smtp + "\"\n"
+	// Reports to fwd1's return address go to the daemon project's adapter,
+	// one per transaction; the rebuilt ones come back on a listener that
+	// changes and verifies nothing.
+	socket := filepath.Join(f1.Dir, "propagator.sock")
+	next := "  next:\n    routing.transport: smtp\n    smtp.next_hop: \"" + fwd2.e.smtp + "\"\n" +
+		"  propagate:\n    routing.transport: lmtp\n    smtp.next_hop: \"unix:" + socket + "\"\n    smtp.final_delivery: true\n    smtp.max_recipients: 1\n"
 	// Reports to the IDN originator go to the mx peer.
-	selection := fmt.Sprintf("    smtp.route_selection:\n      - smtp.use: transport_map\n        smtp.map_ref: transports\n    lookup.maps:\n      transports:\n        lookup.entries:\n          %q: [\"mx\"]\n", aOrigin)
+	selection := fmt.Sprintf("    smtp.route_selection:\n      - smtp.use: transport_map\n        smtp.map_ref: transports\n        smtp.final_recipients: true\n    lookup.maps:\n      transports:\n        lookup.entries:\n          %q: [\"mx\"]\n          \"origin.test\": [\"mx\"]\n          \"forward-bounces@fwd1.test\": [\"propagate\"]\n", aOrigin)
 	fwd1 := &chainHost{d: f1, e: startConfig(t, "1m", func(cfg, dir string) string {
 		cfg = mustReplace(cfg, "routing.routes:\n", "routing.routes:\n"+next)
+		cfg = mustReplace(cfg, "    smtpd.limits:\n", reinjection+"    smtpd.limits:\n")
 		cfg = forwarderConfig(f1, map[string][]string{
 			"alias@fwd1.test": {"alias@fwd2.test"},
 			"pair@fwd1.test":  {"one@fwd2.test", "two@fwd2.test"},
 			"gone@fwd1.test":  {"refused@fwd2.test"},
+			"lost@fwd1.test":  {"lost@fwd2.test"},
 		}, "next", "")(cfg, dir)
 
 		// Two lookup.maps blocks would collide: merge the transport map
@@ -187,6 +203,79 @@ func TestDKIM2RoleChain(t *testing.T) {
 	t.Run("chain", func(t *testing.T) { chainThrough(t, origin, fwd1, fwd2, dest) })
 	t.Run("fanout", func(t *testing.T) { chainFanout(t, origin, fwd1, fwd2, dest) })
 	t.Run("report", func(t *testing.T) { chainReport(t, idn, uOrigin, fwd1) })
+
+	propagator := os.Getenv("SWITCHPOST_DKIM2_PROPAGATOR")
+	if propagator == "" {
+		t.Fatal("set SWITCHPOST_DKIM2_PROPAGATOR to the daemon project's dkim2-dsn-propagator")
+	}
+
+	f1.StartPropagator(t, propagator, socket, reinjectAddr)
+	t.Run("propagation", func(t *testing.T) { chainPropagation(t, origin, fwd1, fwd2) })
+}
+
+const (
+	reinjectAddr = "127.0.0.1:8425"
+	reinjection  = `      reinject:
+        smtpd.protocol: smtp
+        smtpd.addresses: ["127.0.0.1"]
+        smtpd.port: 8425
+        smtpd.prepared: true
+        smtpd.prepared_client_ip_in: ["127.0.0.1/32"]
+    smtpd.relay_rules:
+      - smtpd.when:
+          smtpd.listener_in_ref: [reinject]
+          smtpd.client_ip_in: ["127.0.0.1/32"]
+        smtpd.action: permit
+      - smtpd.when:
+          smtpd.listener_in_ref: [test]
+          smtpd.destination_in: [final, relay]
+        smtpd.action: permit
+`
+)
+
+// chainPropagation (M12.5): the last hop refuses a message two forwarders
+// passed on. The second one's signed report goes to the first one's return
+// address, whose adapter rebuilds it for the originator: signed by the first
+// forwarder, about the address the originator wrote to, and without the
+// addresses it was forwarded to.
+func chainPropagation(t *testing.T, origin *dkim2qual.Host, fwd1, fwd2 *chainHost) {
+	before, reports := fwd1.e.mx.count(), fwd2.e.relay.count()
+	in := dkim2.Envelope{MailFrom: "a@origin.test", RcptTo: []string{"lost@fwd1.test"}}
+	submitTo(t, fwd1, in.MailFrom, "", in.RcptTo, signAt(t, origin, chainMessage("a@origin.test", "lost@fwd1.test"), in))
+
+	// The second forwarder's relay host stands for the network: it carries
+	// the report to the first one as it is.
+	sent := fwd2.e.relay.wait(t, reports+1)
+	rep := sent[len(sent)-1]
+
+	if rep.from != "" || len(rep.to) != 1 || rep.to[0] != "forward-bounces@fwd1.test" || !strings.Contains(rep.data, "lost@fwd2.test") {
+		t.Fatalf("the report of the second forwarder: %q %q\n%s", rep.from, rep.to, rep.data)
+	}
+
+	submitTo(t, fwd1, "", "", rep.to, rep.data)
+
+	got := fwd1.e.mx.wait(t, before+1)
+	d := got[len(got)-1]
+
+	if d.from != "" || len(d.to) != 1 || d.to[0] != "a@origin.test" {
+		t.Fatalf("envelope: %q %q", d.from, d.to)
+	}
+
+	for _, want := range []string{"Final-Recipient: rfc822;lost@fwd1.test", "Action: failed"} {
+		if !strings.Contains(strings.ReplaceAll(d.data, "rfc822; ", "rfc822;"), want) {
+			t.Errorf("lacks %q in\n%s", want, d.data)
+		}
+	}
+
+	for _, hidden := range []string{"secret", "dest.test", "lost@fwd2.test"} {
+		if strings.Contains(d.data, hidden) {
+			t.Errorf("shows %q", hidden)
+		}
+	}
+
+	if v := verifyAt(t, origin, d); v.Disposition != "accept" {
+		t.Errorf("verdict at the originator %+v", v)
+	}
 }
 
 func chainMessage(from, to string) string {

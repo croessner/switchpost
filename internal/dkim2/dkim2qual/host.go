@@ -54,6 +54,9 @@ type Host struct {
 	// reverse-path of automatic mail on the sign route.
 	Private    string
 	NullSender bool
+	// Propagate opens the routes of the daemon project's adapter that passes
+	// received reports on (StartPropagator).
+	Propagate bool
 
 	ca *x509.CertPool
 
@@ -249,6 +252,12 @@ func (h *Host) Prepare(t testing.TB, root string) map[string]string {
 		reports = ""
 	}
 
+	if h.Propagate {
+		write(t, filepath.Join(gen, "dsn-propagate-capability"), random(t, 32))
+
+		reports += fmt.Sprintf("  dsn_propagate_capability_file: %s/dsn-propagate-capability\n", gen)
+	}
+
 	policy := ""
 	if h.NullSender {
 		policy = "  policy:\n    originator:\n      null_sender: header_from\n"
@@ -339,6 +348,54 @@ func (h *Host) Start(t testing.TB, bin, root string) {
 	}
 
 	h.Client = c
+}
+
+// StartPropagator runs the daemon project's LMTP adapter: it takes reports on
+// socket and hands the rebuilt ones to the SMTP listener reinject.
+func (h *Host) StartPropagator(t testing.TB, bin, socket, reinject string) {
+	t.Helper()
+
+	conf := filepath.Join(h.Dir, "propagator.yaml")
+	write(t, conf, fmt.Appendf(nil, `version: dkim2-dsn-propagator-config-v1
+server:
+  socket: %s
+daemon:
+  endpoint: %s
+  capability_file: %s
+reinjection:
+  endpoint: smtp://%s
+propagation:
+  tenant: %s
+  reporting_mta: mx.%s
+`, socket, h.Endpoint(), filepath.Join(h.Dir, generation(h.rotation), "dsn-propagate-capability"), reinject, h.Tenant, h.Domain))
+
+	var logs bytes.Buffer
+
+	cmd := exec.Command(bin, "serve", "--config", conf) //nolint:gosec // the test names the pinned binary
+	cmd.Stdout, cmd.Stderr = &logs, &logs
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+
+		if t.Failed() {
+			t.Logf("%s propagator log:\n%s", h.Name, tail(logs.String(), 40))
+		}
+	})
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(socket); err == nil {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%s propagator not ready:\n%s", h.Name, tail(logs.String(), 40))
+		}
+	}
 }
 
 func (h *Host) ready() (*http.Response, error) {

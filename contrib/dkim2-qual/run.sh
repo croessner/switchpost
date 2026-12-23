@@ -43,7 +43,7 @@ printf 'nameserver 127.0.0.1\noptions ndots:1 timeout:1 attempts:2\n' >"$run/res
 echo "qual: building dkim2d (no network)"
 "$DOCKER" run --rm --platform "$PLATFORM" --network none --user "$user" -v "$run/src":/src:ro -v "$run/bin":/out \
 	-e CGO_ENABLED=0 -e GOFLAGS="-mod=vendor -buildvcs=false" -e GOPROXY=off -e GOTOOLCHAIN=local -e GOCACHE=/tmp/gocache -e HOME=/tmp \
-	-w /src "$GO_IMAGE" go build -trimpath -o /out/dkim2d ./cmd/dkim2d
+	-w /src "$GO_IMAGE" sh -c 'go build -trimpath -o /out/dkim2d ./cmd/dkim2d && go build -trimpath -o /out/propagator ./cmd/dkim2-dsn-propagator'
 
 # An internal network has no way out; it only gives the container the private
 # address the daemon's TLS listener needs (M12.5).
@@ -55,7 +55,7 @@ echo "qual: tests (internal network)"
 	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro -v "$run/bin":/dkim2:ro \
 	-e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS="-mod=readonly -buildvcs=false" \
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local \
-	-e SWITCHPOST_DKIM2D=/dkim2/dkim2d -e SWITCHPOST_DKIM2D_ROOT=/run/dkim2 \
+	-e SWITCHPOST_DKIM2D=/dkim2/dkim2d -e SWITCHPOST_DKIM2_PROPAGATOR=/dkim2/propagator -e SWITCHPOST_DKIM2D_ROOT=/run/dkim2 \
 	-w /src "$GO_IMAGE" sh -c "go test -count=1 -tags dkim2qual -run 'TestDKIM2Qualification' -v ./internal/dkim2/ &&
 		go test -count=1 -timeout 15m -tags 'e2e dkim2qual' -run 'TestDKIM2RoleChain' -v ./internal/e2e/" >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
