@@ -148,6 +148,14 @@ func newPool(ic config.Instance, program, instance string, generation uint64, so
 		CompileTimeout: time.Duration(w.CompileTimeout), Grace: time.Duration(pf.WorkerGrace),
 		MaxRestarts: int(w.MaxRestarts), RestartWindow: time.Duration(w.RestartWindow),
 		CallStack: int(pf.StackFrames), Registry: int(pf.Registers), JIT: pf.JIT,
+		OnRestart: func(took time.Duration, err error) {
+			result := "ok"
+			if err != nil {
+				result = "failed"
+			}
+
+			timing.Observe(timing.LuaRestart, took, mode, result)
+		},
 	})
 }
 
@@ -227,13 +235,13 @@ func (rt *Runtime) Call(ctx context.Context, b luaapi.Binding, in map[string]any
 	return raw, spent, err
 }
 
-func (rt *Runtime) lookupList(m config.LookupMap, key string) (string, string, string) {
+func (rt *Runtime) lookupList(ctx context.Context, m config.LookupMap, key string) (string, string, string) {
 	for _, ref := range m.MapsRef {
 		if rt.maps[ref].List() {
 			return "error", "", "unavailable"
 		}
 
-		if outcome, value, code := rt.lookup(ref, key); outcome != "miss" {
+		if outcome, value, code := rt.lookup(ctx, ref, key); outcome != "miss" {
 			return outcome, value, code
 		}
 	}
@@ -244,7 +252,7 @@ func (rt *Runtime) lookupList(m config.LookupMap, key string) (string, string, s
 // lookup answers lookup.get from the instance's static maps; the pool
 // has already refused a map the binding does not list. Several values
 // are joined with a comma.
-func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
+func (rt *Runtime) lookup(ctx context.Context, mapName, key string) (string, string, string) {
 	m, ok := rt.maps[mapName]
 	if !ok || m.ConnectionRef != "" {
 		return "error", "", "unavailable"
@@ -252,7 +260,7 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 
 	// The first member that does not miss answers; no member is a list.
 	if m.List() {
-		return rt.lookupList(m, key)
+		return rt.lookupList(ctx, m, key)
 	}
 
 	if m.File() {
@@ -261,7 +269,7 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 			return "error", "", "unavailable"
 		}
 
-		switch res := f.Lookup(context.Background(), key); res.Kind {
+		switch res := f.Lookup(ctx, key); res.Kind {
 		case lookup.Hit:
 			return "hit", string(res.Value), ""
 		case lookup.Miss:
@@ -277,7 +285,7 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 			return "error", "", "unavailable"
 		}
 
-		switch res := re.Lookup(context.Background(), key); res.Kind {
+		switch res := re.Lookup(ctx, key); res.Kind {
 		case lookup.Hit:
 			return "hit", strings.Join(res.List, ","), ""
 		case lookup.Miss:
@@ -340,6 +348,27 @@ func (rt *Runtime) Meta(ctx context.Context, b luaapi.Binding, sessionID string,
 	}
 
 	return meta
+}
+
+// IDs name what a call is about; an empty one is unknown.
+type IDs struct {
+	Session, Queue string
+	Attempt        int64
+}
+
+// Mark adds the IDs to a call's meta.
+func (i IDs) Mark(meta map[string]any) {
+	if i.Session != "" {
+		meta["session_id"] = i.Session
+	}
+
+	if i.Queue != "" {
+		meta["queue_id"] = i.Queue
+	}
+
+	if i.Attempt > 0 {
+		meta["attempt_id"] = strconv.FormatInt(i.Attempt, 10)
+	}
 }
 
 // loadSources reads each bound file through an os.Root, so neither ..
@@ -455,7 +484,7 @@ func Binding(name string, b config.LuaBinding, inst config.LuaBudget, cpu time.D
 	return luaapi.Binding{
 		ID: name, Stage: b.Stage, Mode: b.Mode, OnError: b.OnError, Digest: digest, Source: b.File,
 		Read: b.Read, Required: b.Required, Actions: b.Actions, ReplyKeys: b.ReplyKeys, ReasonKeys: b.ReasonKeys,
-		Operations: b.Operations, HeaderNames: b.HeaderNames, Maps: b.Maps, Routes: b.Routes, Params: params(b),
+		Operations: b.Operations, ReadHeaders: b.ReadHeaders, HeaderNames: b.HeaderNames, Maps: b.Maps, Routes: b.Routes, Params: params(b),
 		Findings: b.Findings, Explanations: b.Explanations, Classes: b.Classes, RetryProfiles: b.RetryProfile, Categories: b.Categories,
 		Timeout:  max(timeout.Milliseconds(), 1),
 		MaxInput: lower(b.Budget.MaxInputBytes, inst.MaxInputBytes), MaxOutput: lower(b.Budget.MaxOutputBytes, inst.MaxOutputBytes),

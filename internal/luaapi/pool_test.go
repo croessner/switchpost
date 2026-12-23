@@ -85,7 +85,7 @@ func testPool(t *testing.T, src string, processes int) (*Pool, Binding) {
 	return p, b
 }
 
-func health(m, k string) (string, string, string) {
+func health(_ context.Context, m, k string) (string, string, string) {
 	if m == "directory_health" && k == "partner.example" {
 		return "hit", "unavailable", ""
 	}
@@ -111,6 +111,79 @@ func TestPoolCall(t *testing.T) {
 	b.Maps = nil
 	if _, _, err := p.Call(context.Background(), b, map[string]any{"recipient_domain": "partner.example"}, health); err == nil {
 		t.Fatal("ungranted map accepted")
+	}
+}
+
+// TestPoolInputBudget: the arguments and what lookup.get answers share
+// lua.max_input_bytes, and octets that are no text pass unchanged.
+func TestPoolInputBudget(t *testing.T) {
+	p, b := testPool(t, `
+local policy = { inbound = {} }
+
+function policy.inbound.rcpt(ctx, params)
+  local e = lookup.get("directory_health", ctx.key)
+  if e.status == "hit" and e.value == ctx.key then
+    return { action = "continue", reason = "no_match" }
+  end
+  return { action = "defer", reply_key = "rcpt.lookup_unavailable", reason = "directory_unavailable" }
+end
+
+return policy
+`, 1)
+
+	echo := func(_ context.Context, _, k string) (string, string, string) { return "hit", k, "" }
+	class := func(err error) string {
+		var ce *CallError
+		if errors.As(err, &ce) {
+			return ce.Class
+		}
+
+		return ""
+	}
+
+	raw, _, err := p.Call(t.Context(), b, map[string]any{"key": "plain"}, echo)
+	if res, cerr := Check(b, raw); err != nil || cerr != nil || res.Action != "continue" {
+		t.Fatalf("%+v %v %v", res, err, cerr)
+	}
+
+	long := strings.Repeat("k", 600)
+
+	b.MaxInput = 1100 // room for the arguments, not for the answer too
+	if _, _, err := p.Call(t.Context(), b, map[string]any{"key": long}, echo); class(err) != FailInput {
+		t.Errorf("an answer beyond the budget: %v", err)
+	}
+
+	b.MaxInput = 500
+	if _, _, err := p.Call(t.Context(), b, map[string]any{"key": long}, echo); class(err) != FailInput {
+		t.Errorf("arguments beyond the budget: %v", err)
+	}
+}
+
+// TestLookupOctets: lookup.get takes and gives any octets.
+func TestLookupOctets(t *testing.T) {
+	p, b := testPool(t, `
+local policy = { inbound = {} }
+
+function policy.inbound.rcpt(ctx, params)
+  local e = lookup.get("directory_health", "a\255\0b")
+  if e.status == "hit" and #e.value == 3 and e.value == "\254\0\n" then
+    return { action = "continue", reason = "no_match" }
+  end
+  return { action = "defer", reply_key = "rcpt.lookup_unavailable", reason = "directory_unavailable" }
+end
+
+return policy
+`, 1)
+
+	raw, _, err := p.Call(t.Context(), b, map[string]any{}, func(_ context.Context, _, k string) (string, string, string) {
+		if k != "a\xff\x00b" {
+			return "error", "", "key"
+		}
+
+		return "hit", "\xfe\x00\n", ""
+	})
+	if res, cerr := Check(b, raw); err != nil || cerr != nil || res.Action != "continue" {
+		t.Errorf("%+v %v %v", res, err, cerr)
 	}
 }
 
@@ -153,6 +226,8 @@ func TestPoolTimeoutEndsLoop(t *testing.T) {
 // grace period, and the next call runs on a new one.
 func TestPoolReplacesStuckWorker(t *testing.T) {
 	p, b := testPool(t, testPolicy, 1)
+	restarts := make(chan error, 1)
+	p.c.OnRestart = func(_ time.Duration, err error) { restarts <- err }
 
 	before := workerPIDs(p)
 	if len(before) != 1 {
@@ -176,6 +251,10 @@ func TestPoolReplacesStuckWorker(t *testing.T) {
 
 	if after := workerPIDs(p); len(after) != 1 || after[0] == before[0] {
 		t.Fatalf("workers before %v, after %v", before, after)
+	}
+
+	if err := <-restarts; err != nil {
+		t.Errorf("restart: %v", err)
 	}
 
 	if err := syscall.Kill(before[0], 0); !errors.Is(err, syscall.ESRCH) {

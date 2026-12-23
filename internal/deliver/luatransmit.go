@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -180,7 +181,7 @@ func (a *run) luaEdits(ctx context.Context, route Route, env *smtp.Envelope, cur
 		in := a.transmitFields(route, env, current)
 
 		if bd.Mode == "observe" {
-			l.enqueue("outbound.transmit", bd, a.l.QueueID, in, func(res luaapi.Result) {
+			l.enqueue("outbound.transmit", bd, a.luaIDs(), in, func(res luaapi.Result) {
 				if res.Action != "continue" {
 					l.log.Info("stage entry observed", "stage", "outbound.transmit", "rule", bd.ID, "kind", "lua", "queue_id", a.l.QueueID, "intended", res.Action, "reason", res.Reason)
 				}
@@ -189,7 +190,7 @@ func (a *run) luaEdits(ctx context.Context, route Route, env *smtp.Envelope, cur
 			continue
 		}
 
-		res, err := l.call(ctx, bd, a.l.QueueID, in, &a.lb)
+		res, err := l.call(ctx, bd, a.luaIDs(), in, &a.lb)
 		if err == nil && res.Action == "edit" {
 			var edited []luahost.Field
 
@@ -219,7 +220,7 @@ func (a *run) luaEdits(ctx context.Context, route Route, env *smtp.Envelope, cur
 func (a *run) transmitFields(route Route, env *smtp.Envelope, current []luahost.Field) map[string]any {
 	rcpts := make([]any, len(env.To))
 	for i, p := range env.To {
-		rcpts[i] = luaMailbox(p)
+		rcpts[i] = map[string]any{"id": "r" + strconv.Itoa(i+1), "address": luaMailbox(p)}
 	}
 
 	return map[string]any{

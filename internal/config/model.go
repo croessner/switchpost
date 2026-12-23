@@ -2446,6 +2446,9 @@ type LuaBinding struct {
 	ReplyKeys  []string `cfg:"lua.reply_keys,maxlen=64,max=64,reload=next_transaction"`
 	ReasonKeys []string `cfg:"lua.reason_keys,maxlen=64,max=256,reload=next_transaction"`
 	Operations []string `cfg:"lua.operations,maxlen=32,max=6,reload=next_transaction"`
+	// ReadHeaders (M18) narrows ctx.headers to these fields; without it a
+	// binding that may read the headers sees all of them.
+	ReadHeaders []string `cfg:"lua.read_header_names,maxlen=998,max=256,reload=next_transaction"`
 	// HeaderNames restricts additions and changes of existing fields.
 	HeaderNames  []string `cfg:"lua.header_names,maxlen=998,max=256,reload=next_transaction"`
 	Maps         []string `cfg:"lua.map_allowlist_ref,maxlen=255,max=64,reload=next_transaction"`
@@ -2466,8 +2469,8 @@ type LuaBinding struct {
 type LuaParam struct {
 	Type     string   `cfg:"lua.type,required,enum=string|integer|boolean|strings|integers|booleans,reload=next_transaction"`
 	Required bool     `cfg:"lua.required,default=false,reload=next_transaction"`
-	Min      int64    `cfg:"lua.min,min=-9007199254740991,max=9007199254740991,default=0,reload=next_transaction"`
-	Max      int64    `cfg:"lua.max,min=-9007199254740991,max=9007199254740991,default=0,reload=next_transaction"`
+	Min      int64    `cfg:"lua.min,min=-9007199254740991,max=9007199254740991,default=-9007199254740991,reload=next_transaction"`
+	Max      int64    `cfg:"lua.max,min=-9007199254740991,max=9007199254740991,default=9007199254740991,reload=next_transaction"`
 	Allowed  []string `cfg:"lua.allowed,maxlen=4096,max=256,reload=next_transaction"`
 }
 

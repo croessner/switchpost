@@ -290,7 +290,7 @@ func bindingFields(f service.Failure) map[string]any {
 }
 
 func lastResult(f service.Failure) map[string]any {
-	out := map[string]any{"class": string(f.Result.Outcome), "final": false}
+	out := map[string]any{"recipient_id": strconv.Itoa(f.Result.Recipient), "class": string(f.Result.Outcome), "final": false}
 	if f.Result.Code != 0 {
 		out["reply"] = replyFields(f.Result.Code, f.Result.Enhanced)
 	}

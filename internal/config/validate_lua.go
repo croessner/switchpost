@@ -348,6 +348,10 @@ func validateLuaOperations(row luareg.Row, b LuaBinding, p Path, fail func(Code,
 // validateLuaHeaderNames checks the header fields a binding may add or
 // change.
 func validateLuaHeaderNames(row luareg.Row, b LuaBinding, p Path, fail func(Code, Path, string, ...Source)) {
+	if len(b.ReadHeaders) > 0 && !slices.Contains(b.Read, "headers") {
+		fail(CodeConflict, p.Child("lua.read_header_names"), "headers in lua.read")
+	}
+
 	for i, n := range b.HeaderNames {
 		switch {
 		case !headerFieldName(n):
@@ -505,13 +509,12 @@ func checkLuaParam(s LuaParam, vals []string) string {
 		return "exactly one value"
 	}
 
-	bounded := s.Max != 0 || s.Min != 0
-	if list && bounded && (int64(len(vals)) < s.Min || (s.Max != 0 && int64(len(vals)) > s.Max)) {
+	if n := int64(len(vals)); list && (n < s.Min || n > s.Max) {
 		return "a list length within lua.min and lua.max"
 	}
 
 	for _, v := range vals {
-		if msg := checkLuaScalar(s, v, !list && bounded); msg != "" {
+		if msg := checkLuaScalar(s, v, !list); msg != "" {
 			return msg
 		}
 	}
@@ -522,7 +525,7 @@ func checkLuaParam(s LuaParam, vals []string) string {
 // checkLuaScalar checks one value; bounded applies lua.min and lua.max
 // to a scalar's length or value.
 func checkLuaScalar(s LuaParam, v string, bounded bool) string {
-	within := func(n int64) bool { return n >= s.Min && (s.Max == 0 || n <= s.Max) }
+	within := func(n int64) bool { return n >= s.Min && n <= s.Max }
 
 	if len(s.Allowed) > 0 && !slices.Contains(s.Allowed, v) {
 		return "one of lua.allowed"

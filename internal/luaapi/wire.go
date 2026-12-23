@@ -31,22 +31,29 @@ type Frame struct {
 	Stages []string `json:"stages,omitempty"`
 
 	// Call: the stage, the remaining time and the copies of the inputs.
-	Stage      string         `json:"stage,omitempty"`
-	DeadlineMs int64          `json:"deadline_ms,omitempty"`
-	Ctx        map[string]any `json:"ctx,omitempty"`
-	Params     map[string]any `json:"params,omitempty"`
-	Limits     *CallLimits    `json:"limits,omitempty"`
+	Stage      string          `json:"stage,omitempty"`
+	DeadlineMs int64           `json:"deadline_ms,omitempty"`
+	Input      json.RawMessage `json:"input,omitempty"` // an Input
+	Limits     *CallLimits     `json:"limits,omitempty"`
 
 	// Lookup request (worker) and answer (role).
-	Map    string `json:"map,omitempty"`
-	Key    string `json:"key,omitempty"`
+	Map string `json:"map,omitempty"`
+	// Key and Value are octets, which a JSON string could not hold.
+	Key    []byte `json:"key,omitempty"`
 	Status string `json:"status,omitempty"`
-	Value  string `json:"value,omitempty"`
+	Value  []byte `json:"value,omitempty"`
 	Code   string `json:"code,omitempty"`
 
 	// Result: the script's single result, or a fixed failure class.
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  string          `json:"error,omitempty"`
+}
+
+// Input are a call's two arguments; their encoding counts against
+// lua.max_input_bytes, and so does what lookup.get answers.
+type Input struct {
+	Ctx    map[string]any `json:"ctx"`
+	Params map[string]any `json:"params,omitempty"`
 }
 
 // CallLimits are the invocation bounds a call carries to the worker.

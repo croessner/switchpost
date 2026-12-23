@@ -19,18 +19,33 @@ type Field struct {
 	Raw  []byte
 }
 
-// Snapshot is ctx.headers for fields: each with a stable ID (its
-// position), name and unfolded value.
+// Snapshot is ctx.headers for fields: each with its ID, name and unfolded
+// value. An ID is the field's position and holds for the one call it was given to.
 func Snapshot(fields []Field) []any {
-	list := make([]any, len(fields))
+	list := make([]any, 0, len(fields))
 
 	for i, h := range fields {
 		_, value, _ := strings.Cut(string(h.Raw), ":")
 		value = strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r")
-		list[i] = map[string]any{"id": "h" + strconv.Itoa(i+1), "name": UTF8(h.Name), "value": UTF8(Unfold(value))}
+		list = append(list, map[string]any{"id": "h" + strconv.Itoa(i+1), "name": UTF8(h.Name), "value": UTF8(Unfold(value))})
 	}
 
 	return list
+}
+
+// Granted is the field k of ctx as the binding may see it: lua.read_header_names
+// narrows headers.
+func Granted(b luaapi.Binding, k string, v any) any {
+	list, ok := v.([]any)
+	if k != "headers" || !ok || len(b.ReadHeaders) == 0 {
+		return v
+	}
+
+	return slices.DeleteFunc(slices.Clone(list), func(h any) bool {
+		name, _ := h.(map[string]any)["name"].(string)
+
+		return !luaapi.HeaderNameGranted(b.ReadHeaders, name)
+	})
 }
 
 // UTF8 replaces octets that are not UTF-8 with U+FFFD.

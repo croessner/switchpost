@@ -1158,7 +1158,7 @@ core.instances:
         lua.read: [events, evidence_ids]
         lua.required: [events, evidence_ids]
         lua.actions: [suggest]
-        lua.explanations: [rate_wait]
+        lua.explanations: [recorded_deferral]
         lua.reason_keys: [recorded_wait, no_match]
     lua.calls:
       - lua.stage: "ops.explain"

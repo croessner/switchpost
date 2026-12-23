@@ -63,7 +63,7 @@ func (m *msg) facts(st *staged) facts {
 	f := facts{
 		sender: m.b.From, headers: st.fields, sectionOK: st.sectionOK, size: st.n,
 		ingress: m.b.Ingress, messageKind: messageKind(st.fields), origin: "external", content: st.content,
-		redirect: m.b.RedirectInput, findings: m.b.Findings,
+		redirect: m.b.RedirectInput, findings: m.b.Findings, ids: luahost.IDs{Session: m.session(), Queue: m.qid},
 	}
 
 	if !m.system {

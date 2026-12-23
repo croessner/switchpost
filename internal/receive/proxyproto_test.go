@@ -277,11 +277,11 @@ func TestProxyLuaEndpoints(t *testing.T) {
 	proxy, client := netip.MustParseAddr("10.20.0.5"), netip.MustParseAddr("198.51.100.7")
 
 	f := stageFacts{sessionFacts: sessionFacts{client: client, peer: proxy, proxied: true}}
-	if p := luaSessionField("peer", f).(map[string]any); p["ip"] != "10.20.0.5" || p["provenance"] != "socket" {
+	if p := luaSessionField("peer", f).(map[string]any); p["ip"] != "10.20.0.5" || p["source"] != "socket" {
 		t.Fatalf("peer %v", p)
 	}
 
-	if c := luaSessionField("client", f).(map[string]any); c["ip"] != "198.51.100.7" || c["provenance"] != "proxy" {
+	if c := luaSessionField("client", f).(map[string]any); c["ip"] != "198.51.100.7" || c["source"] != "proxy" {
 		t.Fatalf("client %v", c)
 	}
 
@@ -291,12 +291,12 @@ func TestProxyLuaEndpoints(t *testing.T) {
 	}
 
 	delegated := stageFacts{sessionFacts: sessionFacts{client: client, peer: proxy, delegated: true}}
-	if luaSessionField("client", delegated).(map[string]any)["provenance"] != "xclient" || luaSessionField("peer", delegated).(map[string]any)["ip"] != "10.20.0.5" {
+	if luaSessionField("client", delegated).(map[string]any)["source"] != "xclient" || luaSessionField("peer", delegated).(map[string]any)["ip"] != "10.20.0.5" {
 		t.Fatal("XCLIENT session endpoints")
 	}
 
 	direct := stageFacts{sessionFacts: sessionFacts{client: client}}
-	if luaSessionField("peer", direct).(map[string]any)["ip"] != "198.51.100.7" || luaSessionField("client", direct).(map[string]any)["provenance"] != "socket" {
+	if luaSessionField("peer", direct).(map[string]any)["ip"] != "198.51.100.7" || luaSessionField("client", direct).(map[string]any)["source"] != "socket" {
 		t.Fatal("direct session endpoints")
 	}
 }
@@ -402,7 +402,7 @@ const luaProxyPolicy = `
 local p = { inbound = {} }
 
 function p.inbound.connect(ctx, params)
-  if ctx.client and ctx.client.provenance == "proxy" and ctx.peer.ip == "127.0.0.1" and ctx.client.ip == "198.51.100.7" then
+  if ctx.client and ctx.client.source == "proxy" and ctx.peer.ip == "127.0.0.1" and ctx.client.ip == "198.51.100.7" then
     return { action = "reject", reply_key = "connect.denied", reason = "blocked" }
   end
   return { action = "continue", reason = "ok" }

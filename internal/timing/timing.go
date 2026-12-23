@@ -48,6 +48,9 @@ const (
 	// for a free worker: mode.
 	Lua
 	LuaWait
+	// LuaRestart is the start of a worker in place of a lost one, its sources
+	// prepared: mode.
+	LuaRestart
 	// Hook is one MTA hook invocation with its retries: registration,
 	// stage. HookRequest is one HTTP request of it: registration.
 	Hook
@@ -81,6 +84,7 @@ var families = [kinds]family{
 	Policy:      {"policy_seconds", "Time of an entry of a rule stage that asks a service or script.", []string{"stage", "kind", "result"}, short, false},
 	Lua:         {"lua_stage_seconds", "Time a Lua worker spent on a call.", []string{"stage", "mode", "result"}, short, false},
 	LuaWait:     {"lua_worker_queue_seconds", "Time a call waited for a free Lua worker.", []string{"mode", "result"}, short, false},
+	LuaRestart:  {"lua_worker_restart_seconds", "Time to start a Lua worker in place of a lost one and prepare its scripts.", []string{"mode", "result"}, short, false},
 	Hook:        {"hook_invocation_seconds", "Time of an MTA hook invocation with its retries.", []string{"registration", "stage", "result"}, short, false},
 	HookRequest: {"hook_request_seconds", "Time of one HTTP request to an MTA hook.", []string{"registration", "result"}, short, false},
 	API:         {"api_request_seconds", "Time of a management API request.", []string{"operation", "class"}, short, false},

@@ -193,7 +193,7 @@ func (e *luaEntry) input(ctx context.Context, req extRequest) (map[string]any, [
 		}
 
 		if v != nil {
-			in[k] = v
+			in[k] = luahost.Granted(e.b, k, v)
 		}
 	}
 
@@ -228,7 +228,7 @@ func luaSessionField(k string, f stageFacts) any {
 		return f.listener
 	case "peer":
 		if p := f.peerAddr(); p.IsValid() {
-			return map[string]any{"ip": p.String(), "provenance": "socket"}
+			return map[string]any{"ip": p.String(), "source": "socket"}
 		}
 
 		return nil
@@ -239,7 +239,12 @@ func luaSessionField(k string, f stageFacts) any {
 			return nil
 		}
 
-		return map[string]any{"version": f.tlsVersion, "cipher": f.tlsCipher}
+		out := map[string]any{"version": f.tlsVersion, "cipher": f.tlsCipher, "encrypted": true, "client_cert_verified": f.certVerified}
+		if f.partner != "" {
+			out["partner_id"] = f.partner
+		}
+
+		return out
 	case "helo_name":
 		return luahost.UTF8(f.helo)
 	case "helo_kind":
@@ -275,7 +280,12 @@ func luaClient(f stageFacts) any {
 		prov = "proxy"
 	}
 
-	return map[string]any{"ip": f.client.String(), "provenance": prov}
+	out := map[string]any{"ip": f.client.String(), "source": prov}
+	if f.hooks != nil && f.hooks.conn.clientPort != 0 {
+		out["port"] = int64(f.hooks.conn.clientPort)
+	}
+
+	return out
 }
 
 func luaLimitMap(in map[string]int64) map[string]any {

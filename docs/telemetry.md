@@ -166,7 +166,7 @@ Tests: `TestServerOnReply`, `TestClientRcptWritten`, `TestReceiveTelemetry`, `Te
 | receive, deliver, tlsrpt | `switchpost_dns_lookup_seconds` (retries included) | type, result (the DNSSEC finding) |
 | receive, deliver | `switchpost_map_lookup_seconds` (maps over a connection, the wait for a slot included) | map, result |
 | receive, deliver | `switchpost_hook_invocation_seconds`, `switchpost_hook_request_seconds` | registration, stage, result |
-| all but tlsrpt | `switchpost_lua_stage_seconds`, `switchpost_lua_worker_queue_seconds` | stage, mode, result |
+| all but tlsrpt | `switchpost_lua_stage_seconds` (stage, mode, result), `switchpost_lua_worker_queue_seconds` (mode, result), `switchpost_lua_worker_restart_seconds` (mode, result) | as named |
 | deliver | `switchpost_tcp_connect_seconds` | network, result |
 | deliver | `switchpost_transport_command_seconds` | protocol, command, class |
 | queue | `switchpost_api_request_seconds` | operation, class |

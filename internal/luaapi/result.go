@@ -31,6 +31,8 @@ type Binding struct {
 	Read, Required                 []string
 	Actions, ReplyKeys, ReasonKeys []string
 	Operations, HeaderNames, Maps  []string
+	// ReadHeaders narrows ctx.headers; empty shows every field.
+	ReadHeaders []string
 	// Routes is lua.route_allowlist_ref: the routes an outbound.route
 	// select may name (M4.4 WP-3b).
 	Routes []string

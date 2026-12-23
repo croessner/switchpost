@@ -129,6 +129,7 @@ func (p *Policy) Close() {
 
 // facts is what the before_queue stage may see of one message.
 type facts struct {
+	ids luahost.IDs
 	// ownLimit: smtpd.before_queue ends the list, before the handoff
 	// timeout does.
 	ownLimit   bool
@@ -370,7 +371,9 @@ func (p *Policy) call(ctx context.Context, bd luaapi.Binding, f facts, current [
 		return luaapi.Result{}, err
 	}
 
-	in["meta"] = p.lua.Meta(ctx, bd, "", bd.Mode == "observe")
+	meta := p.lua.Meta(ctx, bd, "", bd.Mode == "observe")
+	f.ids.Mark(meta)
+	in["meta"] = meta
 
 	observed := bd.Mode == "observe"
 	if !observed && (b.calls >= p.lua.MaxCalls || (p.lua.MaxTime > 0 && b.spent >= p.lua.MaxTime)) {
@@ -405,7 +408,7 @@ func (p *Policy) call(ctx context.Context, bd luaapi.Binding, f facts, current [
 func (f facts) fill(in map[string]any, bd luaapi.Binding, current []luahost.Field) error {
 	for _, k := range bd.Read {
 		if v := f.field(k, current); v != nil {
-			in[k] = v
+			in[k] = luahost.Granted(bd, k, v)
 		}
 	}
 
@@ -426,7 +429,7 @@ func (f facts) field(k string, current []luahost.Field) any {
 	case "recipients":
 		list := make([]any, len(f.recipients))
 		for i, r := range f.recipients {
-			list[i] = luahost.UTF8(r)
+			list[i] = map[string]any{"id": "r" + strconv.Itoa(i+1), "address": luahost.UTF8(r)}
 		}
 
 		return list
@@ -483,19 +486,23 @@ func (r *rule) matches(f facts) bool {
 
 // committedNotice queues the cleanup.committed calls of a released
 // message; they never change the result and never hold up the reply.
-func (p *Policy) committedNotice(kind string, recipients int, at time.Time) {
+func (p *Policy) committedNotice(ids luahost.IDs, origin, kind string, recipients int, at time.Time) {
 	if p == nil || len(p.committed) == 0 {
 		return
 	}
 
-	in := map[string]any{"origin": "external", "message_kind": kind, "recipient_count": int64(recipients), "commit_time": at.UTC().Format(time.RFC3339)}
+	in := map[string]any{"origin": origin, "message_kind": kind, "recipient_count": int64(recipients), "commit_time": at.UTC().Format(time.RFC3339)}
 
 	for _, b := range p.committed {
 		job := func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(b.Timeout)*time.Millisecond+time.Second)
 			defer cancel()
 
-			call := map[string]any{"meta": p.lua.Meta(ctx, b, "", true)}
+			meta := p.lua.Meta(ctx, b, "", true)
+			ids.Mark(meta)
+
+			call := map[string]any{"meta": meta}
+
 			for _, k := range b.Read {
 				if v, ok := in[k]; ok {
 					call[k] = v
@@ -513,7 +520,7 @@ func (p *Policy) committedNotice(kind string, recipients int, at time.Time) {
 				return
 			}
 
-			p.log.Info("stage entry observed", "stage", "committed", "rule", b.ID, "kind", "lua")
+			p.log.Info("stage entry observed", "stage", "committed", "rule", b.ID, "kind", "lua", "queue_id", ids.Queue)
 		}
 
 		select {

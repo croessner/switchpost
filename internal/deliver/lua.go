@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -102,33 +103,33 @@ var errLuaBudget = errors.New("lua: attempt budget spent")
 // plan runs the bindings of a plan stage in order over fields; the first
 // enforced defer wins. It returns whether the stage deferred and the
 // extensions every enforced require result named.
-func (l *luaStages) plan(ctx context.Context, stage, queueID string, fields map[string]any, b *luaBudget) (bool, []string) {
+func (l *luaStages) plan(ctx context.Context, stage string, ids luahost.IDs, fields map[string]any, b *luaBudget) (bool, []string) {
 	var require []string
 
 	for _, bd := range l.calls[stage] {
 		if bd.Mode == "observe" {
 			// Observation has no effect, not even on the attempt's time.
-			l.enqueue(stage, bd, queueID, fields, func(res luaapi.Result) {
+			l.enqueue(stage, bd, ids, fields, func(res luaapi.Result) {
 				if res.Action != "continue" {
-					l.log.Info("stage entry observed", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", queueID, "intended", res.Action, "reason", res.Reason)
+					l.log.Info("stage entry observed", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", ids.Queue, "intended", res.Action, "reason", res.Reason)
 				}
 			})
 
 			continue
 		}
 
-		res, err := l.call(ctx, bd, queueID, fields, b)
+		res, err := l.call(ctx, bd, ids, fields, b)
 
 		switch {
 		case err != nil:
-			l.log.Warn("stage entry failed", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", queueID, "error", err)
+			l.log.Warn("stage entry failed", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", ids.Queue, "error", err)
 
 			if bd.OnError != "continue" {
 				return true, nil
 			}
 		case res.Action == "continue":
 		case res.Action == "defer":
-			l.log.Info("outbound plan deferred", "stage", stage, "rule", bd.ID, "queue_id", queueID, "reason", res.Reason)
+			l.log.Info("outbound plan deferred", "stage", stage, "rule", bd.ID, "queue_id", ids.Queue, "reason", res.Reason)
 
 			return true, nil
 		case res.Action == "require":
@@ -143,12 +144,12 @@ func (l *luaStages) plan(ctx context.Context, stage, queueID string, fields map[
 
 // call runs one binding with its granted fields; a required field the
 // stage cannot give fails the call.
-func (l *luaStages) call(ctx context.Context, bd luaapi.Binding, queueID string, fields map[string]any, b *luaBudget) (luaapi.Result, error) {
+func (l *luaStages) call(ctx context.Context, bd luaapi.Binding, ids luahost.IDs, fields map[string]any, b *luaBudget) (luaapi.Result, error) {
 	in := map[string]any{}
 
 	for _, k := range bd.Read {
 		if v, ok := fields[k]; ok && v != nil {
-			in[k] = v
+			in[k] = luahost.Granted(bd, k, v)
 		}
 	}
 
@@ -159,9 +160,7 @@ func (l *luaStages) call(ctx context.Context, bd luaapi.Binding, queueID string,
 	}
 
 	meta := l.rt.Meta(ctx, bd, "", bd.Mode == "observe")
-	if queueID != "" {
-		meta["queue_id"] = queueID
-	}
+	ids.Mark(meta)
 
 	in["meta"] = meta
 
@@ -186,24 +185,24 @@ func (l *luaStages) call(ctx context.Context, bd luaapi.Binding, queueID string,
 
 // notice queues the bindings of a notice stage; they never change the
 // delivery.
-func (l *luaStages) notice(stage, queueID string, fields map[string]any) {
+func (l *luaStages) notice(stage string, ids luahost.IDs, fields map[string]any) {
 	for _, bd := range l.calls[stage] {
-		l.enqueue(stage, bd, queueID, fields, func(luaapi.Result) {
-			l.log.Debug("stage entry noticed", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", queueID)
+		l.enqueue(stage, bd, ids, fields, func(luaapi.Result) {
+			l.log.Debug("stage entry noticed", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", ids.Queue)
 		})
 	}
 }
 
 // enqueue runs one call on the notice queue, outside every attempt
 // budget; a full queue drops it with a warning.
-func (l *luaStages) enqueue(stage string, bd luaapi.Binding, queueID string, fields map[string]any, done func(luaapi.Result)) {
+func (l *luaStages) enqueue(stage string, bd luaapi.Binding, ids luahost.IDs, fields map[string]any, done func(luaapi.Result)) {
 	job := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(bd.Timeout)*time.Millisecond+time.Second)
 		defer cancel()
 
-		res, err := l.call(ctx, bd, queueID, fields, nil)
+		res, err := l.call(ctx, bd, ids, fields, nil)
 		if err != nil {
-			l.log.Warn("stage entry failed", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", queueID, "error", err)
+			l.log.Warn("stage entry failed", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", ids.Queue, "error", err)
 
 			return
 		}
@@ -216,7 +215,7 @@ func (l *luaStages) enqueue(stage string, bd luaapi.Binding, queueID string, fie
 	default:
 		// One warning per hundred drops.
 		if n := l.dropped.Add(1); n%100 == 1 {
-			l.log.Warn("observation call dropped", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", queueID, "dropped", n)
+			l.log.Warn("observation call dropped", "stage", stage, "rule", bd.ID, "kind", "lua", "queue_id", ids.Queue, "dropped", n)
 		}
 	}
 }
@@ -251,6 +250,16 @@ func (l *luaStages) notify() {
 // notices.
 const noticeDrain = 2 * time.Second
 
+// luaIDs are the job, the session it came in by and this attempt.
+func (a *run) luaIDs() luahost.IDs {
+	ids := luahost.IDs{Queue: a.l.QueueID, Attempt: a.l.Attempt}
+	if p, _ := queuewire.DecodeProvenance(a.l.Provenance); p.Accepted != nil {
+		ids.Session = p.Accepted.Session
+	}
+
+	return ids
+}
+
 // Field shapes (ARCHITECTURE "Field dictionary and limits").
 
 func luaRoute(name string, r Route) map[string]any {
@@ -261,6 +270,11 @@ func luaBinding(name string, r Route, local string) map[string]any {
 	b := map[string]any{"bound": r.Binding != ""}
 	if r.Binding != "" {
 		b["route_name"], b["ehlo_name"] = name, local
+
+		// A route with an address per family has no single one before the dial.
+		if v4, v6 := r.Source.V4, r.Source.V6; v4.IsValid() != v6.IsValid() {
+			b["source_ip"] = cmp.Or(v4, v6).String()
+		}
 	}
 
 	return b
@@ -442,7 +456,7 @@ func (a *run) luaConnect(ctx context.Context, route Route, endpoint map[string]a
 		return false
 	}
 
-	deferred, _ := l.plan(ctx, "outbound.connect", a.l.QueueID, map[string]any{
+	deferred, _ := l.plan(ctx, "outbound.connect", a.luaIDs(), map[string]any{
 		"route": luaRoute(a.l.Route, route), "binding": luaBinding(a.l.Route, route, a.localName(route)),
 		"endpoint": endpoint, "reused": false,
 	}, &a.lb)
@@ -474,9 +488,9 @@ func (a *run) luaHooks(ctx context.Context, route Route, conn net.Conn, host str
 		secure   bool
 	)
 
-	endpoint, protocol, qid := luaEndpoint(host, conn.RemoteAddr()), luaProtocol(route), a.l.QueueID
+	endpoint, protocol, ids := luaEndpoint(host, conn.RemoteAddr()), luaProtocol(route), a.luaIDs()
 	plan := func(stage string, fields map[string]any) error {
-		if deferred, _ := l.plan(ctx, stage, qid, fields, &a.lb); deferred {
+		if deferred, _ := l.plan(ctx, stage, ids, fields, &a.lb); deferred {
 			return errLuaDeferred
 		}
 
@@ -527,7 +541,7 @@ func (a *run) luaHooks(ctx context.Context, route Route, conn net.Conn, host str
 				fields["recipient"] = luaMailbox(env.To[i])
 			}
 
-			l.notice("outbound.reply", qid, fields)
+			l.notice("outbound.reply", ids, fields)
 		}
 	}
 
@@ -568,7 +582,7 @@ func (a *run) luaRecipientHooks(h *smtp.Hooks, plan func(string, map[string]any)
 // luaCapabilities runs outbound.capabilities: a defer, or a required
 // extension the peer does not offer, stops the transaction.
 func (a *run) luaCapabilities(ctx context.Context, endpoint map[string]any, protocol string, kw []string, tls bool) error {
-	deferred, require := a.g.lua.plan(ctx, "outbound.capabilities", a.l.QueueID, map[string]any{
+	deferred, require := a.g.lua.plan(ctx, "outbound.capabilities", a.luaIDs(), map[string]any{
 		"endpoint": endpoint, "protocol": protocol, "capabilities": luaStrings(kw), "tls": map[string]any{"encrypted": tls},
 	}, &a.lb)
 	if deferred {
@@ -594,7 +608,7 @@ func (a *run) luaDelivery(results []queuewire.Result, elapsed time.Duration) {
 		return
 	}
 
-	a.g.lua.notice("outbound.delivery", a.l.QueueID, map[string]any{
+	a.g.lua.notice("outbound.delivery", a.luaIDs(), map[string]any{
 		"route": luaRoute(a.l.Route, route), "results": luaResults(results), "elapsed_ms": elapsed.Milliseconds(),
 	})
 }
@@ -626,7 +640,7 @@ func (a *run) luaRoute(k int, name string) (string, bool) {
 	fields := a.luaRouteFields(k)
 
 	if bd.Mode == "observe" {
-		l.enqueue("outbound.route", bd, a.l.QueueID, fields, func(res luaapi.Result) {
+		l.enqueue("outbound.route", bd, a.luaIDs(), fields, func(res luaapi.Result) {
 			if res.Action != "continue" {
 				l.log.Info("stage entry observed", "stage", "outbound.route", "rule", bd.ID, "kind", "lua", "queue_id", a.l.QueueID, "intended", res.Action, "reason", res.Reason)
 			}
@@ -640,7 +654,7 @@ func (a *run) luaRoute(k int, name string) (string, bool) {
 		ctx = context.Background()
 	}
 
-	res, err := l.call(ctx, bd, a.l.QueueID, fields, &a.lb)
+	res, err := l.call(ctx, bd, a.luaIDs(), fields, &a.lb)
 
 	switch {
 	case err != nil:
@@ -741,7 +755,7 @@ func (a *run) luaRestrict(ctx context.Context, bd luaapi.Binding, fields map[str
 	l := a.g.lua
 
 	if bd.Mode == "observe" {
-		l.enqueue("outbound.resolve", bd, a.l.QueueID, fields, func(res luaapi.Result) {
+		l.enqueue("outbound.resolve", bd, a.luaIDs(), fields, func(res luaapi.Result) {
 			if res.Action != "continue" {
 				l.log.Info("stage entry observed", "stage", "outbound.resolve", "rule", bd.ID, "kind", "lua", "queue_id", a.l.QueueID, "intended", res.Action, "reason", res.Reason)
 			}
@@ -750,7 +764,7 @@ func (a *run) luaRestrict(ctx context.Context, bd luaapi.Binding, fields map[str
 		return true
 	}
 
-	res, err := l.call(ctx, bd, a.l.QueueID, fields, &a.lb)
+	res, err := l.call(ctx, bd, a.luaIDs(), fields, &a.lb)
 
 	switch {
 	case err != nil:
@@ -809,7 +823,7 @@ func (a *run) luaTLS(ctx context.Context, ct *smtp.ClientTLS, conn net.Conn, hos
 		"policy_sources": luaPolicySources(a.tlsFrom), "reused": false,
 	}
 
-	deferred, require := l.plan(ctx, "outbound.tls", a.l.QueueID, fields, &a.lb)
+	deferred, require := l.plan(ctx, "outbound.tls", a.luaIDs(), fields, &a.lb)
 	if deferred {
 		return nil, true
 	}
@@ -882,7 +896,7 @@ func (a *run) luaDSNTransmit(ctx context.Context, route Route, env smtp.Envelope
 		fields["return_mode"] = nil
 	}
 
-	deferred, _ := l.plan(ctx, "dsn.transmit", a.l.QueueID, fields, &a.lb)
+	deferred, _ := l.plan(ctx, "dsn.transmit", a.luaIDs(), fields, &a.lb)
 
 	return deferred
 }

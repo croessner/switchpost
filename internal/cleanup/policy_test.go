@@ -54,8 +54,8 @@ function p.cleanup.before_queue(ctx, params)
     end
     if h.name == "Subject" and h.value == "remove" then
       local out = {}
-      for i, a in ipairs(ctx.recipients or {}) do
-        if a == "bad@example.test" then out[#out + 1] = { op = "remove_recipient", id = "r" .. i } end
+      for _, r in ipairs(ctx.recipients or {}) do
+        if r.address == "bad@example.test" then out[#out + 1] = { op = "remove_recipient", id = r.id } end
       end
       if #out == 0 then return { action = "continue", reason = "ok" } end
       return { action = "edit", reason = "ok", changes = out }
@@ -83,7 +83,7 @@ function p.cleanup.before_queue(ctx, params)
 end
 
 function p.cleanup.committed(ctx, params)
-  if ctx.origin ~= "external" or ctx.recipient_count ~= 1 then error("facts") end
+  if ctx.origin ~= "external" or ctx.recipient_count ~= 1 or not ctx.meta.queue_id then error("facts") end
   return { action = "continue", reason = "ok" }
 end
 

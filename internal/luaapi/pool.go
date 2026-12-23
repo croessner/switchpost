@@ -24,6 +24,9 @@ type Source struct {
 
 // PoolConfig configures the workers of one instance and generation.
 type PoolConfig struct {
+	// OnRestart learns of each worker started in place of a lost one: how long it
+	// took to start and prepare its sources, and whether it failed.
+	OnRestart  func(took time.Duration, err error)
 	Program    string // absolute path of switchpost-lua
 	Instance   string
 	Generation uint64
@@ -46,7 +49,7 @@ type PoolConfig struct {
 
 // Lookups answers lookup.get for a call; the pool refuses a map the
 // binding does not list before asking.
-type Lookups func(mapName, key string) (status, value, code string)
+type Lookups func(ctx context.Context, mapName, key string) (status, value, code string)
 
 // Failure classes the pool adds to the worker's.
 const (
@@ -266,10 +269,15 @@ func (p *Pool) call(ctx context.Context, w *proc, b Binding, in map[string]any, 
 		return nil, false, &CallError{Class: FailTimeout}
 	}
 
+	input, err := json.Marshal(Input{Ctx: in, Params: b.Params})
+	if err != nil || int64(len(input)) > b.MaxInput {
+		return nil, false, &CallError{Class: FailInput}
+	}
+
 	id := p.id()
 	f := &Frame{
 		Type: FrameCall, ID: id, Instance: p.c.Instance, Generation: p.c.Generation, Digest: b.Digest, Stage: b.Stage,
-		DeadlineMs: remaining, Ctx: in, Params: b.Params,
+		DeadlineMs: remaining, Input: input,
 		Limits: &CallLimits{MaxDepth: int(b.MaxDepth), MaxOutput: int(b.MaxOutput), MaxLookups: int(b.MaxLookup), CallStack: p.c.CallStack, Registry: p.c.Registry},
 	}
 
@@ -278,7 +286,7 @@ func (p *Pool) call(ctx context.Context, w *proc, b Binding, in map[string]any, 
 	_ = w.in.SetWriteDeadline(dl.Add(p.c.Grace))
 	_ = w.out.SetReadDeadline(dl.Add(p.c.Grace))
 
-	if err := WriteFrame(w.in, f, min(p.c.MaxIPC, int(b.MaxInput)+4096)); err != nil {
+	if err := WriteFrame(w.in, f, p.c.MaxIPC); err != nil {
 		if errors.Is(err, ErrFrameTooLarge) {
 			return nil, false, &CallError{Class: FailInput}
 		}
@@ -286,7 +294,7 @@ func (p *Pool) call(ctx context.Context, w *proc, b Binding, in map[string]any, 
 		return nil, true, writeFailure(err)
 	}
 
-	lookups := int64(0)
+	lookups, room := int64(0), b.MaxInput-int64(len(input))
 
 	for {
 		r, err := ReadFrame(w.rd, p.c.MaxIPC)
@@ -306,11 +314,11 @@ func (p *Pool) call(ctx context.Context, w *proc, b Binding, in map[string]any, 
 				return nil, true, &CallError{Class: FailProtocol}
 			}
 
-			if err := p.answerLookup(w, b, r, lk); err != nil {
+			if err := p.answerLookup(ctx, w, b, r, lk, &room); err != nil {
 				return nil, true, err
 			}
 		case FrameResult:
-			res, err := result(b, r)
+			res, err := result(b, r, dl, room)
 
 			return res, false, err
 		default:
@@ -328,11 +336,20 @@ func writeFailure(err error) error {
 }
 
 // answerLookup answers lookup.get for a map the binding lists; any other
-// map gets not_granted without asking the role.
-func (p *Pool) answerLookup(w *proc, b Binding, r *Frame, lk Lookups) error {
+// map gets not_granted without asking the role. room is what the input budget
+// has left.
+func (p *Pool) answerLookup(ctx context.Context, w *proc, b Binding, r *Frame, lk Lookups, room *int64) error {
 	a := &Frame{Type: FrameLookupResult, ID: r.ID, Status: "error", Code: "not_granted"}
 	if slices.Contains(b.Maps, r.Map) && lk != nil {
-		a.Status, a.Value, a.Code = lk(r.Map, r.Key)
+		var value string
+
+		a.Status, value, a.Code = lk(ctx, r.Map, string(r.Key))
+		a.Value = []byte(value)
+	}
+
+	// An answer beyond the input budget is not given, and the call fails.
+	if *room -= int64(len(a.Value)); *room < 0 {
+		a.Status, a.Value, a.Code = "error", nil, "input_budget"
 	}
 
 	if err := WriteFrame(w.in, a, p.c.MaxIPC); err != nil {
@@ -342,8 +359,16 @@ func (p *Pool) answerLookup(w *proc, b Binding, r *Frame, lk Lookups) error {
 	return nil
 }
 
-// result decodes a worker's result within the output budget.
-func result(b Binding, r *Frame) (any, error) {
+// result decodes a worker's result within the output budget. One that comes after
+// the deadline dl, if within the grace, or had more input than room is none.
+func result(b Binding, r *Frame, dl time.Time, room int64) (any, error) {
+	switch {
+	case time.Now().After(dl):
+		return nil, &CallError{Class: FailTimeout}
+	case room < 0:
+		return nil, &CallError{Class: FailInput}
+	}
+
 	switch r.Error {
 	case "":
 	case FailScript, FailTimeout, FailInput, FailOutput, FailUnknown:
@@ -426,7 +451,12 @@ func (p *Pool) startOne() {
 	ctx, cancel := context.WithTimeout(context.Background(), startAllowance+p.c.CompileTimeout*time.Duration(max(len(p.c.Sources), 1)))
 	defer cancel()
 
+	begin := time.Now()
 	w, err := p.start(ctx)
+
+	if p.c.OnRestart != nil {
+		p.c.OnRestart(time.Since(begin), err)
+	}
 
 	p.mu.Lock()
 	p.starting--

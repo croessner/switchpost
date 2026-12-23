@@ -92,6 +92,25 @@ func TestSnapshot(t *testing.T) {
 	}
 }
 
+// TestGranted: lua.read_header_names narrows what a script sees, and what it sees keeps
+// its ID.
+func TestGranted(t *testing.T) {
+	list := Snapshot(fields("Subject: a\r\n", "X-Secret: b\r\n", "subject: c\r\n"))
+
+	got, _ := Granted(luaapi.Binding{ReadHeaders: []string{"Subject"}}, "headers", list).([]any)
+	if len(got) != 2 || got[1].(map[string]any)["id"] != "h3" {
+		t.Errorf("narrowed to %v", got)
+	}
+
+	if got, _ := Granted(luaapi.Binding{}, "headers", list).([]any); len(got) != 3 || len(list) != 3 {
+		t.Errorf("without a list: %v", got)
+	}
+
+	if Granted(luaapi.Binding{ReadHeaders: []string{"Subject"}}, "sender", "a@b.test") != "a@b.test" {
+		t.Error("another field changed")
+	}
+}
+
 // TestOpenRole: a runtime takes only the bindings of its role's stages.
 func TestOpenRole(t *testing.T) {
 	saved := Program
@@ -160,7 +179,7 @@ func TestLookupPatterns(t *testing.T) {
 		{"all", "x", "miss", ""},
 		{"down", "k", "error", ""}, // a failed member lets no later one decide
 	} {
-		if kind, value, _ := rt.lookup(tc.m, tc.key); kind != tc.kind || value != tc.value {
+		if kind, value, _ := rt.lookup(t.Context(), tc.m, tc.key); kind != tc.kind || value != tc.value {
 			t.Errorf("%s %s: %s %q", tc.m, tc.key, kind, value)
 		}
 	}

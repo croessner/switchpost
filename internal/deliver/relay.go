@@ -434,7 +434,7 @@ func (a *run) luaHandoff(ctx context.Context, route Route, sendIdx []int) bool {
 		list = append(list, map[string]any{"id": strconv.Itoa(r.Index), "address": luahost.UTF8(r.Address)})
 	}
 
-	deferred, _ := l.plan(ctx, "outbound.handoff", a.l.QueueID, map[string]any{
+	deferred, _ := l.plan(ctx, "outbound.handoff", a.luaIDs(), map[string]any{
 		"service_id": route.Relay.Service, "route": luaRoute(a.l.Route, route), "binding": luaBinding(a.l.Route, route, a.localName(route)),
 		"recipients": list, "message_bytes": a.l.Length,
 	}, &a.lb)

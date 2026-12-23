@@ -40,6 +40,7 @@ import (
 	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/luahost"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/internal/worker"
@@ -829,7 +830,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 	switch {
 	case err == nil && op == queuewire.OpReleased:
 		failpoint.Hit(failpoint.CleanupAfterRelease)
-		m.g.policy.committedNotice(cmp.Or(m.kind, "message"), len(visible(m.b.Recipients)), m.s.cfg.Clock.Now())
+		m.committed(r.QueueID)
 
 		m.outcome = outcomeReleased
 
@@ -868,6 +869,26 @@ func quotaClient(a string) string {
 	return ""
 }
 
+// committed tells the cleanup.committed calls about the released message, once.
+func (m *msg) committed(qid string) {
+	origin := "external"
+	if m.system {
+		origin = "system"
+	}
+
+	ids := luahost.IDs{Session: m.session(), Queue: qid}
+	m.g.policy.committedNotice(ids, origin, cmp.Or(m.kind, "message"), len(visible(m.b.Recipients)), m.s.cfg.Clock.Now())
+}
+
+// session is the receiving session, empty for what the system made.
+func (m *msg) session() string {
+	if p, _ := queuewire.DecodeProvenance(m.b.Provenance); p.Accepted != nil {
+		return p.Accepted.Session
+	}
+
+	return ""
+}
+
 // finishAbort makes the message unpublishable, or learns that it was
 // released, and answers accordingly. Without a durable answer by receive's
 // deadline it ends the connection without one.
@@ -881,6 +902,7 @@ func (m *msg) finishAbort(ctx context.Context) error {
 		return err
 	case released:
 		m.outcome = outcomeReleased
+		m.committed(qid)
 
 		return reply(m.c, cleanupwire.OpReleased, cleanupwire.Released{QueueID: qid})
 	default:

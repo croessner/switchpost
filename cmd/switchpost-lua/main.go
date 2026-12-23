@@ -12,6 +12,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -174,7 +175,7 @@ func (w *worker) call(f *luaapi.Frame) *luaapi.Frame {
 	var lookupFail bool
 
 	lookup := func(m, k string) (string, string, string) {
-		req := &luaapi.Frame{Type: luaapi.FrameLookup, ID: f.ID, Map: m, Key: k}
+		req := &luaapi.Frame{Type: luaapi.FrameLookup, ID: f.ID, Map: m, Key: []byte(k)}
 		if luaapi.WriteFrame(w.out, req, w.maxIPC) != nil {
 			lookupFail = true
 
@@ -188,10 +189,17 @@ func (w *worker) call(f *luaapi.Frame) *luaapi.Frame {
 			return "error", "", "ipc"
 		}
 
-		return a.Status, a.Value, a.Code
+		return a.Status, string(a.Value), a.Code
 	}
 
-	res, err := luavm.Call(ctx, proto, f.Stage, f.Ctx, f.Params, lookup, lim)
+	in, ok := input(f.Input)
+	if !ok {
+		reply.Error = luaapi.FailInput
+
+		return reply
+	}
+
+	res, err := luavm.Call(ctx, proto, f.Stage, in.Ctx, in.Params, lookup, lim)
 
 	switch {
 	case lookupFail:
@@ -210,6 +218,16 @@ func (w *worker) call(f *luaapi.Frame) *luaapi.Frame {
 	}
 
 	return reply
+}
+
+// input reads the call's arguments with their numbers as written.
+func input(raw json.RawMessage) (luaapi.Input, bool) {
+	var in luaapi.Input
+
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+
+	return in, d.Decode(&in) == nil && !d.More()
 }
 
 func isEOF(err error) bool {

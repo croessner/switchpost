@@ -72,9 +72,9 @@ The registry holds every row with its result type, owning role, readable fields,
 | `lua.max_message_calls` and `lua.max_message_cpu` per message, reset at MAIL, in two buckets (relay and RCPT calls, and the other stages); the time is the workers' execution time; a spent bucket takes the error policy | Done | `TestLuaMessageBudget`; in deliver one bucket per attempt for the enforced plans, `TestOutboundLuaBudget` |
 | Observed bindings have no production effect: their own worker pool (half the processes, at least one) and no message budget | Done | `TestLuaObservedIsolated` |
 | `lua.max_waiting` bounds waiting calls; an overload takes the error policy | Done | `TestPoolOverload` |
-| Input, output, depth and lookup budgets; a binding may only lower the instance budget | Done | `TestCallRefusals`, `TestLuaBindings` (`budget raised`) |
+| Input, output, depth and lookup budgets; the arguments and the answers of `lookup.get` share `lua.max_input_bytes`; a binding may only lower the instance budget | Done | `TestCallRefusals`, `TestPoolInputBudget`, `TestLuaBindings` (`budget raised`) |
 | Read grants: only `lua.read` fields reach `ctx`; an absent required field takes the error path | Done | `luaEntry.input`; `TestLuaBindings` (`read field`, `required not read`) |
-| `ctx.meta` with api_version, stage, instance, generation, binding_id, call_id, mode, time_utc, remaining_ms and session_id | Done | `luaEntry.input` |
+| `ctx.meta` with api_version, stage, instance, generation, binding_id, call_id, mode, time_utc, remaining_ms and, as far as they exist, session_id, queue_id and attempt_id; the session is the one that took the message, also in later attempts | Done | `luaEntry.input`, `luahost.IDs` |
 | Results: only listed fields, an action of the row and the binding, a registered reason, a reply key of the right class | Done | `luaapi.Check`, `TestLuaStages` (`bad`) |
 | Mode and error matrix: observe continues; an enforced gate or edit defers | Done | `TestRegistry`, `TestLuaBindings` (`on_error`, `observe policy`) |
 | `lookup.get` over static maps the binding lists; other maps answer `not_granted` without asking the role; the role counts lookups too; after a failed lookup only `defer` or `reject` stands, anything else takes the error policy | Done | `TestPoolCall`, `TestLookupFailureConservative`, `TestLuaStages` |
@@ -92,9 +92,15 @@ The registry holds every row with its result type, owning role, readable fields,
 
 ## Deviations
 
-- `peer` and `client` carry only the IP address with provenance `socket`; receive does not record the source port or a proxied endpoint yet.
+- `client` carries its address, its port when known, and `source` (`socket`, `proxy`, `xclient`); `peer` carries the address only. `tls` has `version`, `cipher`, `encrypted`, `client_cert_verified` and, with an identity map, `partner_id`. Outbound stages see `encrypted` only: the attempt's evidence holds the rest.
+- An outbound endpoint has no opaque ID except among the candidates of `outbound.resolve`, and `limits` is not available at `outbound.route`: the budgets are reserved after the choice.
+- `outbound.transmit` runs once per attempt on the copy, also when the peer's limits or a budget split the attempt into several transactions.
+- Connections are not reused while a script judges connections, greetings, TLS or the login, so `reused` is always false there.
+- A `config.check` finding is reported only for a path the candidate has; whether what it claims is true stays the reader's to judge, and it never blocks an activation. An `ops.explain` explanation may cite only events that were shown to the script.
+- `lua.params` are taken as written in YAML and checked against their type: a one-element list equals its element.
+- Scripts have no fixture runner: `switchpost-receive simulate` and the preview commands show what the rules do, and an observed binding what a script would.
 - Header values in `ctx.headers` are unfolded, and octets that are not UTF-8 appear as U+FFFD in the snapshot only. The header IDs are the field positions in the current section (`h1`, `h2`, …), valid for one call.
-- `headers` exposes every field of the section; `lua.header_names` limits which fields a binding may add, replace or remove, not which it reads.
+- `headers` exposes every field of the section, or those in `lua.read_header_names`; `lua.header_names` limits which fields a binding may add, replace or remove.
 - An end-of-message change to From or Sender on an authenticated submission goes through `header_sender_login` again, like a Milter change (`TestLuaFromRecheck`). The visible sender check compares From and Sender only, not Resent-From or Resent-Sender; cleanup refuses all four in `lua.header_names` because it repeats no check.
 - Bcc copies stay hidden: `recipients` lists only the accepted recipients. `sender`, `recipient` and `recipient_domain` are the effective addresses after canonical rewriting; at RCPT, `recipient` is the canonical target before alias expansion, since the rules decide once for the received address. `auth` carries `authenticated`, `mechanism` and `account_id`.
 - Input above the binding's `lua.max_input_bytes`, such as a large header section for an end-of-message binding that reads `headers`, fails every call and so defers the message on every retry; size the budget to the accepted header limit.
