@@ -215,6 +215,9 @@ func TestOverload(t *testing.T) {
 
 	one := func() (string, time.Duration) {
 		c := e.dialWhenReady()
+		// Many rounds would otherwise reach smtpd.max_connections.
+		defer func() { _ = c.c.Close() }()
+
 		begin := time.Now()
 
 		for _, l := range []string{"MAIL FROM:<sender@example.org>", "RCPT TO:<far@relay.example.test>", "DATA"} {
