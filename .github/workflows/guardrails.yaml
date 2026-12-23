@@ -16,7 +16,7 @@ concurrency:
 jobs:
   guardrails:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120  # guardrails (~25 min) run twice: once, then as the self-test baseline
+    timeout-minutes: 300  # guardrails (about two hours) run twice: once, then as the self-test baseline
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

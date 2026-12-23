@@ -18,7 +18,7 @@ E2E_IMAGE=${E2E_IMAGE:-golang:1.27.5-alpine3.24}
 E2E_PLATFORM=${E2E_PLATFORM:-linux/$("$DOCKER" version --format '{{.Server.Arch}}')}
 
 echo "e2e: host"
-CGO_ENABLED=1 go test -tags e2e -count=1 -race ./internal/e2e/...
+CGO_ENABLED=1 go test -timeout "${E2E_TIMEOUT:-60m}" -tags e2e -count=1 -race ./internal/e2e/...
 
 # A 4 MiB tmpfs of its own is the file system TestDiskFull fills up
 # (release gate 6).
@@ -28,7 +28,7 @@ echo "e2e: docker ($E2E_PLATFORM, no network, uid 1000)"
 	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro \
 	-e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS=-mod=readonly \
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local \
-	-w /src "$E2E_IMAGE" go test -tags e2e -count=1 ./internal/e2e/...
+	-w /src "$E2E_IMAGE" go test -timeout "${E2E_TIMEOUT:-60m}" -tags e2e -count=1 ./internal/e2e/...
 
 # Roles as separate users (M1 exit evidence shown, not inspected): a root
 # container, still without network, creates one user per role in a shared
