@@ -172,9 +172,13 @@ func messageStage(stage string) bool { return stage != "connect" && stage != "he
 func (d *dialogues) decide(ctx context.Context, f *milterFilter, req extRequest) (extResult, error) {
 	dl := d.open[f]
 	if dl == nil {
-		dl = &dialogue{failedTxn: -1, discard: f.discard}
+		dl = &dialogue{failedTxn: -1}
 		d.open[f] = dl
 	}
+
+	// The grant names the end of the message (smtpd.stage).
+	mayDiscard := f.discard && req.stage == "end_of_message"
+	dl.discard = mayDiscard
 
 	if action, ok := dl.kept(req.stage); ok {
 		return extResult{action: action}, nil
@@ -192,13 +196,13 @@ func (d *dialogues) decide(ctx context.Context, f *milterFilter, req extRequest)
 			return extResult{}, err
 		}
 
-		*dl = dialogue{ms: ms, failedTxn: -1, offered: dl.offered, discard: f.discard}
+		*dl = dialogue{ms: ms, failedTxn: -1, offered: dl.offered, discard: mayDiscard}
 	}
 
 	action, mods, err := d.events(ctx, f, dl, req)
 	if err != nil {
 		dl.ms.Close()
-		*dl = dialogue{failedTxn: d.s.txn, discard: f.discard}
+		*dl = dialogue{failedTxn: d.s.txn}
 
 		return extResult{}, err
 	}
@@ -474,7 +478,7 @@ func (d *dialogues) contextSteps(f *milterFilter, dl *dialogue, req extRequest) 
 func (d *dialogues) skipRcpt(f *milterFilter, origin int) {
 	dl := d.open[f]
 	if dl == nil {
-		dl = &dialogue{failedTxn: -1, discard: f.discard}
+		dl = &dialogue{failedTxn: -1}
 		d.open[f] = dl
 	}
 

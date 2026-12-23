@@ -305,9 +305,10 @@ func validPath(v Via) bool {
 // hidden belong to copies only.
 func validCopy(v Via) bool {
 	if v.Rule == "edit" {
-		// Added by an envelope change: no RCPT, no DSN parameters, and
-		// visible like a recipient the client named (M3.4 WP-9b).
-		return v.Origin == NoOrigin && v.RuleID == "" && !v.Hidden && v.ORCPT == "" && v.Notify == ""
+		// Added by an envelope change: no RCPT, visible like a recipient the
+		// client named (M3.4 WP-9b). It carries the DSN parameters of the
+		// RCPTs it replaces (M13.2).
+		return v.Origin == NoOrigin && v.RuleID == "" && !v.Hidden
 	}
 
 	if v.Expanded {

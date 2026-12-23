@@ -265,3 +265,96 @@ func TestHoldText(t *testing.T) {
 		}
 	}
 }
+
+// TestHookRcptAction (M14, draft-03 §6.4): at rcpt a scanner's quarantine and
+// discard count for an accepted recipient only; a discarded one gets 250 and a
+// recorded end without a report, and is shown so at data.
+func TestHookRcptAction(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		action string
+		shown  []string
+	)
+
+	s := startHookScanner(t, func(body map[string]any) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		env, _ := body["envelope"].(map[string]any)
+		to, _ := env["to"].([]any)
+
+		if body["stage"] == "data" {
+			shown = nil
+
+			for _, r := range to {
+				m, _ := r.(map[string]any)
+				shown = append(shown, m["status"].(string))
+			}
+
+			return 204, ""
+		}
+
+		if m, _ := to[len(to)-1].(map[string]any); m["address"] == "user@example.test" {
+			return 200, `[{"op":"replace","path":"/action","value":"` + action + `"}]`
+		}
+
+		return 204, ""
+	})
+
+	reg := hookRegistration(t, s, config.HookSub{Stages: []string{"rcpt", "data"}, Properties: []string{"/envelope"}, OnFailure: "tempfail",
+		Grants: []config.HookGrant{{Path: "/action", Values: []string{"quarantine", "discard"}, Max: -1}}})
+
+	for _, tc := range []struct {
+		action, late string // the scanner's action, a rule after it
+		want, status string
+		held         bool
+	}{
+		{"discard", "OK", "user-,other", "discarded,accepted", false},
+		{"discard", "REJECT", "other", "failed,accepted", false},
+		{"quarantine", "OK", "user,other", "accepted,accepted", true},
+		{"quarantine", "REJECT", "other", "failed,accepted", false},
+	} {
+		mu.Lock()
+		action = tc.action
+		mu.Unlock()
+
+		addrs, st := pipelineWith(t, func(ic *config.Instance) {
+			removalConfig(ic)
+
+			ic.Maps["late"] = config.LookupMap{Type: "static", Entries: map[string][]string{"user@example.test": {tc.late}}}
+			ic.HookRegistrations = map[string]config.HookRegistration{"scanner": reg}
+			ic.RcptRules = []config.RcptRule{
+				{ID: "hook", Mode: "enforce", HookRef: "scanner"},
+				{ID: "late", Mode: "enforce", Use: "access_map", MapRef: "late"},
+			}
+			ic.RcptDefault = "permit"
+			ic.EndOfMessageRules = []config.StageRule{{ID: "hook", Mode: "enforce", When: config.StageCondition{AcceptedRcptGT: -1}, HookRef: "scanner"}}
+		}, nil)
+
+		c := dial(t, addrs["mx"])
+		c.ehlo()
+		expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+
+		want := "250 "
+		if tc.late == "REJECT" {
+			want = "550 "
+		}
+
+		expect(t, c.cmd("RCPT TO:<user@example.test>"), want)
+		expect(t, c.cmd("RCPT TO:<other@example.test>"), "250 ")
+
+		got := sendMessage(t, c, holdContent)
+		expect(t, got, "250 2.0.0 Queued as ")
+
+		j, _ := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+		if ends(j) != tc.want || (j.Env.Hold != nil) != tc.held {
+			t.Errorf("%s then %s: %s, hold %+v", tc.action, tc.late, ends(j), j.Env.Hold)
+		}
+
+		mu.Lock()
+		if strings.Join(shown, ",") != tc.status {
+			t.Errorf("%s then %s: shown %v", tc.action, tc.late, shown)
+		}
+		mu.Unlock()
+	}
+}

@@ -58,7 +58,7 @@ func TestValidVias(t *testing.T) {
 		"long ORCPT":        {{Origin: 0, Address: "a@example.test", ORCPT: strings.Repeat("o", MaxORCPT+1)}},
 		"too many":          many,
 		"edit with RCPT":    {{Origin: 0, Address: "a@example.test", Rule: "edit"}},
-		"edit with NOTIFY":  {{Origin: NoOrigin, Address: "a@example.test", Rule: "edit", Notify: "NEVER"}},
+		"edit with NOTIFY":  {{Origin: NoOrigin, Address: "a@example.test", Rule: "edit", Notify: "SOMETIMES"}},
 		"edit hidden":       {{Origin: NoOrigin, Address: "a@example.test", Rule: "edit", Hidden: true}},
 		"alias expanded":    {{Origin: 0, Address: "a@example.test", Rule: "alias", Expanded: true}},
 	} {

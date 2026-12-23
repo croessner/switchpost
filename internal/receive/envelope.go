@@ -50,8 +50,10 @@ type envView struct {
 	final       []cleanupwire.Recipient
 	origins     int
 	gone        map[int]gone
-	goneOrigins map[int]bool
+	goneOrigins map[int]gone
 	ignored     int
+	entries     int   // entries applied so far
+	addedIn     []int // per added address: the entry
 }
 
 // addresses are the visible recipients of the view, in order.
@@ -77,9 +79,8 @@ func envelopeView(f stageFacts) envView {
 
 	for _, e := range f.edits() {
 		if len(e.envelope) > 0 {
-			before := v.gone
 			v, _ = v.apply(e.envelope)
-			v.settle(before, e)
+			v.settle(e)
 			v.by = append(v.by, e.filter)
 
 			for len(v.addedBy) < len(v.added) {
@@ -329,8 +330,14 @@ func (s *session) applyEnvelope(ctx context.Context, v envView) smtp.Reply {
 
 	sources := s.markRemoved(v)
 
-	for _, addr := range v.staying() {
-		o, check, rp := s.addEdited(ctx, addr)
+	for i, addr := range v.added {
+		if _, removed := v.gone[len(v.accepted)+i]; removed {
+			continue
+		}
+
+		notify, orcpt := v.inherited(i)
+
+		o, check, rp := s.addEdited(ctx, addr, notify, orcpt)
 		if rp.Code != 0 {
 			s.rcpts = saved
 			s.envelopeRefused(v, check)
@@ -364,7 +371,7 @@ func (s *session) applyEnvelope(ctx context.Context, v envView) smtp.Reply {
 
 	s.sender, s.pending = queued, all
 
-	s.p.Rules.log.Info("envelope changed", "by", v.by, "sender_changed", v.senderChanged, "added", len(v.staying()), "removed", len(v.gone), "recipients", len(s.rcpts))
+	s.p.Rules.log.Info("envelope changed", "by", v.by, "sender_changed", v.senderChanged, "added", len(v.added), "removed", len(v.gone), "recipients", len(s.rcpts))
 
 	return smtp.Reply{}
 }
@@ -411,9 +418,9 @@ func (s *session) changeSender(ctx context.Context, sender string) (string, smtp
 // directory. A refusal defers, and so does a transaction past the final
 // recipient limit, checked as the recipients grow. It returns the
 // address's origin for the recipient copy rules, or the refusing check.
-func (s *session) addEdited(ctx context.Context, addr string) (origin, string, smtp.Reply) {
+func (s *session) addEdited(ctx context.Context, addr, notify, orcpt string) (origin, string, smtp.Reply) {
 	o := origin{received: addr, canonical: addr, added: true}
-	v := queuewire.Via{Origin: queuewire.NoOrigin, Address: addr, Rule: "edit"}
+	v := queuewire.Via{Origin: queuewire.NoOrigin, Address: addr, Rule: "edit", Notify: notify, ORCPT: orcpt}
 
 	route, final, rp := s.routeBy(ctx, addr, true)
 	if rp.Code != 0 {

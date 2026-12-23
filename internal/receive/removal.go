@@ -1,6 +1,7 @@
 package receive
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strconv"
@@ -20,7 +21,9 @@ import (
 // NOTIFY asks for it. No report is owed where the same result names another
 // recipient instead, which then carries the obligation, or where the
 // configuration lets the source discard unseen (smtpd.discard_sources, a
-// hook's discarded status). Without any recipient left nothing is published.
+// hook's discarded status). Without any recipient left nothing is published;
+// a message on hold is then published held as it was accepted, like one that a
+// filter discards.
 
 // The forms a removal takes, by what a filter knows a recipient as.
 const (
@@ -29,10 +32,12 @@ const (
 	opRemoveOrigin  = "remove_origin"    // MTA hook: the number of the accepted RCPT
 )
 
-// gone is the removal of one recipient of the view.
+// gone is the removal of one recipient of the view: by whom, in which entry,
+// and whether that source may discard unseen.
 type gone struct {
 	by     string
-	report bool
+	entry  int
+	silent bool
 }
 
 // position is the index a recipient ID names, or -1.
@@ -87,17 +92,24 @@ func (v *envView) mark(i int) {
 	}
 }
 
+// dropped reports an RCPT a filter named for removal.
+func (v envView) dropped(o int) bool {
+	_, ok := v.goneOrigins[o]
+
+	return ok
+}
+
 // removeOrigin takes out one accepted RCPT: every recipient that no other
 // RCPT still reaches is gone.
 func (v *envView) removeOrigin(o int) {
 	if v.goneOrigins == nil {
-		v.goneOrigins = map[int]bool{}
+		v.goneOrigins = map[int]gone{}
 	}
 
-	v.goneOrigins[o] = true
+	v.goneOrigins[o] = gone{}
 
 	for i, r := range v.final {
-		if !slices.ContainsFunc(r.Via, func(via queuewire.Via) bool { return !v.goneOrigins[via.Origin] }) {
+		if !slices.ContainsFunc(r.Via, func(via queuewire.Via) bool { return !v.dropped(via.Origin) }) {
 			v.mark(i)
 		}
 	}
@@ -109,7 +121,7 @@ func (v *envView) removeAddress(addr string) bool {
 	found := false
 
 	for o := range v.origins {
-		if !v.goneOrigins[o] && slices.ContainsFunc(v.final, func(r cleanupwire.Recipient) bool {
+		if !v.dropped(o) && slices.ContainsFunc(v.final, func(r cleanupwire.Recipient) bool {
 			return slices.ContainsFunc(r.Via, func(via queuewire.Via) bool { return via.Origin == o && sameAddress(via.Address, addr) })
 		}) {
 			v.removeOrigin(o)
@@ -140,49 +152,108 @@ func (v envView) originGone(o int) bool {
 	for i, r := range v.final {
 		if slices.ContainsFunc(r.Via, func(via queuewire.Via) bool { return via.Origin == o }) {
 			if _, ok := v.gone[i]; !ok {
-				return v.goneOrigins[o]
+				return v.dropped(o)
 			}
 
 			reached = true
 		}
 	}
 
-	return reached || v.goneOrigins[o]
+	return reached || v.dropped(o)
 }
 
-// settle records who removed what in one entry's changes.
-func (v *envView) settle(before map[int]gone, e milterEdits) {
-	replaced := slices.ContainsFunc(e.envelope, func(c luaapi.Change) bool { return c.Op == "add_recipient" })
+// settle records who removed and added what in one entry's changes.
+func (v *envView) settle(e milterEdits) {
+	v.entries++
 
-	for i := range v.gone {
-		if _, old := before[i]; !old {
-			v.gone[i] = gone{by: e.filter, report: !e.silent && !replaced}
+	g := gone{by: e.filter, entry: v.entries, silent: e.silent}
+
+	for i, old := range v.gone {
+		if old.entry == 0 {
+			v.gone[i] = g
 		}
 	}
+
+	for o, old := range v.goneOrigins {
+		if old.entry == 0 {
+			v.goneOrigins[o] = g
+		}
+	}
+
+	for len(v.addedIn) < len(v.added) {
+		v.addedIn = append(v.addedIn, v.entries)
+	}
 }
+
+// replaced reports that the entry added a recipient that stays, which then
+// carries the obligations of those it removed.
+func (v envView) replaced(entry int) bool {
+	for i, e := range v.addedIn {
+		if _, removed := v.gone[len(v.accepted)+i]; e == entry && !removed {
+			return true
+		}
+	}
+
+	return false
+}
+
+// owes reports whether the removal leaves a failure report owed.
+func (v envView) owes(g gone) bool { return !g.silent && !v.replaced(g.entry) }
+
+// inherited are the DSN parameters an added recipient takes over from those
+// its entry removed (RFC 3461 §4.1): what any of them asked to be told of,
+// NEVER only from all, and the original recipient of a single one.
+func (v envView) inherited(added int) (notify, orcpt string) {
+	words, asked, vias := map[string]bool{}, map[string]bool{}, map[int]queuewire.Via{}
+
+	for i, g := range v.gone {
+		if i < len(v.final) && g.entry == v.addedIn[added] {
+			for _, via := range v.final[i].Via {
+				vias[via.Origin] = via
+			}
+		}
+	}
+
+	for _, via := range vias {
+		for w := range strings.SplitSeq(cmp.Or(via.Notify, defaultNotify), ",") {
+			words[w] = true
+		}
+
+		notify, orcpt = via.Notify, via.ORCPT
+		asked[notify] = true
+	}
+
+	if len(vias) != 1 {
+		orcpt = ""
+	}
+
+	if len(asked) <= 1 {
+		return notify, orcpt
+	}
+
+	if len(words) > 1 {
+		delete(words, "NEVER")
+	}
+
+	return strings.Join(slices.Sorted(maps.Keys(words)), ","), orcpt
+}
+
+// defaultNotify is what an RCPT without NOTIFY asks for (RFC 3461 §4.1).
+const defaultNotify = "DELAY,FAILURE"
 
 // left counts the recipients of the view that stay.
 func (v envView) left() int { return len(v.accepted) + len(v.added) - len(v.gone) }
-
-// staying are the added addresses that no later entry removed.
-func (v envView) staying() []string {
-	var out []string
-
-	for i, a := range v.added {
-		if _, ok := v.gone[len(v.accepted)+i]; !ok {
-			out = append(out, a)
-		}
-	}
-
-	return out
-}
 
 // silently names the last source when nobody asked for a report.
 func (v envView) silently() (string, bool) {
 	by := ""
 
 	for _, i := range slices.Sorted(maps.Keys(v.gone)) {
-		if v.gone[i].report {
+		if i >= len(v.accepted) {
+			continue // nobody was told that it is accepted
+		}
+
+		if v.owes(v.gone[i]) {
 			return "", false
 		}
 
@@ -210,15 +281,28 @@ func (s *session) emptied(v envView) smtp.Reply {
 
 // unchanged reports a view without any change.
 func (v envView) unchanged() bool {
-	return !v.senderChanged && len(v.added) == 0 && len(v.gone) == 0
+	return !v.senderChanged && len(v.added) == 0 && len(v.gone)+len(v.goneOrigins) == 0
 }
 
-// markRemoved gives the removed recipients their disposition; it returns the
+// markRemoved gives the removed recipients their disposition and each removed
+// RCPT its own, also where another RCPT keeps the mailbox; it returns the
 // sources of the copy rules with the removed RCPTs marked.
 func (s *session) markRemoved(v envView) []origin {
-	for i := range s.rcpts {
-		if g, ok := v.gone[i]; ok && i < len(v.accepted) {
-			s.rcpts[i].Removed = &queuewire.Removal{Source: queuewire.HoldText(g.by), Report: g.report}
+	ended := map[int]bool{}
+
+	for i := range v.accepted {
+		if g, ok := v.gone[i]; ok {
+			s.rcpts[i].Removed = &queuewire.Removal{Source: queuewire.HoldText(g.by), Report: v.owes(g)}
+
+			for _, via := range s.rcpts[i].Via {
+				ended[via.Origin] = true
+			}
+		}
+	}
+
+	for i := range v.accepted {
+		if s.rcpts[i].Removed == nil {
+			s.splitRemoved(v, i, ended)
 		}
 	}
 
@@ -228,6 +312,34 @@ func (s *session) markRemoved(v envView) []origin {
 	}
 
 	return sources
+}
+
+// splitRemoved takes the removed RCPTs out of a mailbox that others still
+// reach. One without another recorded end gets it as a recipient of its own.
+func (s *session) splitRemoved(v envView, i int, ended map[int]bool) {
+	r := s.rcpts[i]
+	kept := make([]queuewire.Via, 0, len(r.Via))
+
+	for _, via := range r.Via {
+		g, removed := v.goneOrigins[via.Origin]
+		if !removed {
+			kept = append(kept, via)
+
+			continue
+		}
+
+		if !ended[via.Origin] {
+			ended[via.Origin] = true
+			s.rcpts = append(s.rcpts, cleanupwire.Recipient{
+				Original: via.Address, Effective: r.Effective, Route: r.Route, Via: []queuewire.Via{via},
+				Removed: &queuewire.Removal{Source: queuewire.HoldText(g.by), Report: v.owes(g)},
+			})
+		}
+	}
+
+	if len(kept) < len(r.Via) {
+		s.rcpts[i].Via, s.rcpts[i].Original = kept, kept[0].Address
+	}
 }
 
 // removalAddress is the address of a DELRCPT, with or without its brackets.
@@ -250,7 +362,7 @@ func hookRecipients(rcpts []any, v envView) []any {
 
 	for _, r := range to {
 		m, _ := r.(map[string]any)
-		if m["status"] != "accepted" {
+		if m["status"] != "accepted" && m["status"] != "discarded" {
 			continue
 		}
 

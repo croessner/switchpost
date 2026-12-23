@@ -235,8 +235,8 @@ type Recipient struct {
 	// recipient: Original.
 	Via []Via `json:"via,omitempty"`
 	// Removed ends the recipient with the publication (M13.2): a filter took
-	// it out after RCPT had accepted it. A job read back does not carry it;
-	// its final state and event do.
+	// it out after RCPT had accepted it. A job read back may carry it without
+	// details; its final state and event have them.
 	Removed *Removal `json:"removed,omitempty"`
 }
 
@@ -374,7 +374,7 @@ func (r Recipient) WantsSuccessReport(split map[int]bool) bool {
 // origins whose expanded report that recipient carries (RFC 3461
 // §5.2.7.3, M3.5 WP-3c): a visible origin with an address and NOTIFY
 // naming SUCCESS that reaches several recipients, at the first recipient
-// it reaches. A null reverse-path owes none.
+// it reaches that no filter removed. A null reverse-path owes none.
 func (e Envelope) ExpandedOrigins() map[int][]Via {
 	if e.From == "" {
 		return nil
@@ -385,6 +385,10 @@ func (e Envelope) ExpandedOrigins() map[int][]Via {
 	out := map[int][]Via{}
 
 	for i, r := range e.Recipients {
+		if r.Removed != nil {
+			continue // it was never delivered to; its own report says so
+		}
+
 		for _, v := range r.Via {
 			if split[v.Origin] && !v.Hidden && v.Address != "" && !done[v.Origin] && v.notifies("SUCCESS") {
 				done[v.Origin] = true

@@ -2,9 +2,11 @@ package receive
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
@@ -37,12 +39,31 @@ func ends(j queue.Job) string {
 	return strings.Join(out, ",")
 }
 
+// origins names the RCPTs each recipient serves with their NOTIFY.
+func origins(j queue.Job) string {
+	var out []string
+
+	for _, r := range j.Env.Recipients {
+		var vias []string
+
+		for _, v := range r.Via {
+			vias = append(vias, strings.TrimSuffix(strconv.Itoa(v.Origin)+":"+v.Notify, ":"))
+		}
+
+		out = append(out, strings.Join(vias, "+"))
+	}
+
+	return strings.Join(out, " ")
+}
+
 func removalConfig(ic *config.Instance) {
 	ic.Maps = map[string]config.LookupMap{
 		"users":   {Type: "static", Entries: map[string][]string{"user@example.test": {"1"}, "other@example.test": {"1"}, "extra@example.test": {"1"}, "team@example.test": {"1"}}},
 		"aliases": {Type: "static", Entries: map[string][]string{"team@example.test": {"user@example.test", "extra@example.test"}}},
 	}
 	ic.InboundDomains[0].RecipientsMap = "users"
+	ic.AliasMap = "aliases"
+	ic.AliasLimits = config.AliasLimits{MaxDepth: 4, MaxDirectTargets: 10, MaxReferences: 50, MaxCalls: 50, Timeout: config.Duration(5 * time.Second)}
 }
 
 // removalSender sends one message to the recipients and returns the reply.
@@ -122,6 +143,11 @@ func TestMilterRemoval(t *testing.T) {
 			{[]string{"user"}, []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.AddRcpt("<user@example.test>")}, "user-,user"},
 			{[]string{"user"}, []miltertest.Packet{miltertest.AddRcpt("<extra@example.test>"), miltertest.DelRcpt("<extra@example.test>")}, "user"},
 			{[]string{"user"}, []miltertest.Packet{miltertest.DelRcpt("<nobody@example.test>")}, "user"},
+			// An added recipient that goes again takes over nothing.
+			{[]string{"user", "other"}, []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.AddRcpt("<extra@example.test>"), miltertest.DelRcpt("<extra@example.test>")}, "user-" + mark + ",other"},
+			// The alias ends with a record of its own where another RCPT keeps
+			// its mailbox.
+			{[]string{"team", "user", "extra"}, []miltertest.Packet{miltertest.DelRcpt("<team@example.test>")}, "user,extra,user-" + mark},
 		} {
 			mu.Lock()
 			mods = tc.mods
@@ -140,13 +166,66 @@ func TestMilterRemoval(t *testing.T) {
 		mods = []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.DelRcpt("<other@example.test>")}
 		mu.Unlock()
 
+		// The replacement takes over what the sender asked for (RFC 3461 §4.1).
+		for _, tc := range [][3]string{
+			{"user NOTIFY=NEVER", "", "0:NEVER -1:NEVER"},
+			{"user NOTIFY=SUCCESS,FAILURE", "", "0:SUCCESS,FAILURE -1:SUCCESS,FAILURE"},
+			{"user NOTIFY=NEVER", "other NOTIFY=SUCCESS", "0:NEVER 1:SUCCESS -1:SUCCESS"},
+			{"user", "other NOTIFY=SUCCESS", "0 1:SUCCESS -1:DELAY,FAILURE,SUCCESS"},
+		} {
+			mu.Lock()
+			mods = []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.DelRcpt("<other@example.test>"), miltertest.AddRcpt("<extra@example.test>")}
+			mu.Unlock()
+
+			got := send(slices.DeleteFunc([]string{tc[0], tc[1]}, func(s string) bool { return s == "" })...)
+
+			j, ok := st.Job(queue.QueueID(strings.TrimPrefix(got, "250 2.0.0 Queued as ")))
+			if !ok || origins(j) != tc[2] {
+				t.Errorf("%v: %s, %s", tc, origins(j), got)
+			}
+		}
+
+		mu.Lock()
+		mods = []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.DelRcpt("<other@example.test>")}
+		mu.Unlock()
+
 		want := "451 "
 		if silent {
 			want = "250 2.0.0 Message accepted"
 		}
 
 		expect(t, send("user", "other"), want)
+
+		// The only recipient and what replaced it are gone.
+		mu.Lock()
+		mods = []miltertest.Packet{miltertest.DelRcpt("<user@example.test>"), miltertest.AddRcpt("<extra@example.test>"), miltertest.DelRcpt("<extra@example.test>")}
+		mu.Unlock()
+
+		expect(t, send("user"), want)
 	}
+}
+
+// TestMilterDiscardStage (M13.1): the grant names the end of the message, so a
+// DISCARD of the same filter at RCPT refuses.
+func TestMilterDiscardStage(t *testing.T) {
+	f := miltertest.Start(t, miltertest.Options{Answer: func(e miltertest.Event) []miltertest.Packet {
+		if e.Cmd == 'R' {
+			return []miltertest.Packet{miltertest.Discard}
+		}
+
+		return []miltertest.Packet{miltertest.Continue}
+	}})
+
+	addrs, _ := pipelineWith(t, func(ic *config.Instance) {
+		ic.MilterFilters = map[string]config.MilterFilter{"m": milterConfig(f)}
+		ic.DiscardSources = []config.FilterSource{{MilterRef: "m", Stage: "inbound.end_of_message"}}
+		ic.RcptRules = append([]config.RcptRule{{ID: "m", MilterRef: "m"}}, ic.RcptRules...)
+	}, nil)
+
+	c := dial(t, addrs["mx"])
+	c.ehlo()
+	expect(t, c.cmd("MAIL FROM:<a@example.org>"), "250 ")
+	expect(t, c.cmd("RCPT TO:<user@example.test>"), "550 ")
 }
 
 // TestHookRecipientDiscard (M13.2): a scanner discards a recipient at data

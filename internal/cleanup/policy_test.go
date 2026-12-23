@@ -846,7 +846,38 @@ func TestBeforeQueueRemoval(t *testing.T) {
 		t.Errorf("recipients %v, want %v; %+v", got, want, j.Rcpts[0])
 	}
 
+	removalOfAdded(t, r, st, rcpts("good@example.test"))
+
 	if _, reason := sendStaged(t, r, "Subject: remove\r\n\r\nbody\r\n", rcpts("bad@example.test")); reason != "content/cleanup.policy_deferred" {
 		t.Errorf("the only recipient removed: %q", reason)
+	}
+}
+
+func removalOfAdded(t *testing.T, r *receiver, st *filestore.Store, base func(*cleanupwire.Begin)) {
+	t.Helper()
+
+	// A copy caused by an added recipient goes with it; the sender's stays.
+	added := func(b *cleanupwire.Begin) {
+		base(b)
+
+		edit := []queuewire.Via{{Origin: queuewire.NoOrigin, Address: "bad@example.test", Rule: "edit"}}
+		b.Recipients = append(b.Recipients, cleanupwire.Recipient{Original: "bad@example.test", Effective: "bad@example.test", Route: "a", Via: edit},
+			cleanupwire.Recipient{Original: "desk@example.test", Effective: "desk@example.test", Route: "a", Via: []queuewire.Via{{Origin: queuewire.NoOrigin, Address: "bad@example.test", Rule: "bcc", RuleID: "d", Hidden: true}}})
+	}
+
+	q, reason := sendStaged(t, r, "Subject: remove\r\n\r\nbody\r\n", added)
+	if reason != "" {
+		t.Fatal(reason)
+	}
+
+	j, _ := st.Job(queue.QueueID(q))
+	for _, rc := range j.Env.Recipients {
+		if rc.Effective == "desk@example.test" {
+			t.Errorf("the copy of a removed recipient stays: %+v", j.Env.Recipients)
+		}
+	}
+
+	if len(j.Env.Recipients) != 4 {
+		t.Errorf("%d recipients", len(j.Env.Recipients))
 	}
 }

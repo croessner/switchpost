@@ -30,11 +30,11 @@ type hookReg struct {
 // discards only where a grant names the action (M13.1): an /action grant
 // without values does not. Discarding at rcpt would drop one recipient's
 // reporting obligation.
-func hookLimits(sub hooks.Subscription, stage string) hooks.Limits {
+func hookLimits(sub hooks.Subscription) hooks.Limits {
 	l := hooks.Limits{Actions: map[string]bool{hooks.ActionAccept: true, hooks.ActionReject: true, hooks.ActionDisconnect: true}}
 
 	for _, a := range []string{hooks.ActionQuarantine, hooks.ActionDiscard} {
-		l.Actions[a] = (a == hooks.ActionQuarantine || stage != hooks.StageRcpt) && slices.ContainsFunc(sub.Grants, func(g hooks.Grant) bool {
+		l.Actions[a] = slices.ContainsFunc(sub.Grants, func(g hooks.Grant) bool {
 			return len(g.Path) == 1 && g.Path[0] == "action" && slices.Contains(g.Values, a)
 		})
 	}
@@ -173,7 +173,7 @@ func (h *hookSession) setExt(stage string, ext map[string]any) {
 }
 
 // recordRcpt notes the outcome of an RCPT command for later requests.
-func (h *hookSession) recordRcpt(addr string, code int) {
+func (h *hookSession) recordRcpt(addr string, code int, dropped bool) {
 	if h == nil {
 		return
 	}
@@ -185,6 +185,8 @@ func (h *hookSession) recordRcpt(addr string, code int) {
 		status = "failed"
 	case code >= 400:
 		status = "deferred"
+	case dropped:
+		status = "discarded"
 	}
 
 	by := "mta"
@@ -260,7 +262,7 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 		return h.failed(idx, "", err)
 	}
 
-	res, err := sub.Check(stage, orig, patch, hookLimits(sub, stage))
+	res, err := sub.Check(stage, orig, patch, hookLimits(sub))
 	if err != nil {
 		// §6.2: an invalid patch is logged with its request identifier.
 		return h.failed(idx, hooks.CauseInvalidPatch+" (request "+id+")", err)
@@ -276,15 +278,27 @@ func (h *hookEntry) call(ctx context.Context, req extRequest) (extResult, error)
 			return h.failed(idx, hooks.CauseInvalidPatch, err)
 		}
 
-		switch source := "hook:" + h.r.Name; action {
-		case hooks.ActionQuarantine:
-			req.facts.prepend.hold(source, "")
-		case hooks.ActionDiscard:
-			req.facts.prepend.discardMessage(source)
-		}
+		h.wholeMessage(stage, action, req.facts.prepend)
 	}
 
 	return extResult{action: hookAction(stage, action, root["response"])}, nil
+}
+
+// wholeMessage records a quarantine or discard. At rcpt they wait for the
+// command: they count only once this RCPT is accepted.
+func (h *hookEntry) wholeMessage(stage, action string, p *prependSet) {
+	source := "hook:" + h.r.Name
+
+	switch {
+	case action == hooks.ActionQuarantine && stage == hooks.StageRcpt:
+		p.stage([]string{holdMark + source + "\x00"})
+	case action == hooks.ActionQuarantine:
+		p.hold(source, "")
+	case action == hooks.ActionDiscard && stage == hooks.StageRcpt:
+		p.stage([]string{dropMark + source})
+	case action == hooks.ActionDiscard:
+		p.discardMessage(source)
+	}
 }
 
 // failed applies the subscription's onFailure (§7.3) and logs a fixed

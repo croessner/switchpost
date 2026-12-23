@@ -159,7 +159,7 @@ func (m *msg) beforeQueue(ctx context.Context, f facts) (string, []luahost.Field
 	o := m.g.policy.decide(dctx, f)
 	late := o.late || hctx.Err() != nil
 
-	defer func() { m.b.Recipients = removeRecipients(m.b.Recipients, o.removed) }()
+	defer func() { m.b.Recipients = removeRecipients(m.b.Recipients, o.removed, m.b.From, m.b.Sender) }()
 
 	switch {
 	case late || o.action == "defer":
@@ -182,28 +182,44 @@ func (m *msg) beforeQueue(ctx context.Context, f facts) (string, []luahost.Field
 // removeRecipients gives each removed recipient its recorded end, with the
 // failure report NOTIFY asks for, and drops the automatic copies only its
 // RCPTs caused (ARCHITECTURE "Return types", M13.2).
-func removeRecipients(rs []cleanupwire.Recipient, removed map[int]string) []cleanupwire.Recipient {
+func removeRecipients(rs []cleanupwire.Recipient, removed map[int]string, senders ...string) []cleanupwire.Recipient {
 	if len(removed) == 0 {
 		return rs
 	}
 
-	out, alive := slices.Clone(rs), map[int]bool{}
+	out, alive, edits := slices.Clone(rs), map[int]bool{}, map[string]bool{}
 
 	for i := range out {
-		if by, ok := removed[i]; ok {
+		by, gone := removed[i]
+		if gone {
 			out[i].Removed = &queuewire.Removal{Source: queuewire.HoldText(by), Report: true}
 		}
 
-		if out[i].Removed == nil && !hidden(out[i]) {
-			for _, v := range out[i].Via {
+		for _, v := range out[i].Via {
+			switch {
+			case v.Hidden:
+			case out[i].Removed == nil:
 				alive[v.Origin] = true
+				edits[v.Address] = true
+			case v.Origin == queuewire.NoOrigin && !edits[v.Address]:
+				edits[v.Address] = false
 			}
 		}
 	}
 
-	return slices.DeleteFunc(out, func(r cleanupwire.Recipient) bool {
-		return hidden(r) && !slices.ContainsFunc(r.Via, func(v queuewire.Via) bool { return v.Origin == queuewire.NoOrigin || alive[v.Origin] })
-	})
+	// A copy for an added recipient names its address only; the sender's own
+	// address stands for a sender rule.
+	caused := func(v queuewire.Via) bool {
+		if v.Origin != queuewire.NoOrigin {
+			return alive[v.Origin]
+		}
+
+		stays, edited := edits[v.Address]
+
+		return !edited || stays || slices.Contains(senders, v.Address)
+	}
+
+	return slices.DeleteFunc(out, func(r cleanupwire.Recipient) bool { return hidden(r) && !slices.ContainsFunc(r.Via, caused) })
 }
 
 // addsBcc reports a Bcc field among the changed header fields.

@@ -1,9 +1,11 @@
 package receive
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/luaapi"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -20,6 +22,8 @@ const (
 	// holdMark marks a hold among the staged PREPEND fields, which contain
 	// no NUL.
 	holdMark = "\x00hold\x00"
+	// dropMark marks the discard of the RCPT under way (M14).
+	dropMark = "\x00drop\x00"
 )
 
 // isHold reports a HOLD result and its text.
@@ -66,6 +70,12 @@ func (p *prependSet) discardMessage(source string) {
 
 // keep puts a staged hold of an accepted command into force.
 func (p *prependSet) keep(staged string) bool {
+	if source, ok := strings.CutPrefix(staged, dropMark); ok {
+		p.dropRcpt = source
+
+		return true
+	}
+
 	rest, ok := strings.CutPrefix(staged, holdMark)
 	if ok {
 		source, reason, _ := strings.Cut(rest, "\x00")
@@ -73,6 +83,22 @@ func (p *prependSet) keep(staged string) bool {
 	}
 
 	return ok
+}
+
+// dropAccepted ends the RCPT just accepted where a scanner discarded it: it
+// is published with its recorded end and without a report (draft-03 §6.4).
+func (s *session) dropAccepted() bool {
+	if s.prepend == nil || s.prepend.dropRcpt == "" || s.milters == nil {
+		return false
+	}
+
+	s.milters.edits = append(s.milters.edits, milterEdits{
+		filter: s.prepend.dropRcpt, silent: true,
+		envelope: []luaapi.Change{{Op: opRemoveOrigin, ID: "o" + strconv.Itoa(s.origins)}},
+	})
+	s.prepend.dropRcpt = ""
+
+	return true
 }
 
 // held records a HOLD result of a rule of the later stages, whose message is

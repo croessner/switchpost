@@ -169,6 +169,8 @@ type prependSet struct {
 	// discards it (M13.1).
 	held    *queuewire.Hold
 	dropped string
+	// dropRcpt is the scanner that discards the RCPT just accepted.
+	dropRcpt string
 }
 
 // list is the kept fields; nil without any.

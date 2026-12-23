@@ -526,6 +526,18 @@ func (e *env) dialWhenReady() *client {
 
 	e.waitSocket("cleanup.sock")
 
+	// A receive started at the same time may not listen yet.
+	for range 100 {
+		c, err := net.Dial("tcp", e.smtp)
+		if err == nil {
+			_ = c.Close()
+
+			break
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
 	return e.dial()
 }
 

@@ -496,9 +496,10 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 
 	s.rcptOptions = mailOptions(to.Params)
 
-	raw := s.rcpt(ctx, to)
+	raw, dropped := s.rcpt(ctx, to), false
 	if raw.Code == 0 {
 		s.prepend.commit()
+		dropped = s.dropAccepted()
 	} else {
 		s.prepend.discard()
 	}
@@ -515,7 +516,7 @@ func (s *session) Rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 		code = 250
 	}
 
-	s.hooks.recordRcpt(strings.Trim(to.Path.String(), "<>"), code)
+	s.hooks.recordRcpt(strings.Trim(to.Path.String(), "<>"), code, dropped)
 
 	return rp
 }
@@ -830,7 +831,7 @@ func (s *session) DataStart(ctx context.Context) smtp.Reply {
 	// the decision.
 	// DKIM2 verification needs the message as received, too (M3.5
 	// WP-7c3).
-	if (s.p.Rules != nil && s.p.Rules.endOfMessage.needsContent()) || s.changesContent() {
+	if (s.p.Rules != nil && s.p.Rules.endOfMessage.needsContent()) || s.changesContent() || len(s.milters.edits) > 0 {
 		s.pending, s.ready = all, true
 
 		return smtp.Reply{}

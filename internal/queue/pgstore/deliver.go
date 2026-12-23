@@ -1351,6 +1351,11 @@ func (s *Store) recipients(ctx context.Context, tx pgx.Tx, j *queue.Job) error {
 			}
 		}
 
+		// The final state stands for what the publication carried (M13.2).
+		if env.Removed = nil; ri.Reason == queue.ReasonRemoved {
+			env.Removed = &queue.Removal{}
+		}
+
 		ri.State, ri.Base, ri.Remaining = queue.State(st), time.Duration(base), time.Duration(remaining)
 		ri.Due, ri.Expires, ri.PausedAt, ri.Locks = optMicro(due), optMicro(exp), optMicro(pause), nil
 		ri.DelayAt = optMicro(delayAt)
