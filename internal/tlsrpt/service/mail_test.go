@@ -326,7 +326,7 @@ func TestTargets(t *testing.T) {
 
 	uris := []string{
 		"mailto:r@Example.test", "mailto:r@example.test?subject=x", "mailto:R@example.test", "mailto:nobody", "mailto:a@b.test,c@d.test",
-		"https://a.test/x", "https://a.test/x", "https://a.test:8443/x", "http://a.test/x",
+		"https://a.test/x", "https://A.test:443/x", "https://a.test:8443/x", "http://a.test/x",
 	}
 
 	var in []*url.URL

@@ -659,10 +659,14 @@ func (a *run) returnTo(env *smtp.Envelope) bool {
 		return true
 	}
 
-	p, ok := path(a.l.Return, false)
-	if ok {
-		env.From, env.Ret, env.EnvID, a.revised = p, "", "", true
+	env.Ret, env.EnvID, a.revised = "", "", true
+
+	if a.l.Return == "<>" {
+		return env.From.Null
 	}
+
+	p, ok := path(a.l.Return, false)
+	env.From = p
 
 	return ok
 }

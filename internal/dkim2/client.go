@@ -80,7 +80,11 @@ var (
 	ErrTemporary = errors.New("dkim2: daemon temporarily unavailable")
 	ErrContract  = errors.New("dkim2: invalid daemon answer")
 	ErrRefused   = errors.New("dkim2: request refused by the daemon")
-	ErrNoRoute   = errors.New("dkim2: route not configured")
+	// ErrNotAdmitted is an ErrRefused for the request itself (400), not for
+	// the caller's capability: on the sign route a null sender the daemon's
+	// policy does not take.
+	ErrNotAdmitted = fmt.Errorf("%w: request not admitted", ErrRefused)
+	ErrNoRoute     = errors.New("dkim2: route not configured")
 	// ErrTooLarge is the daemon's 413: the message exceeds its limit,
 	// so a retry gets the same answer and the caller must decide.
 	ErrTooLarge = errors.New("dkim2: message too large for the daemon")
@@ -834,6 +838,8 @@ func (c *Client) send(ctx context.Context, r Route, method, path string, body []
 		return 0, nil, nil, fmt.Errorf("%w: %s", ErrTooLarge, path)
 	case resp.StatusCode == http.StatusServiceUnavailable, resp.StatusCode == http.StatusRequestTimeout:
 		return 0, nil, nil, fmt.Errorf("%w: %s status %d", ErrTemporary, path, resp.StatusCode)
+	case resp.StatusCode == http.StatusBadRequest:
+		return 0, nil, nil, fmt.Errorf("%w: %s", ErrNotAdmitted, path)
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		return 0, nil, nil, fmt.Errorf("%w: %s status %d", ErrRefused, path, resp.StatusCode)
 	}

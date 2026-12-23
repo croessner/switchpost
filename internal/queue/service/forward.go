@@ -69,27 +69,39 @@ func (s *Service) revision(j queue.Job, c *queue.Candidate) *queuewire.Revision 
 	return nil
 }
 
-// aliasReturn is the reverse-path of a forwarded copy whose destination the
-// originator must not learn (RFC 3461 §5.2.7.4), and narrows c to that copy;
-// "" keeps the received one. The null reverse-path stays: nobody gets a
-// bounce to it. A recipient the originator also addressed directly hides
-// nothing.
+// nullReturn is aliasReturn of a message with the null reverse-path, which
+// stays: nobody gets a bounce to it.
+const nullReturn = "<>"
+
+// aliasReturn is the reverse-path of a copy an alias forwards, whose
+// destination the originator must not learn (RFC 3461 §5.2.7.4), and narrows c
+// to that copy; "" keeps the envelope as received. Only an alias hides
+// something: a canonical rewrite or the postmaster's does not forward, and a
+// recipient the originator also addressed directly is known.
 func (s *Service) aliasReturn(j queue.Job, c *queue.Candidate) string {
-	if s.cfg.AliasReturn == "" || j.Env.Report != nil || j.Env.From == "" || j.Env.Prepared || c.Hidden || s.cfg.FinalRoutes[c.Route] || s.cfg.SRSModes[c.Route] != "" {
+	if s.cfg.AliasReturn == "" || j.Env.Report != nil || j.Env.Prepared || c.Hidden || s.cfg.FinalRoutes[c.Route] || s.cfg.SRSModes[c.Route] != "" {
 		return ""
 	}
 
 	for k, i := range c.Rcpts {
-		r := j.Env.Recipients[i]
-
-		vias := visible(r)
-		if len(vias) == 0 || slices.ContainsFunc(vias, func(v queue.Via) bool { return sameMailbox(v.Address, r.Effective) }) {
+		vias := visible(j.Env.Recipients[i])
+		if !aliasOnly(queue.Recipient{Via: vias}) {
 			continue
 		}
 
 		keepOnly(c, k)
 
-		return s.cfg.AliasReturn + "@" + domainOf(vias[0].Address)
+		if j.Env.From == "" {
+			return nullReturn
+		}
+
+		// The last alias of the path sent the copy on, at a domain of ours.
+		alias := vias[0].Address
+		if p := vias[0].Path; len(p) > 0 {
+			alias = p[len(p)-1]
+		}
+
+		return s.cfg.AliasReturn + "@" + domainOf(alias)
 	}
 
 	return ""

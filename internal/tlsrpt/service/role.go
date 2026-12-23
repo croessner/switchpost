@@ -151,7 +151,7 @@ func Run(ctx context.Context, o RoleOptions) error {
 	// A journal that fails ends the role; the cause is its error.
 	ctx, stop := context.WithCancelCause(ctx)
 
-	received, err := receiver.serve(ctx, sc.ReceiveListen, &settings.receiving)
+	received, err := receiver.serve(ctx, sc.ReceiveListen, &settings.receiving, stop)
 	if err != nil {
 		stop(nil)
 

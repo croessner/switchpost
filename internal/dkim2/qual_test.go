@@ -117,15 +117,15 @@ func (q qual) automatic(t *testing.T, h *dkim2qual.Host) {
 	}
 
 	foreign := bytes.Replace(msg("text/plain"), []byte("a@auto.test"), []byte("a@origin.test"), 1)
-	if res, err := h.Client.Sign(t.Context(), foreign, out, h.Tenant, h.Domain); !errors.Is(err, dkim2.ErrRefused) {
+	if res, err := h.Client.Sign(t.Context(), foreign, out, h.Tenant, h.Domain); !errors.Is(err, dkim2.ErrNotAdmitted) {
 		t.Errorf("another author's domain: %+v %v", res, err)
 	}
 
-	if res, err := h.Client.Sign(t.Context(), msg(`multipart/report; report-type=delivery-status; boundary="b"`), out, h.Tenant, h.Domain); !errors.Is(err, dkim2.ErrRefused) {
+	if res, err := h.Client.Sign(t.Context(), msg(`multipart/report; report-type=delivery-status; boundary="b"`), out, h.Tenant, h.Domain); !errors.Is(err, dkim2.ErrNotAdmitted) {
 		t.Errorf("a delivery status report: %+v %v", res, err)
 	}
 
-	if res, err := q.origin.Client.Sign(t.Context(), qualMessage("x@dest.test"), out, q.origin.Tenant, q.origin.Domain); !errors.Is(err, dkim2.ErrRefused) {
+	if res, err := q.origin.Client.Sign(t.Context(), qualMessage("x@dest.test"), out, q.origin.Tenant, q.origin.Domain); !errors.Is(err, dkim2.ErrNotAdmitted) {
 		t.Errorf("without the policy: %+v %v", res, err)
 	}
 

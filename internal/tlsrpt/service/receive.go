@@ -491,9 +491,9 @@ func (r *Receiver) close() {
 }
 
 // serve listens for foreign reports until ctx ends; wait returns after the
-// last request. current is the listener's TLS configuration, which a reload
-// replaces.
-func (r *Receiver) serve(ctx context.Context, listen string, current *atomic.Pointer[tls.Config]) (wait func(), err error) {
+// last request, and failed learns of a listener that ends by itself. current
+// is the listener's TLS configuration, which a reload replaces.
+func (r *Receiver) serve(ctx context.Context, listen string, current *atomic.Pointer[tls.Config], failed func(error)) (wait func(), err error) {
 	if r == nil {
 		return func() {}, nil
 	}
@@ -506,7 +506,11 @@ func (r *Receiver) serve(ctx context.Context, listen string, current *atomic.Poi
 	var wg sync.WaitGroup
 
 	wg.Go(func() { r.expire(ctx) })
-	wg.Go(func() { _ = serveUntil(ctx, tls.NewListener(ln, following(current)), r, r.Log) })
+	wg.Go(func() {
+		if err := serveUntil(ctx, tls.NewListener(ln, following(current)), r, r.Log); err != nil {
+			failed(fmt.Errorf("tlsrpt.receive_listen: %w", err))
+		}
+	})
 
 	r.Log.Info("receiving tls reports", "listen", listen, "organizations", len(r.Inboxes))
 

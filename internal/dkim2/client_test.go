@@ -225,6 +225,7 @@ func TestOperationAnswers(t *testing.T) {
 		{"trailing delimiter", 200, nil, op("sign", "pass", "accept", signedPlan) + "}", ErrContract, false, false},
 		{"second value", 200, nil, op("sign", "pass", "accept", signedPlan) + "{}", ErrContract, false, false},
 		{"refused", 403, nil, `{}`, ErrRefused, false, false},
+		{"not admitted", 400, nil, `{}`, ErrNotAdmitted, false, false},
 		{"busy", 503, nil, `{}`, ErrTemporary, false, false},
 		{"internal", 500, nil, `{}`, ErrContract, false, false},
 		{"redirect", 302, map[string]string{"Location": "http://192.0.2.1/"}, "", ErrContract, false, false},

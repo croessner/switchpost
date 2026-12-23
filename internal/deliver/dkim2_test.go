@@ -282,7 +282,7 @@ func TestDKIM2NullSender(t *testing.T) {
 	send("mailbox", message)
 
 	s.mu.Lock()
-	s.res, s.err = dkim2.Result{}, dkim2.ErrRefused
+	s.res, s.err = dkim2.Result{}, dkim2.ErrNotAdmitted
 	s.mu.Unlock()
 	send("mailbox", auto)
 
@@ -299,13 +299,22 @@ func TestDKIM2NullSender(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 
-	s.mu.Lock()
-	s.err = dkim2.ErrTemporary
-	s.mu.Unlock()
+	for reason, answer := range map[string]struct {
+		res dkim2.Result
+		err error
+	}{
+		reasonDKIM2Unavailable: {err: dkim2.ErrTemporary},
+		reasonDKIM2Rejected:    {err: dkim2.ErrRefused}, // a wrong capability
+		reasonDKIM2Refused:     {res: dkim2.Result{Signed: true, Result: "temperror", Disposition: "tempfail"}},
+	} {
+		s.mu.Lock()
+		s.res, s.err = answer.res, answer.err
+		s.mu.Unlock()
 
-	j := f.waitFinal(f.publishEnv(queue.Envelope{Account: "mailbox"}, auto, "relay", "x@remote.test"), func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 })
-	if j.Rcpts[0].State.Final() || j.Rcpts[0].Reason != reasonDKIM2Unavailable {
-		t.Errorf("an outage: %+v", j.Rcpts[0])
+		j := f.waitFinal(f.publishEnv(queue.Envelope{Account: "mailbox"}, auto, "relay", "x@remote.test"), func(j filestore.Job) bool { return j.Rcpts[0].Attempts > 0 })
+		if j.Rcpts[0].State.Final() || j.Rcpts[0].Reason != reason {
+			t.Errorf("%s: %+v", reason, j.Rcpts[0])
+		}
 	}
 }
 

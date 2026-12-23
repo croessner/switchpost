@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -269,5 +270,19 @@ func stopWhileServing(t *testing.T) {
 
 	if err := <-done; err != nil || !ended.Load() {
 		t.Errorf("%v, request ended %v", err, ended.Load())
+	}
+}
+
+// brokenListener fails like a listener whose descriptor is gone.
+type brokenListener struct{ net.Listener }
+
+func (brokenListener) Accept() (net.Conn, error) { return nil, errors.New("gone") }
+func (brokenListener) Close() error              { return nil }
+
+// TestListenerFailure: a listener that ends by itself is an error, a stopped
+// one is none.
+func TestListenerFailure(t *testing.T) {
+	if err := serveUntil(t.Context(), brokenListener{}, http.NotFoundHandler(), slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("nobody learns of the failure")
 	}
 }

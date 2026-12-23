@@ -242,10 +242,6 @@ func (a *run) signCopy(ctx context.Context, data *queueConn, env *smtp.Envelope,
 
 	fields, res, fail := a.daemonFields(ctx, body, out, domain)
 
-	// The daemon may not admit null senders, or not this one: the message
-	// then leaves unsigned, as without the setting.
-	fail = admitted(env.From.Null, fail)
-
 	// The request and the answer are gone: keep only the copy's share.
 	if a.signShrink != nil {
 		a.signShrink(a.l.Length + int64(len(fields)))
@@ -288,6 +284,12 @@ func (a *run) daemonFields(ctx context.Context, body []byte, out dkim2.Envelope,
 	switch {
 	case rev == nil:
 		res, err := d.Signer.Sign(ctx, body, out, d.Tenant, domain)
+		if declined(out, res, err) {
+			a.s.cfg.Log.Warn("dkim2 daemon signs no null sender for this message", "queue_id", a.l.QueueID, "domain", domain)
+
+			return nil, res, ""
+		}
+
 		fields, fail := a.plan(res, err)
 
 		return fields, res, fail
@@ -504,12 +506,12 @@ func (a *run) unsigned(body []byte, domain string) (string, bool) {
 	return domain, a.l.Revise != nil && !hasDKIM2(body)
 }
 
-func admitted(null bool, fail string) string {
-	if null && (fail == reasonDKIM2Rejected || fail == reasonDKIM2Refused) {
-		return ""
-	}
-
-	return fail
+// declined reports a null sender the daemon does not sign for: its policy
+// takes none, or not this one. The message then leaves unsigned, as without
+// dkim2.null_sender_accounts. A wrong capability, a temporary failure and an
+// outage are none of that and defer.
+func declined(out dkim2.Envelope, res dkim2.Result, err error) bool {
+	return out.MailFrom == "" && (errors.Is(err, dkim2.ErrNotAdmitted) || err == nil && res.Disposition == "reject")
 }
 
 // fromAuthor stands for the signing domain of a copy with the null

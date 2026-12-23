@@ -620,12 +620,21 @@ type target struct {
 	url          *url.URL
 }
 
+// httpsKey spells equal https URIs alike: the host in lower case and no
+// default port (RFC 3986 §6.2.2, §6.2.3).
+func httpsKey(u *url.URL) string {
+	k := *u
+	k.Host = strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+
+	return k.String()
+}
+
 // targets are the usable targets among the URIs a domain published, each once.
 func (s *Service) targets(o *Organization, uris []*url.URL) []target {
 	var out []target
 
 	for _, u := range uris {
-		t := target{key: u.String(), url: u}
+		t := target{key: httpsKey(u), url: u}
 
 		if u.Scheme == "mailto" {
 			mailbox, err := mailAddress(u)
@@ -667,13 +676,17 @@ func (s *Service) send(ctx context.Context, o *Organization, d Day, t target, bo
 		return err
 	}
 
+	// An answer, whatever it says, is about this URL; no answer is about the
+	// host.
 	err := s.post(ctx, t.url, body, name)
-	if err != nil {
+	if errors.Is(err, errNoAnswer) {
 		down.set(host, err)
 	}
 
 	return err
 }
+
+var errNoAnswer = errors.New("tlsrpt: no answer")
 
 func (s *Service) post(ctx context.Context, u *url.URL, body []byte, name string) error {
 	timeout := s.PostTimeout
@@ -694,7 +707,7 @@ func (s *Service) post(ctx context.Context, u *url.URL, body []byte, name string
 
 	resp, err := s.Client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNoAnswer, err)
 	}
 
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))

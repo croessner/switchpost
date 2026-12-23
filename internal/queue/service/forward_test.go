@@ -283,7 +283,12 @@ func TestAliasReturn(t *testing.T) {
 	svc := &Service{cfg: Config{AliasReturn: "back", FinalRoutes: map[string]bool{"local": true}, SRSModes: map[string]string{"srs": "redirect"}}}
 	via := func(as ...string) (out []queue.Via) {
 		for i, a := range as {
-			out = append(out, queue.Via{Origin: i, Address: a})
+			v := queue.Via{Origin: i, Address: a, Rule: "alias"}
+			if strings.EqualFold(a, "bob@far.test") || strings.HasPrefix(a, "plain") {
+				v.Rule = ""
+			}
+
+			out = append(out, v)
 		}
 
 		return out
@@ -300,7 +305,12 @@ func TestAliasReturn(t *testing.T) {
 		"two aliases":           {via("team@here.test", "all@here.test"), nil, nil, "back@here.test"},
 		"addressed as well":     {via("team@here.test", "bob@far.test"), nil, nil, ""},
 		"no forward":            {via("bob@FAR.test"), nil, nil, ""},
-		"a null reverse-path":   {via("team@here.test"), func(e *queue.Envelope) { e.From = "" }, nil, ""},
+		"a null reverse-path":   {via("team@here.test"), func(e *queue.Envelope) { e.From = "" }, nil, "<>"},
+		"a canonical rewrite":   {[]queue.Via{{Address: "old@external.test", Rule: "canonical"}}, nil, nil, ""},
+		"the postmaster":        {[]queue.Via{{Address: "postmaster", Rule: "postmaster"}}, nil, nil, ""},
+		"canonical, then alias": {[]queue.Via{{Address: "old@external.test", Rule: "alias", Path: []string{"team@Here.test"}}}, nil, nil, "back@here.test"},
+		"an added alias":        {[]queue.Via{{Origin: queue.NoOrigin, Address: "team@here.test", Rule: "edit", Expanded: true}}, nil, nil, "back@here.test"},
+		"an added address":      {[]queue.Via{{Origin: queue.NoOrigin, Address: "team@here.test", Rule: "edit"}}, nil, nil, ""},
 		"a report":              {via("team@here.test"), func(e *queue.Envelope) { e.Report = &queue.ReportOf{QueueID: "Q"} }, nil, ""},
 		"prepared by srsmail":   {via("team@here.test"), func(e *queue.Envelope) { e.Prepared = true }, nil, ""},
 		"an automatic copy":     {via("team@here.test"), nil, func(c *queue.Candidate) { c.Hidden = true }, ""},

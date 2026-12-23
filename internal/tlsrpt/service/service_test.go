@@ -468,9 +468,8 @@ func TestRetryWindow(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	// Both targets share the host: after the first fails, the second is
-	// not tried in that step.
-	if len(f.reports) != d.Attempts {
+	// A refusal is about one URL: both are tried at every attempt.
+	if len(f.reports) != 2*d.Attempts {
 		t.Fatalf("posts %d, attempts %d", len(f.reports), d.Attempts)
 	}
 
@@ -546,8 +545,16 @@ func successes(d Day) int64 {
 // TestPartialDelivery: with two https targets, a retry goes only to the
 // one that has not accepted the report.
 func TestPartialDelivery(t *testing.T) {
+	// Whichever URL of the host refuses, the other one gets the report.
+	partialDelivery(t, "/v2/tlsrpt", "/v1/tlsrpt /v2/tlsrpt /v2/tlsrpt")
+	partialDelivery(t, "/v1/tlsrpt", "/v1/tlsrpt /v2/tlsrpt /v1/tlsrpt")
+}
+
+func partialDelivery(t *testing.T, fail, posts string) {
+	t.Helper()
+
 	f := newFixture(t)
-	f.status, f.failPath = http.StatusServiceUnavailable, "/v2/tlsrpt"
+	f.status, f.failPath = http.StatusServiceUnavailable, fail
 	f.post("mx1", batch("mx1", 1, 1), "mx1/run1/1")
 
 	j := f.svc.Orgs["example"].Journal.(*Journal)
@@ -575,8 +582,8 @@ func TestPartialDelivery(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if strings.Join(f.paths, " ") != "/v1/tlsrpt /v2/tlsrpt /v2/tlsrpt" {
-		t.Fatalf("posts: %v", f.paths)
+	if strings.Join(f.paths, " ") != posts {
+		t.Fatalf("posts: %v, want %s", f.paths, posts)
 	}
 }
 

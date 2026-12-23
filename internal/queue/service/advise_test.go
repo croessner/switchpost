@@ -276,8 +276,13 @@ func TestReportAdvice(t *testing.T) {
 	}
 
 	want := ReportFacts{Kind: "final", Original: queue.QueueID(qid), Return: "headers", Bytes: int64(len(adviceBody)), Results: []ReportResult{{Class: "failed", Final: true, Code: 550, Enhanced: "5.1.1"}}}
-	if !reflect.DeepEqual(a.prepared[0], want) {
-		t.Fatalf("facts %+v, want %+v", a.prepared[0], want)
+
+	a.mu.Lock()
+	first := a.prepared[0]
+	a.mu.Unlock()
+
+	if !reflect.DeepEqual(first, want) {
+		t.Fatalf("facts %+v, want %+v", first, want)
 	}
 
 	f.svc.reportRound(context.Background(), rp)

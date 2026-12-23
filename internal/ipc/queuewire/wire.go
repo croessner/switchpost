@@ -724,7 +724,8 @@ type Lease struct {
 	// Return is the reverse-path a forwarded copy leaves with instead of
 	// From, without the originator's DSN parameters, so that no later hop
 	// tells the originator where it went (lookup.alias_forward_return,
-	// M12.5). An older deliver refuses the field.
+	// M12.5); "<>" keeps the null reverse-path and drops the parameters. An
+	// older deliver refuses the field.
 	Return string `json:"return,omitempty"`
 }
 
