@@ -4,7 +4,7 @@
 
 Implementation baseline 0.2 · December 17, 2026. Built and compared with the program in December 2026: the [conformance page](docs/developers/conformance.md) names code and evidence for every section, what is deferred, and where the program deliberately differs. An *Implementation status* paragraph below records its milestone; where it and that page differ, that page is right.
 
-SwitchPost is designed as a standalone mail transfer agent written in Go. The long-term goal is to replace Postfix in production. Postfix serves only as a source of proven ideas. SwitchPost has its own architecture and configuration. Feature parity is not a goal. Its sister project, ShardPost, handles mailbox storage. SwitchPost is responsible for transport and queueing up to confirmed handoff. ShardPost decides how to store a message after that.
+SwitchPost is designed as a standalone mail transfer agent written in Go. It is not a replacement for Postfix. Many of its ideas proved themselves there first, and the project owes much to that work. SwitchPost has its own architecture and configuration, and feature parity is not a goal. Its sister project, ShardPost, handles mailbox storage. SwitchPost is responsible for transport and queueing up to confirmed handoff. ShardPost decides how to store a message after that.
 
 For each recipient, operators need to know who is currently responsible for the message and what may happen next. These questions define the boundaries between inbound processing, the queue and outbound delivery.
 
