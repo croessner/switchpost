@@ -19,7 +19,7 @@ The image defines one user per program in the instance group `switchpost` (2000)
 | `switchpost-lookup` | `sp-lookup` | 2005 |
 | `switchpost-tlsrpt` | `sp-tlsrpt` | 2006 |
 
-`switchpost-map` builds local maps and is no role: run it as the user who owns the map directory. The default user is `nobody`. A deployment sets each container's user explicitly.
+`switchpost-map` builds local maps and is no role: run it as the user who owns the map directory. `switchpost-rollout` signs configurations and brings them to several nodes; it runs on an operator's host with the signing key, which no node needs. The default user is `nobody`. A deployment sets each container's user explicitly.
 
 ## One container per role
 

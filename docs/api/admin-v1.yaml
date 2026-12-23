@@ -421,8 +421,177 @@ paths:
         "400": {$ref: "#/components/responses/Invalid"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+  /v1/roles/{role}/status:
+    get:
+      operationId: roleStatus
+      summary: The status of another role of the instance (M16.3).
+      description: |
+        The queue manager of an instance with `admin.remote` passes the request on to the
+        role's management socket with the operator's name and rights, and returns the answer.
+      x-permission: inspect
+      x-roles: [queue]
+      parameters:
+        - {$ref: "#/components/parameters/Role"}
+      responses:
+        "200":
+          description: The role's answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Status"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/roles/{role}/config/check:
+    post:
+      operationId: roleConfigCheck
+      summary: As `/v1/config/check` at that role.
+      description: |
+        The queue manager of an instance with `admin.remote` passes the request on to the
+        role's management socket with the operator's name and rights, and returns the answer.
+      x-permission: simulate
+      x-roles: [queue]
+      parameters:
+        - {$ref: "#/components/parameters/Role"}
+      responses:
+        "200":
+          description: The role's answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigPlan"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/roles/{role}/config/prepare:
+    post:
+      operationId: roleConfigPrepare
+      summary: As `/v1/config/prepare` at that role.
+      description: |
+        The queue manager of an instance with `admin.remote` passes the request on to the
+        role's management socket with the operator's name and rights, and returns the answer.
+      x-permission: activate
+      x-roles: [queue]
+      parameters:
+        - {$ref: "#/components/parameters/Role"}
+      responses:
+        "200":
+          description: The role's answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigPlan"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/roles/{role}/config/activate:
+    post:
+      operationId: roleConfigActivate
+      summary: As `/v1/config/activate` at that role.
+      description: |
+        The queue manager of an instance with `admin.remote` passes the request on to the
+        role's management socket with the operator's name and rights, and returns the answer.
+      x-permission: activate
+      x-roles: [queue]
+      parameters:
+        - {$ref: "#/components/parameters/Role"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Activation"}
+      responses:
+        "200":
+          description: The role's answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigPlan"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/roles/{role}/config/rollback:
+    post:
+      operationId: roleConfigRollback
+      summary: As `/v1/config/rollback` at that role.
+      description: |
+        The queue manager of an instance with `admin.remote` passes the request on to the
+        role's management socket with the operator's name and rights, and returns the answer.
+      x-permission: activate
+      x-roles: [queue]
+      parameters:
+        - {$ref: "#/components/parameters/Role"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Activation"}
+      responses:
+        "200":
+          description: The role's answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigPlan"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/roles/{role}/config/discard:
+    post:
+      operationId: roleConfigDiscard
+      summary: As `/v1/config/discard` at that role.
+      description: |
+        The queue manager of an instance with `admin.remote` passes the request on to the
+        role's management socket with the operator's name and rights, and returns the answer.
+      x-permission: activate
+      x-roles: [queue]
+      parameters:
+        - {$ref: "#/components/parameters/Role"}
+      responses:
+        "200":
+          description: The role's answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigHistory"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /v1/roles/{role}/config/history:
+    get:
+      operationId: roleConfigHistory
+      summary: As `/v1/config/history` at that role.
+      description: |
+        The queue manager of an instance with `admin.remote` passes the request on to the
+        role's management socket with the operator's name and rights, and returns the answer.
+      x-permission: inspect
+      x-roles: [queue]
+      parameters:
+        - {$ref: "#/components/parameters/Role"}
+      responses:
+        "200":
+          description: The role's answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigHistory"}
+        "400": {$ref: "#/components/responses/Invalid"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
 components:
   parameters:
+    Role:
+      name: role
+      in: path
+      required: true
+      schema: {type: string, enum: [receive, cleanup, deliver]}
     QueueID:
       name: qid
       in: path

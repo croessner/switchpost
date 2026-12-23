@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/luahost"
@@ -88,7 +89,8 @@ func (r *reloader) control() *manage.Control[Candidate] {
 
 			return c.Gen.Revision()
 		},
-		Judge: r.judge, Build: r.build,
+		Trusts: func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
+		Judge:  r.judge, Build: r.build,
 		Changed: func(_ uint64, err error) {
 			if r.o.Reloaded != nil {
 				r.o.Reloaded(err)

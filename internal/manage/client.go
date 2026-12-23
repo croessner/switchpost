@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/croessner/switchpost/internal/ipc"
@@ -37,7 +38,13 @@ type Client struct {
 	// Instance, when set, is sent as InstanceHeader: a queue manager of
 	// another instance refuses the request.
 	Instance string
+	// Role, when set, is another role of the instance, which the queue manager
+	// behind Remote or Socket asks for the caller (AddForward).
+	Role string
 }
+
+// maxAnswer bounds an answer.
+const maxAnswer = 16 << 20
 
 // APIError is a refusal the server answered with its stable code.
 type APIError struct {
@@ -116,6 +123,10 @@ func (c *Client) Call(ctx context.Context, method, path string, body, out any) e
 		base, target = "https://"+c.Remote, "admin listener "+c.Remote
 	}
 
+	if c.Role != "" && c.Role != "queue" {
+		path = "/v1/roles/" + url.PathEscape(c.Role) + strings.TrimPrefix(path, "/v1")
+	}
+
 	req, err := http.NewRequestWithContext(ctx, method, base+path, rd)
 	if err != nil {
 		return err
@@ -135,7 +146,7 @@ func (c *Client) Call(ctx context.Context, method, path string, body, out any) e
 	}
 	defer resp.Body.Close()
 
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
 		return err
 	}

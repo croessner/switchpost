@@ -75,6 +75,7 @@ const (
 	CodeFileRefNotRegular     Code = "file_ref_not_regular"
 	CodeFileRefTooLarge       Code = "file_ref_too_large"
 	CodeFileRefNotVerified    Code = "file_ref_not_verified"
+	CodeManifest              Code = "manifest"
 	CodeTooManyDiagnostics    Code = "too_many_diagnostics"
 	CodeListenerNotRestricted Code = "listener_not_restricted"
 	CodePolicyGap             Code = "policy_gap"

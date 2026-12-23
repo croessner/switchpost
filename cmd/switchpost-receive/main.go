@@ -65,7 +65,7 @@ func main() {
 		candidates := func() (receive.Candidate, error) {
 			n, err := sf.Load(cmd, "receive")
 			if err != nil {
-				return receive.Candidate{}, err
+				return receive.Candidate{}, cli.Detailed(err)
 			}
 
 			if n.Name != l.Name {
@@ -84,7 +84,7 @@ func main() {
 
 		return receive.RunRole(ctx, receive.RoleOptions{
 			Instance: l.Name, Config: l.Instance, TLS: l.Config.TLS, Nauthilus: l.Config.Nauthilus, Routes: l.Config.Routes, DNS: l.Config.DNS, Log: log,
-			Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, Audit: audit, Metrics: reg,
+			Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, AdminRemote: l.Config.AdminRemote, Audit: audit, Metrics: reg,
 			Activated: func(c receive.Candidate) { level.Set(cli.Level(c.LogLevel)) },
 		})
 	})

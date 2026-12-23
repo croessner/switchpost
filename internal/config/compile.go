@@ -58,6 +58,8 @@ type Generation struct {
 	// so RestartChanges sees a changed reference without keeping the
 	// path in the generation.
 	refs map[string][sha256.Size]byte
+	// signed is the manifest that covers the generation (admin.manifest).
+	signed *signed
 }
 
 // Files returns the loaded configuration files in reading order, relative
@@ -129,7 +131,15 @@ func compileFrom(path string, data []byte, opts Options) (*Generation, Diagnosti
 		refs[p] = sha256.Sum256([]byte(ref))
 	}
 
-	return &Generation{model: model, leaves: leaves, files: l.files, refs: refs}, diags
+	g := &Generation{model: model, leaves: leaves, files: l.files, refs: refs}
+
+	if g.checkManifest(path, d, opts.Offline); len(d.diags) > len(diags) {
+		if diags = d.diags.sorted(opts.uncapped); diags.HasErrors() {
+			return nil, diags
+		}
+	}
+
+	return g, diags
 }
 
 // lessPath orders paths segment by segment; list indexes compare as
@@ -221,15 +231,7 @@ func (g Generation) LogValue() slog.Value { return slog.StringValue(g.String()) 
 // every role that compiled the same ones, defaults included: twelve hexadecimal
 // digits over each path and value (M16.1). A protected value counts by its
 // reference, never by its content, and a script or map by its path.
-func (g *Generation) Revision() string {
-	h := sha256.New()
-
-	for _, l := range g.leaves {
-		_, _ = fmt.Fprintf(h, "%s=%s\n", l.Path, l.Value)
-	}
-
-	return hex.EncodeToString(h.Sum(nil))[:12]
-}
+func (g *Generation) Revision() string { return g.Digest()[:12] }
 
 // ScrapeProfiles returns the TLS profile the scrape listeners serve, if
 // prometheus.tls_profile_ref names one, keyed by its name. A role whose

@@ -55,7 +55,7 @@ func main() {
 		candidates := func() (deliver.Candidate, error) {
 			n, err := sf.Load(cmd, "deliver")
 			if err != nil {
-				return deliver.Candidate{}, err
+				return deliver.Candidate{}, cli.Detailed(err)
 			}
 
 			if n.Name != l.Name {
@@ -74,7 +74,7 @@ func main() {
 
 		return deliver.RunRole(ctx, deliver.RoleOptions{
 			Metrics:  reg,
-			Instance: l.Name, Config: l.Config, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, Audit: audit,
+			Instance: l.Name, Config: l.Config, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, AdminRemote: l.Config.AdminRemote, Audit: audit,
 			Activated: func(c deliver.Candidate) { level.Set(cli.Level(c.LogLevel)) },
 		})
 	})

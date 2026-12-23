@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os/user"
 	"path/filepath"
 	"slices"
@@ -27,16 +28,16 @@ func Socket(role string) string {
 }
 
 // ServeLocal serves the role's socket in dir until ctx ends, for the users that the
-// server's Grants name; without any there is no socket. A failure is logged: mail
+// server's Grants name and its Agent; without any there is no socket. A failure is logged: mail
 // goes on without management.
 func (s *Server) ServeLocal(ctx context.Context, dir string) error {
-	if len(s.Grants) == 0 {
-		return nil
+	uids := slices.Collect(maps.Keys(s.Grants))
+	if s.Agent != nil && !slices.Contains(uids, *s.Agent) {
+		uids = append(uids, *s.Agent)
 	}
 
-	uids := make([]uint32, 0, len(s.Grants))
-	for uid := range s.Grants {
-		uids = append(uids, uid)
+	if len(uids) == 0 {
+		return nil
 	}
 
 	l, err := ipc.Listen(ipc.ListenConfig{Path: filepath.Join(dir, Socket(s.Role)), AllowedUIDs: uids})

@@ -90,8 +90,9 @@ type RoleOptions struct {
 
 	// AdminRoles grant users rights on the role's management socket (M16.3);
 	// Audit receives its records past every logging.level.
-	AdminRoles map[string]config.AdminRole
-	Audit      *slog.Logger
+	AdminRoles  map[string]config.AdminRole
+	AdminRemote map[string]config.AdminRemote
+	Audit       *slog.Logger
 	// authHook lets tests replace the Nauthilus paths.
 	authHook func(*authService)
 	// dns lets tests replace the resolver of smtpd.dns_profile_ref.
@@ -225,7 +226,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 
 	var control sync.WaitGroup
 
-	manage.Watch(ctx, &control, manage.RoleOptions{Role: "receive", Instance: o.Instance, Directory: ic.RuntimeDirectory, Roles: o.AdminRoles, Log: o.Log, Audit: o.Audit},
+	manage.Watch(ctx, &control, manage.RoleOptions{Role: "receive", Instance: o.Instance, Directory: ic.RuntimeDirectory, Roles: o.AdminRoles, Remote: o.AdminRemote, QueueUID: o.Config.IPC.QueueUID, Log: o.Log, Audit: o.Audit},
 		r.control(), o.Reload, func(s *manage.Server) { s.AddMaps(r.askMap); s.AddDecisions(r.journals.find) })
 
 	<-ctx.Done()
@@ -303,6 +304,7 @@ func (r *role) control() *manage.Control[Candidate] {
 			return r.o.Candidates()
 		},
 		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
+		Trusts:   func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
 		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
 			return manage.Compare(r.o.Gen, c.Active().Gen, n.Gen, "receive", r.o.Instance, restartBound(r.o, n), manage.RenewsTLS(r.o.Gen)), nil
 		},

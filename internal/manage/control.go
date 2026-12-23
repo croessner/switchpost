@@ -56,7 +56,10 @@ type Loader[C any] struct {
 	// Changed learns of the outcome of every attempt to change the generation; nil
 	// is told nothing.
 	Changed func(id uint64, err error)
-	Now     func() time.Time
+	// Trusts refuses a candidate from disk that the active one does not trust
+	// (config.Generation.AllowsNext); nil trusts all. A rollback is not asked.
+	Trusts func(active, next C) error
+	Now    func() time.Time
 }
 
 // Ready is a built candidate.
@@ -314,6 +317,9 @@ func (c *Control[C]) judged(ctx context.Context) (C, ConfigPlan, error) {
 	}
 
 	plan, err := c.judge(ctx, n)
+	if err == nil {
+		err = c.trusts(n)
+	}
 
 	return n, plan, err
 }
@@ -344,7 +350,19 @@ func (c *Control[C]) prepare(ctx context.Context) (*prepared[C], error) {
 		return &prepared[C]{plan: ConfigPlan{Generation: c.number(), Changed: []string{}, Restart: []string{}}}, err
 	}
 
+	if err := c.trusts(n); err != nil {
+		return &prepared[C]{plan: ConfigPlan{Generation: c.number(), Revision: c.o.Revision(n), Changed: []string{}, Restart: []string{}}}, err
+	}
+
 	return c.build(ctx, n)
+}
+
+func (c *Control[C]) trusts(n C) error {
+	if c.o.Trusts == nil {
+		return nil
+	}
+
+	return c.o.Trusts(c.active, n)
 }
 
 func (c *Control[C]) build(ctx context.Context, n C) (*prepared[C], error) {

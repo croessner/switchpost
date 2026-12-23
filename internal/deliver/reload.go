@@ -36,6 +36,7 @@ func (r *reloader) control() *manage.Control[Candidate] {
 			return r.o.Candidates()
 		},
 		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
+		Trusts:   func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
 		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
 			routes, bound, err := r.routes(n)
 			closeRelays(routes)

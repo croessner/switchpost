@@ -41,7 +41,7 @@ const module = "github.com/croessner/switchpost"
 // shared lists module packages any role program may import.
 // The configuration compiler checks address syntax with the smtp package and
 // frame bounds with queuewire's constants, so every role links both.
-var shared = []string{"internal/buildinfo", "internal/cli", "internal/clock", "internal/config", "internal/failpoint", "internal/generation", "internal/luareg", "internal/worker", "internal/yamlsrc", "internal/ipc/queuewire", "smtp"}
+var shared = []string{"internal/buildinfo", "internal/cli", "internal/clock", "internal/config", "internal/manifest", "internal/failpoint", "internal/generation", "internal/luareg", "internal/worker", "internal/yamlsrc", "internal/ipc/queuewire", "smtp"}
 
 // thirdParty maps module package prefixes (relative to the module) to the
 // third-party import paths their packages may import directly. Test
@@ -119,6 +119,7 @@ var allowed = map[string][]string{
 	"tlsrpt":  {"internal/pgpool", "internal/dkimsign", "internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnssec", "internal/dnsprofile"},
 	"lookup":  {"internal/pgpool", "internal/lookuphelper", "internal/credfile", "internal/ipc"},
 	"map":     {"internal/lmdb", "internal/mapfile"},
+	"rollout": {"internal/manage", "internal/credfile", "internal/rollout", "internal/ipc", "internal/timing", "internal/metrics", "internal/lookup"},
 }
 
 // roles fixes the report order.

@@ -42,6 +42,10 @@ type Server struct {
 	Config ConfigControl
 	// Grants are the permissions of each admitted user ID.
 	Grants map[uint32][]string
+	// Agent is the user ID of the instance's queue manager, whose requests carry the
+	// remote operator they come from and the rights it found (Forward); nil trusts
+	// nobody to do so.
+	Agent *uint32
 	// Principals are the permissions of each client certificate name on
 	// the remote listener, already limited to its cap (M4.5 WP-2d).
 	Principals map[string][]string
@@ -181,45 +185,58 @@ func (p Peer) Name() string {
 // rights are those of every matching principal.
 func (s *Server) peer(r *http.Request) (Peer, bool) {
 	if r.Context().Value(remoteKey{}) != nil {
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
-			return Peer{Remote: true}, false
-		}
-
-		leaf := r.TLS.VerifiedChains[0][0]
-		p := Peer{Remote: true}
-
-		var names []string
-
-		for _, n := range append([]string{leaf.Subject.CommonName}, leaf.DNSNames...) {
-			n = strings.ToLower(n)
-
-			perms, ok := s.Principals[n]
-			if !ok || n == "" || slices.Contains(names, n) {
-				continue
-			}
-
-			names = append(names, n)
-
-			for _, perm := range perms {
-				if !slices.Contains(p.Perms, perm) {
-					p.Perms = append(p.Perms, perm)
-				}
-			}
-		}
-
-		slices.Sort(p.Perms)
-		p.Principal = strings.Join(names, ",")
-
-		if p.Principal == "" {
-			p.Principal = Bounded(leaf.Subject.CommonName)
-		}
-
-		return p, len(names) > 0
+		return s.remotePeer(r)
 	}
 
 	uid, ok := r.Context().Value(uidKey{}).(uint32)
 
+	if by := r.Header.Get(principalHeader); ok && by != "" {
+		if s.Agent == nil || uid != *s.Agent {
+			return Peer{UID: uid}, false
+		}
+
+		return Peer{Remote: true, Principal: Bounded(by), Perms: strings.Split(r.Header.Get(permissionsHeader), ",")}, true
+	}
+
 	return Peer{UID: uid, Perms: slices.Clone(s.Grants[uid])}, ok
+}
+
+// remotePeer is the operator a verified client certificate names.
+func (s *Server) remotePeer(r *http.Request) (Peer, bool) {
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		return Peer{Remote: true}, false
+	}
+
+	leaf := r.TLS.VerifiedChains[0][0]
+	p := Peer{Remote: true}
+
+	var names []string
+
+	for _, n := range append([]string{leaf.Subject.CommonName}, leaf.DNSNames...) {
+		n = strings.ToLower(n)
+
+		perms, ok := s.Principals[n]
+		if !ok || n == "" || slices.Contains(names, n) {
+			continue
+		}
+
+		names = append(names, n)
+
+		for _, perm := range perms {
+			if !slices.Contains(p.Perms, perm) {
+				p.Perms = append(p.Perms, perm)
+			}
+		}
+	}
+
+	slices.Sort(p.Perms)
+	p.Principal = strings.Join(names, ",")
+
+	if p.Principal == "" {
+		p.Principal = Bounded(leaf.Subject.CommonName)
+	}
+
+	return p, len(names) > 0
 }
 
 // uidConn carries the peer's user ID the socket verified.

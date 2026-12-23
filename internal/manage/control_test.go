@@ -240,3 +240,42 @@ func TestControlCancelled(t *testing.T) {
 		t.Errorf("activation after the request ended: %v, serving %s, %d open", err, d.serving, d.open["two"])
 	}
 }
+
+// TestControlTrust (M16.3): a candidate the active configuration does not trust is
+// neither prepared nor activated, a check says so, and a rollback is not asked.
+func TestControlTrust(t *testing.T) {
+	d, c := newDesk()
+	c.o.Trusts = func(active, next string) error {
+		if active == "one" && next == "two" {
+			return nil
+		}
+
+		return errors.New("not signed for " + active)
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	go c.Run(ctx, nil)
+
+	d.disk = "two"
+	_, err := c.Activate(ctx, "1")
+	d.expect(t, c, "trusted", "two", 2, err, "")
+
+	d.disk = "three"
+
+	for what, f := range map[string]func() (ConfigPlan, error){
+		"check": func() (ConfigPlan, error) { return c.Check(ctx) }, "prepare": func() (ConfigPlan, error) { return c.Prepare(ctx) },
+		"activate": func() (ConfigPlan, error) { return c.Activate(ctx, "2") },
+	} {
+		p, err := f()
+		d.expect(t, c, what, "two", 2, err, "not signed for two")
+
+		if p.Revision != "rev-three" {
+			t.Errorf("%s: plan %+v", what, p)
+		}
+	}
+
+	_, err = c.Rollback(ctx, "2")
+	d.expect(t, c, "rollback", "one", 3, err, "")
+}

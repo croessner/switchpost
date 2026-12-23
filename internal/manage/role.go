@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/lookup"
 )
 
@@ -17,7 +18,11 @@ import (
 type RoleOptions struct {
 	Role, Instance, Directory string
 	Roles                     map[string]config.AdminRole
-	Log, Audit                *slog.Logger
+	// QueueUID is the user of the instance's queue manager (core.queue_uid), which
+	// passes on what remote operators ask where Remote has an entry for the instance.
+	QueueUID   int64
+	Remote     map[string]config.AdminRemote
+	Log, Audit *slog.Logger
 }
 
 // Watch serves the role's control, on signal and over its management socket, until
@@ -26,6 +31,11 @@ func Watch[C any](ctx context.Context, wg *sync.WaitGroup, o RoleOptions, c *Con
 	s := &Server{
 		Instance: o.Instance, Role: o.Role, Generation: c.Generation, Revision: c.Revision, Config: c,
 		Grants: Grants(o.Roles, o.Instance, o.Log), Log: o.Log, Audit: o.Audit,
+	}
+
+	if _, ok := o.Remote[o.Instance]; ok {
+		uid := ipc.ServerUID(o.QueueUID)
+		s.Agent = &uid
 	}
 
 	if setup != nil {

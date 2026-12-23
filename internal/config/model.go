@@ -111,7 +111,10 @@ type Config struct {
 	// operators are identified by their verified client certificate and
 	// get the rights of the roles that name it, limited to the entry's
 	// permissions.
-	AdminRemote map[string]AdminRemote `cfg:"admin.remote,max=64,reload=restart,view=queue"`
+	AdminRemote map[string]AdminRemote `cfg:"admin.remote,max=64,reload=restart,view=queue|receive|cleanup|deliver"`
+
+	// Manifest ties the configuration to a signed description of it (M16.3).
+	Manifest Manifest `cfg:"admin.manifest,reload=next_session,view=receive|cleanup|queue|deliver"`
 }
 
 // AdminRemote is one instance's remote management listener.
@@ -822,7 +825,7 @@ type PrometheusListeners struct {
 // IPCPeers lists, per socket, the user IDs that may connect. An empty list
 // allows only the serving role's own user.
 type IPCPeers struct {
-	Cleanup      []int64 `cfg:"core.cleanup_peer_uids,max=64,reload=restart,view=cleanup"`
+	Cleanup      []int64 `cfg:"core.cleanup_peer_uids,max=64,reload=restart,view=cleanup|queue"`
 	QueueIngest  []int64 `cfg:"core.queue_ingest_peer_uids,max=64,reload=restart,view=queue"`
 	QueueDeliver []int64 `cfg:"core.queue_deliver_peer_uids,max=64,reload=restart,view=queue"`
 	// CleanupUID and QueueUID are the users that serve the cleanup and the
@@ -830,7 +833,7 @@ type IPCPeers struct {
 	// means the client's own user. The queue view carries QueueUID for the
 	// management commands, which check who serves the admin socket.
 	CleanupUID int64 `cfg:"core.cleanup_uid,min=-1,max=4294967295,default=-1,reload=restart,view=receive|queue"`
-	QueueUID   int64 `cfg:"core.queue_uid,min=-1,max=4294967295,default=-1,reload=restart,view=cleanup|queue|deliver"`
+	QueueUID   int64 `cfg:"core.queue_uid,min=-1,max=4294967295,default=-1,reload=restart,view=cleanup|queue|deliver|receive"`
 }
 
 // Listener is one SMTP, submission or LMTP listener of an instance.

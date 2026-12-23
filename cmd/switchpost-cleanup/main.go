@@ -51,7 +51,7 @@ func main() {
 		candidates := func() (cleanup.Candidate, error) {
 			n, err := sf.Load(cmd, "cleanup")
 			if err != nil {
-				return cleanup.Candidate{}, err
+				return cleanup.Candidate{}, cli.Detailed(err)
 			}
 
 			if n.Name != l.Name {
@@ -68,7 +68,7 @@ func main() {
 
 		defer func() { stop(); <-scraped; finish() }()
 
-		return cleanup.RunRole(ctx, cleanup.RoleOptions{Metrics: reg, Instance: l.Name, Config: l.Instance, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, Audit: audit,
+		return cleanup.RunRole(ctx, cleanup.RoleOptions{Metrics: reg, Instance: l.Name, Config: l.Instance, Log: log, Reload: reload, Candidates: candidates, Gen: l.Gen, AdminRoles: l.Config.AdminRoles, AdminRemote: l.Config.AdminRemote, Audit: audit,
 			Activated: func(c cleanup.Candidate) { level.Set(cli.Level(c.LogLevel)) },
 		})
 	})

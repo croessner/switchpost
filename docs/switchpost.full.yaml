@@ -2839,6 +2839,10 @@ core.instances:
 #     admin.listen: "10.20.4.20:9444"
 #     admin.tls_profile_ref: admin-server
 #     admin.permissions: [inspect, queue_mutate]
+# A configuration signed for several nodes; switchpost-rollout sign writes the manifest.
+# admin.manifest:
+#   admin.manifest_file: manifest.json
+#   admin.manifest_keys: ["REPLACE_WITH_THE_KEY_THAT_KEYGEN_PRINTS"]
 # admin.roles:
 #   remote-operations:
 #     admin.permissions: [inspect, queue_mutate]

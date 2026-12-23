@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"sync"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
+	"github.com/croessner/switchpost/internal/ipc"
 	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/queue"
 	"github.com/croessner/switchpost/internal/queue/admin"
@@ -35,6 +37,10 @@ func serveAdmin(ctx context.Context, o Options, st queue.Store, control *manage.
 	}
 
 	s := &admin.Server{Store: st, Instance: o.Instance, Generation: control.Generation, Revision: control.Revision, Config: control, Explain: explain, Route: func(name string) bool { _, ok := control.Active().Config.Routes[name]; return ok }, Grants: g, Principals: pr, Log: o.Log, Audit: o.Audit}
+
+	if remote {
+		s.Roles = func(role string) *manage.Client { return roleClient(o, role) }
+	}
 
 	var (
 		wg   sync.WaitGroup
@@ -75,4 +81,27 @@ func serveRemote(ctx context.Context, o Options, s *admin.Server, rc config.Admi
 	o.Log.Info("remote management listener ready", "listen", l.Addr().String(), "principals", len(s.Principals))
 
 	return s.ServeRemote(ctx, l, cfg)
+}
+
+// roleClient reaches another role of the instance on its management socket. The
+// socket has to belong to the user the IPC configuration gives that role.
+func roleClient(o Options, role string) *manage.Client {
+	uid := int64(-1)
+
+	first := func(uids []int64) {
+		if len(uids) > 0 {
+			uid = uids[0]
+		}
+	}
+
+	switch role {
+	case "cleanup":
+		uid = o.Config.IPC.CleanupUID
+	case "receive":
+		first(o.Config.IPC.Cleanup)
+	case "deliver":
+		first(o.Config.IPC.QueueDeliver)
+	}
+
+	return &manage.Client{Socket: filepath.Join(o.Config.RuntimeDirectory, manage.Socket(role)), Server: ipc.ServerUID(uid), Instance: o.Instance}
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/ipc"
@@ -47,8 +48,9 @@ type RoleOptions struct {
 	Activated func(Candidate)
 	// AdminRoles grant users rights on the role's management socket (M16.3);
 	// Audit receives its records past every logging.level.
-	AdminRoles map[string]config.AdminRole
-	Audit      *slog.Logger
+	AdminRoles  map[string]config.AdminRole
+	AdminRemote map[string]config.AdminRemote
+	Audit       *slog.Logger
 	// Metrics receives the role's metric families (M4.5 WP-4b).
 	Metrics *metrics.Registry
 }
@@ -186,7 +188,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 // startControl serves SIGHUP and the role's management socket until ctx ends; stop
 // waits for both.
 func startControl(ctx context.Context, o RoleOptions, svc *Service) (stop func(), err error) {
-	if o.Reload == nil && len(o.AdminRoles) == 0 {
+	if o.Reload == nil && len(o.AdminRoles)+len(o.AdminRemote) == 0 {
 		return func() {}, nil
 	}
 
@@ -199,7 +201,7 @@ func startControl(ctx context.Context, o RoleOptions, svc *Service) (stop func()
 
 	var wg sync.WaitGroup
 
-	manage.Watch(ctx, &wg, manage.RoleOptions{Role: "cleanup", Instance: o.Instance, Directory: o.Config.RuntimeDirectory, Roles: o.AdminRoles, Log: o.Log, Audit: o.Audit}, r.control(), o.Reload, nil)
+	manage.Watch(ctx, &wg, manage.RoleOptions{Role: "cleanup", Instance: o.Instance, Directory: o.Config.RuntimeDirectory, Roles: o.AdminRoles, Remote: o.AdminRemote, QueueUID: o.Config.IPC.QueueUID, Log: o.Log, Audit: o.Audit}, r.control(), o.Reload, nil)
 
 	return func() {
 		wg.Wait()
@@ -230,6 +232,7 @@ func (r *reloader) control() *manage.Control[Candidate] {
 			return r.o.Candidates()
 		},
 		Revision: func(c Candidate) string { return manage.Revision(c.Gen) },
+		Trusts:   func(active, next Candidate) error { return active.Gen.AllowsNext(next.Gen, time.Now()) },
 		Judge: func(_ context.Context, n Candidate) (manage.ConfigPlan, error) {
 			bound := fixedChanges(r.o.Config, n.Config)
 			// The scrape listener's TLS profile is outside the cleanup view

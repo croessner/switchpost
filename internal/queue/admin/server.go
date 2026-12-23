@@ -74,6 +74,10 @@ type Server struct {
 	// Timeout bounds one store call; default 10s.
 	Timeout time.Duration
 
+	// Roles dials another role of the instance, for the requests that are passed on;
+	// nil passes none.
+	Roles func(role string) *manage.Client
+
 	// Revision names the active settings (config.Generation.Revision).
 	Revision func() string
 
@@ -97,6 +101,10 @@ func (s *Server) common() *manage.Server {
 		m.Add("POST /v1/jobs/{qid}/release", "release", PermMutate, s.mutate("release"))
 		m.Add("POST /v1/jobs/{qid}/retry", "retry", PermMutate, s.mutate("retry"))
 		m.Add("POST /v1/jobs/{qid}/cancel", "cancel", PermCancel, s.mutate("cancel"))
+
+		if s.Roles != nil {
+			m.AddForward(s.Roles)
+		}
 
 		s.shared = m
 	})

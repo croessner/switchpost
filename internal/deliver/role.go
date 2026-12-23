@@ -54,8 +54,9 @@ type RoleOptions struct {
 	Activated func(Candidate)
 	// AdminRoles grant users rights on the role's management socket (M16.3);
 	// Audit receives its records past every logging.level.
-	AdminRoles map[string]config.AdminRole
-	Audit      *slog.Logger
+	AdminRoles  map[string]config.AdminRole
+	AdminRemote map[string]config.AdminRemote
+	Audit       *slog.Logger
 	// Metrics is the registry the role counts into (M4.5 WP-4b); nil
 	// counts nothing.
 	Metrics *metrics.Registry
@@ -520,7 +521,7 @@ func RunRole(ctx context.Context, o RoleOptions) error {
 
 // startReloads serves the role's reload requests until ctx ends.
 func startReloads(ctx context.Context, wg *sync.WaitGroup, r *reloader, ic config.Instance) error {
-	if r.o.Reload == nil && len(r.o.AdminRoles) == 0 {
+	if r.o.Reload == nil && len(r.o.AdminRoles)+len(r.o.AdminRemote) == 0 {
 		return nil
 	}
 
@@ -531,7 +532,7 @@ func startReloads(ctx context.Context, wg *sync.WaitGroup, r *reloader, ic confi
 
 	r.review = review
 
-	manage.Watch(ctx, wg, manage.RoleOptions{Role: "deliver", Instance: r.o.Instance, Directory: ic.RuntimeDirectory, Roles: r.o.AdminRoles, Log: r.o.Log, Audit: r.o.Audit},
+	manage.Watch(ctx, wg, manage.RoleOptions{Role: "deliver", Instance: r.o.Instance, Directory: ic.RuntimeDirectory, Roles: r.o.AdminRoles, Remote: r.o.AdminRemote, QueueUID: ic.IPC.QueueUID, Log: r.o.Log, Audit: r.o.Audit},
 		r.control(), r.o.Reload, func(s *manage.Server) { s.AddMaps(r.svc.askMap) })
 
 	return nil
