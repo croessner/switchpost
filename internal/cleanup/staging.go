@@ -130,6 +130,10 @@ func (m *msg) runStaged(ctx context.Context) error {
 
 		if st.fields = fields; fields != nil {
 			header = fields
+
+			if result := m.fits(fields); result != streamOK {
+				return m.refuseAfterAbort(ctx, contentReason[result])
+			}
 		}
 	}
 
@@ -148,6 +152,20 @@ func (m *msg) runStaged(ctx context.Context) error {
 	}
 
 	return m.publish(ctx, length, sum)
+}
+
+// fits holds a changed header section to the bounds a received one has.
+func (m *msg) fits(fields []luahost.Field) streamResult {
+	limits, n := m.parse(), 0
+	for _, f := range fields {
+		n += len(f.Raw)
+	}
+
+	if n > limits.HeaderBytes || len(fields) > limits.HeaderFields {
+		return streamHeader
+	}
+
+	return streamOK
 }
 
 // beforeQueue runs the before_queue list within smtpd.before_queue and half

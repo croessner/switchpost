@@ -198,7 +198,7 @@ func (s *SubmitServer) Submit(stream submitStream) error {
 		return err
 	}
 
-	id := submissionOf(svc, b, g.Retain)
+	id := submissionOf(b, g.Retain)
 
 	if !s.begin(id.ID) {
 		result = "busy"
@@ -440,17 +440,17 @@ func (d *digest) hex() string {
 	return hex.EncodeToString(h[:])
 }
 
-// jobID names a job of a service's account.
-func jobID(svc *Service, j *submissionv1.Job) string {
+// jobID names a job of an account at this instance, whichever service submits it.
+func jobID(j *submissionv1.Job) string {
 	var d digest
 
-	d.add("switchpost.submission.v1", svc.ID, j.GetAccount(), j.GetId())
+	d.add("switchpost.submission.v1", j.GetAccount(), j.GetId())
 
 	return d.hex()
 }
 
 // submissionOf condenses what identifies and what binds a submission.
-func submissionOf(svc *Service, b *submissionv1.Begin, retain time.Duration) *queuewire.Submission {
+func submissionOf(b *submissionv1.Begin, retain time.Duration) *queuewire.Submission {
 	var d digest
 
 	first := time.UnixMilli(b.GetFirstDispatchMs()).UTC()
@@ -463,7 +463,7 @@ func submissionOf(svc *Service, b *submissionv1.Begin, retain time.Duration) *qu
 		d.add(r.GetAddress(), r.GetNotify(), r.GetOrcpt())
 	}
 
-	return &queuewire.Submission{ID: jobID(svc, b.GetJob()), Binding: d.hex(), FirstDispatch: first, Retain: retain}
+	return &queuewire.Submission{ID: jobID(b.GetJob()), Binding: d.hex(), FirstDispatch: first, Retain: retain}
 }
 
 func (s *SubmitServer) checkJob(j *submissionv1.Job) error {
@@ -555,7 +555,7 @@ func (s *SubmitServer) Status(ctx context.Context, r *submissionv1.StatusRequest
 		limit = int(l)
 	}
 
-	rec, err := s.cfg.Find(ctx, queuewire.SubmissionQuery{ID: jobID(svc, r.GetJob()), After: r.GetAfter(), Limit: limit})
+	rec, err := s.cfg.Find(ctx, queuewire.SubmissionQuery{ID: jobID(r.GetJob()), After: r.GetAfter(), Limit: limit})
 
 	switch {
 	case err != nil:

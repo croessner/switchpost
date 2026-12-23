@@ -531,7 +531,9 @@ func (s *session) serverConfig(ic config.Instance, lc config.Listener) smtp.Serv
 func (r *role) serve(ctx context.Context, g *generation, l *listener, c net.Conn) {
 	opened := time.Now()
 
-	c, peer, ok := r.unwrap(ctx, l, c)
+	sid := newSessionID() // also a refused PROXY header has one
+
+	c, peer, ok := r.unwrap(ctx, l, c, sid)
 	if !ok {
 		return
 	}
@@ -545,7 +547,7 @@ func (r *role) serve(ctx context.Context, g *generation, l *listener, c net.Conn
 
 	lmtp := l.cfg.Protocol == "lmtp"
 	sess := newSession(g.p, client, lmtp)
-	sess.opened = opened
+	sess.opened, sess.sid = opened, sid
 	sess.peer, sess.proxied, sess.hideClient = peer, isProxied(c), lc.TraceClient == "hide"
 	sess.gens = r.gens
 	sess.tel, sess.load = r.tel, &r.load
@@ -639,7 +641,7 @@ func offers(ic config.Instance, name string) bool {
 // unwrap returns the connection to serve and the connecting peer; on a
 // PROXY listener the connection names the header's client, and a refused
 // header ends the connection without a reply.
-func (r *role) unwrap(ctx context.Context, l *listener, c net.Conn) (net.Conn, netip.Addr, bool) {
+func (r *role) unwrap(ctx context.Context, l *listener, c net.Conn, sid string) (net.Conn, netip.Addr, bool) {
 	var peer netip.Addr
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
 		peer = ap.Addr().Unmap()
@@ -653,7 +655,7 @@ func (r *role) unwrap(ctx context.Context, l *listener, c net.Conn) (net.Conn, n
 	pc, err := r.proxied(ctx, c, peer, pp)
 	if err != nil {
 		r.tel.proxyRefused(l.name, proxyReason(err))
-		r.o.Log.Info("proxy header refused", "listener", l.name, "peer", peer.String(), "reason", err)
+		r.o.Log.Info("proxy header refused", "session", sid, "listener", l.name, "peer", peer.String(), "reason", err)
 
 		return nil, peer, false
 	}

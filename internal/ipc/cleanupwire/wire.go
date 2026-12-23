@@ -65,6 +65,8 @@ type Recipient struct {
 	// Removed is a filter's removal of the accepted recipient (M13.2); an
 	// older cleanup refuses it as an unknown field.
 	Removed *queuewire.Removal `json:"removed,omitempty"`
+	// Expires is the end of the lifetime a handoff left the recipient.
+	Expires time.Time `json:"expires,omitzero"`
 }
 
 // MaxRecipientsPerFrame bounds a Recipients batch so that it fits one

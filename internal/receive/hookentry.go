@@ -308,6 +308,7 @@ func (h *hookSession) withhold(caps map[string]any) {
 type hookEntry struct{ r *hookReg }
 
 func (h *hookEntry) kind() string       { return "mta_hook" }
+func (h *hookEntry) ref() string        { return h.r.Name }
 func (h *hookEntry) needsContent() bool { return h.r.data }
 func (h *hookEntry) inline() bool       { return true }
 

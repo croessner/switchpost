@@ -71,6 +71,13 @@ func (s *Service) attempt(hard context.Context, l queuewire.Lease, h *hand) erro
 	stopRenew()
 	<-renewDone
 
+	// Also an attempt that never reached a peer names its configuration.
+	for i := range results {
+		if results[i].Evidence == "" && a.g.revision != "" {
+			results[i].Evidence = "config=" + a.g.revision
+		}
+	}
+
 	err = a.report(hard, results)
 	a.logAttempt(ctx, results, start, elapsed, err)
 

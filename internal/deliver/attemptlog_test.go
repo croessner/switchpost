@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/queue/filestore"
 	"github.com/croessner/switchpost/internal/timing"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -20,7 +21,7 @@ func TestAttemptLog(t *testing.T) {
 	s := New(Config{Log: slog.New(slog.NewJSONHandler(&out, nil))})
 	start := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
 	a := &run{s: s, totals: &timing.Totals{}, g: gen{routes: map[string]Route{"relay": {NextHop: "hub.example.test:25"}}}, l: queuewire.Lease{
-		QueueID: "q1", Attempt: 7, From: "Mixed.Case+ü@example.test", Length: 42, Route: "relay",
+		QueueID: "q1", Attempt: 7, Provenance: `{"accepted":{"session":"S1"}}`, From: "Mixed.Case+ü@example.test", Length: 42, Route: "relay",
 		Recipients: []queuewire.LeaseRecipient{{Index: 3, Address: "a@remote.test", Original: "alias@example.test", Attempts: 2, Due: start.Add(-3 * time.Second)}, {Index: 4, Address: "b@remote.test", Hidden: true}},
 	}}
 
@@ -49,7 +50,7 @@ func TestAttemptLog(t *testing.T) {
 	}
 
 	for k, want := range map[string]any{
-		"msg": "delivery attempt", "queue_id": "q1", "attempt_id": 7.0, "from": "Mixed.Case+ü@example.test", "to": "a@remote.test", "original_to": "alias@example.test", "recipient": 3.0, "attempt": 2.0,
+		"msg": "delivery attempt", "queue_id": "q1", "attempt_id": 7.0, "session": "S1", "from": "Mixed.Case+ü@example.test", "to": "a@remote.test", "original_to": "alias@example.test", "recipient": 3.0, "attempt": 2.0,
 		"size": 42.0, "route": "relay", "next_hop": "hub.example.test:25", "relay": "mx1.remote.test", "relay_ip": "192.0.2.9", "relay_port": "25", "source_ip": "198.51.100.2", "tls": "1.3", "revision": "abc",
 		"outcome": "failed", "code": 550.0, "enhanced": "5.7.1", "reason": "smtp.rcpt", "reply": words, "waited": 3e9, "duration": 1e9, "connect": 20e6, "replies": 12e6, "started": "2026-12-23T05:00:00Z",
 	} {
@@ -64,5 +65,19 @@ func TestAttemptLog(t *testing.T) {
 
 	if two["to"] != "b@remote.test" || two["automatic_copy"] != true || two["reply"] != nil || two["code"] != nil {
 		t.Errorf("second recipient %v", two)
+	}
+}
+
+// TestRevisionWithoutPeer: an attempt that reached no peer names its configuration in
+// the history, too.
+func TestRevisionWithoutPeer(t *testing.T) {
+	f := newFixture(t)
+	qid := f.publish("a@example.test", message, "gone", "b@remote.test")
+
+	f.delivererCfg(map[string]Route{}, func(c *Config) { c.Revision = "r7" })
+	f.waitFinal(qid, func(j filestore.Job) bool { return j.Rcpts[0].Reason != "" })
+
+	if ev, err := f.st.Contract().Events(t.Context(), qid, 0, 1); err != nil || len(ev) == 0 || ev[0].Evidence != "config=r7" {
+		t.Errorf("history %+v %v", ev, err)
 	}
 }

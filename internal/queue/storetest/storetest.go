@@ -73,6 +73,7 @@ func Run(t *testing.T, b Backend) {
 		{"prepare clamps the deadline", testPrepareClamp, Env{}},
 		{"a preparation ends with its time", testPrepareLate, Env{}},
 		{"content still written when its time ends", testWriteLate, Env{}},
+		{"a handed over lifetime ends earlier", testHandedLifetime, Env{}},
 		{"blocked recipients hide none", testSelectBehind, Env{}},
 		{"content retry", testContentRetry, Env{}},
 		{"publish", testPublish, Env{}},

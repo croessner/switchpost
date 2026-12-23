@@ -78,6 +78,10 @@ message Provenance {
   string account = 4;
   // Acceptance at the source, in milliseconds since the Unix epoch.
   int64 accepted_at_ms = 5;
+  // The session that took the message at the source, and what it came in by:
+  // smtp, submission, lmtp, relay or jmap.
+  string session = 6;
+  string ingress = 7;
 }
 
 message Recipient {
@@ -89,8 +93,11 @@ message Recipient {
   // RCPT parameters.
   string notify = 4;
   string orcpt = 5;
-  // Delivery time left at the source when the attempt began.
+  // Delivery time left at the source when the attempt began. The receiver ends
+  // the recipient's lifetime no later.
   int64 remaining_ms = 6;
+  // An automatic copy, of which neither the sender nor the other recipients know.
+  bool hidden = 7;
 }
 
 message End {

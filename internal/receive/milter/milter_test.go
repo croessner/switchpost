@@ -187,6 +187,7 @@ func TestContract(t *testing.T) {
 	for name, tc := range map[string]struct {
 		opts    miltertest.Options
 		grants  uint32
+		held    uint32
 		answer  []miltertest.Packet
 		openErr bool
 		eom     bool
@@ -196,6 +197,7 @@ func TestContract(t *testing.T) {
 		"ungranted body":       {opts: miltertest.Options{Actions: ActAddHeaders | ActChgBody}, grants: ActAddHeaders, eom: true, answer: []miltertest.Packet{miltertest.ReplBody([]byte("x")), miltertest.Continue}},
 		"ungranted quarantine": {opts: miltertest.Options{Actions: 0x3f}, grants: ActAddHeaders | ActChgHeaders, eom: true, answer: []miltertest.Packet{miltertest.Quarantine("held"), miltertest.Continue}},
 		"ungranted recipient":  {opts: miltertest.Options{Actions: 0x3f}, grants: ActAddHeaders | ActChgHeaders, eom: true, answer: []miltertest.Packet{miltertest.AddRcpt("<x@example.test>"), miltertest.Continue}},
+		"withheld addition":    {opts: miltertest.Options{Actions: ActAddHeaders | ActChgHeaders}, grants: ActAddHeaders | ActChgHeaders, held: ActAddHeaders, eom: true, answer: []miltertest.Packet{miltertest.AddHeader("X", "y"), miltertest.Continue}},
 		"unknown step":         {opts: miltertest.Options{Protocol: 0x800}, openErr: true},
 		"modification at rcpt": {answer: []miltertest.Packet{miltertest.AddHeader("X", "y"), miltertest.Continue}},
 		"unknown reply":        {answer: []miltertest.Packet{{Cmd: 'z'}}},
@@ -211,7 +213,7 @@ func TestContract(t *testing.T) {
 			tc.opts.Answer = func(miltertest.Event) []miltertest.Packet { return answer }
 			f := miltertest.Start(t, tc.opts)
 
-			s, err := Open(context.Background(), Config{Network: "unix", Address: f.Socket, Actions: tc.grants, CommandTimeout: time.Second, EOMTimeout: time.Second})
+			s, err := Open(context.Background(), Config{Network: "unix", Address: f.Socket, Actions: tc.grants, Withheld: tc.held, CommandTimeout: time.Second, EOMTimeout: time.Second})
 			if tc.openErr {
 				if err == nil || !errors.Is(err, ErrContract) {
 					t.Fatalf("open: %v", err)

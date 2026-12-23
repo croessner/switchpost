@@ -244,6 +244,10 @@ type Recipient struct {
 	// it out after RCPT had accepted it. A job read back may carry it without
 	// details; its final state and event have them.
 	Removed *Removal `json:"removed,omitempty"`
+	// Expires ends the recipient's lifetime before queue.max_age would, for a
+	// message another instance handed over with less time left. A job read back
+	// does not carry it.
+	Expires time.Time `json:"expires,omitzero"`
 }
 
 // Removal is the disposition of an accepted recipient a filter removed.
@@ -263,6 +267,10 @@ func RemovalEvidence(source string) string { return "removed_by=" + source }
 // Initial is the state recipient i is published in: ready, or failed for one
 // a filter removed.
 func (e Envelope) Initial(i int, now, expires time.Time) RecipientInfo {
+	if at := e.Recipients[i].Expires; !at.IsZero() && at.Before(expires) {
+		expires = at
+	}
+
 	if r := e.Recipients[i].Removed; r != nil {
 		return RecipientInfo{State: StateFailed, Expires: expires, Code: 550, Enhanced: "5.7.1", Reason: ReasonRemoved, ReportPending: r.Report && e.OwesFailureReport(i)}
 	}

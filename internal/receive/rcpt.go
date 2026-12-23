@@ -489,15 +489,21 @@ func (r *rules) confirm(ctx context.Context, f sessionFacts, target string, role
 		return "", replyLookup // like the bare <Postmaster>: a configuration gap
 	}
 
-	if rp, ok := r.directory(ctx, f, postmaster); !ok {
-		if rp.Code == replyUnknownRecipient.Code {
-			return "", replyLookup // configuration gap: the target has no mailbox
-		}
+	return postmaster, r.postmasterTarget(ctx, f, postmaster)
+}
 
-		return "", rp
+// postmasterTarget confirms the mailbox that takes mail for the postmaster.
+func (r *rules) postmasterTarget(ctx context.Context, f sessionFacts, target string) smtp.Reply {
+	rp, ok := r.directory(ctx, f, target)
+
+	switch {
+	case ok:
+		return smtp.Reply{}
+	case rp.Code == replyUnknownRecipient.Code:
+		return replyLookup // configuration gap: the target has no mailbox
 	}
 
-	return postmaster, smtp.Reply{}
+	return rp
 }
 
 // resolveAdded resolves an address an envelope change added at a served

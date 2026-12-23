@@ -399,7 +399,11 @@ type Provenance struct {
 	// An authenticated submission's account at the source.
 	Account string `protobuf:"bytes,4,opt,name=account,proto3" json:"account,omitempty"`
 	// Acceptance at the source, in milliseconds since the Unix epoch.
-	AcceptedAtMs  int64 `protobuf:"varint,5,opt,name=accepted_at_ms,json=acceptedAtMs,proto3" json:"accepted_at_ms,omitempty"`
+	AcceptedAtMs int64 `protobuf:"varint,5,opt,name=accepted_at_ms,json=acceptedAtMs,proto3" json:"accepted_at_ms,omitempty"`
+	// The session that took the message at the source, and what it came in by:
+	// smtp, submission, lmtp, relay or jmap.
+	Session       string `protobuf:"bytes,6,opt,name=session,proto3" json:"session,omitempty"`
+	Ingress       string `protobuf:"bytes,7,opt,name=ingress,proto3" json:"ingress,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -469,6 +473,20 @@ func (x *Provenance) GetAcceptedAtMs() int64 {
 	return 0
 }
 
+func (x *Provenance) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *Provenance) GetIngress() string {
+	if x != nil {
+		return x.Ingress
+	}
+	return ""
+}
+
 type Recipient struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Stable within the handoff; every answer names it.
@@ -479,8 +497,11 @@ type Recipient struct {
 	// RCPT parameters.
 	Notify string `protobuf:"bytes,4,opt,name=notify,proto3" json:"notify,omitempty"`
 	Orcpt  string `protobuf:"bytes,5,opt,name=orcpt,proto3" json:"orcpt,omitempty"`
-	// Delivery time left at the source when the attempt began.
-	RemainingMs   int64 `protobuf:"varint,6,opt,name=remaining_ms,json=remainingMs,proto3" json:"remaining_ms,omitempty"`
+	// Delivery time left at the source when the attempt began. The receiver ends
+	// the recipient's lifetime no later.
+	RemainingMs int64 `protobuf:"varint,6,opt,name=remaining_ms,json=remainingMs,proto3" json:"remaining_ms,omitempty"`
+	// An automatic copy, of which neither the sender nor the other recipients know.
+	Hidden        bool `protobuf:"varint,7,opt,name=hidden,proto3" json:"hidden,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -555,6 +576,13 @@ func (x *Recipient) GetRemainingMs() int64 {
 		return x.RemainingMs
 	}
 	return 0
+}
+
+func (x *Recipient) GetHidden() bool {
+	if x != nil {
+		return x.Hidden
+	}
+	return false
 }
 
 type End struct {
@@ -948,21 +976,24 @@ const file_switchpost_relay_v1_relay_proto_rawDesc = "" +
 	"\vrequire_tls\x18\x0e \x01(\bR\n" +
 	"requireTls\x12!\n" +
 	"\ftls_optional\x18\x0f \x01(\bR\vtlsOptional\x12\x12\n" +
-	"\x04size\x18\x10 \x01(\x04R\x04size\"\xa4\x01\n" +
+	"\x04size\x18\x10 \x01(\x04R\x04size\"\xd8\x01\n" +
 	"\n" +
 	"Provenance\x12\x16\n" +
 	"\x06origin\x18\x01 \x01(\tR\x06origin\x12!\n" +
 	"\fmessage_kind\x18\x02 \x01(\tR\vmessageKind\x12\x1b\n" +
 	"\treport_of\x18\x03 \x01(\tR\breportOf\x12\x18\n" +
 	"\aaccount\x18\x04 \x01(\tR\aaccount\x12$\n" +
-	"\x0eaccepted_at_ms\x18\x05 \x01(\x03R\facceptedAtMs\"\xa2\x01\n" +
+	"\x0eaccepted_at_ms\x18\x05 \x01(\x03R\facceptedAtMs\x12\x18\n" +
+	"\asession\x18\x06 \x01(\tR\asession\x12\x18\n" +
+	"\aingress\x18\a \x01(\tR\aingress\"\xba\x01\n" +
 	"\tRecipient\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x1a\n" +
 	"\boriginal\x18\x03 \x01(\tR\boriginal\x12\x16\n" +
 	"\x06notify\x18\x04 \x01(\tR\x06notify\x12\x14\n" +
 	"\x05orcpt\x18\x05 \x01(\tR\x05orcpt\x12!\n" +
-	"\fremaining_ms\x18\x06 \x01(\x03R\vremainingMs\"5\n" +
+	"\fremaining_ms\x18\x06 \x01(\x03R\vremainingMs\x12\x16\n" +
+	"\x06hidden\x18\a \x01(\bR\x06hidden\"5\n" +
 	"\x03End\x12\x16\n" +
 	"\x06length\x18\x01 \x01(\x04R\x06length\x12\x16\n" +
 	"\x06sha256\x18\x02 \x01(\fR\x06sha256\"K\n" +

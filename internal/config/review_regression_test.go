@@ -309,3 +309,21 @@ func TestPublicTLSListenerQuiet(t *testing.T) {
 		t.Fatalf("diagnostics %v", diags)
 	}
 }
+
+// TestSubmissionPorts: the two submission ports have one TLS mode each (RFC 8314
+// §3.3).
+func TestSubmissionPorts(t *testing.T) {
+	for port, modes := range map[int64]map[string]bool{465: {"implicit": true, "starttls_required": false}, 587: {"implicit": false, "starttls_required": true}, 2525: {"implicit": true, "starttls_required": true}} {
+		for mode, want := range modes {
+			ok := true
+
+			validateListenerTLS(Listener{Protocol: "submission", Port: port, TLSMode: mode}, Path{}, nil, func(_ Code, p Path, _ string, _ ...Source) {
+				ok = ok && !strings.HasSuffix(p.String(), "smtpd.tls_mode")
+			})
+
+			if ok != want {
+				t.Errorf("port %d with %s: accepted %t", port, mode, ok)
+			}
+		}
+	}
+}

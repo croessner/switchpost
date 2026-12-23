@@ -189,6 +189,15 @@ func (e *extEntry) observeInline(ctx context.Context, b *budget, log *slog.Logge
 	log.Info("stage entry observed", "stage", req.stage, "rule", id, "kind", e.ext.kind(), "intended", res.action)
 }
 
+// ref names the configured filter, hook, policy or script behind the entry.
+func (e *extEntry) ref() string {
+	if n, ok := e.ext.(interface{ ref() string }); ok {
+		return n.ref()
+	}
+
+	return ""
+}
+
 // run calls an enforced entry within the stage budget and maps failures.
 func (e *extEntry) run(ctx context.Context, log *slog.Logger, id string, req extRequest) extResult {
 	ctx, op := timing.Start(ctx, timing.Policy, req.stage, e.ext.kind())
@@ -202,11 +211,11 @@ func (e *extEntry) run(ctx context.Context, log *slog.Logger, id string, req ext
 
 	switch {
 	case err != nil && (e.onError == "continue" || errors.Is(err, errContinue)):
-		log.Warn("stage entry failed, continuing", "stage", req.stage, "rule", id, "kind", e.ext.kind(), "error", err)
+		log.Warn("stage entry failed, continuing", "stage", req.stage, "rule", id, "kind", e.ext.kind(), "ref", e.ref(), "action", "continue", "error", err)
 
 		return extResult{action: "continue"}
 	case err != nil:
-		log.Warn("stage entry failed", "stage", req.stage, "rule", id, "kind", e.ext.kind(), "error", err)
+		log.Warn("stage entry failed", "stage", req.stage, "rule", id, "kind", e.ext.kind(), "ref", e.ref(), "action", "defer", "error", err)
 
 		return extResult{action: "defer"}
 	}

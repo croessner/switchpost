@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/luahost"
 )
 
 // manyFields lifts smtpd.max_header_fields above the content rules' budget.
@@ -82,5 +83,21 @@ func TestStructureLimits(t *testing.T) {
 
 	if (cleanupwire.ParseLimits{HeaderBytes: 1}).Valid() || !cleanupwire.DefaultParse.Valid() || !cleanupwire.MaxParse.Valid() {
 		t.Error("limits outside their range")
+	}
+}
+
+// TestChangedHeaderFits: a header section a rule changed has the bounds of a received
+// one.
+func TestChangedHeaderFits(t *testing.T) {
+	m := &msg{b: cleanupwire.Begin{Parse: &cleanupwire.ParseLimits{HeaderBytes: 20, HeaderFields: 2, MIMEDepth: 1, MIMEParts: 1, BoundaryBytes: 1}}}
+	field := func(n int) luahost.Field { return luahost.Field{Raw: make([]byte, n)} }
+
+	for _, tc := range []struct {
+		fields []luahost.Field
+		want   streamResult
+	}{{[]luahost.Field{field(10), field(10)}, streamOK}, {[]luahost.Field{field(10), field(11)}, streamHeader}, {[]luahost.Field{field(1), field(1), field(1)}, streamHeader}} {
+		if got := m.fits(tc.fields); got != tc.want {
+			t.Errorf("%d fields: %v", len(tc.fields), got)
+		}
 	}
 }

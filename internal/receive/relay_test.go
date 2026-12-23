@@ -3,7 +3,10 @@ package receive
 import (
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/croessner/switchpost/internal/ipc/cleanupwire"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/relay/relayv1"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -20,5 +23,28 @@ func TestMailParams(t *testing.T) {
 
 	if got := mailParams(&relayv1.Begin{}); len(got) != 0 {
 		t.Errorf("empty envelope: %+v", got)
+	}
+}
+
+// TestHandoffFacts: what the source instance recorded goes on with the message, and its
+// recipients live no longer than they would have there.
+func TestHandoffFacts(t *testing.T) {
+	b := &relayv1.Begin{SourceInstance: "sub", QueueId: "Q1", Provenance: &relayv1.Provenance{Origin: "system", MessageKind: "report", Session: "S0", Ingress: "submission", AcceptedAtMs: 7}}
+	s := newSession(&Policy{}, "192.0.2.1", false)
+	s.source, s.listener, s.ingress, s.txGen = sourceOf(b), "grpc", "relay", &generation{revision: "r1"}
+
+	p, ok := queuewire.DecodeProvenance(s.provenance())
+	if !ok || *p.Source != (queuewire.Accepted{Instance: "sub", QueueID: "Q1", Session: "S0", Ingress: "submission", Origin: "system", Kind: "report", AtMs: 7}) ||
+		*p.Accepted != (queuewire.Accepted{Session: s.sid, Listener: "grpc", Ingress: "relay", Origin: "system", Kind: "report", Revision: "r1"}) {
+		t.Errorf("%+v %+v", p.Accepted, p.Source)
+	}
+
+	s.rcpts = make([]cleanupwire.Recipient, 3)
+	h := &handoffSession{s: s}
+	h.lifetime(1, &relayv1.Recipient{RemainingMs: 60_000})
+	h.lifetime(2, &relayv1.Recipient{RemainingMs: 1 << 62})
+
+	if left := time.Until(s.rcpts[1].Expires); !s.rcpts[0].Expires.IsZero() || left < 50*time.Second || left > time.Minute || time.Until(s.rcpts[2].Expires) < 300*24*time.Hour {
+		t.Errorf("lifetimes %v", s.rcpts)
 	}
 }

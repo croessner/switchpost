@@ -153,6 +153,8 @@ type Recipient struct {
 	// Removed publishes the recipient with its final state (M13.2); an older
 	// queue refuses it as an unknown field.
 	Removed *Removal `json:"removed,omitempty"`
+	// Expires ends the recipient's lifetime earlier than the queue would (M18).
+	Expires time.Time `json:"expires,omitzero"`
 }
 
 // Removal says which filter removed an accepted recipient, and whether the
@@ -846,6 +848,8 @@ type Lease struct {
 	// Provenance is the message's origin (Provenance.Encode), present only
 	// when it was recorded; an older deliver refuses it.
 	Provenance string `json:"provenance,omitempty"`
+	// Accepted is when the queue took the message (M18).
+	Accepted time.Time `json:"accepted,omitzero"`
 	// DKIM2 reports DKIM2 fields in the message as received, before any
 	// change (M6.1): a return never takes srsmail's classic route then.
 	DKIM2 bool `json:"dkim2,omitempty"`

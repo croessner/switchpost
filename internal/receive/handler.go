@@ -140,7 +140,9 @@ type session struct {
 	auth     *sessionAuth // nil on a listener without AUTH
 	listener string       // listener name
 	ingress  string       // the listener's protocol
-	client   string       // client IP address
+	// source is what the instance that hands a message over recorded about it.
+	source *queuewire.Accepted
+	client string // client IP address
 	// adm counts this client's recipients across sessions, with the
 	// limits of the session's generation.
 	adm       *admission
@@ -647,6 +649,27 @@ func (s *session) rcptGate(to smtp.RcptTo) smtp.Reply {
 	return s.grant.rcpt(s.from, to, s.requireTLS)
 }
 
+// postmaster takes RCPT TO:<Postmaster> for the configured mailbox.
+func (s *session) postmaster(ctx context.Context, to smtp.RcptTo) smtp.Reply {
+	original, effective := to.Path.String(), s.p.Postmaster
+
+	route, ok := s.p.Domains[domainOf(effective)]
+	if effective == "" || !ok {
+		return replyLookup // configuration gap: the target is not served
+	}
+
+	if s.p.Rules != nil {
+		if rp := s.p.Rules.postmasterTarget(ctx, s.facts(), effective); rp.Code != 0 {
+			return rp
+		}
+	}
+
+	s.target = effective
+	s.addRecipient(cleanupwire.Recipient{Original: original, Effective: effective, Route: route}, s.via(to, original, "postmaster"))
+
+	return smtp.Reply{}
+}
+
 func (s *session) rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	if rp := s.rcptGate(to); rp.Code != 0 {
 		return rp
@@ -656,18 +679,7 @@ func (s *session) rcpt(ctx context.Context, to smtp.RcptTo) smtp.Reply {
 	effective := original
 
 	if to.Path.Postmaster && to.Path.Domain == "" {
-		original = to.Path.String()
-		effective = s.p.Postmaster
-
-		route, ok := s.p.Domains[domainOf(effective)]
-		if effective == "" || !ok {
-			return replyLookup // configuration gap: the target is not served
-		}
-
-		s.target = effective
-		s.addRecipient(cleanupwire.Recipient{Original: original, Effective: effective, Route: route}, s.via(to, original, "postmaster"))
-
-		return smtp.Reply{}
+		return s.postmaster(ctx, to)
 	}
 
 	s.target = original
@@ -1034,9 +1046,9 @@ func (s *session) begin(ctx context.Context, all []cleanupwire.Recipient) smtp.R
 // crowded reports a Begin whose own fields take the room a recipient
 // batch would have: PREPEND fields (at most maxPrependBytes), the srsmail
 // routes and return bindings (up to 16 of 512 bytes, M6.1), many findings
-// or the origin of the message.
+// or more about the message's origin than its own session.
 func crowded(b cleanupwire.Begin) bool {
-	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0 || len(b.Findings) > 8 || b.Provenance != "" || b.HookData != ""
+	return len(b.Prepend) > 0 || len(b.ReturnRoutes) > 0 || len(b.ForwardRoutes) > 0 || len(b.ReturnBindings) > 0 || len(b.Findings) > 8 || len(b.Provenance) > 512 || b.HookData != ""
 }
 
 // splitBegin decides which recipient batches go in their own frames and

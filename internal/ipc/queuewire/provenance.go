@@ -2,6 +2,7 @@ package queuewire
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -24,16 +25,73 @@ type Origin struct {
 type Provenance struct {
 	Client    *Origin `json:"client,omitempty"`
 	Forwarded *Origin `json:"forwarded,omitempty"`
+	// Accepted says how this instance took the message, Source how the instance
+	// did that handed it over (M18).
+	Accepted *Accepted `json:"accepted,omitempty"`
+	Source   *Accepted `json:"source,omitempty"`
+}
+
+// Accepted are the facts of an acceptance that a retry, a hold, a report and an
+// internal handoff keep. They document and grant nothing.
+type Accepted struct {
+	// Instance and QueueID name the job at the source of a handoff.
+	Instance string `json:"instance,omitempty"`
+	QueueID  string `json:"queue_id,omitempty"`
+	// Session is the receiving session; a report has that of its original.
+	Session string `json:"session,omitempty"`
+	// Listener and Ingress are the listener and what it serves: smtp,
+	// submission, lmtp, relay or jmap; empty for what the system made.
+	Listener string `json:"listener,omitempty"`
+	Ingress  string `json:"ingress,omitempty"`
+	// Origin is external or system, Kind mail, report or alert.
+	Origin string `json:"origin,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	// Account is the authenticated account at the source of a handoff.
+	Account string `json:"account,omitempty"`
+	// Revision names the configuration whose rules admitted the message.
+	Revision string `json:"revision,omitempty"`
+	// AtMs is the acceptance at the source, in milliseconds since the epoch.
+	AtMs int64 `json:"at_ms,omitempty"`
+}
+
+// clean drops what the stored form cannot hold.
+func (a *Accepted) clean() *Accepted {
+	if a == nil {
+		return nil
+	}
+
+	c := *a
+	for _, v := range c.values() {
+		if !plain(*v, 96) {
+			*v = ""
+		}
+	}
+
+	if c == (Accepted{}) {
+		return nil
+	}
+
+	return &c
+}
+
+func (a *Accepted) values() []*string {
+	return []*string{&a.Instance, &a.QueueID, &a.Session, &a.Listener, &a.Ingress, &a.Origin, &a.Kind, &a.Account, &a.Revision}
+}
+
+func (a *Accepted) valid() bool {
+	return a == nil || a.AtMs >= 0 && !slices.ContainsFunc(a.values(), func(v *string) bool { return !plain(*v, 96) })
 }
 
 // MaxProvenance bounds an encoded Provenance: two origins of seven values
-// of at most 255 octets.
-const MaxProvenance = 4096
+// of at most 255 octets, and two acceptances of nine at most 96.
+const MaxProvenance = 6144
 
 // Encode is the stored form; empty for an empty record and for one that
 // does not decode again, which is then unknown.
 func (p Provenance) Encode() string {
-	if p.Client == nil && p.Forwarded == nil {
+	p.Accepted, p.Source = p.Accepted.clean(), p.Source.clean()
+
+	if p == (Provenance{}) {
 		return ""
 	}
 
@@ -65,7 +123,7 @@ func DecodeProvenance(s string) (Provenance, bool) {
 	d := json.NewDecoder(strings.NewReader(s))
 	d.DisallowUnknownFields()
 
-	if d.Decode(&p) != nil || d.More() || !p.Client.valid() || !p.Forwarded.valid() {
+	if d.Decode(&p) != nil || d.More() || !p.Client.valid() || !p.Forwarded.valid() || !p.Accepted.valid() || !p.Source.valid() {
 		return Provenance{}, false
 	}
 
@@ -77,11 +135,10 @@ func (o *Origin) valid() bool {
 		return true
 	}
 
-	for _, v := range []string{o.Name, o.Addr, o.Port, o.Proto, o.Helo, o.Ident, o.Source} {
-		if len(v) > 255 || strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r > '~' }) {
-			return false
-		}
-	}
+	return !slices.ContainsFunc([]string{o.Name, o.Addr, o.Port, o.Proto, o.Helo, o.Ident, o.Source}, func(v string) bool { return !plain(v, 255) })
+}
 
-	return true
+// plain reports a value of at most limit visible ASCII characters.
+func plain(v string, limit int) bool {
+	return len(v) <= limit && !strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r > '~' })
 }

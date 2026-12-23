@@ -35,13 +35,17 @@ func compileMilters(ic config.Instance) map[string]*milterFilter {
 			network, address = "tcp", m.Endpoint
 		}
 
-		var actions uint32
+		var actions, withheld uint32
 		if m.Permissions.AddHeaders {
 			actions |= milter.ActAddHeaders
 		}
 
 		if m.Permissions.ChangeHeaders {
 			actions |= milter.ActChgHeaders | milter.ActAddHeaders
+
+			if !m.Permissions.AddHeaders {
+				withheld = milter.ActAddHeaders
+			}
 		}
 
 		if m.Permissions.ChangeBody {
@@ -66,7 +70,7 @@ func compileMilters(ic config.Instance) map[string]*milterFilter {
 		}
 
 		f := &milterFilter{name: name, discard: discard, cfg: milter.Config{
-			Network: network, Address: address, Actions: actions, Control: dialGuard(m.Network),
+			Network: network, Address: address, Actions: actions, Withheld: withheld, Control: dialGuard(m.Network),
 			ConnectTimeout: time.Duration(m.Timeouts.Connect), CommandTimeout: time.Duration(m.Timeouts.Command),
 			EOMTimeout: time.Duration(m.Timeouts.EndOfMessage), MaxBody: ic.Limits.MaxMessageBytes,
 		}}
@@ -93,6 +97,7 @@ func compileMilters(ic config.Instance) map[string]*milterFilter {
 type milterEntry struct{ f *milterFilter }
 
 func (m *milterEntry) kind() string       { return "milter" }
+func (m *milterEntry) ref() string        { return m.f.name }
 func (m *milterEntry) needsContent() bool { return true }
 func (m *milterEntry) inline() bool       { return true }
 

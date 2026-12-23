@@ -367,7 +367,7 @@ func TestProxyShutdown(t *testing.T) {
 	done := make(chan bool, 1)
 
 	go func() {
-		_, _, ok := r.unwrap(ctx, l, tcpLike{a})
+		_, _, ok := r.unwrap(ctx, l, tcpLike{a}, "s")
 		done <- ok
 	}()
 

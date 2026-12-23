@@ -146,6 +146,9 @@ type Config struct {
 	// Actions are the modifications the filter may request, as the
 	// grants allow; SwitchPost offers only these.
 	Actions uint32
+	// Withheld are actions offered only because filters ask for them together
+	// with others: a change that needs one is refused.
+	Withheld uint32
 	// ConnectTimeout bounds dialling and negotiation, CommandTimeout
 	// each event with its reply, EOMTimeout the end of message with all
 	// its replies. A context deadline that comes first wins.
@@ -726,6 +729,10 @@ func (s *Session) modification(cmd byte, data []byte) (Modification, error) {
 
 	if s.actions&need == 0 {
 		return Modification{}, fmt.Errorf("%w: modification %q not negotiated", ErrContract, cmd)
+	}
+
+	if s.cfg.Withheld&need != 0 {
+		return Modification{}, fmt.Errorf("%w: modification %q not granted", ErrContract, cmd)
 	}
 
 	m := Modification{Kind: cmd}

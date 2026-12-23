@@ -128,3 +128,18 @@ func testSelectBehind(f *fixture) {
 		t.Errorf("retries out of due order: %+v", retry)
 	}
 }
+
+// testHandedLifetime: a recipient another instance handed over ends with the time it
+// had left there, the others with queue.max_age.
+func testHandedLifetime(f *fixture) {
+	env := envelope(2, "a")
+	env.Recipients[1].Expires = f.now().Add(time.Minute)
+	_, qid := f.publish(env, body)
+
+	f.advance(2 * time.Minute)
+	f.expireAll()
+
+	if j := f.job(qid); j.Rcpts[0].State != queue.StateReady || j.Rcpts[1].State != queue.StateFailed || j.Rcpts[1].Reason != queue.ReasonExpired {
+		f.t.Errorf("after the handed over lifetime: %+v", j.Rcpts)
+	}
+}

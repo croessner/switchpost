@@ -74,7 +74,7 @@ func TestSubmitRefusalIsFinal(t *testing.T) {
 		b := &submissionv1.Begin{Job: &submissionv1.Job{Instance: "mx1", Account: "a", Id: id}, FirstDispatchMs: first.UnixMilli(), Length: uint64(len(body))}
 		b.Sha256 = sumOf(body)
 
-		return b, submissionOf(svc, b, time.Hour)
+		return b, submissionOf(b, time.Hour)
 	}
 
 	want := func(name, result string, b *submissionv1.Begin, id *queuewire.Submission, r jobRun) {

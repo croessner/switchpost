@@ -20,6 +20,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/relay"
 	"github.com/croessner/switchpost/internal/relay/relayv1"
@@ -328,6 +329,7 @@ var replyRelaySyntax = smtp.Reply{Code: 501, Enhanced: smtp.EnhancedCode{Class: 
 // would have given for the same envelope.
 func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Reply {
 	h.s.helo = b.GetSourceInstance()
+	h.s.source = sourceOf(b)
 	out := make([]smtp.Reply, len(b.GetRecipients()))
 
 	all := func(rp smtp.Reply) []smtp.Reply {
@@ -363,7 +365,11 @@ func (h *handoffSession) Admit(ctx context.Context, b *relayv1.Begin) []smtp.Rep
 			continue
 		}
 
+		before := len(h.s.rcpts)
+
 		if out[i] = h.s.Rcpt(ctx, smtp.RcptTo{Path: path, Params: params([2]string{"NOTIFY", r.GetNotify()}, [2]string{"ORCPT", r.GetOrcpt()})}); out[i].Code == 0 {
+			h.lifetime(before, r)
+
 			out[i] = smtp.Reply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, Lines: []string{"Recipient OK"}}
 		}
 	}
@@ -391,6 +397,29 @@ func (h *handoffSession) gated(ctx context.Context, b *relayv1.Begin) bool {
 
 	return r.callGate(ctx, "submission.handoff", h.s.facts(), extRequest{stage: "handoff", native: n}) == "defer"
 }
+
+// sourceOf is what the source instance recorded about the message.
+func sourceOf(b *relayv1.Begin) *queuewire.Accepted {
+	p := b.GetProvenance()
+
+	return &queuewire.Accepted{Instance: b.GetSourceInstance(), QueueID: b.GetQueueId(), Session: p.GetSession(), Ingress: p.GetIngress(), Origin: p.GetOrigin(), Kind: p.GetMessageKind(), Account: p.GetAccount(), AtMs: p.GetAcceptedAtMs()}
+}
+
+// lifetime ends the recipients RCPT added since before when the time the source had
+// left for them is over.
+func (h *handoffSession) lifetime(before int, r *relayv1.Recipient) {
+	if r.GetRemainingMs() <= 0 {
+		return
+	}
+
+	end := time.Now().Add(time.Duration(min(r.GetRemainingMs(), int64(maxHandoffLifetime/time.Millisecond))) * time.Millisecond).UTC().Truncate(time.Microsecond)
+	for i := before; i < len(h.s.rcpts); i++ {
+		h.s.rcpts[i].Expires = end
+	}
+}
+
+// maxHandoffLifetime keeps a handed over lifetime within what a duration holds.
+const maxHandoffLifetime = 365 * 24 * time.Hour
 
 // mailParams are the MAIL parameters of an envelope.
 func mailParams(b *relayv1.Begin) []smtp.Param {

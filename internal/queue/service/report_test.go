@@ -184,10 +184,21 @@ func TestFailureReport(t *testing.T) {
 
 	checkReportContent(t, reportContent(t, f, rl.reports()[0].Report))
 
+	checkMade(t, rj.Env.Provenance)
+
 	f.svc.reportRound(context.Background(), rp)
 
 	if len(rl.reports()) != 1 {
 		t.Fatalf("second round reported again: %+v", rl.reports())
+	}
+}
+
+// checkMade: a report is recorded as one.
+func checkMade(t *testing.T, provenance string) {
+	t.Helper()
+
+	if p, ok := queuewire.DecodeProvenance(provenance); !ok || p.Accepted == nil || p.Accepted.Origin != "system" || p.Accepted.Kind != "report" {
+		t.Errorf("provenance of the report %q", provenance)
 	}
 }
 

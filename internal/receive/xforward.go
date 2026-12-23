@@ -45,7 +45,15 @@ func (s *session) takeForwarded(attrs map[string]string) *queuewire.Origin {
 // where a route passes it on, and a forwarded record. Neither fills gaps of
 // the other.
 func (s *session) provenance() string {
-	p := queuewire.Provenance{Forwarded: s.forwarded}
+	p := queuewire.Provenance{Forwarded: s.forwarded, Source: s.source, Accepted: &queuewire.Accepted{Session: s.sid, Listener: s.listener, Ingress: s.ingress, Origin: "external", Kind: "mail"}}
+
+	if s.txGen != nil {
+		p.Accepted.Revision = s.txGen.revision
+	}
+
+	if s.source != nil {
+		p.Accepted.Origin, p.Accepted.Kind = s.source.Origin, s.source.Kind
+	}
 
 	if s.keepOrigin && s.clientAddr.IsValid() {
 		p.Client = &queuewire.Origin{Name: s.clientName, Addr: addrAttr(s.clientAddr), Proto: s.protocol, Helo: s.helo}

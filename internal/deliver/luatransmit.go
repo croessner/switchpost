@@ -24,9 +24,16 @@ var signatureFields = []string{"dkim-signature", "arc-message-signature", "arc-s
 // §4.2.2), and the lease decided that before the edit.
 var policyFields = []string{"tls-required"}
 
+// blindFields would tell a recipient about blind ones: no edit of a copy adds
+// them. Receive removes those a user's program wrote.
+var blindFields = []string{"bcc", "resent-bcc"}
+
 // errSignedField is a change that would invalidate a signature the copy
 // carries.
 var errSignedField = errors.New("lua: change to a signed header field")
+
+// errBlindField is a change that would name blind recipients.
+var errBlindField = errors.New("lua: a copy may not name blind recipients")
 
 // luaTransmit runs outbound.transmit once per attempt on the copy, before
 // signing and before the route's delivery header fields (M4.4 WP-3b):
@@ -240,6 +247,10 @@ func applyTransmit(bd luaapi.Binding, current []luahost.Field, changes []luaapi.
 
 		if n := strings.ToLower(name); signed[n] || slices.Contains(signatureFields, n) || slices.Contains(policyFields, n) {
 			return nil, errSignedField
+		}
+
+		if n := strings.ToLower(name); slices.Contains(blindFields, n) && c.Op != "remove_header" {
+			return nil, errBlindField
 		}
 	}
 

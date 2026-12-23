@@ -733,6 +733,18 @@ func validateProxyProtocol(p ProxyProtocol, pp Path, fail func(Code, Path, strin
 	}
 }
 
+// submissionTLS says which TLS mode a submission listener needs instead of its own.
+func submissionTLS(l Listener) string {
+	switch {
+	case l.TLSMode != "implicit" && l.TLSMode != "starttls_required":
+		return "implicit or starttls_required on a submission listener"
+	case l.Port == 465 && l.TLSMode != "implicit", l.Port == 587 && l.TLSMode == "implicit":
+		return "implicit on port 465, starttls_required on port 587 (RFC 8314 §3.3)"
+	}
+
+	return ""
+}
+
 // validateListenerTLS checks a listener's TLS mode against its protocol
 // and profile: submission needs TLS before AUTH (RFC 8314 §3.3, RFC 3207
 // §4); LMTP has none in this build.
@@ -740,8 +752,8 @@ func validateListenerTLS(l Listener, lp Path, tls map[string]TLSProfile, fail fu
 	mode := lp.Child("smtpd.tls_mode")
 
 	switch {
-	case l.Protocol == "submission" && l.TLSMode != "implicit" && l.TLSMode != "starttls_required":
-		fail(CodeConflict, mode, "implicit or starttls_required on a submission listener")
+	case l.Protocol == "submission" && submissionTLS(l) != "":
+		fail(CodeConflict, mode, submissionTLS(l))
 	case l.Protocol == "lmtp" && l.TLSMode != "none":
 		fail(CodeValueNotImplemented, mode, "none on an LMTP listener")
 	case l.TLSMode == "none" && l.TLSProfile != "":

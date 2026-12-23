@@ -414,7 +414,8 @@ func Mailbox(v string, utf8 bool) (smtp.Path, bool) {
 
 func validProvenance(p *relayv1.Provenance) bool {
 	return p != nil && slices.Contains([]string{"external", "system"}, p.GetOrigin()) && slices.Contains([]string{"mail", "report", "alert"}, p.GetMessageKind()) &&
-		(p.GetReportOf() == "" || token.MatchString(p.GetReportOf())) && (p.GetAccount() == "" || queuewire.ValidAccount(p.GetAccount())) && p.GetAcceptedAtMs() >= 0
+		(p.GetReportOf() == "" || token.MatchString(p.GetReportOf())) && (p.GetAccount() == "" || queuewire.ValidAccount(p.GetAccount())) && p.GetAcceptedAtMs() >= 0 &&
+		(p.GetSession() == "" || token.MatchString(p.GetSession())) && (p.GetIngress() == "" || token.MatchString(p.GetIngress()))
 }
 
 func wireReply(rp smtp.Reply) *relayv1.Reply {

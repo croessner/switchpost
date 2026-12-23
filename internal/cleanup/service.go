@@ -799,7 +799,7 @@ func (m *msg) publish(ctx context.Context, length int64, sum string) error {
 	// a large envelope.
 	rcpts := make([]queuewire.Recipient, 0, len(m.b.Recipients))
 	for _, r := range m.b.Recipients {
-		rcpts = append(rcpts, queuewire.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route, Via: r.Via, Removed: r.Removed})
+		rcpts = append(rcpts, queuewire.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route, Via: r.Via, Removed: r.Removed, Expires: r.Expires})
 	}
 
 	failpoint.Hit(failpoint.CleanupBeforePublish)

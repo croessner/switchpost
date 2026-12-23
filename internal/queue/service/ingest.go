@@ -257,7 +257,7 @@ func envelope(e queuewire.Envelope) queue.Envelope {
 	}
 
 	for i, r := range e.Recipients {
-		out.Recipients[i] = queue.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route}
+		out.Recipients[i] = queue.Recipient{Original: r.Original, Effective: r.Effective, Route: r.Route, Expires: r.Expires}
 
 		if rm := r.Removed; rm != nil {
 			out.Recipients[i].Removed = &queue.Removal{Source: rm.Source, Report: rm.Report}
@@ -427,6 +427,27 @@ func (b *batch) add(m ipc.Message) error {
 
 // publish releases an acceptance with the batched recipients followed by
 // the Publish message's own.
+// reportOrigin is the provenance of a message: a generated one has the session of the
+// message it is about.
+func (s *Service) reportOrigin(ctx context.Context, env queuewire.Envelope) string {
+	if env.Report == nil {
+		return env.Provenance
+	}
+
+	made := &queuewire.Accepted{Origin: "system", Kind: "report"}
+	if env.Report.Alert {
+		made.Kind = "alert"
+	}
+
+	if j, ok, err := s.cfg.Store.Job(ctx, queue.QueueID(env.Report.QueueID)); err == nil && ok {
+		if p, ok := queuewire.DecodeProvenance(j.Env.Provenance); ok && p.Accepted != nil {
+			made.Session = p.Accepted.Session
+		}
+	}
+
+	return queuewire.Provenance{Accepted: made}.Encode()
+}
+
 func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	var req queuewire.Publish
 	if err := ipc.DecodeBody(m, &req); err != nil {
@@ -448,6 +469,7 @@ func (s *Service) publish(c *ipc.Conn, m ipc.Message, b *batch) error {
 	defer cancel()
 
 	qe := envelope(env)
+	qe.Provenance = s.reportOrigin(ctx, env)
 	// The admitting generation's view and the queue's own: a route
 	// either takes as srsmail keeps the requirement (M6.1).
 	ret, fwd := srsRoutes(qe, s.routes().SRSModes)

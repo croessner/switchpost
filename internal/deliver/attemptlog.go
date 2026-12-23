@@ -36,6 +36,10 @@ func (a *run) logAttempt(ctx context.Context, results []queuewire.Result, start 
 		"queue_id", a.l.QueueID, "attempt_id", a.l.Attempt, "from", a.l.From, "size", a.l.Length,
 		"started", start.UTC().Format(time.RFC3339Nano), slog.Duration("duration", elapsed),
 	}
+	if p, _ := queuewire.DecodeProvenance(a.l.Provenance); p.Accepted != nil {
+		common = append(common, "session", p.Accepted.Session)
+	}
+
 	common = append(common, a.totals.Attrs()...)
 
 	common = append(common, timing.TraceAttr(timing.ParseContext(a.l.Trace))...)

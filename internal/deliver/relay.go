@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -339,6 +340,14 @@ func relayClass(res smtp.Result) string {
 	return "none"
 }
 
+func unixMs(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+
+	return t.UnixMilli()
+}
+
 // handoff is the contract's envelope of this attempt.
 func (a *run) handoff(route Route, env smtp.Envelope, sendIdx []int) *relayv1.Begin {
 	origin, kind := "external", "mail"
@@ -346,10 +355,16 @@ func (a *run) handoff(route Route, env smtp.Envelope, sendIdx []int) *relayv1.Be
 		origin, kind = "system", "report"
 	}
 
+	accepted := &queuewire.Accepted{}
+	if p, _ := queuewire.DecodeProvenance(a.l.Provenance); p.Accepted != nil {
+		accepted = p.Accepted
+		origin, kind = cmp.Or(accepted.Origin, origin), cmp.Or(accepted.Kind, kind)
+	}
+
 	b := &relayv1.Begin{
 		HandoffId: a.l.QueueID + ":" + a.l.Route, AttemptId: a.l.QueueID + ":" + strconv.FormatInt(time.Now().UnixNano(), 36),
 		SourceInstance: a.s.cfg.Instance, DestinationInstance: route.Relay.Destination, QueueId: a.l.QueueID,
-		Provenance:  &relayv1.Provenance{Origin: origin, MessageKind: kind, ReportOf: a.l.Report},
+		Provenance:  &relayv1.Provenance{Origin: origin, MessageKind: kind, ReportOf: a.l.Report, Session: accepted.Session, Ingress: accepted.Ingress, AcceptedAtMs: unixMs(a.l.Accepted)},
 		ReversePath: envelopePath(env.From), Ret: env.Ret, Envid: env.EnvID, EightBit: env.EightBit, Smtputf8: env.SMTPUTF8 || env.UTF8Header, RequireTls: env.RequireTLS, TlsOptional: a.l.TLSOptional,
 		Size: uint64(max(env.Size, 0)),
 	}
@@ -360,7 +375,7 @@ func (a *run) handoff(route Route, env smtp.Envelope, sendIdx []int) *relayv1.Be
 		l := a.l.Recipients[sendIdx[i]]
 		r := &relayv1.Recipient{Id: "r" + strconv.Itoa(l.Index), Address: envelopePath(to), Notify: dsn[i].Notify, Orcpt: dsn[i].ORCPT}
 
-		if !l.Hidden {
+		if r.Hidden = l.Hidden; !l.Hidden {
 			r.Original = l.Original
 		}
 

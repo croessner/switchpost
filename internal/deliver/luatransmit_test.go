@@ -171,6 +171,12 @@ func TestApplyTransmit(t *testing.T) {
 		}
 	}
 
+	for _, name := range []string{"Bcc", "Resent-Bcc"} {
+		if _, err := applyTransmit(luaapi.Binding{HeaderNames: []string{name}}, head, []luaapi.Change{{Op: "add_header", Name: name, Value: "x@y.test"}}, signed); !errors.Is(err, errBlindField) {
+			t.Errorf("add %s: %v", name, err)
+		}
+	}
+
 	if out, err := applyTransmit(bd, head, []luaapi.Change{{Op: "replace_header", ID: "h4", Value: "new"}}, signed); err != nil || string(out[3].Raw) != "X-Policy: new\r\n" {
 		t.Fatalf("unsigned field: %v %+v", err, out)
 	}

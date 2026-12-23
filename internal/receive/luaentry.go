@@ -81,6 +81,7 @@ type luaEntry struct {
 }
 
 func (e *luaEntry) kind() string       { return "lua" }
+func (e *luaEntry) ref() string        { return e.b.ID }
 func (e *luaEntry) needsContent() bool { return e.b.Stage == "inbound.end_of_message" }
 func (e *luaEntry) inline() bool {
 	// Content never goes to the observation queue.

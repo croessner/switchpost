@@ -177,6 +177,28 @@ func serviceSession(t *testing.T, edit func(*config.Instance)) (*session, *peopl
 	return newSession(p, "192.0.2.7", false), svc
 }
 
+// TestBarePostmaster: the configured mailbox behind RCPT TO:<Postmaster> is confirmed
+// like any other; without one, or without an answer, the sender tries again.
+func TestBarePostmaster(t *testing.T) {
+	for name, tc := range map[string]struct {
+		m    lookup.Map
+		code int
+	}{"known": {lookup.Static{"u@example.test": {"x"}}, 0}, "unknown": {lookup.Static{}, 451}, "no answer": {failingMap{}, 451}} {
+		ic := config.Instance{Postmaster: "u@example.test", RcptDefault: "permit", InboundDomains: []config.InboundDomain{{Domain: "example.test", Route: "mailbox", RecipientsMap: "people"}}, Maps: map[string]config.LookupMap{"people": {ConnectionRef: "c"}}}
+		p := policy("mx1", ic)
+		p.Rules = compileRules(ic, &lookups{maps: map[string]lookup.Map{"people": tc.m}}, quiet)
+		s := newSession(p, "192.0.2.7", false)
+
+		if rp := s.Mail(t.Context(), smtp.MailFrom{Path: smtp.Path{Local: "s", Domain: "client.example"}}); rp.Code != 0 {
+			t.Fatal(rp)
+		}
+
+		if rp := s.Rcpt(t.Context(), smtp.RcptTo{Path: smtp.Path{Postmaster: true, Local: "Postmaster"}}); rp.Code != tc.code || len(s.rcpts) != map[bool]int{true: 1}[tc.code == 0] {
+			t.Errorf("%s: %v, recipients %v", name, rp, s.rcpts)
+		}
+	}
+}
+
 // TestRecipientService (M17.2): one answer decides whether a domain is served, whether
 // a recipient exists, its route and its alias targets. What contradicts the
 // configuration or fails defers, and nothing here opens relaying.
