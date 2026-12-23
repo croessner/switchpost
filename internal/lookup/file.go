@@ -2,17 +2,16 @@ package lookup
 
 import (
 	"context"
-	"errors"
 	"sync"
 
-	"github.com/croessner/switchpost/internal/lmdb"
+	"github.com/croessner/switchpost/internal/mapfile"
 )
 
-// LMDB is a map in an immutable local file (M9.1). It keeps the file it
+// File is a map in an immutable local file (M9.1). It keeps the file it
 // opened until the last user closed it, whatever is published under the
 // name meanwhile.
-type LMDB struct {
-	db    *lmdb.DB
+type File struct {
+	db    mapfile.Map
 	files *Files
 	path  string
 	users int // guarded by files.mu
@@ -23,38 +22,40 @@ type LMDB struct {
 // version of the map.
 type Files struct {
 	mu   sync.Mutex
-	open map[string]*LMDB
+	open map[string]*File
 }
 
 // Open opens and checks the whole file, or returns the reader the
 // generation already has.
-func (f *Files) Open(path string) (*LMDB, error) {
+func (f *Files) Open(format, path string) (*File, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if m := f.open[path]; m != nil {
+	key := format + ":" + path
+
+	if m := f.open[key]; m != nil {
 		m.users++
 
 		return m, nil
 	}
 
-	db, err := lmdb.Open(path)
+	db, err := mapfile.Open(format, path)
 	if err != nil {
 		return nil, err
 	}
 
 	if f.open == nil {
-		f.open = map[string]*LMDB{}
+		f.open = map[string]*File{}
 	}
 
-	m := &LMDB{db: db, files: f, path: path, users: 1}
-	f.open[path] = m
+	m := &File{db: db, files: f, path: key, users: 1}
+	f.open[key] = m
 
 	return m, nil
 }
 
 // Close ends one use; the last one releases the file.
-func (m *LMDB) Close() {
+func (m *File) Close() {
 	m.files.mu.Lock()
 	defer m.files.mu.Unlock()
 
@@ -67,7 +68,7 @@ func (m *LMDB) Close() {
 
 // Lookup returns the entry's value. A damaged or rewritten file is a
 // contract error and a failed read unavailable, never a miss.
-func (m *LMDB) Lookup(ctx context.Context, key string) Result {
+func (m *File) Lookup(ctx context.Context, key string) Result {
 	if ctx.Err() != nil {
 		return Result{Kind: Timeout, Detail: "deadline"}
 	}
@@ -75,7 +76,7 @@ func (m *LMDB) Lookup(ctx context.Context, key string) Result {
 	v, ok, err := m.db.Get([]byte(key))
 
 	switch {
-	case errors.Is(err, lmdb.ErrFormat):
+	case mapfile.Damaged(err):
 		return Result{Kind: Contract, Detail: err.Error()}
 	case err != nil:
 		return Result{Kind: Unavailable, Detail: "reading the map file failed"}

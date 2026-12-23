@@ -558,8 +558,8 @@ func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, 
 		fail(CodeConflict, mp.Child("lookup.maps_ref"), "lookup.maps_ref only with lookup.type list")
 	}
 
-	if !m.LMDB() && m.Path != "" {
-		fail(CodeConflict, mp.Child("lookup.path"), "lookup.path only with lookup.type lmdb")
+	if !m.File() && m.Path != "" {
+		fail(CodeConflict, mp.Child("lookup.path"), "lookup.path only with lookup.type lmdb or cdb")
 	}
 
 	if m.Regexp() || len(m.Patterns) > 0 {
@@ -574,7 +574,7 @@ func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, 
 		return
 	}
 
-	if m.LMDB() {
+	if m.File() {
 		validateFileMap(m, mp, fail)
 
 		return
@@ -583,11 +583,11 @@ func validateLookupMap(in Instance, m LookupMap, mp Path, fail func(Code, Path, 
 	validateKeyedMap(in, m, mp, fail)
 }
 
-// validateFileMap checks an LMDB map: a local file and nothing else.
+// validateFileMap checks a map file: a local file and nothing else.
 func validateFileMap(m LookupMap, mp Path, fail func(Code, Path, string, ...Source)) {
 	switch {
 	case m.ConnectionRef != "" || m.Name != "" || len(m.Entries) > 0:
-		fail(CodeConflict, mp.Child("lookup.type"), "an lmdb map has only lookup.path")
+		fail(CodeConflict, mp.Child("lookup.type"), "a map file has only lookup.path")
 	case m.Path == "":
 		fail(CodeRequired, mp.Child("lookup.path"), "the map file, built with switchpost-map")
 	}

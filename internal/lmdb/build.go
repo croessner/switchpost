@@ -268,7 +268,13 @@ func (w *writer) branches(refs []ref) ([]ref, error) {
 // publishes it under path in one step: a reader sees the old file or the
 // complete new one. A failure other than ErrPublished leaves path as it was. The new file has the
 // old one's permissions, or mode without one.
-func Build(path string, entries []Entry, mode os.FileMode) (err error) {
+func Build(path string, entries []Entry, mode os.FileMode) error {
+	return Publish(path, mode, func(f *os.File) error { return write(f, io.NewOffsetWriter(f, 2*buildPage), entries) },
+		func(tmp string) error { return verify(tmp, entries) })
+}
+
+// Publish is Build for a file of any format: fill writes it and check reads it back.
+func Publish(path string, mode os.FileMode, fill func(*os.File) error, check func(tmp string) error) (err error) {
 	if st, serr := os.Stat(path); serr == nil {
 		mode = st.Mode().Perm()
 	}
@@ -289,7 +295,7 @@ func Build(path string, entries []Entry, mode os.FileMode) (err error) {
 		}
 	}()
 
-	if err = write(f, io.NewOffsetWriter(f, 2*buildPage), entries); err != nil {
+	if err = fill(f); err != nil {
 		return err
 	}
 
@@ -297,7 +303,7 @@ func Build(path string, entries []Entry, mode os.FileMode) (err error) {
 		return err
 	}
 
-	if err = verify(tmp, entries); err != nil {
+	if err = check(tmp); err != nil {
 		return fmt.Errorf("the new file does not read back: %w", err)
 	}
 

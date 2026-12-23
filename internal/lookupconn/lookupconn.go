@@ -82,15 +82,15 @@ func Open(instance string, ic config.Instance, files *lookup.Files, want func(na
 	return s, nil
 }
 
-// local opens the LMDB maps; a file that is missing or damaged fails the
+// local opens the map files; one that is missing or damaged fails the
 // generation. A local read takes no slot of the limiter.
 func (s *Set) local(ic config.Instance, files *lookup.Files, want func(string) bool) error {
 	for name, m := range ic.Maps {
-		if !m.LMDB() || !want(name) {
+		if !m.File() || !want(name) {
 			continue
 		}
 
-		f, err := files.Open(m.Path)
+		f, err := files.Open(m.Type, m.Path)
 		if err != nil {
 			return fmt.Errorf("lookup map %s: %w", name, err)
 		}

@@ -2198,7 +2198,7 @@ type MailCondition struct {
 // ConnectionRef the data set Name of a connection.
 type LookupMap struct {
 	// Type regexp (M5) tries Patterns in order instead of Entries.
-	Type string `cfg:"lookup.type,enum=static|regexp|list|lmdb,later=cdb,default=static,reload=next_transaction"`
+	Type string `cfg:"lookup.type,enum=static|regexp|list|lmdb|cdb,default=static,reload=next_transaction"`
 	// MapsRef (M5.3) are the members of a list map, asked in order like
 	// the maps of a Postfix map list: the first hit answers, a miss asks
 	// the next member, an error answers at once.
@@ -2236,12 +2236,12 @@ func (m LookupMap) Regexp() bool { return m.Type == "regexp" }
 // List reports a list map (M5.3).
 func (m LookupMap) List() bool { return m.Type == "list" }
 
-// LMDB reports a map in a local LMDB file (M9.1).
-func (m LookupMap) LMDB() bool { return m.Type == "lmdb" }
+// File reports a map file on this host, in either format (M9.1, M17.2).
+func (m LookupMap) File() bool { return m.Type == "lmdb" || m.Type == "cdb" }
 
 // Dynamic reports a map whose entries load does not see: one behind a
 // connection or in a file. Its values are checked when they are looked up.
-func (m LookupMap) Dynamic() bool { return m.ConnectionRef != "" || m.LMDB() }
+func (m LookupMap) Dynamic() bool { return m.ConnectionRef != "" || m.File() }
 
 // AliasLimits bound one RCPT's alias expansion; exceeding one defers the
 // RCPT, never truncates it.

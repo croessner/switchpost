@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/croessner/switchpost/internal/lmdb"
+	"github.com/croessner/switchpost/internal/mapfile"
 )
 
 func buildMap(t *testing.T, path string, kv ...string) {
@@ -20,36 +21,42 @@ func buildMap(t *testing.T, path string, kv ...string) {
 		es = append(es, lmdb.Entry{Key: []byte(kv[i]), Value: []byte(kv[i+1])})
 	}
 
-	if err := lmdb.Build(path, es, 0o600); err != nil {
+	if err := mapfile.Build(mapfile.Format(path), path, es, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// TestLMDBMaps (M9.1): LMDB files serve as recipients, alias, access and
+// TestMapFiles (M9.1, M17.2): files of either format serve as recipients, alias, access and
 // transport maps. A new file counts from the next reload on; a damaged one
 // is refused and leaves the active maps, and a file overwritten in place
 // defers instead of answering.
-func TestLMDBMaps(t *testing.T) {
+func TestMapFiles(t *testing.T) {
+	for _, format := range []string{mapfile.LMDB, mapfile.CDB} {
+		t.Run(format, func(t *testing.T) { mapFiles(t, format) })
+	}
+}
+
+func mapFiles(t *testing.T, format string) {
 	var dir string
 
-	users := func() string { return filepath.Join(dir, "users.lmdb") }
+	users := func() string { return filepath.Join(dir, "users."+format) }
 
 	e := startConfig(t, "1m", func(cfg, d string) string {
 		dir = d
 
 		buildMap(t, users(), "anna@example.test", "x", "empty@example.test", "")
-		buildMap(t, filepath.Join(d, "alias.lmdb"), "team@example.test", "anna@example.test, ben@example.net")
-		buildMap(t, filepath.Join(d, "access.lmdb"), "blocked.test", "REJECT", "odd@example.org", "NONSENSE")
-		buildMap(t, filepath.Join(d, "transport.lmdb"), "example.net", "relay")
+		buildMap(t, filepath.Join(d, "alias."+format), "team@example.test", "anna@example.test, ben@example.net")
+		buildMap(t, filepath.Join(d, "access."+format), "blocked.test", "REJECT", "odd@example.org", "NONSENSE")
+		buildMap(t, filepath.Join(d, "transport."+format), "example.net", "relay")
 
 		cfg = mustReplace(cfg, "      - smtpd.domain: \"example.test\"\n        smtpd.route_ref: mailbox\n",
 			"      - smtpd.domain: \"example.test\"\n        smtpd.route_ref: mailbox\n        smtpd.recipients_map_ref: users\n")
 
 		return mustReplace(cfg, "    smtpd.limits:\n", fmt.Sprintf(`    lookup.maps:
-      users: {lookup.type: lmdb, lookup.path: "%[1]s/users.lmdb"}
-      aliases: {lookup.type: lmdb, lookup.path: "%[1]s/alias.lmdb"}
-      access: {lookup.type: lmdb, lookup.path: "%[1]s/access.lmdb"}
-      transport: {lookup.type: lmdb, lookup.path: "%[1]s/transport.lmdb"}
+      users: {lookup.type: %[2]s, lookup.path: "%[1]s/users.%[2]s"}
+      aliases: {lookup.type: %[2]s, lookup.path: "%[1]s/alias.%[2]s"}
+      access: {lookup.type: %[2]s, lookup.path: "%[1]s/access.%[2]s"}
+      transport: {lookup.type: %[2]s, lookup.path: "%[1]s/transport.%[2]s"}
     lookup.alias_map_ref: aliases
     smtp.route_selection:
       - smtp.use: transport_map
@@ -59,7 +66,7 @@ func TestLMDBMaps(t *testing.T) {
       - smtpd.use: access_map
         smtpd.map_ref: access
     smtpd.limits:
-`, d))
+`, d, format))
 	})
 
 	rcpt := func(addr string) string {
@@ -94,7 +101,7 @@ func TestLMDBMaps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	broken := users() + ".new"
+	broken := filepath.Join(dir, "next")
 	if err := os.WriteFile(broken, b[:len(b)-100], 0o600); err != nil {
 		t.Fatal(err)
 	}

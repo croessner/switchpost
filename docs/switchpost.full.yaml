@@ -2702,7 +2702,7 @@ core.instances:
 #       grpc.source_instances: [submission]
 #       grpc.permissions: [submit, health]
 
-# F. Add to lookup.maps for an immutable local map. LMDB first. Gate CDB separately.
+# F. Add to lookup.maps for an immutable local map, or lookup.type: cdb with a .cdb file.
 # local_access:
 #   lookup.type: lmdb
 #   lookup.path: "/var/lib/switchpost/maps/access.lmdb"  # built with switchpost-map, taken at each reload

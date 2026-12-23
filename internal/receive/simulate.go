@@ -167,7 +167,7 @@ func (m *simulation) take() []Answer {
 // lookups opens the instance's local maps only and binds every other source to the
 // scenario.
 func (m *simulation) lookups(instance string) (*lookups, error) {
-	set, err := lookupconn.Open(instance, m.ic, &lookup.Files{}, func(name string) bool { return m.ic.Maps[name].LMDB() })
+	set, err := lookupconn.Open(instance, m.ic, &lookup.Files{}, func(name string) bool { return m.ic.Maps[name].File() })
 	if err != nil {
 		return nil, err
 	}

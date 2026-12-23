@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/croessner/switchpost/internal/lmdb"
+	"github.com/croessner/switchpost/internal/mapfile"
 )
 
 // TestFilesOneVersion: the consumers of one generation read one version of
@@ -21,7 +22,7 @@ func TestFilesOneVersion(t *testing.T) {
 		}
 	}
 
-	get := func(m *LMDB) string {
+	get := func(m *File) string {
 		t.Helper()
 
 		r := m.Lookup(t.Context(), "k")
@@ -32,10 +33,10 @@ func TestFilesOneVersion(t *testing.T) {
 		return string(r.Value)
 	}
 
-	open := func(f *Files) *LMDB {
+	open := func(f *Files) *File {
 		t.Helper()
 
-		m, err := f.Open(p)
+		m, err := f.Open(mapfile.LMDB, p)
 		if err != nil {
 			t.Fatal(err)
 		}

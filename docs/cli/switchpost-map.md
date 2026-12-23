@@ -18,6 +18,8 @@ Build MAP from SOURCE, a table of "key value" lines as postmap(1) reads them; - 
 The new file is written beside MAP, read back in full and renamed, so MAP is always the old or the complete
 new version. Reload the roles that use it afterwards.
 
+A MAP whose name ends in .cdb is a cdb file (lookup.type cdb), any other an LMDB file (lookup.type lmdb).
+
 ```text
 switchpost-map build SOURCE MAP [flags]
 ```

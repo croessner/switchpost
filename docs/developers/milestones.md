@@ -189,8 +189,8 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 
 - [x] **M16.1** Diagnosis: a tool to build, validate and query local maps, queries against active maps, simulation of one stage and of the whole path, DSN template preview, historic decisions by session ID, and the configuration revision per attempt.
 - [x] **M16.2** Queue administration: cancel, manual retry, bulk actions, moving jobs between queues, and search by destination and age.
-- [ ] **M16.3** Configuration: routine reload of listeners, routes, retry and concurrency without a restart, separate prepare and publish, reload history, the signed generation manifest for several nodes, and the management API for the other roles.
-- [ ] **M16.4** Output: `logging.output`, `logging.timing_unit`, the configurable metrics budget and buckets, and manpages.
+- [x] **M16.3** Configuration: routine reload of listeners, routes, retry and concurrency without a restart, separate prepare and publish, reload history, the signed generation manifest for several nodes, and the management API for the other roles.
+- [x] **M16.4** Output: `logging.output`, `logging.timing_unit`, the configurable metrics budget and buckets, and manpages.
 
 **Exit evidence.** Each command against a running deployment with authorization refusals and audit records, simulation results equal to the live decision, and a multi-node rollout that stops and rolls back on a failed node.
 

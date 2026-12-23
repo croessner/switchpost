@@ -56,7 +56,7 @@ type Runtime struct {
 	pools      map[string]*luaapi.Pool
 	maps       map[string]config.LookupMap
 	patterns   map[string]*lookup.Regexp // compiled regexp maps
-	files      map[string]*lookup.LMDB   // the lmdb maps the bindings may ask
+	files      map[string]*lookup.File   // the lmdb maps the bindings may ask
 	instance   string
 	generation uint64
 	calls      atomic.Uint64
@@ -181,17 +181,17 @@ func (rt *Runtime) openFiles(files *lookup.Files, own map[string]config.LuaBindi
 		files = &lookup.Files{} // the runtime is the only consumer
 	}
 
-	rt.files = map[string]*lookup.LMDB{}
+	rt.files = map[string]*lookup.File{}
 
 	for _, b := range own {
 		for _, name := range b.Maps {
 			// A list map reads the files of its members.
 			for _, ref := range append([]string{name}, rt.maps[name].MapsRef...) {
-				if !rt.maps[ref].LMDB() || rt.files[ref] != nil {
+				if !rt.maps[ref].File() || rt.files[ref] != nil {
 					continue
 				}
 
-				f, err := files.Open(rt.maps[ref].Path)
+				f, err := files.Open(rt.maps[ref].Type, rt.maps[ref].Path)
 				if err != nil {
 					return fmt.Errorf("lookup map %s: %w", ref, err)
 				}
@@ -255,7 +255,7 @@ func (rt *Runtime) lookup(mapName, key string) (string, string, string) {
 		return rt.lookupList(m, key)
 	}
 
-	if m.LMDB() {
+	if m.File() {
 		f := rt.files[mapName]
 		if f == nil {
 			return "error", "", "unavailable"
