@@ -255,6 +255,12 @@ func (s *Service) fetch(c *ipc.Conn, token queue.Token) error {
 			break
 		}
 
+		// Blocks are missing: the lease is stale, which Hold finds out, or the
+		// store lost them.
+		if errors.Is(rerr, io.ErrUnexpectedEOF) {
+			break
+		}
+
 		if rerr != nil {
 			return c.WriteMessage(queuewire.OpError, queuewire.Error{Code: queuewire.CodeInternal})
 		}
@@ -264,7 +270,11 @@ func (s *Service) fetch(c *ipc.Conn, token queue.Token) error {
 		// Retrying cannot repair the stored content: hold the job and
 		// tell the operator (queue ID only, never content).
 		qid, err := s.cfg.Store.Hold(ctx, token)
-		if errors.Is(err, queue.ErrFailed) {
+
+		switch {
+		case errors.Is(err, queue.ErrStaleToken):
+			return s.reply(c, "", nil, err)
+		case errors.Is(err, queue.ErrFailed):
 			s.failed(err)
 		}
 
@@ -541,18 +551,8 @@ func (s *Service) signed(j queue.Job, c queue.Candidate) bool {
 // (draft-ietf-dkim-dkim2-spec-11 §10.6; dkim2d signs one recipient per
 // copy for the same reason).
 func capRecipients(c *queue.Candidate, n int) {
-	if len(c.Rcpts) <= n {
-		return
-	}
-
-	c.Rcpts, c.Addrs = c.Rcpts[:n], c.Addrs[:n]
-
-	if len(c.Selected) > n {
-		c.Selected = c.Selected[:n]
-	}
-
-	if len(c.Bound) > n {
-		c.Bound = c.Bound[:n]
+	if len(c.Rcpts) > n {
+		c.Limit(n)
 	}
 }
 
@@ -618,37 +618,24 @@ func withinDomains(c *queue.Candidate, perDomain map[string]int, limit int) {
 		return
 	}
 
-	rcpts, addrs := c.Rcpts[:0:0], c.Addrs[:0:0]
-
-	for k, i := range c.Rcpts {
-		if perDomain[queue.Domain(c.Addrs[k])] < limit {
-			rcpts, addrs = append(rcpts, i), append(addrs, c.Addrs[k])
-		}
-	}
-
-	c.Rcpts, c.Addrs = rcpts, addrs
+	c.Keep(func(k int) bool { return perDomain[queue.Domain(c.Addrs[k])] < limit })
 }
 
 // sameBinding drops the recipients bound to another egress identity
 // than their route has now: they wait without a lease, an attempt or a
 // cursor step (ARCHITECTURE "Required stable mapping"). Each such job is logged once per process.
 func (s *Service) sameBinding(c *queue.Candidate, want string) {
-	rcpts, addrs := c.Rcpts[:0:0], c.Addrs[:0:0]
-
-	for k, i := range c.Rcpts {
-		if k < len(c.Bound) && c.Bound[k] != "" && c.Bound[k] != want {
-			if s.firstBindWait(string(c.QID)+"/"+c.Route) && s.cfg.OnBindingWait != nil {
-				s.cfg.OnBindingWait(string(c.QID), c.Route, c.Bound[k], want)
-			}
-
-			continue
+	c.Keep(func(k int) bool {
+		if k >= len(c.Bound) || c.Bound[k] == "" || c.Bound[k] == want {
+			return true
 		}
 
-		rcpts, addrs = append(rcpts, i), append(addrs, c.Addrs[k])
-	}
+		if s.firstBindWait(string(c.QID)+"/"+c.Route) && s.cfg.OnBindingWait != nil {
+			s.cfg.OnBindingWait(string(c.QID), c.Route, c.Bound[k], want)
+		}
 
-	// Bound is not kept in step by later filters.
-	c.Rcpts, c.Addrs, c.Bound = rcpts, addrs, nil
+		return false
+	})
 }
 
 // maxBindWarned bounds the remembered binding waits.
@@ -680,15 +667,8 @@ func firstDomain(c *queue.Candidate) {
 	}
 
 	d := queue.Domain(c.Addrs[0])
-	rcpts, addrs := c.Rcpts[:0:0], c.Addrs[:0:0]
 
-	for k, i := range c.Rcpts {
-		if queue.Domain(c.Addrs[k]) == d {
-			rcpts, addrs = append(rcpts, i), append(addrs, c.Addrs[k])
-		}
-	}
-
-	c.Rcpts, c.Addrs = rcpts, addrs
+	c.Keep(func(k int) bool { return queue.Domain(c.Addrs[k]) == d })
 }
 
 // historyRoom is for the names and the time of one entry, whose evidence is plain

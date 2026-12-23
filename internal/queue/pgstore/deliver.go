@@ -70,6 +70,8 @@ func (s *Store) Select(ctx context.Context, limit int, keep func(c *queue.Candid
 			}
 
 			if keep(&groups[i]) && len(groups[i].Rcpts) > 0 {
+				groups[i].Limit(queue.MaxBundle)
+
 				out = append(out, groups[i])
 			}
 		}
@@ -139,8 +141,8 @@ func (s *Store) page(ctx context.Context, now time.Time, a dueRow, seen map[stri
 	return page, groups, err
 }
 
-// groups builds the candidates of jobs: per job and route, in recipient
-// order, at most queue.MaxBundle recipients, sorted by due time. One
+// groups builds the candidates of jobs: per job and route, new work apart from
+// retries, sorted by due time. One
 // lookup per listed queue ID, fenced by OFFSET 0 so the planner cannot
 // flatten it into a scan of every due row (M2.5 measurement), stays on
 // the primary key.
@@ -152,8 +154,8 @@ func (s *Store) groups(ctx context.Context, tx pgx.Tx, now time.Time, qids []str
 	}
 
 	type key struct {
-		qid, route string
-		hidden     bool
+		qid, route    string
+		hidden, retry bool
 	}
 
 	byKey := map[key]*queue.Candidate{}
@@ -178,26 +180,16 @@ func (s *Store) groups(ctx context.Context, tx pgx.Tx, now time.Time, qids []str
 	)
 
 	_, err = pgx.ForEachRow(rows, []any{&qid, &r, &route, &addr, &attempts, &due, &hidden, &bound, &selected, &class}, func() error {
-		k := key{qid, route, hidden}
+		k := key{qid, route, hidden, attempts > 0}
 
 		c := byKey[k]
 		if c == nil {
-			c = &queue.Candidate{QID: queue.QueueID(qid), Route: route, Retry: true, Due: fromMicro(due), Hidden: hidden, Class: class}
+			c = &queue.Candidate{QID: queue.QueueID(qid), Route: route, Retry: k.retry, Hidden: hidden, Class: class}
 			byKey[k] = c
 			keys = append(keys, k)
 		}
 
-		if len(c.Rcpts) < queue.MaxBundle {
-			c.Rcpts = append(c.Rcpts, r)
-			c.Addrs = append(c.Addrs, addr)
-			c.Bound = append(c.Bound, bound)
-			c.Selected = append(c.Selected, selected)
-			c.Retry = c.Retry && attempts > 0
-
-			if d := fromMicro(due); d.Before(c.Due) {
-				c.Due = d
-			}
-		}
+		c.Add(r, addr, bound, selected, fromMicro(due))
 
 		return nil
 	})
@@ -207,6 +199,7 @@ func (s *Store) groups(ctx context.Context, tx pgx.Tx, now time.Time, qids []str
 
 	out := make([]queue.Candidate, 0, len(keys))
 	for _, k := range keys {
+		byKey[k].SortByDue()
 		out = append(out, *byKey[k])
 	}
 
@@ -366,7 +359,7 @@ type lease struct {
 }
 
 // validLease locks a lease that has not passed its deadline.
-func (s *Store) validLease(ctx context.Context, tx pgx.Tx, token queue.Token, now time.Time) (lease, error) {
+func (s *Store) validLease(ctx context.Context, tx pgx.Tx, token queue.Token) (lease, error) {
 	var (
 		l       lease
 		d, f    int64
@@ -385,7 +378,8 @@ func (s *Store) validLease(ctx context.Context, tx pgx.Tx, token queue.Token, no
 
 	l.deadline, l.fixedAt = fromMicro(d), fromMicro(f)
 
-	if now.After(l.deadline) {
+	// The lock may have been waited for: what counts is the time now.
+	if s.now().After(l.deadline) {
 		return l, queue.ErrStaleToken
 	}
 
@@ -399,7 +393,7 @@ func (s *Store) Renew(ctx context.Context, token queue.Token) (time.Time, error)
 	err := s.inTx(ctx, "renew", func(tx pgx.Tx) error {
 		now := s.now()
 
-		l, err := s.validLease(ctx, tx, token, now)
+		l, err := s.validLease(ctx, tx, token)
 		if err != nil {
 			return err
 		}
@@ -440,7 +434,7 @@ func (s *Store) leased(ctx context.Context, tx pgx.Tx, token queue.Token) (map[i
 // of a valid lease. It is durable before it returns.
 func (s *Store) MarkRisk(ctx context.Context, token queue.Token, rcpts []int) error {
 	return s.inTx(ctx, "mark risk", func(tx pgx.Tx) error {
-		l, err := s.validLease(ctx, tx, token, s.now())
+		l, err := s.validLease(ctx, tx, token)
 		if err != nil {
 			return err
 		}
@@ -487,7 +481,7 @@ func (s *Store) MarkRisk(ctx context.Context, token queue.Token, rcpts []int) er
 // row lock orders the attempts that run at the same time.
 func (s *Store) KeepHookData(ctx context.Context, token queue.Token, changed string) error {
 	return s.inTx(ctx, "keep hook data", func(tx pgx.Tx) error {
-		l, err := s.validLease(ctx, tx, token, s.now())
+		l, err := s.validLease(ctx, tx, token)
 		if err != nil {
 			return err
 		}
@@ -550,7 +544,7 @@ func (s *Store) Report(ctx context.Context, token queue.Token, results []queue.R
 	return s.inTx(ctx, "report", func(tx pgx.Tx) error {
 		now := s.now()
 
-		l, err := s.validLease(ctx, tx, token, now)
+		l, err := s.validLease(ctx, tx, token)
 		if err != nil {
 			return err
 		}
@@ -1036,7 +1030,7 @@ func (s *Store) Hold(ctx context.Context, token queue.Token) (queue.QueueID, err
 	var qid string
 
 	err := s.inTx(ctx, "hold", func(tx pgx.Tx) error {
-		l, err := s.validLease(ctx, tx, token, s.now())
+		l, err := s.validLease(ctx, tx, token)
 		if err != nil {
 			return err
 		}
@@ -1733,7 +1727,7 @@ func (s *Store) OpenContent(ctx context.Context, token queue.Token) (io.ReadClos
 	)
 
 	err := s.inTx(ctx, "open content", func(tx pgx.Tx) error {
-		l, err := s.validLease(ctx, tx, token, s.now())
+		l, err := s.validLease(ctx, tx, token)
 		if err != nil {
 			return err
 		}

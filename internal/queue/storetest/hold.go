@@ -546,7 +546,9 @@ func testIntegrityHold(f *fixture) {
 
 	f.release(qid, nil, queue.LockIntegrity)
 
-	if cs := f.selectAll(); len(cs) != 1 || len(cs[0].Rcpts) != 2 {
+	// The one attempted before and the other come apart: retries have a turn of
+	// their own.
+	if cs := f.selectAll(); len(cs) != 2 || cs[0].Retry == cs[1].Retry {
 		t.Fatalf("after the integrity release: %+v", cs)
 	}
 }

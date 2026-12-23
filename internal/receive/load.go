@@ -47,7 +47,9 @@ func (l *queueLoad) admit(ctx context.Context, now time.Time) smtp.Reply {
 		return smtp.Reply{}
 	}
 
-	if now.UnixNano() < l.full.Load() {
+	// When the refusal has aged, one transaction finds out; the others wait for
+	// what it learns, or for the next one's turn.
+	if full := l.full.Load(); full != 0 && (now.UnixNano() < full || !l.full.CompareAndSwap(full, now.Add(fullFresh).UnixNano())) {
 		return replyStorageFull
 	}
 

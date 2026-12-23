@@ -328,13 +328,5 @@ func receivedRcpts(env queue.Envelope) []string {
 
 // keepOnly narrows the candidate to its recipient at position k.
 func keepOnly(c *queue.Candidate, k int) {
-	c.Rcpts, c.Addrs = []int{c.Rcpts[k]}, []string{c.Addrs[k]}
-
-	if len(c.Selected) > k {
-		c.Selected = []bool{c.Selected[k]}
-	}
-
-	if len(c.Bound) > k {
-		c.Bound = []string{c.Bound[k]}
-	}
+	c.Keep(func(i int) bool { return i == k })
 }

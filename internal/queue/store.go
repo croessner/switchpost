@@ -187,12 +187,15 @@ type Candidate struct {
 	// Class is the job's delivery class.
 	Class string
 	Rcpts []int
-	// Retry is set when every recipient was attempted before; such a
-	// candidate counts as a retry for the 3:1 selection.
+	// Retry is set when the recipients were attempted before: such a candidate
+	// counts as a retry for the 3:1 selection. New work and retries never
+	// share one.
 	Retry bool
 	Due   time.Time
-	// Addrs are the effective addresses of Rcpts, index by index.
+	// Addrs are the effective addresses of Rcpts, index by index, and Dues
+	// their due times: Rcpts are in due order, in recipient order when equal.
 	Addrs []string
+	Dues  []time.Time
 	// Hidden marks a candidate of automatic copies: a lease never mixes
 	// them with visible recipients of the same job (M3.2 WP-6).
 	Hidden bool
@@ -215,6 +218,63 @@ type Candidate struct {
 	// Spacing is the route's shortest time between two leases, which managers
 	// of one queue share; ErrPaced says it has not passed.
 	Spacing time.Duration
+}
+
+// Add takes a due recipient into the candidate.
+func (c *Candidate) Add(rcpt int, addr, bound string, selected bool, due time.Time) {
+	c.Rcpts, c.Addrs, c.Bound = append(c.Rcpts, rcpt), append(c.Addrs, addr), append(c.Bound, bound)
+	c.Selected, c.Dues = append(c.Selected, selected), append(c.Dues, due)
+
+	if c.Due.IsZero() || due.Before(c.Due) {
+		c.Due = due
+	}
+}
+
+// Keep narrows the candidate to the positions ok accepts.
+func (c *Candidate) Keep(ok func(k int) bool) {
+	at := make([]int, 0, len(c.Rcpts))
+
+	for k := range c.Rcpts {
+		if ok(k) {
+			at = append(at, k)
+		}
+	}
+
+	c.pick(at)
+}
+
+// Limit keeps the first n recipients; the others stay due.
+func (c *Candidate) Limit(n int) {
+	c.Keep(func(k int) bool { return k < n })
+}
+
+// SortByDue brings the recipients into due order.
+func (c *Candidate) SortByDue() {
+	at := make([]int, len(c.Rcpts))
+	for k := range at {
+		at[k] = k
+	}
+
+	slices.SortStableFunc(at, func(a, b int) int { return c.Dues[a].Compare(c.Dues[b]) })
+	c.pick(at)
+}
+
+func (c *Candidate) pick(at []int) {
+	c.Rcpts, c.Addrs, c.Bound = picked(c.Rcpts, at), picked(c.Addrs, at), picked(c.Bound, at)
+	c.Selected, c.Dues = picked(c.Selected, at), picked(c.Dues, at)
+}
+
+// picked are the values of v at the positions; a slice nobody filled stays empty.
+func picked[T any](v []T, at []int) []T {
+	out := make([]T, 0, len(at))
+
+	for _, k := range at {
+		if k < len(v) {
+			out = append(out, v[k])
+		}
+	}
+
+	return out
 }
 
 // ActiveLease describes a lease for concurrency limits.

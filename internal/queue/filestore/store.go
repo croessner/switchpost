@@ -99,6 +99,8 @@ type Store struct {
 	// reserved counts content bytes of prepared acceptances, charged
 	// against MaxBytes while they are written.
 	reserved int64
+	// leftover are the queue IDs whose aborted content could not be removed yet.
+	leftover map[string]bool
 	// parts tracks content written for prepared acceptances; it is not
 	// journaled: a part file is only trusted after Publish.
 	parts map[string]*part
@@ -315,6 +317,20 @@ func (s *Store) PrepareReport(acc queue.AcceptanceID, deadline time.Time) (queue
 	return s.prepare(acc, "", deadline, true)
 }
 
+// prepared answers a repeated preparation.
+func (a *Acceptance) prepared(qid string, report bool) (queue.QueueID, error) {
+	switch {
+	case a.QID != "" && (qid != "" && qid != a.QID || report != a.Report):
+		return "", queue.ErrConflict
+	case a.State == queue.ClarifyAborted:
+		return "", queue.ErrAborted
+	case a.State == queue.ClarifyReleased:
+		return queue.QueueID(a.QID), queue.ErrReleased
+	}
+
+	return queue.QueueID(a.QID), nil
+}
+
 func (s *Store) prepare(acc queue.AcceptanceID, qid string, deadline time.Time, report bool) (queue.QueueID, error) {
 	if !queue.ValidID(string(acc)) {
 		return "", queue.ErrUnknownAcceptance
@@ -328,14 +344,12 @@ func (s *Store) prepare(acc queue.AcceptanceID, qid string, deadline time.Time, 
 	}
 
 	if a := s.st.Accs[string(acc)]; a != nil {
-		switch a.State {
-		case queue.ClarifyAborted:
-			return "", queue.ErrAborted
-		case queue.ClarifyReleased:
-			return queue.QueueID(a.QID), queue.ErrReleased
-		default:
-			return queue.QueueID(a.QID), nil
-		}
+		return a.prepared(qid, report)
+	}
+
+	// The ID may be one that ended and was forgotten.
+	if s.now().After(deadline.Add(s.cfg.Tuning.OrphanGrace)) {
+		return "", queue.ErrAborted
 	}
 
 	if limit := s.cfg.MaxMessages; limit > 0 && s.live() >= limit+headroom(report, limit) {
@@ -629,12 +643,12 @@ func (s *Store) Publish(acc queue.AcceptanceID, env queue.Envelope, length int64
 		return republish(a, &env, length, sum)
 	}
 
-	p := s.parts[string(acc)]
-	if !s.releasable(a, p, &env, length, sum) {
-		return "", queue.ErrConflict
-	}
-
 	now := s.now()
+	p := s.parts[string(acc)]
+
+	if err := s.releasable(a, p, &env, length, sum, now); err != nil {
+		return "", err
+	}
 
 	if first, err := s.replayed(env.Copy, now); err != nil {
 		return first, err
@@ -728,9 +742,15 @@ func (s *Store) replayed(c *queue.Copy, now time.Time) (queue.QueueID, error) {
 // releasable checks a publication against its prepared acceptance. An
 // acceptance prepared with the report headroom publishes only a report.
 // s.mu is held.
-func (s *Store) releasable(a *Acceptance, p *part, env *queue.Envelope, length int64, sum string) bool {
-	return p.publishable(length, sum) && len(env.Recipients) > 0 && len(env.Recipients) <= maxRecipients &&
-		s.reportable(env.Report) && (!a.Report || env.Report != nil)
+func (s *Store) releasable(a *Acceptance, p *part, env *queue.Envelope, length int64, sum string, now time.Time) error {
+	switch {
+	case !p.publishable(length, sum) || len(env.Recipients) == 0 || len(env.Recipients) > maxRecipients || !s.reportable(env.Report) || a.Report && env.Report == nil:
+		return queue.ErrConflict
+	case now.After(a.Deadline):
+		return queue.ErrAborted // what nobody published in time is not published late
+	}
+
+	return nil
 }
 
 // reported lets the original's content go once its last report is
@@ -906,9 +926,22 @@ func (s *Store) dropPart(acc string) {
 	}
 }
 
+// removeContent deletes what an aborted acceptance wrote. What cannot be removed
+// now is tried again by every sweep, and at the next start as an unknown file.
 func (s *Store) removeContent(qid string) {
-	_ = os.Remove(s.partPath(qid))
-	_ = os.Remove(s.contentPath(qid))
+	for _, p := range []string{s.partPath(qid), s.contentPath(qid)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if s.leftover == nil {
+				s.leftover = map[string]bool{}
+			}
+
+			s.leftover[qid] = true
+
+			return
+		}
+	}
+
+	delete(s.leftover, qid)
 }
 
 // Clarify reports the durable state of an acceptance. For a released one a
@@ -948,11 +981,15 @@ func (s *Store) Sweep() error {
 		return queue.ErrFailed
 	}
 
+	for qid := range s.leftover {
+		s.removeContent(qid)
+	}
+
 	now := s.now()
 
 	for _, acc := range sortedKeys(s.st.Accs) {
 		a := s.st.Accs[acc]
-		if a.State == queue.ClarifyPrepared && now.After(a.Deadline) && !s.writing(acc) {
+		if a.State == queue.ClarifyPrepared && now.After(a.Deadline) {
 			if err := s.commit(&record{T: recAbort, Acc: acc, Deadline: a.Deadline}); err != nil {
 				return err
 			}
@@ -1005,12 +1042,6 @@ func (s *Store) done(qid string) bool {
 	}
 
 	return true
-}
-
-func (s *Store) writing(acc string) bool {
-	p := s.parts[acc]
-
-	return p != nil && p.writing
 }
 
 func sortedKeys[V any](m map[string]V) []string {

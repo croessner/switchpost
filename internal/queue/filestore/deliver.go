@@ -48,6 +48,7 @@ func (s *Store) Select(limit int, keep func(c *Candidate) bool) []Candidate {
 		}
 
 		if keep(&all[i]) && len(all[i].Rcpts) > 0 {
+			all[i].Limit(queue.MaxBundle)
 			out = append(out, all[i])
 		}
 	}
@@ -70,8 +71,8 @@ func (s *Store) dueGroups(now time.Time) []Candidate {
 		}
 
 		type group struct {
-			route  string
-			hidden bool
+			route         string
+			hidden, retry bool
 		}
 
 		byRoute := map[group]*Candidate{}
@@ -83,26 +84,20 @@ func (s *Store) dueGroups(now time.Time) []Candidate {
 				continue
 			}
 
-			route := group{j.RouteOf(i), j.Env.Recipients[i].Hidden()}
+			route := group{j.RouteOf(i), j.Env.Recipients[i].Hidden(), r.Attempts > 0}
 
 			c := byRoute[route]
 			if c == nil {
-				c = &Candidate{QID: queue.QueueID(qid), Route: route.route, Retry: true, Due: r.Due, Hidden: route.hidden, Class: j.Env.Class}
+				c = &Candidate{QID: queue.QueueID(qid), Route: route.route, Retry: route.retry, Hidden: route.hidden, Class: j.Env.Class}
 				byRoute[route] = c
 				routes = append(routes, route)
 			}
 
-			if len(c.Rcpts) < queue.MaxBundle {
-				c.Rcpts = append(c.Rcpts, i)
-				c.Addrs = append(c.Addrs, j.Env.Recipients[i].Effective)
-				c.Bound = append(c.Bound, r.Binding)
-				c.Selected = append(c.Selected, r.Selected)
-				c.Retry = c.Retry && r.Attempts > 0
-				c.Due = minTime(c.Due, r.Due)
-			}
+			c.Add(i, j.Env.Recipients[i].Effective, r.Binding, r.Selected, r.Due)
 		}
 
 		for _, route := range routes {
+			byRoute[route].SortByDue()
 			out = append(out, *byRoute[route])
 		}
 	}

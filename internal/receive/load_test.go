@@ -46,6 +46,14 @@ func TestQueueLoad(t *testing.T) {
 		t.Errorf("nobody asks again: %v", rp)
 	}
 
+	if rp, _ := admit(now.Add(fullFresh + time.Second)); rp.Code != 452 {
+		t.Errorf("a second one asks beside the first: %v", rp)
+	}
+
+	if rp, _ := admit(now.Add(2 * fullFresh)); rp.Code != 0 {
+		t.Errorf("nobody asks after one that never got to it: %v", rp)
+	}
+
 	l.ready(time.Hour, now)
 
 	ctx, cancel := context.WithCancel(t.Context())

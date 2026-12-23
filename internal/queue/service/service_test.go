@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/croessner/switchpost/internal/clock"
@@ -464,6 +465,41 @@ func TestHandshakeRole(t *testing.T) {
 
 	if _, err := ipc.ClientHandshake(c, time.Now(), time.Second, ipc.Hello{Role: queuewire.RoleDeliver, Instance: "mx1"}); !errors.Is(err, ipc.ErrRefused) {
 		t.Fatalf("deliver on the ingest socket: %v", err)
+	}
+}
+
+// lostBlocks is a store whose content ends in a gap.
+type lostBlocks struct{ queue.Store }
+
+func (s lostBlocks) OpenContent(ctx context.Context, token queue.Token) (io.ReadCloser, int64, string, error) {
+	rc, n, sum, err := s.Store.OpenContent(ctx, token)
+	if err != nil {
+		return nil, 0, "", err
+	}
+
+	_ = rc.Close()
+
+	return io.NopCloser(io.MultiReader(strings.NewReader("he"), iotest.ErrReader(io.ErrUnexpectedEOF))), n, sum, nil
+}
+
+// TestFetchLostBlocks: content with a gap under a valid lease holds the job, like
+// content that fails its checksum.
+func TestFetchLostBlocks(t *testing.T) {
+	f := newWrappedFixture(t, Limits{}, func(s queue.Store) queue.Store { return lostBlocks{s} })
+	in := f.dial(f.ingestP, queuewire.RoleCleanup)
+	_, qid := in.accept("hello\r\n", "b@y.test")
+	de := f.dial(f.deliveP, queuewire.RoleDeliver)
+
+	var l queuewire.Lease
+
+	_, _ = de.call(queuewire.OpReserve, queuewire.Reserve{}, &l)
+
+	if _, code := de.fetch(l.Token); code != queuewire.CodeIntegrity {
+		t.Fatalf("content with a gap: %q", code)
+	}
+
+	if j, _ := f.store.Job(queue.QueueID(qid)); !j.Held {
+		t.Error("the job is not held")
 	}
 }
 

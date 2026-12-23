@@ -92,6 +92,7 @@ func reportFixtureWith(t *testing.T, route func(string) (string, bool), edit fun
 	}
 
 	rl := &reportLog{}
+	f.wrap = func(st queue.Store) queue.Store { return cleanupTime{st, f} }
 
 	f.stop()
 	f.reports = &Reports{
@@ -1936,4 +1937,16 @@ func TestHoldDigest(t *testing.T) {
 	if left, err := f.store.Contract().Jobs(ctx, "", 10); err != nil || len(left) > 1 || len(rl.reports()) != 0 {
 		t.Errorf("after its failure: jobs %v, reports %+v, %v", left, rl.reports(), err)
 	}
+}
+
+// cleanupTime brings a deadline of the cleanup service, which runs on the system's
+// clock, into the time of the store's manual one.
+type cleanupTime struct {
+	queue.Store
+
+	f *fixture
+}
+
+func (c cleanupTime) PrepareReport(ctx context.Context, acc queue.AcceptanceID, d time.Time) (queue.QueueID, error) {
+	return c.Store.PrepareReport(ctx, acc, c.f.clk.Now().Add(time.Until(d)))
 }

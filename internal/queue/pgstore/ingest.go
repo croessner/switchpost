@@ -53,16 +53,20 @@ type acceptance struct {
 	len        *int64
 	sum, env   *string
 	report     bool
+	deadline   time.Time
 }
 
 // acceptanceFor reads and locks an acceptance row; errNoRow if absent.
 func (s *Store) acceptanceFor(ctx context.Context, tx pgx.Tx, acc queue.AcceptanceID) (acceptance, error) {
 	var a acceptance
 
-	var qid *string
+	var (
+		qid      *string
+		deadline int64
+	)
 
-	err := tx.QueryRow(ctx, `SELECT qid, state, len, sum, env_sum, report, writer FROM sp_acceptance
-		WHERE namespace = $1 AND acc = $2 FOR UPDATE`, s.cfg.Namespace, string(acc)).Scan(&qid, &a.state, &a.len, &a.sum, &a.env, &a.report, &a.writer)
+	err := tx.QueryRow(ctx, `SELECT qid, state, len, sum, env_sum, report, writer, deadline FROM sp_acceptance
+		WHERE namespace = $1 AND acc = $2 FOR UPDATE`, s.cfg.Namespace, string(acc)).Scan(&qid, &a.state, &a.len, &a.sum, &a.env, &a.report, &a.writer, &deadline)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, errNoRow
 	}
@@ -70,6 +74,8 @@ func (s *Store) acceptanceFor(ctx context.Context, tx pgx.Tx, acc queue.Acceptan
 	if qid != nil {
 		a.qid = *qid
 	}
+
+	a.deadline = fromMicro(deadline)
 
 	return a, err
 }
@@ -94,6 +100,15 @@ func (s *Store) PrepareReport(ctx context.Context, acc queue.AcceptanceID, deadl
 	return s.prepare(ctx, acc, "", deadline, true)
 }
 
+// prepared answers a repeated preparation.
+func (a acceptance) prepared(chosen queue.QueueID, report bool) (queue.QueueID, error) {
+	if a.qid != "" && (chosen != "" && string(chosen) != a.qid || report != a.report) {
+		return "", queue.ErrConflict
+	}
+
+	return queue.QueueID(a.qid), stateErr(a.state)
+}
+
 func (s *Store) prepare(ctx context.Context, acc queue.AcceptanceID, chosen queue.QueueID, deadline time.Time, report bool) (queue.QueueID, error) {
 	if !queue.ValidID(string(acc)) {
 		return "", queue.ErrUnknownAcceptance
@@ -106,11 +121,13 @@ func (s *Store) prepare(ctx context.Context, acc queue.AcceptanceID, chosen queu
 
 		switch {
 		case err == nil:
-			qid = queue.QueueID(a.qid)
+			qid, err = a.prepared(chosen, report)
 
-			return stateErr(a.state)
+			return err
 		case !errors.Is(err, errNoRow):
 			return err
+		case s.now().After(deadline.Add(s.cfg.Tuning.OrphanGrace)):
+			return queue.ErrAborted // the ID may be one that ended and was forgotten
 		}
 
 		var messages int64
@@ -524,6 +541,8 @@ func (s *Store) Publish(ctx context.Context, acc queue.AcceptanceID, env queue.E
 			return nil
 		case !releasable(a, &env, length, sum):
 			return queue.ErrConflict
+		case s.now().After(a.deadline):
+			return queue.ErrAborted // what nobody published in time is not published late
 		}
 
 		first, err := s.firstOf(ctx, tx, &env, a.qid)
@@ -1043,21 +1062,14 @@ func (s *Store) Clarify(ctx context.Context, acc queue.AcceptanceID, sum string)
 func (s *Store) Sweep(ctx context.Context) (bool, error) {
 	now := s.now()
 
-	s.mu.Lock()
-	busy := make([]string, 0, len(s.writing))
-
-	for acc := range s.writing {
-		busy = append(busy, acc)
-	}
-	s.mu.Unlock()
-
 	var accs []string
 
-	// Only rows sweepOne acts on: a released acceptance whose job still
-	// needs something, or a preparation this process is writing, would
-	// otherwise fill every batch.
+	// Only rows sweepOne acts on: a released acceptance whose job still needs
+	// something would otherwise fill every batch. A preparation still being
+	// written goes too once its time is over: nothing can publish it any more,
+	// and its writer finds it aborted.
 	err := s.inTx(ctx, "sweep", func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT a.acc FROM sp_acceptance a WHERE a.namespace = $1 AND a.acc <> ALL($5) AND (
+		rows, err := tx.Query(ctx, `SELECT a.acc FROM sp_acceptance a WHERE a.namespace = $1 AND (
 				(a.state = 'prepared' AND a.deadline < $2)
 				OR (a.state = 'aborted' AND a.deadline < $3 AND NOT EXISTS (SELECT 1 FROM sp_deletion d WHERE d.namespace = a.namespace AND d.qid = a.qid))
 				OR (a.state = 'released' AND a.deadline < $3
@@ -1065,7 +1077,7 @@ func (s *Store) Sweep(ctx context.Context) (bool, error) {
 					AND NOT EXISTS (SELECT 1 FROM sp_job j
 					WHERE j.namespace = a.namespace AND j.qid = a.qid AND (NOT j.content_released OR EXISTS (SELECT 1 FROM sp_recipient r
 						WHERE r.namespace = j.namespace AND r.qid = j.qid AND (r.state NOT IN ('delivered', 'relayed', 'failed') OR r.report_pending OR r.expand_pending))))))
-			ORDER BY a.deadline, a.acc LIMIT $4`, s.cfg.Namespace, micro(now), micro(now.Add(-s.cfg.Tuning.OrphanGrace)), batch, busy)
+			ORDER BY a.deadline, a.acc LIMIT $4`, s.cfg.Namespace, micro(now), micro(now.Add(-s.cfg.Tuning.OrphanGrace)), batch)
 		if err != nil {
 			return err
 		}
@@ -1090,29 +1102,16 @@ func (s *Store) Sweep(ctx context.Context) (bool, error) {
 }
 
 func (s *Store) sweepOne(ctx context.Context, acc queue.AcceptanceID, now time.Time) error {
-	s.mu.Lock()
-	busy := s.writing[string(acc)] != nil
-	s.mu.Unlock()
-
-	if busy {
-		return nil
-	}
-
 	return s.inTx(ctx, "sweep", func(tx pgx.Tx) error {
 		a, err := s.acceptanceFor(ctx, tx, acc)
 		if err != nil {
 			return ignoreNoRow(err)
 		}
 
-		var deadline int64
-		if err := tx.QueryRow(ctx, "SELECT deadline FROM sp_acceptance WHERE namespace = $1 AND acc = $2", s.cfg.Namespace, string(acc)).Scan(&deadline); err != nil {
-			return err
-		}
-
-		forget := fromMicro(deadline).Add(s.cfg.Tuning.OrphanGrace).Before(now)
+		forget := a.deadline.Add(s.cfg.Tuning.OrphanGrace).Before(now)
 
 		switch {
-		case a.state == string(queue.ClarifyPrepared) && fromMicro(deadline).Before(now):
+		case a.state == string(queue.ClarifyPrepared) && a.deadline.Before(now):
 			return s.abortPrepared(ctx, tx, acc)
 		case a.state == string(queue.ClarifyAborted) && forget:
 			if pending, err := s.pendingDeletion(ctx, tx, a.qid); err != nil || pending {
