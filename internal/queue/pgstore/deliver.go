@@ -141,11 +141,20 @@ func (s *Store) page(ctx context.Context, now time.Time, a dueRow, seen map[stri
 	return page, groups, err
 }
 
+// groupsSQL reads the due recipients of the listed jobs. OFFSET 0 fences the lookup of
+// one job: the planner sees the key alone there and cannot flatten it into a scan of
+// every due row (M2.5 measurement), nor serve it from the index of due work, which it
+// takes for empty after an idle time and then reads whole for every job.
+const groupsSQL = `SELECT r.qid, r.r, r.route, r.effective, r.attempts, r.due, r.hidden, coalesce(r.binding, ''), r.selected,
+		(SELECT j.class FROM sp_job j WHERE j.namespace = $1 AND j.qid = r.qid)
+	FROM unnest($2::text[]) q(qid) CROSS JOIN LATERAL (SELECT * FROM sp_recipient x
+		WHERE x.namespace = $1 AND x.qid = q.qid OFFSET 0) r
+	WHERE r.token IS NULL AND r.state IN ('ready', 'deferred', 'uncertain')
+		AND r.due <= $3 AND cardinality(r.locks) = 0 AND r.expires > $3
+	ORDER BY r.qid, r.r`
+
 // groups builds the candidates of jobs: per job and route, new work apart from
-// retries, sorted by due time. One
-// lookup per listed queue ID, fenced by OFFSET 0 so the planner cannot
-// flatten it into a scan of every due row (M2.5 measurement), stays on
-// the primary key.
+// retries, sorted by due time.
 func (s *Store) groups(ctx context.Context, tx pgx.Tx, now time.Time, qids []string) ([]queue.Candidate, error) {
 	order := map[string]int{}
 
@@ -162,12 +171,7 @@ func (s *Store) groups(ctx context.Context, tx pgx.Tx, now time.Time, qids []str
 
 	var keys []key
 
-	rows, err := tx.Query(ctx, `SELECT r.qid, r.r, r.route, r.effective, r.attempts, r.due, r.hidden, coalesce(r.binding, ''), r.selected,
-			(SELECT j.class FROM sp_job j WHERE j.namespace = $1 AND j.qid = r.qid)
-		FROM unnest($2::text[]) q(qid) CROSS JOIN LATERAL (SELECT * FROM sp_recipient x
-			WHERE x.namespace = $1 AND x.qid = q.qid AND x.token IS NULL AND x.state IN ('ready', 'deferred', 'uncertain')
-				AND x.due <= $3 AND cardinality(x.locks) = 0 AND x.expires > $3 ORDER BY x.r OFFSET 0) r
-		ORDER BY r.qid, r.r`, s.cfg.Namespace, qids, micro(now))
+	rows, err := tx.Query(ctx, groupsSQL, s.cfg.Namespace, qids, micro(now))
 	if err != nil {
 		return nil, err
 	}
@@ -330,8 +334,9 @@ func (s *Store) leasableRecipients(ctx context.Context, tx pgx.Tx, c queue.Candi
 		expires *int64
 	)
 
-	err := tx.QueryRow(ctx, `SELECT count(*), coalesce(bool_and(attempts > 0), false), min(expires) FROM sp_recipient
-		WHERE namespace = $1 AND qid = $2 AND r = ANY($3) AND token IS NULL AND state IN ('ready', 'deferred', 'uncertain')
+	err := tx.QueryRow(ctx, `SELECT count(*), coalesce(bool_and(attempts > 0), false), min(expires) FROM
+			(SELECT * FROM sp_recipient WHERE namespace = $1 AND qid = $2 AND r = ANY($3) OFFSET 0) x -- by key, as in groupsSQL
+		WHERE token IS NULL AND state IN ('ready', 'deferred', 'uncertain')
 			AND due <= $4 AND route = $5 AND hidden = $6 AND cardinality(locks) = 0 AND expires > $4`,
 		s.cfg.Namespace, string(c.QID), c.Rcpts, micro(now), c.Route, c.Hidden).Scan(&n, &retry, &expires)
 	if err != nil {

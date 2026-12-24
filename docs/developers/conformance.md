@@ -50,7 +50,7 @@ A status paragraph inside the architecture records the state at its milestone. W
 | 7 Logging, identities, administration | `internal/receive/requestlog.go`, `internal/deliver/attemptlog.go`, `internal/queue/admin`, `internal/manage` | `TestRequestLog`, `TestAttemptLog`, `TestProvenance`, `TestDecisions`, `TestQueueAdministration` |
 | 7 Scaling, telemetry | `internal/metrics`, `internal/timing`, `internal/scrape` | `TestScrape`, `TestTrace`, `TestLoadWithExport`, `make otlp-qual`, `make alert-rules` |
 | 8 Joining an existing mail system: forwarding, copies, archives | `internal/deliver/srsmail.go`, `internal/receive/bcc.go`, `internal/receive/canonical.go` | `TestSRSMailRelayedRedirect`, `TestAutomaticCopies`, `TestArchiveCopies`, `TestCanonicalRewrite`, `TestPreparedCopyLostReply` |
-| 9 Rollout and qualification | `internal/rollout`, `internal/manifest` | `TestRollout`, `TestApplyStops`, `TestManifest`, `make skew-qual`, `make image-rehearsal` |
+| 9 Rollout and qualification | `internal/rollout`, `internal/manifest` | `TestRollout`, `TestApplyStops`, `TestManifest`, `make skew-qual`, `make image-rehearsal`, `make image-memory` |
 | 10 Lua policy API | `internal/luareg`, `internal/luavm`, `internal/luaapi`, `internal/luahost`, [completeness table](lua-v1.md) | `TestLuaStages`, `TestOutboundLua`, `TestPoolInputBudget`, `make lua-jit-qual` |
 
 ## Deferred by decision

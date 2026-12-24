@@ -49,7 +49,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual postfix-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual lua-jit-qual sign-qual image image-smoke image-rehearsal image-hostrun \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual postfix-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual lua-jit-qual sign-qual image image-smoke image-rehearsal image-memory image-hostrun \
 	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli generate-config-reference man check-generate check-workflows check-scripts \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
@@ -305,6 +305,12 @@ image-smoke:
 image-rehearsal:
 	@test -n "$(VERSION)" || { echo "image-rehearsal: VERSION is required"; exit 1; }
 	SWITCHPOST_IMAGE="$(IMAGE):$(VERSION)" DOCKER="$(DOCKER)" contrib/image/rehearsal.sh
+
+## image-memory: exhaust the memory of one tenant beside another with synthetic
+## traffic against $(IMAGE):$(VERSION) (contrib/image/memory.sh).
+image-memory:
+	@test -n "$(VERSION)" || { echo "image-memory: VERSION is required"; exit 1; }
+	SWITCHPOST_IMAGE="$(IMAGE):$(VERSION)" DOCKER="$(DOCKER)" contrib/image/memory.sh
 
 ## image-hostrun: a short run with synthetic load, messages at the size limit
 ## and a killed queue against $(IMAGE):$(VERSION) (contrib/image/hostrun.sh).

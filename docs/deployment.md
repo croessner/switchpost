@@ -75,6 +75,8 @@ The containers, volumes and journals are removed on exit.
 4. Rollback: the new owner holds deferred work when its receive stops and the old owner's receive starts again. New traffic arrives through the old owner; the new owner drains its work at its own peer.
 5. Neither owner keeps open work, and no message arrived twice or at the other owner.
 
+`make image-memory VERSION=<version>` runs two tenants side by side and takes the memory of one tenant's receive and queue away while messages are offered to both. The kernel kills those processes; the other tenant accepts every message at its first offer and delivers it. With its memory back, the first tenant takes the rest. Nothing either tenant accepted is lost or arrives twice.
+
 Accepted mail never changes owner, so the rehearsal moves only the listener. Keys and receipts of a forwarding provider (srsmail) stay with that provider and are outside the rehearsal.
 
 ## Short run on the target host

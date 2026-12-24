@@ -36,6 +36,7 @@ git -C "$SHARDPOST_SRC" archive --format=tar "$rev" | tar -x -C "$run/src"
 mkdir -p "$run/src/cmd/spqual"
 sed '1{/^\/\/go:build ignore$/d;}' contrib/shardpost-qual/harness.go >"$run/src/cmd/spqual/main.go"
 sed '1{/^\/\/go:build ignore$/d;}' contrib/shardpost-qual/submit.go >"$run/src/cmd/spqual/submit.go"
+sed '1{/^\/\/go:build ignore$/d;}' contrib/shardpost-qual/restart.go >"$run/src/cmd/spqual/restart.go"
 # The delegated login (jmap.submission.delegate, xclient_addr) is the
 # contract of the submission path: an older revision is not qualified.
 for f in 'Delegate bool' 'NoClientAddr bool'; do

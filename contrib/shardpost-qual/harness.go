@@ -88,6 +88,10 @@ func main() {
 			runSendqueue(os.Args[2:])
 
 			return
+		case "owner-first", "owner-second":
+			runOwner(os.Args[2:], os.Args[1] == "owner-second")
+
+			return
 		}
 	}
 
@@ -104,12 +108,7 @@ func main() {
 	var store users
 
 	if *ceph {
-		cs, err := cephstore.Open(cephstore.Config{MonHost: os.Getenv("SHARDPOST_TEST_CEPH_MON"), User: "admin", Key: os.Getenv("SHARDPOST_TEST_CEPH_KEY"),
-			IndexPool: os.Getenv("SHARDPOST_TEST_CEPH_INDEX_POOL"), DataPool: os.Getenv("SHARDPOST_TEST_CEPH_DATA_POOL"),
-			// The store applies its defaults to the connection only: the
-			// sizes of ShardPost's own defaults (4 MiB chunks, 16 FTS
-			// shards, server.mbox_shard_size).
-			ChunkSize: cephstore.DefaultChunkSize, FTSShards: cephstore.DefaultFTSShards, ShardSize: 100000}, log)
+		cs, err := openCeph(log)
 		if err != nil {
 			panic(err)
 		}

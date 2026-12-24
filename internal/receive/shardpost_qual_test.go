@@ -130,6 +130,7 @@ func TestShardPostSubmission(t *testing.T) {
 	t.Run("send queue lost final reply", qualSPSendQueueLost)
 	t.Run("delegated login", qualSPDelegated)
 	t.Run("cancel at the due time", qualSPRace)
+	t.Run("scheduling owner killed", qualSPOwnerRestart)
 	t.Run("path change with old submissions", qualSPMigrate)
 }
 
@@ -467,4 +468,142 @@ func dropFinal(c net.Conn, target string) {
 			return
 		}
 	}
+}
+
+// The process that owns the scheduled submissions is killed while SwitchPost has
+// taken one of them and its reply is still out; the records are on ShardPost's RADOS
+// store. The next process sends the one due later once, neither of the cancelled
+// ones, whichever process cancelled it, and never the open one again: that ends as
+// unknown (release gate 7).
+func qualSPOwnerRestart(t *testing.T) {
+	if os.Getenv("SHARDPOST_TEST_CEPH_MON") == "" {
+		t.Skip("needs ShardPost's test cluster")
+	}
+
+	r := startSPSubmission(t)
+	args := func(cmd, addr string) *exec.Cmd {
+		c := exec.Command(r.bin, cmd, "-addr", addr, "-server-name", "mx.example.test", "-user", "relay@example.test",
+			"-pass-file", filepath.Join(r.dir, "pass"), "-from", "jmap@example.test", "-to", "unused@example.test", "-msg", filepath.Join(r.dir, "msg"))
+		c.Env = r.env
+
+		return c
+	}
+
+	first := args("owner-first", holdFinalProxy(t, r.addr))
+
+	var stderr bytes.Buffer // never holds credentials or content
+
+	first.Stderr = &stderr
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	for deadline := time.Now().Add(20 * time.Second); r.jobs() == 0 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	_ = first.Process.Kill()
+	_ = first.Wait()
+
+	if n := r.jobs(); n != 1 {
+		t.Fatalf("%d jobs when the first process was killed\n%s", n, stderr.String())
+	}
+
+	second := args("owner-second", r.addr)
+
+	var late bytes.Buffer
+
+	second.Stderr = &late
+
+	raw, err := second.Output()
+	if err != nil {
+		t.Fatalf("second process: %v\n%s", err, late.String())
+	}
+
+	var out struct {
+		Dispatches map[string]int `json:"dispatches"`
+		Records    map[string]struct {
+			State   string `json:"state"`
+			Unknown bool   `json:"unknown"`
+		} `json:"records"`
+	}
+
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+
+	later, open, undone := out.Records["S0a1"], out.Records["S0c1"], out.Records["S0b2"]
+	if len(out.Dispatches) != 1 || out.Dispatches["later@example.test"] != 1 || later.State != "final" || later.Unknown || open.State != "final" || !open.Unknown || undone.State != "canceled" {
+		t.Fatalf("after the restart: %+v\n%s", out, late.String())
+	}
+
+	if n := r.jobs(); n != 2 {
+		t.Fatalf("%d jobs, want the open one and the later one", n)
+	}
+}
+
+// holdFinalProxy forwards to target and keeps the final reply to a message to itself,
+// with both connections open.
+func holdFinalProxy(t *testing.T, target string) string {
+	t.Helper()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = l.Close() })
+
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+
+			s, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = c.Close()
+
+				continue
+			}
+
+			t.Cleanup(func() { _ = c.Close(); _ = s.Close() })
+
+			// As in dropFinal: only the message takes more than 8 KiB.
+			var message atomic.Bool
+
+			go func() {
+				buf, total := make([]byte, 64<<10), 0
+
+				for {
+					n, err := c.Read(buf)
+					if total += n; total > 8<<10 {
+						message.Store(true)
+					}
+
+					if _, werr := s.Write(buf[:n]); err != nil || werr != nil {
+						return
+					}
+				}
+			}()
+
+			go func() {
+				buf := make([]byte, 64<<10)
+
+				for {
+					n, err := s.Read(buf)
+					if err != nil || message.Load() {
+						return
+					}
+
+					if _, werr := c.Write(buf[:n]); werr != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+
+	return l.Addr().String()
 }

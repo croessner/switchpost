@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -36,10 +35,24 @@ return policy
 // call runs. The workers' peak resident memory is sampled and logged;
 // on Linux the data limit (twice lua.memory_bytes) bounds it.
 func TestPoolAllocatorPressure(t *testing.T) {
-	p, b := testPool(t, hogPolicy, 1)
+	underPressure(t, hogPolicy, "hog.example", 2*64<<20+32<<20)
+}
+
+// TestPoolLoopPressure (release gate 15): the same for a script that loops for ever
+// and allocates nothing. It ends within the same time and needs little memory.
+func TestPoolLoopPressure(t *testing.T) {
+	underPressure(t, testPolicy, "loop.example", 64<<20)
+}
+
+// underPressure calls the script for domain three times, each followed by an ordinary
+// call, and logs how long the calls took and the peak resident memory of the workers,
+// which on Linux has to stay below limit.
+func underPressure(t *testing.T, policy, domain string, limit int64) {
+	t.Helper()
+
+	p, b := testPool(t, policy, 1)
 
 	var (
-		mu   sync.Mutex
 		peak int64
 		stop = make(chan struct{})
 		done = make(chan struct{})
@@ -55,23 +68,19 @@ func TestPoolAllocatorPressure(t *testing.T) {
 			case <-time.After(time.Millisecond):
 			}
 
-			if n := childRSS(); n > 0 {
-				mu.Lock()
-				peak = max(peak, n)
-				mu.Unlock()
-			}
+			peak = max(peak, childRSS())
 		}
 	}()
 
 	for i := range 3 {
 		start := time.Now()
 
-		_, _, err := p.Call(context.Background(), b, map[string]any{"recipient_domain": "hog.example"}, health)
+		_, _, err := p.Call(context.Background(), b, map[string]any{"recipient_domain": domain}, health)
 		took := time.Since(start)
 
 		var ce *CallError
 		if !errors.As(err, &ce) {
-			t.Fatalf("round %d: unbounded allocation answered %v", i, err)
+			t.Fatalf("round %d: the script answered %v", i, err)
 		}
 
 		t.Logf("round %d: %+v after %v", i, ce, took)
@@ -95,12 +104,14 @@ func TestPoolAllocatorPressure(t *testing.T) {
 	close(stop)
 	<-done
 
-	const memory = 64 << 20
+	t.Logf("peak resident memory of the workers: %d MiB (lua.memory_bytes 64 MiB)", peak>>20)
 
-	t.Logf("peak resident memory of the workers: %d MiB (lua.memory_bytes %d MiB)", peak>>20, memory>>20)
+	if peak == 0 {
+		t.Fatal("no measurement of the workers' memory")
+	}
 
-	if runtime.GOOS == "linux" && peak > 2*memory+32<<20 {
-		t.Fatalf("peak %d MiB beyond the data limit", peak>>20)
+	if runtime.GOOS == "linux" && peak > limit {
+		t.Fatalf("peak %d MiB, want at most %d", peak>>20, limit>>20)
 	}
 }
 
