@@ -22,7 +22,7 @@ Vim recognizes a configuration by its name (`switchpost.yaml`, `switchpost.*.yam
 - **Decisions.** What permits, refuses or defers a message is green, red or orange, in rules and in access maps.
 - **Values.** Fixed values of the format, numbers, durations with their unit, IP addresses with prefix and port, host names, mail addresses, paths, URLs and `${file:...}` each have a color of their own.
 - **Regular expressions.** Groups, classes, repetitions, anchors and escapes stand out from the literal text.
-- **Mistakes.** A field the module does not have is red and underlined, and so is YAML that SwitchPost refuses, such as an anchor or a tab as indentation. `switchpost-receive config check` stays the actual check.
+- **Mistakes.** In the spelling `module.field`, a field the module does not have is red and underlined; in the nested spelling it looks like a name. Red as well is YAML that SwitchPost refuses, such as an anchor or a tab as indentation. `switchpost-receive config check` stays the actual check.
 
 ## Settings
 
