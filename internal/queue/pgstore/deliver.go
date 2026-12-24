@@ -86,6 +86,18 @@ func (s *Store) Select(ctx context.Context, limit int, keep func(c *queue.Candid
 	return out, nil
 }
 
+// pageSQL reads a page of due recipients in the order of their index. OFFSET 0 as in
+// groupsSQL: in a plain join a queue that seems to have one job is read as a whole for
+// each row, since that costs as little as one lookup by the key.
+const pageSQL = `WITH p AS (SELECT qid, due, r FROM sp_recipient
+		WHERE namespace = $1 AND token IS NULL AND state IN ('ready', 'deferred', 'uncertain') AND due <= $2
+			AND cardinality(locks) = 0 AND expires > $2 AND due >= $4 AND (due, qid, r) > ($4, $5, $6)
+		ORDER BY due, qid, r LIMIT $7)
+	SELECT p.qid, p.due, p.r, NOT j.content_released
+		AND (SELECT count(*) FROM sp_lease l WHERE l.namespace = $1 AND l.qid = p.qid) < $3
+	FROM p CROSS JOIN LATERAL (SELECT content_released FROM sp_job WHERE namespace = $1 AND qid = p.qid OFFSET 0) j
+	ORDER BY p.due, p.qid, p.r`
+
 // page reads the next page of due recipients after a and the groups of
 // the jobs it meets first, in due order; seen collects those jobs.
 func (s *Store) page(ctx context.Context, now time.Time, a dueRow, seen map[string]bool) ([]dueRow, []queue.Candidate, error) {
@@ -95,14 +107,7 @@ func (s *Store) page(ctx context.Context, now time.Time, a dueRow, seen map[stri
 	)
 
 	err := s.inTx(ctx, "select", func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `WITH p AS (SELECT qid, due, r FROM sp_recipient
-				WHERE namespace = $1 AND token IS NULL AND state IN ('ready', 'deferred', 'uncertain') AND due <= $2
-					AND cardinality(locks) = 0 AND expires > $2 AND due >= $4 AND (due, qid, r) > ($4, $5, $6)
-				ORDER BY due, qid, r LIMIT $7)
-			SELECT p.qid, p.due, p.r, NOT j.content_released
-				AND (SELECT count(*) FROM sp_lease l WHERE l.namespace = j.namespace AND l.qid = j.qid) < $3
-			FROM p JOIN sp_job j ON j.namespace = $1 AND j.qid = p.qid
-			ORDER BY p.due, p.qid, p.r`, s.cfg.Namespace, micro(now), queue.MaxSlotsPerMessage, a.due, a.qid, a.r, selectPage)
+		rows, err := tx.Query(ctx, pageSQL, s.cfg.Namespace, micro(now), queue.MaxSlotsPerMessage, a.due, a.qid, a.r, selectPage)
 		if err != nil {
 			return err
 		}
@@ -1258,6 +1263,11 @@ func (s *Store) LeaseInfo(ctx context.Context, token queue.Token) (queue.ActiveL
 	return a, ok, err
 }
 
+// activeSQL reads the leases with their jobs' classes; OFFSET 0 as in pageSQL.
+const activeSQL = `SELECT l.token, l.qid, l.attempt, j.class
+	FROM sp_lease l CROSS JOIN LATERAL (SELECT class FROM sp_job WHERE namespace = $1 AND qid = l.qid OFFSET 0) j
+	WHERE l.namespace = $1 ORDER BY l.token`
+
 // Active lists the leases that have not ended, in token order.
 func (s *Store) Active(ctx context.Context) ([]queue.ActiveLease, error) {
 	var out []queue.ActiveLease
@@ -1268,8 +1278,7 @@ func (s *Store) Active(ctx context.Context) ([]queue.ActiveLease, error) {
 			attempt           int64
 		}
 
-		rows, err := tx.Query(ctx, `SELECT l.token, l.qid, l.attempt, j.class FROM sp_lease l JOIN sp_job j ON j.namespace = l.namespace AND j.qid = l.qid
-			WHERE l.namespace = $1 ORDER BY l.token`, s.cfg.Namespace)
+		rows, err := tx.Query(ctx, activeSQL, s.cfg.Namespace)
 		if err != nil {
 			return err
 		}

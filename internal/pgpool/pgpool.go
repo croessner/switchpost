@@ -111,6 +111,9 @@ func (c Config) Pool() (*pgxpool.Config, error) {
 		// Unqualified names resolve in public only (after pg_catalog),
 		// whatever the role or database sets.
 		"search_path": "public",
+		// Every statement here is short. Compiling one, which the server does
+		// when it overrates its cost, takes far longer than running it.
+		"jit": "off",
 	}
 	maps.Copy(cc.RuntimeParams, c.Params)
 
