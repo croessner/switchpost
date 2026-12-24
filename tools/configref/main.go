@@ -1,6 +1,7 @@
 // Command configref writes docs/configuration-reference.md and the names the Vim
 // syntax colors from the configuration schema. The tests of internal/config compare
-// both files with it.
+// both files with it. `configref man FILE VERSION` writes the manual page
+// switchpost.yaml(5) instead.
 package main
 
 import (
@@ -13,6 +14,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "man" {
+		write(os.Args[2], func(w io.Writer) error { return config.WriteManual(w, os.Args[3]) })
+
+		return
+	}
+
 	write("docs/configuration-reference.md", config.WriteReference)
 	write("contrib/vim/autoload/switchpost/schema.vim", config.WriteVim)
 }

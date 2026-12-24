@@ -20,7 +20,7 @@ func WriteReference(w io.Writer) error {
 		"[Configuration](configuration.md) explains the fields, and the [master example](switchpost.full.yaml) shows them together.\n\n" +
 		"`<name>` stands for a name the operator chooses and `[]` for an entry of a list. A change takes effect at the next message, attempt or session, " +
 		"or needs a restart, as the column *Change* says. *Seen by* names the roles whose view holds the field; the others neither read nor log it.\n")
-	r.section(rootSpec(), nil)
+	walkReference(rootSpec(), nil, r.section)
 
 	return r.err
 }
@@ -36,9 +36,8 @@ func (r *reference) printf(format string, a ...any) {
 	}
 }
 
-// section writes the plain fields of a mapping as one table and each nested mapping
-// as a section of its own behind it.
-func (r *reference) section(sp *spec, path []string) {
+// section writes one mapping as a table.
+func (r *reference) section(path []string, fields []referenceField) {
 	title := "Top level"
 	if len(path) > 0 {
 		title = "`" + strings.Join(path, " → ") + "`"
@@ -46,12 +45,37 @@ func (r *reference) section(sp *spec, path []string) {
 
 	r.printf("\n## %s\n\n| Field | Value | Default | Change | Seen by |\n|---|---|---|---|---|\n", title)
 
+	for _, f := range fields {
+		def := f.def
+		switch {
+		case f.required:
+			def = "**required**"
+		case def != "":
+			def = "`" + def + "`"
+		}
+
+		r.printf("| `%s` | %s | %s | %s | %s |\n", f.key, strings.ReplaceAll(f.value, "|", "\\|"), def, f.change, f.roles)
+	}
+}
+
+// referenceField is what the references say about one field.
+type referenceField struct {
+	key, value, def, change, roles string
+	required                       bool
+}
+
+// walkReference visits a mapping with its plain fields and then each nested mapping
+// as a section of its own.
+func walkReference(sp *spec, path []string, visit func(path []string, fields []referenceField)) {
 	type nested struct {
 		sp   *spec
 		path []string
 	}
 
-	var below []nested
+	var (
+		below  []nested
+		fields []referenceField
+	)
 
 	for _, f := range sp.fields {
 		inner, at := f, f.key
@@ -72,11 +96,18 @@ func (r *reference) section(sp *spec, path []string) {
 			below = append(below, nested{inner, append(slices.Clone(path), strings.Split(at, " → ")...)})
 		}
 
-		r.printf("| `%s` | %s | %s | %s | %s |\n", f.key, value, referenceDefault(f), strings.ReplaceAll(f.reload, "_", " "), referenceRoles(f))
+		out := referenceField{key: f.key, value: value, change: strings.ReplaceAll(f.reload, "_", " "), roles: referenceRoles(f), required: f.required}
+		if f.def != nil {
+			out.def = *f.def
+		}
+
+		fields = append(fields, out)
 	}
 
+	visit(path, fields)
+
 	for _, n := range below {
-		r.section(n.sp, n.path)
+		walkReference(n.sp, n.path, visit)
 	}
 }
 
@@ -110,7 +141,7 @@ func referenceValue(sp *spec) string {
 		v += " (" + strings.Join(notes, "; ") + ")"
 	}
 
-	return strings.ReplaceAll(v, "|", "\\|")
+	return v
 }
 
 func referenceNotes(sp *spec) []string {
@@ -144,17 +175,6 @@ func shortDurations(s string) string {
 var referencedKeys = map[string]string{
 	"tls_profiles": "tls.profiles", "routes": "routing.routes", "rate_limits": "smtp.rate_limits", "postgresql_profiles": "postgresql.profiles",
 	"dns_profiles": "dns.profiles", "dsn_templates": "dsn.templates", "tlsrpt_organizations": "tlsrpt.organizations",
-}
-
-func referenceDefault(sp *spec) string {
-	switch {
-	case sp.required:
-		return "**required**"
-	case sp.def != nil && *sp.def != "":
-		return "`" + *sp.def + "`"
-	}
-
-	return ""
 }
 
 func referenceRoles(sp *spec) string {

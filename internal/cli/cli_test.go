@@ -164,7 +164,7 @@ func TestManpage(t *testing.T) {
 	page := b.String()
 	for _, want := range []string{
 		".TH SWITCHPOST\\-TEST 8 ", "switchpost\\-test \\- tests pages\n", ".SS group leaf\n", "\n\\&.starts like a request\n\\&'and this\n", "C:\\epath", "\\fB\\-n\\fR, \\fB\\-\\-num\\fR \\fIint\\fR\nhow many (default 3)\n",
-		".SH EXIT STATUS",
+		".SH EXIT STATUS", ".BR switchpost.yaml (5)\n",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q:\n%s", want, page)

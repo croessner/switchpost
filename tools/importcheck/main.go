@@ -41,7 +41,7 @@ const module = "github.com/croessner/switchpost"
 // shared lists module packages any role program may import.
 // The configuration compiler checks address syntax with the smtp package and
 // frame bounds with queuewire's constants, so every role links both.
-var shared = []string{"internal/buildinfo", "internal/cli", "internal/clock", "internal/config", "internal/manifest", "internal/failpoint", "internal/generation", "internal/luareg", "internal/worker", "internal/yamlsrc", "internal/ipc/queuewire", "smtp"}
+var shared = []string{"internal/buildinfo", "internal/cli", "internal/clock", "internal/config", "internal/manifest", "internal/failpoint", "internal/generation", "internal/luareg", "internal/roff", "internal/worker", "internal/yamlsrc", "internal/ipc/queuewire", "smtp"}
 
 // thirdParty maps module package prefixes (relative to the module) to the
 // third-party import paths their packages may import directly. Test

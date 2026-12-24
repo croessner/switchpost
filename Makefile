@@ -51,7 +51,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz e2e pgtest alert-rules otlp-qual nauthilus-qual lookup-qual postfix-qual pfxhttp-qual milter-qual dkim2-qual shardpost-qual skew-qual lua-jit-qual sign-qual image image-smoke image-rehearsal image-memory image-hostrun \
 	check-tools check-docs check-uml generate-uml check-openapi check-proto generate-proto check-cli generate-cli generate-config-reference man check-generate check-workflows check-scripts \
-	guardrails guardrails-run govulncheck sbom release-artifacts release-guardrails \
+	guardrails guardrails-run govulncheck sbom release-artifacts release-archives release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
 
 help:
@@ -246,7 +246,8 @@ generate-cli:
 generate-config-reference:
 	go run ./tools/configref
 
-## man: write the manual pages of every program with a command tree to $(DIST_DIR)/man/man8.
+## man: write the manual pages of every program with a command tree and of the configuration
+## file to $(DIST_DIR)/man.
 man: check-dist-dir
 	@DIST_DIR="$(DIST_DIR)" ./scripts/man.sh
 
@@ -323,6 +324,13 @@ release-artifacts: check-dist-dir
 	@VERSION="$(VERSION)" DIST_DIR="$(DIST_DIR)" ./scripts/release-preflight.sh
 	@$(MAKE) --no-print-directory build ROLES="$(ALL_ROLES)" BIN_DIR="$(DIST_DIR)/bin" VERSION="$(VERSION)"
 	@VERSION="$(VERSION)" DIST_DIR="$(DIST_DIR)" ./scripts/release-artifacts.sh $(ALL_ROLES)
+
+## release-archives: the files of a GitHub release in $(DIST_DIR)/archives: programs and manual
+## pages per platform, the source SBOM and the digests. Publishes nothing.
+release-archives: release-artifacts
+	@$(MAKE) --no-print-directory man
+	@$(MAKE) --no-print-directory sbom
+	@VERSION="$(VERSION)" DIST_DIR="$(DIST_DIR)" MAKE="$(MAKE)" ./scripts/release-archives.sh $(ALL_ROLES)
 
 ## sbom: source and per-binary SBOMs for the candidate in $(DIST_DIR).
 sbom:

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -553,6 +554,35 @@ func TestConfigurationReference(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join("..", "..", "docs", "configuration-reference.md"))
 	if err != nil || !bytes.Equal(got, b.Bytes()) {
 		t.Errorf("docs/configuration-reference.md is not up to date: make generate-config-reference (%v)", err)
+	}
+}
+
+// TestManual: the page has every field of the reference, and its example is valid.
+func TestManual(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"chain.pem", "key.pem"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustCompile(t, strings.ReplaceAll(manualExample, "/etc/switchpost/tls", dir))
+
+	var page, ref bytes.Buffer
+	if err := cmp.Or(WriteManual(&page, "1.2-test"), WriteReference(&ref)); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := ".TH SWITCHPOST.YAML 5 \"\" \"SwitchPost 1.2\\-test\""; !strings.Contains(page.String(), want) {
+		t.Errorf("the page lacks %q", want)
+	}
+
+	if got, want := strings.Count(page.String(), " Change: "), strings.Count(ref.String(), "\n| `"); got != want || got == 0 {
+		t.Errorf("%d fields on the page, %d in the reference", got, want)
+	}
+
+	if strings.Contains(page.String(), "`") {
+		t.Error("the page has Markdown")
 	}
 }
 

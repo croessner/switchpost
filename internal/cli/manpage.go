@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/croessner/switchpost/internal/buildinfo"
+	"github.com/croessner/switchpost/internal/roff"
 )
 
 // manpageCommand is the hidden command that prints a program's manual page from its
@@ -30,14 +31,14 @@ func Manpage(w io.Writer, root *cobra.Command) error {
 
 	name := root.Name()
 
-	fmt.Fprintf(&b, ".\\\" Generated from the command tree; do not edit.\n.TH %s 8 \"\" \"SwitchPost %s\" \"SwitchPost\"\n", roff(strings.ToUpper(name)), roff(buildinfo.Effective()))
-	fmt.Fprintf(&b, ".SH NAME\n%s \\- %s\n.SH SYNOPSIS\n", roff(name), roff(strings.TrimSuffix(root.Short, ".")))
+	fmt.Fprintf(&b, ".\\\" Generated from the command tree; do not edit.\n.TH %s 8 \"\" \"SwitchPost %s\" \"SwitchPost\"\n", roff.Escape(strings.ToUpper(name)), roff.Escape(buildinfo.Effective()))
+	fmt.Fprintf(&b, ".SH NAME\n%s \\- %s\n.SH SYNOPSIS\n", roff.Escape(name), roff.Escape(strings.TrimSuffix(root.Short, ".")))
 
 	for _, c := range visible(root) {
 		c.InitDefaultHelpFlag()
 
 		if c.Runnable() {
-			fmt.Fprintf(&b, ".PP\n.B %s\n", roff(c.UseLine()))
+			fmt.Fprintf(&b, ".PP\n.B %s\n", roff.Escape(c.UseLine()))
 		}
 	}
 
@@ -49,15 +50,15 @@ func Manpage(w io.Writer, root *cobra.Command) error {
 		b.WriteString(".SH COMMANDS\n")
 
 		for _, c := range all[1:] {
-			fmt.Fprintf(&b, ".SS %s\n", roff(strings.TrimPrefix(c.CommandPath(), name+" ")))
+			fmt.Fprintf(&b, ".SS %s\n", roff.Escape(strings.TrimPrefix(c.CommandPath(), name+" ")))
 			manText(&b, c)
 			manFlags(&b, c)
 		}
 	}
 
 	b.WriteString(".SH EXIT STATUS\n.TP\n.B 0\nThe command did what it says; a configuration it checked is valid.\n.TP\n.B 1\nIt failed, or the answer is no.\n.TP\n.B 2\nIt was called wrongly.\n")
-	fmt.Fprintf(&b, ".SH FILES\n.TP\n.I %s\nThe main configuration file, unless \\-\\-config names another.\n", roff(DefaultConfigPath))
-	b.WriteString(".SH SEE ALSO\nThe documentation in the docs directory of the source.\n")
+	fmt.Fprintf(&b, ".SH FILES\n.TP\n.I %s\nThe main configuration file, unless \\-\\-config names another.\n", roff.Escape(DefaultConfigPath))
+	b.WriteString(".SH SEE ALSO\n.BR switchpost.yaml (5)\n.PP\nThe documentation in the docs directory of the source.\n")
 
 	_, err := io.WriteString(w, b.String())
 
@@ -87,11 +88,11 @@ func manText(b *strings.Builder, c *cobra.Command) {
 	}
 
 	for _, p := range strings.Split(strings.TrimSpace(text), "\n\n") {
-		fmt.Fprintf(b, ".PP\n%s\n", roff(p))
+		fmt.Fprintf(b, ".PP\n%s\n", roff.Escape(p))
 	}
 
 	if c.Example != "" {
-		fmt.Fprintf(b, ".PP\n.nf\n%s\n.fi\n", roff(strings.TrimSpace(c.Example)))
+		fmt.Fprintf(b, ".PP\n.nf\n%s\n.fi\n", roff.Escape(strings.TrimSpace(c.Example)))
 	}
 }
 
@@ -105,36 +106,21 @@ func manFlags(b *strings.Builder, c *cobra.Command) {
 		b.WriteString(".TP\n")
 
 		if f.Shorthand != "" {
-			fmt.Fprintf(b, "\\fB\\-%s\\fR, ", roff(f.Shorthand))
+			fmt.Fprintf(b, "\\fB\\-%s\\fR, ", roff.Escape(f.Shorthand))
 		}
 
-		fmt.Fprintf(b, "\\fB\\-\\-%s\\fR", roff(f.Name))
+		fmt.Fprintf(b, "\\fB\\-\\-%s\\fR", roff.Escape(f.Name))
 
 		if t := f.Value.Type(); t != "bool" {
-			fmt.Fprintf(b, " \\fI%s\\fR", roff(t))
+			fmt.Fprintf(b, " \\fI%s\\fR", roff.Escape(t))
 		}
 
-		fmt.Fprintf(b, "\n%s", roff(f.Usage))
+		fmt.Fprintf(b, "\n%s", roff.Escape(f.Usage))
 
 		if d := f.DefValue; d != "" && d != "false" && d != "[]" && d != "0" {
-			fmt.Fprintf(b, " (default %s)", roff(d))
+			fmt.Fprintf(b, " (default %s)", roff.Escape(d))
 		}
 
 		b.WriteString("\n")
 	})
-}
-
-// roff makes text safe in a page: a backslash and a hyphen are themselves, and no
-// line begins with a control character.
-func roff(s string) string {
-	s = strings.NewReplacer("\\", "\\e", "-", "\\-").Replace(s)
-
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		if strings.HasPrefix(l, ".") || strings.HasPrefix(l, "'") {
-			lines[i] = "\\&" + l
-		}
-	}
-
-	return strings.Join(lines, "\n")
 }
