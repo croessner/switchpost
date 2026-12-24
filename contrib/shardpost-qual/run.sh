@@ -69,7 +69,7 @@ echo "qual: tests (no network)"
 	-w /src "$IMAGE" "$@" go test -count=1 -tags shardpostqual -run 'TestShardPost' -v ./internal/deliver/ ./internal/receive/ >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
 if [ "$status" = 0 ]; then
-	grep -E '^(=== RUN|--- |PASS|ok)|ShardPost Delivered-To|race: ' "$run/test.out" || true
+	grep -E '^(=== RUN|[[:space:]]*--- |PASS|ok)|ShardPost Delivered-To|race: ' "$run/test.out" || true
 else
 	# Synthetic data only: the whole output, server logs included.
 	cat "$run/test.out"

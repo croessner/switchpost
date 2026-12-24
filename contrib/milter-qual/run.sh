@@ -85,7 +85,7 @@ echo "qual: tests (uid 1000, no network)"
 	-w /src "$GO_IMAGE" go test -count=1 -tags milterqual -run 'TestRealMilter' -v ./internal/receive/ >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
 
-if [ -n "${QUAL_VERBOSE:-}" ]; then cat "$run/test.out"; else grep -E '^(=== RUN|--- |PASS|FAIL|ok|[[:space:]]+[^[:space:]]+_test\.go)' "$run/test.out" || true; fi
+if [ -n "${QUAL_VERBOSE:-}" ]; then cat "$run/test.out"; else grep -E '^(=== RUN|[[:space:]]*--- |PASS|FAIL|ok|[[:space:]]+[^[:space:]]+_test\.go)' "$run/test.out" || true; fi
 [ "$status" -eq 0 ] || exit "$status"
 
 # M12.4: OpenDKIM verifies the signature SwitchPost puts on a TLS report,

@@ -60,7 +60,7 @@ echo "qual: tests (internal network)"
 		go test -count=1 -timeout 15m -tags 'e2e dkim2qual' -run 'TestDKIM2RoleChain' -v ./internal/e2e/" >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
 if [ "$status" = 0 ]; then
-	grep -E '^(=== RUN|--- |PASS|ok)' "$run/test.out" || true
+	grep -E '^(=== RUN|[[:space:]]*--- |PASS|ok)' "$run/test.out" || true
 else
 	# Synthetic data only: the whole output, daemon logs included.
 	cat "$run/test.out"

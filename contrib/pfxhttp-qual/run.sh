@@ -45,5 +45,5 @@ echo "qual: tests (no network, uid 1000)"
 	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local -e SWITCHPOST_PFXHTTP=/pfx/pfxhttp \
 	-w /src "$GO_IMAGE" go test -count=1 -tags pfxhttpqual -run 'TestPfxhttp' -v ./internal/lookup/ ./internal/receive/policysvc/ >"$run/test.out" 2>&1 &&
 	status=0 || status=$?
-grep -E '^(=== RUN|--- |PASS|FAIL|ok|[[:space:]]+[^[:space:]]+_test\.go)' "$run/test.out" || true
+grep -E '^(=== RUN|[[:space:]]*--- |PASS|FAIL|ok|[[:space:]]+[^[:space:]]+_test\.go)' "$run/test.out" || true
 exit "$status"
