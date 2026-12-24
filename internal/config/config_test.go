@@ -556,6 +556,19 @@ func TestConfigurationReference(t *testing.T) {
 	}
 }
 
+// TestVimNames: the Vim syntax knows the names the schema has.
+func TestVimNames(t *testing.T) {
+	var b bytes.Buffer
+	if err := WriteVim(&b); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(filepath.Join("..", "..", "contrib", "vim", "autoload", "switchpost", "schema.vim"))
+	if err != nil || !bytes.Equal(got, b.Bytes()) {
+		t.Errorf("contrib/vim/autoload/switchpost/schema.vim is not up to date: make generate-config-reference (%v)", err)
+	}
+}
+
 // testSecrets is a schema used only to exercise protected values.
 type testSecrets struct {
 	Key   Secret `cfg:"tls.private_key,required,reload=next_session,view=receive"`

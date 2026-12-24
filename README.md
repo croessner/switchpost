@@ -24,7 +24,7 @@ Look around with `bin/switchpost-receive --help` and check a configuration witho
 - [Developer guide and UML diagrams](docs/developers/README.md)
 - [Development milestones and evidence](docs/developers/milestones.md)
 - [Configuration and operating guides](docs/README.md)
-- [Full YAML example](docs/switchpost.full.yaml) and [configuration reference](docs/configuration-reference.md)
+- [Full YAML example](docs/switchpost.full.yaml) and [configuration reference](docs/configuration-reference.md), with a [Vim syntax](contrib/vim/README.md) that colors it
 
 ## License
 

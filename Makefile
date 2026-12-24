@@ -241,8 +241,8 @@ check-cli:
 generate-cli:
 	@./scripts/check-cli.sh --write
 
-## generate-config-reference: write docs/configuration-reference.md from the configuration schema.
-## The tests of internal/config compare it.
+## generate-config-reference: write docs/configuration-reference.md and the names of the Vim
+## syntax (contrib/vim) from the configuration schema. The tests of internal/config compare them.
 generate-config-reference:
 	go run ./tools/configref
 
