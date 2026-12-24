@@ -8,6 +8,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -173,5 +176,60 @@ func TestManpage(t *testing.T) {
 
 	if strings.Count(page, "shared by all") != 1 || strings.Contains(page, "secret") || strings.Contains(page, "__") {
 		t.Errorf("repeated or hidden parts:\n%s", page)
+	}
+}
+
+// TestManProse: every program that prints a page has a text with all its parts, and
+// every setting a text names exists.
+func TestManProse(t *testing.T) {
+	reference, err := os.ReadFile("../../docs/configuration-reference.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mains, err := filepath.Glob("../../cmd/*/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	setting := regexp.MustCompile(`\\fB([a-z0-9]+\.[a-z0-9_.]+)(?:: [a-z]+)?\\fR`)
+	pages := 0
+
+	for _, path := range mains {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.Contains(string(src), "cli.NewRoot(") {
+			continue
+		}
+
+		pages++
+
+		name := filepath.Base(filepath.Dir(path))
+
+		prose, err := manProse.ReadFile("man/" + name + ".man")
+		if err != nil {
+			t.Error(err)
+
+			continue
+		}
+
+		for _, want := range []string{manOptions, ".SH SECURITY\n", ".SH DIAGNOSTICS\n", ".SH CONFIGURATION\n", ".SH EXAMPLES\n", ".SH SEE ALSO\n"} {
+			if strings.Count(string(prose), want) != 1 {
+				t.Errorf("%s: want %q once", name, want)
+			}
+		}
+
+		for _, m := range setting.FindAllStringSubmatch(string(prose), -1) {
+			if !strings.Contains(string(reference), "`"+m[1]+"`") {
+				t.Errorf("%s names %s, which is no setting", name, m[1])
+			}
+		}
+	}
+
+	if files, err := manProse.ReadDir("man"); err != nil || len(files) != pages {
+		t.Errorf("%d texts for %d programs: %v", len(files), pages, err)
 	}
 }

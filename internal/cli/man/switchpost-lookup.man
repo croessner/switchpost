@@ -1,0 +1,60 @@
+\fBswitchpost\-lookup\fR answers lookups from PostgreSQL, LDAP, MySQL, MariaDB and Redis. It is optional and exists so that the mail programs need neither the passwords of these databases nor their client libraries' connections.
+.PP
+It speaks the Socketmap protocol on a Unix socket. switchpost\-receive(8) and the other programs reach it through an entry of \fBlookup.connections\fR, and a map in \fBlookup.maps\fR names the entry and one of the maps in \fBlookup.providers\fR. Lookups in local files need no helper; see switchpost\-map(8).
+.PP
+Every map has one fixed query. The key from the mail session is passed as data beside the query, never as a part of its text, so an address with quotes or other special characters cannot change it. Several values are joined with commas.
+.\" options
+.SH SECURITY
+The program needs no root privileges and has no access to mail or the queue. Only the user IDs in \fBlookup.peer_uids\fR may connect, or its own user if the list is empty. The directory of the socket must not be writable for group or others.
+.PP
+Give the database role the right to read the tables of the maps and nothing else. Except over a local socket or a loopback address, databases are only reached over TLS with a verified certificate. Neither keys nor values appear in its log.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR, \fBSIGINT\fR
+Accepts no more connections and ends.
+.PP
+The program does not reload. Restart it after a change; meanwhile lookups fail as described below.
+.SH DIAGNOSTICS
+The answer always tells a missing entry from a failure. Only a missing entry means that there is none. If a database cannot be reached or is too slow, the answer is \fBTEMP\fR or \fBTIMEOUT\fR, and mail that depends on it is refused for now or waits. An answer with more rows than \fBlookup.max_rows\fR or more bytes than \fBlookup.max_reply_bytes\fR is not cut but refused with \fBPERM\fR, which points to a mistake in the configuration.
+.PP
+Databases are contacted at the first lookup. One that is down does not keep the program from starting.
+.SH CONFIGURATION
+These are the most important settings. switchpost.yaml(5) describes all of them.
+.TP
+\fBlookup.helper\fR
+The socket (\fBlookup.socket\fR), who may use it (\fBlookup.peer_uids\fR) and the limits.
+.TP
+\fBlookup.providers\fR
+The maps: \fBlookup.type\fR, \fBlookup.profile_ref\fR and the query.
+.TP
+\fBpostgresql.profiles\fR, \fBldap.profiles\fR, \fBmysql.profiles\fR, \fBredis.profiles\fR
+The connections to the databases.
+.SH EXAMPLES
+Check the configuration of the helper and show it without its secrets:
+.PP
+.nf
+.RS
+switchpost\-lookup config check
+switchpost\-lookup config show
+.RE
+.fi
+.PP
+Ask a map that switchpost\-receive(8) reads through the helper:
+.PP
+.nf
+.RS
+switchpost\-receive admin map aliases ann@example.org
+.RE
+.fi
+.SH FILES
+.TP
+\fI/etc/switchpost/switchpost.yaml\fR
+The main configuration file, unless \fB\-\-config\fR names another.
+.TP
+\fBlookup.socket\fR
+The socket, open to its user and group.
+.SH SEE ALSO
+.BR switchpost\-receive (8),
+.BR switchpost\-deliver (8),
+.BR switchpost\-map (8),
+.BR switchpost.yaml (5)

@@ -1,0 +1,84 @@
+\fBswitchpost\-deliver\fR sends mail. It asks switchpost\-queue(8) for work, delivers each job to its next hop and reports the result for every recipient. It keeps no queue of its own and decides nothing about repetitions.
+.PP
+Where a recipient's mail goes is described by a route in \fBrouting.routes\fR. A route leads to a fixed host or Unix socket, or to the mail exchangers of the recipient domain (\fBsmtp.next_hop: mx\fR). It names the protocol (SMTP, LMTP, or gRPC between SwitchPost instances), the required protection and the login at the next hop. \fBsmtp.route_selection\fR and \fBsmtp.sender_routes\fR choose among routes by recipient or sender.
+.PP
+For mail exchangers the program finds the hosts in the DNS, tries them in order of preference and applies DANE and MTA\-STS where the recipient domain publishes them. When a server has refused or accepted a message, that answer counts; it is never offered to another server of the same domain in the same attempt.
+.PP
+\fBroute preview\fR shows the route a recipient would take. The \fBadmin\fR commands ask the running program over its management socket. They work for the users named in \fBadmin.roles\fR only; root is no exception. \fBconfig\fR commands read the files on disk and need no running program.
+.\" options
+.SH SECURITY
+The program needs no root privileges and accepts no mail connections. The queue gives it only the job it is working on. It connects only to a queue that runs as \fBcore.queue_uid\fR.
+.PP
+It holds the passwords and client certificates for next hops. A login is only sent over a connection that is protected as the route demands. If the demanded protection cannot be established, the mail waits; it is never sent with less.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR, \fBSIGINT\fR
+Takes no more jobs and finishes deliveries in progress, for up to 30 seconds. What is not finished then goes back to the queue.
+.TP
+\fBSIGHUP\fR
+Reads the configuration again, as \fBadmin activate\fR does. The new one is prepared completely and takes over only if all of it is usable. Otherwise the log says why and the active one stays in force. A change of a field marked \fBrestart\fR in switchpost.yaml(5) is refused.
+.PP
+A delivery in progress is finished with the configuration it started with.
+.SH DIAGNOSTICS
+A refusal with a 5xx code ends the delivery for that recipient, and the queue reports it to the sender. A 4xx code, a broken connection or a DNS failure leads to another attempt later, at the times set in \fBqueue.retry\fR.
+.PP
+If the connection breaks after the content was sent and before the server replied, nobody can know whether it took the message. This is reported to the queue as uncertain and not repeated at once.
+.PP
+A next hop that cannot be reached several times in a row is paused (\fBsmtp.target_outage\fR), so that it neither blocks other mail nor uses up the attempts of its own.
+.PP
+If the queue is not available, the program waits and connects again.
+.SH CONFIGURATION
+These are the most important settings. switchpost.yaml(5) describes all of them.
+.TP
+\fBrouting.routes\fR
+The routes, with \fBrouting.transport\fR, \fBsmtp.next_hop\fR, \fBsmtp.tls_policy\fR and \fBsmtp.tls_profile_ref\fR.
+.TP
+\fBrouting.defaults\fR
+The routes for domains that name none.
+.TP
+\fBsmtp.ehlo_name\fR, \fBsmtp.bind_ipv4\fR, \fBsmtp.bind_ipv6\fR
+How the program introduces itself, and from which addresses.
+.TP
+\fBdns.profiles\fR
+The resolver. Delivery to mail exchangers needs one, and DANE one that validates DNSSEC.
+.TP
+\fBsmtp.sts_state_directory\fR
+Where MTA\-STS policies are remembered.
+.TP
+\fBsmtp.max_parallel\fR
+How many deliveries run at the same time.
+.TP
+\fBsmtp.timeouts\fR
+How long each step may take.
+.SH EXAMPLES
+Show the route for a recipient in a served domain; for others, \fB\-\-route\fR names the route from \fBrouting.defaults\fR:
+.PP
+.nf
+.RS
+switchpost\-deliver route preview \e
+    \-\-sender ann@example.net \-\-recipient bob@example.org
+.RE
+.fi
+.PP
+Ask a lookup map as the running program would:
+.PP
+.nf
+.RS
+switchpost\-deliver admin map transport example.net
+.RE
+.fi
+.SH FILES
+.TP
+\fI/etc/switchpost/switchpost.yaml\fR
+The main configuration file, unless \fB\-\-config\fR names another.
+.TP
+\fIadmin\-deliver.sock\fR
+The management socket in \fBcore.runtime_directory\fR.
+.TP
+\fBsmtp.sts_state_directory\fR
+The remembered MTA\-STS policies.
+.SH SEE ALSO
+.BR switchpost\-queue (8),
+.BR switchpost\-cleanup (8),
+.BR switchpost\-tlsrpt (8),
+.BR switchpost.yaml (5)

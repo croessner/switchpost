@@ -88,7 +88,7 @@ The environment whose files are read; allowed in the main file only.
 .B core.patch
 Changes to the merged files, in order. Each entry has \fBcore.op\fR (\fBadd\fR, \fBreplace\fR or \fBremove\fR), \fBcore.path\fR (a list with one segment per key, name or list index) and, except for \fBremove\fR, \fBcore.value\fR.
 .SH FIELDS
-Each heading is the path of a mapping, \fB<name>\fR stands for a name the operator chooses and \fB[]\fR for an entry of a list. A change takes effect at the next message, attempt or session, or needs a restart. The roles named are those that see the field.
+Each heading is the path of a mapping, \fB<name>\fR stands for a name the operator chooses and \fB[]\fR for an entry of a list. A change takes effect at the next message, attempt or session, or needs a restart. The roles named are those that see the field. In a pager, a slash and the name of a field lead to it.
 `
 
 const manualEnd = `.SH ENVIRONMENT
@@ -139,8 +139,8 @@ func WriteManual(w io.Writer, version string) error {
 			}
 
 			value := strings.ReplaceAll(f.value, "`", "")
-			text := strings.ToUpper(value[:1]) + value[1:] + "." + def + " Change: " + f.change + ". Roles: " + f.roles + "."
-			fmt.Fprintf(&b, ".TP\n.B %s\n%s\n", roff.Escape(f.key), roff.Escape(text))
+			facts := "Value: " + value + "." + def + " Change: " + f.change + ". Roles: " + f.roles + "."
+			fmt.Fprintf(&b, ".TP\n.B %s\n%s\n.br\n%s\n", roff.Escape(f.key), roff.Escape(f.text), roff.Escape(facts))
 		}
 	})
 

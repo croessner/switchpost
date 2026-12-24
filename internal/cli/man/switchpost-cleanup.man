@@ -1,0 +1,74 @@
+\fBswitchpost\-cleanup\fR stands between reception and queue. It takes messages from switchpost\-receive(8) and delivery reports from switchpost\-queue(8), brings them into their final form and hands them in at the queue.
+.PP
+It adds missing header fields where that is wanted, applies the results of the checks made during reception, runs the rules in \fBcleanup.before_queue_rules\fR on the complete message, and signs outgoing mail with DKIM and forwarded mail with ARC (\fBcleanup.signing\fR).
+.PP
+While a message is being received, its content lies in \fBcleanup.directory\fR. It is removed again as soon as the queue has the message or the client has given up. This area holds nothing that was already accepted, so losing it loses no mail.
+.PP
+The \fBadmin\fR commands ask the running program over its management socket. They work for the users named in \fBadmin.roles\fR only; root is no exception. \fBconfig\fR commands read the files on disk and need no running program.
+.\" options
+.SH SECURITY
+The program needs no root privileges and no access to the network, unless rules or scripts use services there. It serves one Unix socket and checks the user ID behind every connection: only the users in \fBcore.cleanup_peer_uids\fR may hand in mail, or its own user if the list is empty. It connects only to a queue that runs as \fBcore.queue_uid\fR.
+.PP
+It holds the private DKIM keys. Only its user may be able to read them and \fBcleanup.directory\fR.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR, \fBSIGINT\fR
+Accepts no more connections, finishes the messages in progress and ends. Stop receive first.
+.TP
+\fBSIGHUP\fR
+Reads the configuration again, as \fBadmin activate\fR does. The new one is prepared completely and takes over only if all of it is usable. Otherwise the log says why and the active one stays in force. A change of a field marked \fBrestart\fR in switchpost.yaml(5) is refused.
+.PP
+A message in progress is finished with the configuration it started with.
+.SH DIAGNOSTICS
+If the staging area is full, the file system has less than \fBcleanup.min_free_bytes\fR left, or the queue is not available, new messages are refused with a temporary code. A signature that is required but cannot be made also leads to a temporary refusal, never to unsigned mail.
+.PP
+If the connection to the queue breaks while a message is handed in, cleanup asks the queue whether it has the message. Until this is certain, the client is not told that it was refused.
+.PP
+A rule with \fBcleanup.mode: observe\fR only logs what it would have done.
+.SH CONFIGURATION
+These are the most important settings. switchpost.yaml(5) describes all of them.
+.TP
+\fBcleanup.staging\fR
+Where content lies during reception and how much there may be: \fBcleanup.directory\fR, \fBcleanup.max_bytes\fR, \fBcleanup.max_concurrent_messages\fR, \fBcleanup.min_free_bytes\fR.
+.TP
+\fBcleanup.before_queue_rules\fR
+Checks of the complete message, such as maps of regular expressions for header fields, attachments and body, or Lua scripts.
+.TP
+\fBcleanup.signing\fR
+Domains, selectors and keys for DKIM and ARC.
+.TP
+\fBcleanup.max_final_recipients\fR
+The most recipients of a message after aliases.
+.SH EXAMPLES
+Check the configuration, and show the signing settings of the instance mx as the program sees them:
+.PP
+.nf
+.RS
+switchpost\-cleanup config check
+switchpost\-cleanup config show core.instances mx cleanup.signing
+.RE
+.fi
+.PP
+Show which configuration is active and what a new one would change:
+.PP
+.nf
+.RS
+switchpost\-cleanup admin status
+switchpost\-cleanup admin config\-check
+.RE
+.fi
+.SH FILES
+.TP
+\fI/etc/switchpost/switchpost.yaml\fR
+The main configuration file, unless \fB\-\-config\fR names another.
+.TP
+\fIcleanup.sock\fR, \fIadmin\-cleanup.sock\fR
+The sockets in \fBcore.runtime_directory\fR.
+.TP
+\fBcleanup.directory\fR
+Messages that are being received.
+.SH SEE ALSO
+.BR switchpost\-receive (8),
+.BR switchpost\-queue (8),
+.BR switchpost\-deliver (8),
+.BR switchpost.yaml (5)

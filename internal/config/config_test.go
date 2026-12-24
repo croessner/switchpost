@@ -586,6 +586,45 @@ func TestManual(t *testing.T) {
 	}
 }
 
+// TestFieldTexts: every field has a text, no text is left over, and fields of one name
+// but different kinds do not share one.
+func TestFieldTexts(t *testing.T) {
+	kinds, used := map[string]kind{}, map[string]bool{}
+
+	var walk func(sp *spec, path []string)
+
+	walk = func(sp *spec, path []string) {
+		for _, f := range sp.fields {
+			text, entry := describe(path, f.key)
+			if !strings.HasSuffix(text, ".") {
+				t.Errorf("%s below %v has no text ending in a period: %q", f.key, path, text)
+			}
+
+			if k, ok := kinds[entry]; ok && k != f.kind {
+				t.Errorf("fields.txt: %q serves fields of different kinds; describe one as mapping/key", entry)
+			}
+
+			kinds[entry], used[entry] = f.kind, true
+
+			inner := f
+			for inner.elem != nil {
+				inner = inner.elem
+			}
+
+			if inner.kind == kStruct {
+				walk(inner, append(slices.Clone(path), f.key))
+			}
+		}
+	}
+	walk(rootSpec(), nil)
+
+	for entry := range fieldTexts() {
+		if !used[entry] {
+			t.Errorf("fields.txt: %q describes no field", entry)
+		}
+	}
+}
+
 // TestVimNames: the Vim syntax knows the names the schema has.
 func TestVimNames(t *testing.T) {
 	var b bytes.Buffer

@@ -1,0 +1,95 @@
+\fBswitchpost\-receive\fR accepts mail from the network. It serves the SMTP, submission and LMTP listeners of an instance, checks who is connecting and what they may do, and passes accepted content on to switchpost\-cleanup(8). It never touches the queue.
+.PP
+A session passes through stages: connection, HELO, MAIL, RCPT, DATA, end of the header section and end of the message. Each stage has a list of rules, which are tried in order until one decides. Rules can use built\-in checks, lookup maps, DNS block lists, policy services, Milters, MTA Hooks, Nauthilus and Lua scripts.
+.PP
+Whether a client may send to a recipient at all is decided by \fBsmtpd.relay_rules\fR first, separately from these lists. No other rule, script or outside service can grant what they refuse. Without relay rules the program accepts mail for its own domains only (\fBsmtpd.inbound_domains\fR).
+.PP
+The final positive reply to a message is given only after switchpost\-queue(8) has stored it durably. If the outcome cannot be determined, the connection is closed without a reply, and the client tries again.
+.PP
+\fBsimulate\fR shows how the configuration on disk would decide a transaction. It contacts no service. The \fBadmin\fR commands ask the running program over its management socket. They work for the users named in \fBadmin.roles\fR only; root is no exception. \fBconfig\fR commands read the files on disk and need no running program.
+.\" options
+.SH SECURITY
+This program faces the Internet. It should run as a user of its own, without root privileges; ports below 1024 can be granted by the service manager or the container. It has no access to the queue, to lookup databases behind switchpost\-lookup(8), or to the keys that sign outgoing mail.
+.PP
+Every session is bounded in time, commands, errors and size (\fBsmtpd.timeouts\fR, \fBsmtpd.limits\fR). \fBsmtpd.admission\fR bounds what one client may try over all of its sessions, before any expensive work is done.
+.PP
+Passwords are checked by the service in \fBnauthilus.profiles\fR. They are never logged.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR, \fBSIGINT\fR
+Accepts no more connections and closes the open ones with 421 at the next possible point. Mail that was not accepted stays with the client, which sends it again.
+.TP
+\fBSIGHUP\fR
+Reads the configuration again, as \fBadmin activate\fR does. The new one is prepared completely and takes over only if all of it is usable. Otherwise the log says why and the active one stays in force. A change of a field marked \fBrestart\fR in switchpost.yaml(5) is refused.
+.PP
+Open sessions take new rules from their next message on and keep the listener, TLS and login settings they started with.
+.SH DIAGNOSTICS
+If cleanup, the queue or a lookup is not available, the client gets a temporary refusal with a 4xx code. The same happens when an outside service of a rule fails, unless \fBsmtpd.on_error\fR of that rule says that mail goes on without it.
+.PP
+Every session has an ID, which appears in the log and, with \fBsmtpd.reject_footers\fR, in refusals. \fBadmin decisions\fR shows what was decided in a session and by which rule. A rule with \fBsmtpd.mode: observe\fR only logs what it would have done, which is a safe way to try it.
+.SH CONFIGURATION
+These are the most important settings. switchpost.yaml(5) describes all of them.
+.TP
+\fBsmtpd.listeners\fR
+The addresses, with their protocol, TLS and login settings.
+.TP
+\fBsmtpd.inbound_domains\fR
+The domains that are served here and where their recipients are looked up.
+.TP
+\fBsmtpd.relay_rules\fR
+Who may send to other domains.
+.TP
+\fBsmtpd.connect_rules\fR, \fBsmtpd.helo_rules\fR, \fBsmtpd.mail_from_rules\fR, \fBsmtpd.rcpt_rules\fR
+The rules before the content. Those for later stages are named accordingly.
+.TP
+\fBsmtpd.max_message_bytes\fR
+The largest message.
+.TP
+\fBsmtpd.rate_limits\fR
+Quotas for each account or client.
+.TP
+\fBtls.profiles\fR
+Certificates and TLS versions for the listeners.
+.SH EXAMPLES
+Check the configuration before it is used, then put it in force:
+.PP
+.nf
+.RS
+switchpost\-receive config check
+kill \-HUP PID
+.RE
+.fi
+.PP
+See whether a stranger could send mail through the listener named inbound:
+.PP
+.nf
+.RS
+switchpost\-receive simulate \-\-listener inbound \e
+    \-\-client 192.0.2.10 \-\-helo client.example.net \e
+    \-\-from '<ann@example.net>' \-\-to '<bob@example.org>'
+.RE
+.fi
+.PP
+Find out why a message was refused:
+.PP
+.nf
+.RS
+switchpost\-receive admin decisions \-\-session SESSION\-ID
+.RE
+.fi
+.SH FILES
+.TP
+\fI/etc/switchpost/switchpost.yaml\fR
+The main configuration file, unless \fB\-\-config\fR names another.
+.TP
+\fIadmin\-receive.sock\fR
+The management socket in \fBcore.runtime_directory\fR.
+.TP
+\fIreceive\-spool\fR
+The directory in \fBcore.runtime_directory\fR for content that outside services examine during a session.
+.SH SEE ALSO
+.BR switchpost\-cleanup (8),
+.BR switchpost\-queue (8),
+.BR switchpost\-lookup (8),
+.BR switchpost\-map (8),
+.BR switchpost.yaml (5)

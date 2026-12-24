@@ -1,0 +1,57 @@
+\fBswitchpost\-map\fR builds lookup maps as files that the mail programs open directly, without a server. It is the tool for tables that change now and then: aliases, transports, access lists.
+.PP
+The source is a text table. Each line has a key, white space and the value. Empty lines and lines that begin with # are skipped, and a line that begins with white space continues the one before. A key that contains blanks stands in double quotes, and no key may occur twice. This is the format that \fBpostmap\fR(1) of Postfix reads, so existing tables can be used.
+.PP
+.nf
+.RS
+# aliases
+info@example.org     ann@example.org
+sales@example.org    ann@example.org,bob@example.org
+.RE
+.fi
+.PP
+A map whose name ends in \fI.cdb\fR becomes a CDB file, any other an LMDB file. Set \fBlookup.type\fR of the map accordingly. Most lookups use lower case, so build such maps with \fB\-\-fold\fR. The local part of an address in access and canonical maps keeps its case.
+.\" options
+.SH SECURITY
+The program needs write access to the directory of the map only. The mail programs need read access. Whoever can write a map can decide where mail goes, so protect the maps like the configuration.
+.SH DIAGNOSTICS
+The new file is written beside the old one, read back completely and then renamed. If anything goes wrong, the old map stays as it was.
+.PP
+Running programs keep the map they have opened until they reload. Never write into a published map: a program that notices a changed file refuses to use it, and mail that depends on it waits until the next reload.
+.PP
+\fBget\fR ends with status 1 if the map does not have the key.
+.SH CONFIGURATION
+.TP
+\fBlookup.maps\fR
+The maps by name. A map from this program has \fBlookup.type: lmdb\fR or \fBlookup.type: cdb\fR and the path in \fBlookup.path\fR.
+.SH EXAMPLES
+Build a map, look something up in it, and let the running programs take it:
+.PP
+.nf
+.RS
+switchpost\-map build \-\-fold aliases.txt /etc/switchpost/maps/aliases.cdb
+switchpost\-map get /etc/switchpost/maps/aliases.cdb info@example.org
+kill \-HUP PID
+.RE
+.fi
+.PP
+Build a map from the output of another program:
+.PP
+.nf
+.RS
+generate\-table | switchpost\-map build \- /etc/switchpost/maps/access.lmdb
+.RE
+.fi
+.PP
+Get back the text of a map:
+.PP
+.nf
+.RS
+switchpost\-map dump /etc/switchpost/maps/aliases.cdb
+.RE
+.fi
+.SH SEE ALSO
+.BR switchpost\-receive (8),
+.BR switchpost\-deliver (8),
+.BR switchpost\-lookup (8),
+.BR switchpost.yaml (5)

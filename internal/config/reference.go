@@ -2,17 +2,64 @@ package config
 
 import (
 	"cmp"
+	_ "embed"
 	"fmt"
 	"io"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
+// fieldText holds what each field does; the file explains its form.
+//
+//go:embed fields.txt
+var fieldText string
+
+var (
+	fieldOnce sync.Once
+	fieldMap  map[string]string
+)
+
+// fieldTexts reads fields.txt once. It is a function and no initialized variable, so
+// that programs that write no reference do not carry the texts.
+func fieldTexts() map[string]string {
+	fieldOnce.Do(func() {
+		fieldMap = map[string]string{}
+
+		for line := range strings.Lines(fieldText) {
+			if key, text, ok := strings.Cut(strings.TrimSpace(line), ": "); ok && !strings.HasPrefix(key, "#") {
+				fieldMap[key] = text
+			}
+		}
+	})
+
+	return fieldMap
+}
+
+// describe returns the text of a field below the mapping path and the entry of
+// fields.txt it stands in.
+func describe(path []string, key string) (text, entry string) {
+	for _, p := range slices.Backward(path) {
+		if p != "<name>" {
+			entry = strings.TrimRight(p, "[]") + "/" + key
+
+			break
+		}
+	}
+
+	if text, ok := fieldTexts()[entry]; ok {
+		return text, entry
+	}
+
+	return fieldTexts()[key], key
+}
+
 // WriteReference writes the field reference of the configuration format as Markdown:
-// every field the loader takes with its type, bounds, default, reload class and the
-// roles that see it. The compiler's own schema is its only source.
+// every field the loader takes with its meaning, type, bounds, default, reload class and the
+// roles that see it. The compiler's own schema and
+// fields.txt are its only sources.
 func WriteReference(w io.Writer) error {
 	r := &reference{w: w}
 
@@ -43,7 +90,7 @@ func (r *reference) section(path []string, fields []referenceField) {
 		title = "`" + strings.Join(path, " → ") + "`"
 	}
 
-	r.printf("\n## %s\n\n| Field | Value | Default | Change | Seen by |\n|---|---|---|---|---|\n", title)
+	r.printf("\n## %s\n\n| Field | Meaning | Value | Default | Change | Seen by |\n|---|---|---|---|---|---|\n", title)
 
 	for _, f := range fields {
 		def := f.def
@@ -54,14 +101,14 @@ func (r *reference) section(path []string, fields []referenceField) {
 			def = "`" + def + "`"
 		}
 
-		r.printf("| `%s` | %s | %s | %s | %s |\n", f.key, strings.ReplaceAll(f.value, "|", "\\|"), def, f.change, f.roles)
+		r.printf("| `%s` | %s | %s | %s | %s | %s |\n", f.key, strings.ReplaceAll(f.text, "|", "\\|"), strings.ReplaceAll(f.value, "|", "\\|"), def, f.change, f.roles)
 	}
 }
 
 // referenceField is what the references say about one field.
 type referenceField struct {
-	key, value, def, change, roles string
-	required                       bool
+	key, text, value, def, change, roles string
+	required                             bool
 }
 
 // walkReference visits a mapping with its plain fields and then each nested mapping
@@ -96,7 +143,9 @@ func walkReference(sp *spec, path []string, visit func(path []string, fields []r
 			below = append(below, nested{inner, append(slices.Clone(path), strings.Split(at, " → ")...)})
 		}
 
-		out := referenceField{key: f.key, value: value, change: strings.ReplaceAll(f.reload, "_", " "), roles: referenceRoles(f), required: f.required}
+		text, _ := describe(path, f.key)
+
+		out := referenceField{key: f.key, text: text, value: value, change: strings.ReplaceAll(f.reload, "_", " "), roles: referenceRoles(f), required: f.required}
 		if f.def != nil {
 			out.def = *f.def
 		}

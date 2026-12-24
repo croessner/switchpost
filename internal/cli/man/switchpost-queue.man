@@ -1,0 +1,97 @@
+\fBswitchpost\-queue\fR is the queue manager. It keeps every accepted message with the state of each recipient, decides what is delivered next and when a failed delivery is tried again, and generates delivery reports. It is the only program that changes the queue.
+.PP
+The other programs reach it over two Unix sockets in \fBcore.runtime_directory\fR. switchpost\-cleanup(8) hands in new messages. switchpost\-deliver(8) asks for work, gets one job at a time for a limited period (\fBqueue.lease\fR) and reports the result for each recipient. A job whose worker disappears becomes free again when that period ends.
+.PP
+A message counts as accepted only when the queue has written it to durable storage. Only then does the client get its positive reply. If the queue cannot tell whether a delivery took place, for example because the connection broke after the content, it records this and tries again later with the regular retry. In that rare case a recipient may get a message twice; the alternative would be to lose it.
+.PP
+The queue lives in files (\fBqueue.type: file\fR) or in PostgreSQL (\fBqueue.type: postgresql\fR). A file queue has exactly one queue process. A PostgreSQL queue can be served by several with \fBqueue.shared\fR.
+.PP
+The \fBadmin\fR commands ask the running program over its management socket. They work for the users named in \fBadmin.roles\fR only; root is no exception. \fBconfig\fR commands read the files on disk and need no running program.
+.PP
+A command that changes a job needs a reason, which is recorded, and the version that \fBadmin inspect\fR shows. If the job has changed since, the command is refused. A delivery in progress is never interrupted.
+.\" options
+.SH SECURITY
+The program needs no root privileges and speaks to no mail server outside. It checks the user ID behind every connection to its sockets: \fBcore.queue_ingest_peer_uids\fR may hand in messages, \fBcore.queue_deliver_peer_uids\fR may fetch jobs. Without these lists only its own user may.
+.PP
+The store contains complete messages. Only the user of the queue may be able to read \fBqueue.directory\fR.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR, \fBSIGINT\fR
+Gives out no more jobs, waits up to 30 seconds for deliveries in progress to report, and ends. Stop the other programs first: receive, cleanup, deliver, then the queue.
+.TP
+\fBSIGHUP\fR
+Reads the configuration again, as \fBadmin activate\fR does. The new one is prepared completely and takes over only if all of it is usable. Otherwise the log says why and the active one stays in force. A change of a field marked \fBrestart\fR in switchpost.yaml(5) is refused.
+.SH DIAGNOSTICS
+If writing to the store fails, the program ends with an error instead of going on with a state it cannot vouch for. The service manager should start it again; it then reads what is on disk. While it is away, clients are asked to come back later, and nothing accepted is lost.
+.PP
+A full queue is announced early. From \fBqueue.throttle_percent\fR new transactions wait, from \fBqueue.refuse_percent\fR they are refused for now, until the queue has emptied to \fBqueue.release_percent\fR.
+.PP
+Log lines about one message carry its queue ID. \fBadmin history\fR shows what happened to a job, \fBadmin explain\fR why it is where it is.
+.SH CONFIGURATION
+These are the most important settings. switchpost.yaml(5) describes all of them.
+.TP
+\fBqueue.store\fR
+Where the queue is kept and how large it may become: \fBqueue.type\fR, \fBqueue.directory\fR or \fBqueue.profile_ref\fR, \fBqueue.max_bytes\fR, \fBqueue.max_messages\fR.
+.TP
+\fBqueue.retry\fR
+When failed deliveries are repeated and when a message is returned: \fBqueue.initial_interval\fR, \fBqueue.max_interval\fR, \fBqueue.max_attempts\fR, \fBqueue.max_age\fR.
+.TP
+\fBqueue.concurrency\fR
+How many deliveries run at the same time, in total, for each recipient domain and for each next hop.
+.TP
+\fBsmtp.target_outage\fR
+When an unreachable next hop is left alone for a while.
+.TP
+\fBqueue.hold\fR
+Limits and warnings for held messages.
+.TP
+\fBdsn.templates\fR
+The texts of delivery reports.
+.TP
+\fBadmin.roles\fR
+Who may use the \fBadmin\fR commands.
+.SH EXAMPLES
+Show jobs that have waited for more than a day, then one of them:
+.PP
+.nf
+.RS
+switchpost\-queue admin list \-\-older\-than 24h
+switchpost\-queue admin inspect QUEUE\-ID
+.RE
+.fi
+.PP
+Try its recipients again now, with the version that \fBadmin inspect\fR printed:
+.PP
+.nf
+.RS
+switchpost\-queue admin retry QUEUE\-ID \e
+    \-\-version VERSION \-\-reason "peer repaired"
+.RE
+.fi
+.PP
+Do the same for all jobs of a domain. The first call shows what it would change and prints a token, the second does it:
+.PP
+.nf
+.RS
+switchpost\-queue admin bulk retry \-\-domain example.org \e
+    \-\-reason "peer repaired"
+switchpost\-queue admin bulk retry \-\-domain example.org \e
+    \-\-reason "peer repaired" \-\-confirm TOKEN
+.RE
+.fi
+.SH FILES
+.TP
+\fI/etc/switchpost/switchpost.yaml\fR
+The main configuration file, unless \fB\-\-config\fR names another.
+.TP
+\fIadmin.sock\fR, \fIqueue\-ingest.sock\fR, \fIqueue\-deliver.sock\fR
+The sockets in \fBcore.runtime_directory\fR.
+.TP
+\fBqueue.directory\fR
+The file queue. Never change, copy or restore parts of it while the program runs.
+.SH SEE ALSO
+.BR switchpost\-receive (8),
+.BR switchpost\-cleanup (8),
+.BR switchpost\-deliver (8),
+.BR switchpost\-rollout (8),
+.BR switchpost.yaml (5)

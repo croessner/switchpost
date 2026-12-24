@@ -1,0 +1,65 @@
+\fBswitchpost\-rollout\fR brings a new configuration into force on several nodes, on all of them or on none. It can also sign configurations, so that nodes accept only what an operator has approved. It runs where the operator works, not beside the mail programs.
+.PP
+It does not copy files. Bring the new configuration to the nodes first, with the tool that is used for this anyway. Nothing changes there until \fBapply\fR activates it.
+.PP
+\fBapply\fR works in two steps. First every program on every node prepares the new configuration. If one of them cannot, all drop it and nothing has changed. Then the nodes follow one after the other, in the order of the \fB\-\-node\fR options, and on each node deliver, queue, cleanup and receive. After \fB\-\-settle\fR the program checks that each still runs the new configuration.
+.PP
+A change that needs a restart cannot be prepared and is refused. Restart the nodes one after the other instead.
+.\" options
+.SH SECURITY
+The nodes are called over mutual TLS. Each needs an \fBadmin.remote\fR listener that allows \fBinspect\fR and \fBactivate\fR, and an entry in \fBadmin.roles\fR that gives both to the name in the certificate of the operator.
+.PP
+With \fBadmin.manifest\fR a node accepts only settings and Lua scripts that are listed in a manifest with a valid signature. Certificates, passwords and map files are not covered. The manifest contains checksums, a sequence number and an expiry date, so neither a changed nor an old configuration passes. Keep the signing key away from the nodes; they need only the public key, in \fBadmin.manifest_keys\fR.
+.SH SIGNALS
+.TP
+\fBSIGINT\fR, \fBSIGTERM\fR
+Interrupts \fBapply\fR. What was changed already goes back, as after a failure.
+.SH DIAGNOSTICS
+If a program refuses the new configuration, does not answer, or no longer runs it after \fB\-\-settle\fR, everything that was changed goes back to the configuration before, the last change first, and the command fails. If one cannot go back, the output names it.
+.PP
+Every activation is recorded on the node with the text of \fB\-\-reason\fR. \fBadmin config\-history\fR shows the records.
+.SH CONFIGURATION
+These settings on the nodes matter here. switchpost.yaml(5) describes them.
+.TP
+\fBadmin.remote\fR
+The listener that \fBapply\fR calls, with \fBadmin.listen\fR, \fBadmin.tls_profile_ref\fR and \fBadmin.permissions\fR.
+.TP
+\fBadmin.roles\fR
+What the operator may do.
+.TP
+\fBadmin.manifest\fR
+Demands signed configurations: \fBadmin.manifest_file\fR and \fBadmin.manifest_keys\fR.
+.SH EXAMPLES
+Activate what lies on two nodes:
+.PP
+.nf
+.RS
+switchpost\-rollout apply \-\-reason "new relay rules" \e
+    \-\-node mx@mx1.example.org:9443 \-\-node mx@mx2.example.org:9443 \e
+    \-\-ca ca.pem \-\-cert operator.pem \-\-key operator.key
+.RE
+.fi
+.PP
+Create a signing key, and sign a configuration:
+.PP
+.nf
+.RS
+switchpost\-rollout keygen rollout.key
+switchpost\-rollout sign \-\-key rollout.key \e
+    \-\-config switchpost.yaml switchpost.manifest
+.RE
+.fi
+.PP
+See what a manifest allows:
+.PP
+.nf
+.RS
+switchpost\-rollout show \-\-trust PUBLIC\-KEY switchpost.manifest
+.RE
+.fi
+.SH SEE ALSO
+.BR switchpost\-queue (8),
+.BR switchpost\-receive (8),
+.BR switchpost\-cleanup (8),
+.BR switchpost\-deliver (8),
+.BR switchpost.yaml (5)

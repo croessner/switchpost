@@ -1,0 +1,68 @@
+\fBswitchpost\-tlsrpt\fR tells other domains how well TLS worked when mail was sent to them. Domains that want to know this publish an address in the DNS, and once a day they get a report as described in RFC 8460. The program is optional.
+.PP
+While sending, switchpost\-deliver(8) notes at every connection to a mail exchanger which policy (DANE, MTA\-STS or none) applied and whether TLS worked. It hands these findings to this service over HTTPS. The service adds up the findings of all senders of an organization by domain and day (UTC), waits for late ones (\fBtlsrpt.follow_up\fR), and then sends one report to each address the domain names.
+.PP
+It can also take the reports that others send about the own domains (\fBtlsrpt.receive_reports\fR) and keep them.
+.\" options
+.SH SECURITY
+The program needs no root privileges and has no access to mail or the queue. Findings contain domains, server names, addresses and counts, but no mail addresses and no content.
+.PP
+Senders have to show a client certificate. Its name must be in \fBtlsrpt.sources\fR, and it can report only for its own organization. Reports are sent only to public addresses, and with https only to servers with a valid certificate.
+.PP
+The listener for reports of others (\fBtlsrpt.receive_listen\fR) faces the Internet. What it keeps is bounded by \fBtlsrpt.receive_max_bytes\fR.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR, \fBSIGINT\fR
+Ends. Findings that were confirmed are on disk, and reports not yet delivered are tried again after the next start.
+.TP
+\fBSIGHUP\fR
+Reads certificates and CA files again and applies \fBlogging.level\fR. Every other change needs a restart.
+.SH DIAGNOSTICS
+Mail never waits for this service. While it is away, deliver keeps findings in memory up to \fBtlsrpt.max_pending_bytes\fR and drops what exceeds that.
+.PP
+If writing to its storage fails, the program ends with an error, and the service manager should start it again. An incomplete last line from a crash is dropped with a warning. Any other damage keeps the program from starting, so that no wrong report is sent.
+.PP
+A report that cannot be delivered is tried again until \fBtlsrpt.retry_window\fR has passed and is then logged as failed.
+.SH CONFIGURATION
+These are the most important settings. switchpost.yaml(5) describes all of them.
+.TP
+\fBtlsrpt.service\fR
+The service itself: \fBtlsrpt.listen\fR, \fBtlsrpt.tls_profile_ref\fR, \fBtlsrpt.dns_profile_ref\fR and \fBtlsrpt.follow_up\fR.
+.TP
+\fBtlsrpt.organizations\fR
+In whose name reports are sent, who may contribute, and where findings are kept: \fBtlsrpt.sender\fR, \fBtlsrpt.sources\fR, \fBtlsrpt.directory\fR.
+.TP
+\fBtlsrpt.organization_ref\fR
+Connects an instance with an organization. Without it, deliver records nothing.
+.TP
+\fBtlsrpt.transports\fR
+Whether reports are sent with https only or also by mail.
+.SH EXAMPLES
+Check the configuration of the service and show it:
+.PP
+.nf
+.RS
+switchpost\-tlsrpt config check
+switchpost\-tlsrpt config show
+.RE
+.fi
+.PP
+See whether a domain wants reports:
+.PP
+.nf
+.RS
+dig +short TXT _smtp._tls.example.org
+.RE
+.fi
+.SH FILES
+.TP
+\fI/etc/switchpost/switchpost.yaml\fR
+The main configuration file, unless \fB\-\-config\fR names another.
+.TP
+\fBtlsrpt.directory\fR
+Findings and the state of reports, with one owner. With \fBtlsrpt.storage: postgresql\fR several services share a database instead.
+.SH SEE ALSO
+.BR switchpost\-deliver (8),
+.BR switchpost.yaml (5)
+.PP
+RFC 8460, SMTP TLS Reporting

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"embed"
 	"fmt"
 	"io"
 	"slices"
@@ -16,6 +17,14 @@ import (
 // manpageCommand is the hidden command that prints a program's manual page from its
 // command tree (M16.4); `make man` writes them.
 const manpageCommand = "__manpage"
+
+// manProse holds what a program's page says beyond its commands, in man(7). The part
+// before manOptions replaces the root command's text, the rest follows the commands.
+//
+//go:embed man/*.man
+var manProse embed.FS
+
+const manOptions = ".\\\" options\n"
 
 func addManpage(root *cobra.Command) {
 	root.AddCommand(&cobra.Command{
@@ -34,17 +43,36 @@ func Manpage(w io.Writer, root *cobra.Command) error {
 	fmt.Fprintf(&b, ".\\\" Generated from the command tree; do not edit.\n.TH %s 8 \"\" \"SwitchPost %s\" \"SwitchPost\"\n", roff.Escape(strings.ToUpper(name)), roff.Escape(buildinfo.Effective()))
 	fmt.Fprintf(&b, ".SH NAME\n%s \\- %s\n.SH SYNOPSIS\n", roff.Escape(name), roff.Escape(strings.TrimSuffix(root.Short, ".")))
 
+	var uses []string
+
 	for _, c := range visible(root) {
 		c.InitDefaultHelpFlag()
 
 		if c.Runnable() {
-			fmt.Fprintf(&b, ".PP\n.B %s\n", roff.Escape(c.UseLine()))
+			uses = append(uses, ".B "+roff.Escape(c.UseLine())+"\n")
 		}
 	}
 
+	b.WriteString(strings.Join(uses, ".br\n"))
+
 	b.WriteString(".SH DESCRIPTION\n")
-	manText(&b, root)
-	manFlags(&b, root)
+
+	prose, err := manProse.ReadFile("man/" + name + ".man")
+	intro, rest, ok := strings.Cut(string(prose), manOptions)
+
+	switch {
+	case err != nil:
+		manText(&b, root)
+	case !ok:
+		return fmt.Errorf("man/%s.man has no line %q", name, manOptions)
+	default:
+		b.WriteString(intro)
+	}
+
+	var flags strings.Builder
+	if manFlags(&flags, root); flags.Len() > 0 {
+		b.WriteString(".SH OPTIONS\n" + flags.String())
+	}
 
 	if all := visible(root); len(all) > 1 {
 		b.WriteString(".SH COMMANDS\n")
@@ -57,10 +85,18 @@ func Manpage(w io.Writer, root *cobra.Command) error {
 	}
 
 	b.WriteString(".SH EXIT STATUS\n.TP\n.B 0\nThe command did what it says; a configuration it checked is valid.\n.TP\n.B 1\nIt failed, or the answer is no.\n.TP\n.B 2\nIt was called wrongly.\n")
-	fmt.Fprintf(&b, ".SH FILES\n.TP\n.I %s\nThe main configuration file, unless \\-\\-config names another.\n", roff.Escape(DefaultConfigPath))
-	b.WriteString(".SH SEE ALSO\n.BR switchpost.yaml (5)\n.PP\nThe documentation in the docs directory of the source.\n")
 
-	_, err := io.WriteString(w, b.String())
+	if root.Flags().Lookup("config") != nil {
+		b.WriteString(".SH ENVIRONMENT\n.TP\n.B SWITCHPOST_ENV\nThe environment when the main configuration file has no \\fBcore.env_ref\\fR.\n.TP\n.B SWITCHPOST_LOGGING_FORMAT, SWITCHPOST_LOGGING_LEVEL\nReplace \\fBlogging.format\\fR and \\fBlogging.level\\fR; the options \\fB\\-\\-log\\-format\\fR and \\fB\\-\\-log\\-level\\fR replace both.\n")
+	}
+
+	if rest == "" {
+		rest = ".SH SEE ALSO\n.BR switchpost.yaml (5)\n"
+	}
+
+	b.WriteString(rest + ".PP\nThe handbook at https://switchpost.de and the docs directory of the source.\n.SH LICENSE\nGNU General Public License, version 3 only. There is no warranty.\n")
+
+	_, err = io.WriteString(w, b.String())
 
 	return err
 }
@@ -87,8 +123,12 @@ func manText(b *strings.Builder, c *cobra.Command) {
 		text = strings.TrimSuffix(c.Short, ".") + "."
 	}
 
-	for _, p := range strings.Split(strings.TrimSpace(text), "\n\n") {
-		fmt.Fprintf(b, ".PP\n%s\n", roff.Escape(p))
+	for i, p := range strings.Split(strings.TrimSpace(text), "\n\n") {
+		if i > 0 { // a heading starts a paragraph itself
+			b.WriteString(".PP\n")
+		}
+
+		b.WriteString(roff.Escape(p) + "\n")
 	}
 
 	if c.Example != "" {
