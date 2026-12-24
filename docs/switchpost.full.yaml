@@ -706,7 +706,6 @@ core.instances:
     # Capability ceiling only. Advertise only usable features for this listener and TLS state. CHUNKING (BDAT, M11.1) is offered only where it is listed; BINARYMIME is a separate gate.
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]
     smtpd.timeouts:
-      smtpd.greeting: "30s"
       smtpd.command: "5m"
       smtpd.data: "10m"
       smtpd.tls_handshake: "30s"
@@ -1424,7 +1423,6 @@ core.instances:
           smtpd.attributes: ["ADDR", "PORT"]
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS", "AUTH"]
     smtpd.timeouts:
-      smtpd.greeting: "30s"
       smtpd.command: "5m"
       smtpd.data: "10m"
       smtpd.tls_handshake: "30s"
@@ -1974,7 +1972,6 @@ core.instances:
       #   smtpd.prepared_grant_key: "${file:/run/secrets/srsmail-grant}"
     smtpd.extensions: ["SIZE", "8BITMIME", "PIPELINING", "ENHANCEDSTATUSCODES", "SMTPUTF8", "DSN", "STARTTLS", "REQUIRETLS", "LIMITS"]
     smtpd.timeouts:
-      smtpd.greeting: "30s"
       smtpd.command: "5m"
       smtpd.data: "10m"
       smtpd.tls_handshake: "30s"

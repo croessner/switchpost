@@ -1279,9 +1279,8 @@ type Admission struct {
 
 // SessionTimeouts bound the phases of one SMTP session.
 type SessionTimeouts struct {
-	Greeting Duration `cfg:"smtpd.greeting,min=1s,max=10m,default=30s,reload=next_session"`
-	Command  Duration `cfg:"smtpd.command,min=10s,max=1h,default=5m,reload=next_session"`
-	Data     Duration `cfg:"smtpd.data,min=10s,max=2h,default=10m,reload=next_session"`
+	Command Duration `cfg:"smtpd.command,min=10s,max=1h,default=5m,reload=next_session"`
+	Data    Duration `cfg:"smtpd.data,min=10s,max=2h,default=10m,reload=next_session"`
 	// Session is at most 6h: a prepared acceptance lives at most 6h in
 	// the queue, and the content of a session must fit into it.
 	Session Duration `cfg:"smtpd.session,min=1m,max=6h,default=1h,reload=next_session"`

@@ -68,7 +68,7 @@ func TestValidFixture(t *testing.T) {
 	}
 
 	// Defaults apply to absent fields.
-	if in.Limits.MaxAcceptedRecipients != 100 || in.Timeouts.Greeting.Std().String() != "30s" || in.RelayDefault != "reject" {
+	if in.Limits.MaxAcceptedRecipients != 100 || in.Timeouts.Handshake.Std().String() != "30s" || in.RelayDefault != "reject" {
 		t.Fatalf("defaults %+v %+v", in.Limits, in.Timeouts)
 	}
 
@@ -133,7 +133,7 @@ func TestShowIsDeterministicAndLabelled(t *testing.T) {
 	}
 
 	if !strings.Contains(a, "smtpd.port = 2525  # reload next_session, file test.yaml:21:") ||
-		!strings.Contains(a, "smtpd.greeting = 30s  # reload next_session, default (built-in)") ||
+		!strings.Contains(a, "smtpd.tls_handshake = 30s  # reload next_session, default (built-in)") ||
 		!strings.Contains(a, "logging.level = \"info\"  # reload next_session, default") {
 		t.Fatalf("provenance missing:\n%s", a)
 	}

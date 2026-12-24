@@ -366,7 +366,6 @@ smtpd.min_data_bytes_per_second: The lowest average rate at which the content mu
 smtpd.progress_grace: The time a client has before smtpd.min_data_bytes_per_second is demanded.
 smtpd.max_nonprogress_commands: The most commands without an accepted message before the session is closed.
 smtpd.timeouts: How long the steps of a session may take.
-smtpd.greeting: Reserved, without effect in this version. smtpd.command also bounds the wait for the first command.
 smtpd.command: How long to wait for the next command.
 smtpd.data: How long to wait for the next piece of the content.
 smtpd.session: The longest a session may last.

@@ -733,7 +733,6 @@ Every field the loader takes, written by `make generate-config-reference` from t
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `smtpd.greeting` | Reserved, without effect in this version. smtpd.command also bounds the wait for the first command. | a duration, 1s to 10m | `30s` | next session | receive |
 | `smtpd.command` | How long to wait for the next command. | a duration, 10s to 1h | `5m` | next session | receive |
 | `smtpd.data` | How long to wait for the next piece of the content. | a duration, 10s to 2h | `10m` | next session | receive |
 | `smtpd.session` | The longest a session may last. | a duration, 1m to 6h | `1h` | next session | receive |
