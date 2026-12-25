@@ -188,12 +188,17 @@ func validateAuth(in Instance, ip Path, c *Config, fail func(Code, Path, string,
 
 // validateSubmissionCopies checks the M4.2 listener options: Bcc removal
 // is for submitted copies only, never for mail an MX or relay passes on
-// (ARCHITECTURE "Confirmed decision on the JMAP envelope and Bcc"), and
+// (ARCHITECTURE "Confirmed decision on the JMAP envelope and Bcc"),
+// client workarounds are for mail programs, never for other servers, and
 // proxy accounts need PLAIN, the mechanism with an authorization
 // identity.
 func validateSubmissionCopies(l Listener, lp Path, fail func(Code, Path, string, ...Source)) {
 	if l.RemoveBcc && l.Protocol != "submission" {
 		fail(CodeConflict, lp.Child("smtpd.remove_bcc"), "a listener with smtpd.protocol submission")
+	}
+
+	if len(l.ClientWorkarounds) > 0 && l.Protocol != "submission" {
+		fail(CodeConflict, lp.Child("smtpd.client_workarounds"), "a listener with smtpd.protocol submission")
 	}
 
 	if len(l.AuthProxyAccounts) > 0 && !slices.Contains(l.AuthMechanisms, "PLAIN") {

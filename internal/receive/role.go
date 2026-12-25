@@ -514,6 +514,7 @@ func (s *session) serverConfig(ic config.Instance, lc config.Listener) smtp.Serv
 		CommandTimeout: ic.Timeouts.Command.Std(), DataTimeout: ic.Timeouts.Data.Std(), SessionTimeout: ic.Timeouts.Session.Std(),
 		OnReply: s.replied, OnHandshake: s.handshakeDone,
 		GreetingDelay: lc.GreetingDelay.Std(), ForbidUnauthPipelining: lc.RejectUnauthPipelining,
+		SpaceBeforePath: slices.Contains(lc.ClientWorkarounds, workaroundSpaceBeforePath), OnSpaceBeforePath: s.spaceBeforePath,
 		PrivateMailParam: s.grant.keyword(),
 		// A submission listener accepts no transaction without a login (RFC
 		// 6409 §4.3).
@@ -531,6 +532,20 @@ func (s *session) serverConfig(ic config.Instance, lc config.Listener) smtp.Serv
 	}
 
 	return cfg
+}
+
+// workaroundSpaceBeforePath is the smtpd.client_workarounds name.
+const workaroundSpaceBeforePath = "whitespace-before-path"
+
+// spaceBeforePath counts a command the workaround applied to and logs the
+// first of the session, so an operator sees whether it is still needed.
+func (s *session) spaceBeforePath() {
+	s.tel.workaround(s.listener, workaroundSpaceBeforePath)
+
+	if !s.workaroundLogged {
+		s.workaroundLogged = true
+		s.logger().Info("client workaround applied", "session", s.sid, "listener", s.listener, "workaround", workaroundSpaceBeforePath)
+	}
 }
 
 // serve runs a connection to listener l of generation g, which the caller holds.

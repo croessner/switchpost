@@ -713,6 +713,7 @@ Every field the loader takes, written by `make generate-config-reference` from t
 | `smtpd.trace_client` | hide leaves the address and HELO name of the client out of the Received field, for the privacy of users who submit mail. | one of show, hide | `show` | next session | receive |
 | `smtpd.greeting_delay` | Waits before the greeting and refuses a client that talks first, as many spam programs do. | a duration, at most 30s |  | next session | receive |
 | `smtpd.reject_unauth_pipelining` | Closes a session that sends commands ahead where the protocol does not allow it. | true or false |  | next session | receive |
+| `smtpd.client_workarounds` | Protocol errors of mail programs that a submission listener tolerates. Empty by default, which keeps to the RFC. whitespace-before-path accepts spaces between MAIL FROM: or RCPT TO: and the address, as some versions of Outlook send them. | a list: one of whitespace-before-path (at most 16 entries) |  | next session | receive |
 | `smtpd.auth_mechanisms` | The login mechanisms the listener offers, in this order, and only after TLS. | a list: one of OAUTHBEARER, XOAUTH2, PLAIN, LOGIN (at most 4 entries) |  | next session | receive |
 | `smtpd.milter_service` | The name Milter filters see as daemon_name. Without it core.hostname. | a string (at most 64 octets) |  | next session | receive |
 | `smtpd.remove_bcc` | Removes Bcc fields from submitted messages. | true or false |  | next session | receive |

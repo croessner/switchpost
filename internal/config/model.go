@@ -929,6 +929,11 @@ type Listener struct {
 	// RejectUnauthPipelining (M5) closes a session that pipelines a
 	// command it may not, like Postfix reject_unauth_pipelining.
 	RejectUnauthPipelining bool `cfg:"smtpd.reject_unauth_pipelining,reload=next_session"`
+	// ClientWorkarounds tolerate named protocol errors of mail programs on
+	// a submission listener; without them it keeps to the RFC.
+	// whitespace-before-path accepts spaces before the path of MAIL and
+	// RCPT (RFC 5321 §3.3 forbids them).
+	ClientWorkarounds []string `cfg:"smtpd.client_workarounds,enum=whitespace-before-path,max=16,reload=next_session"`
 	// AuthMechanisms are the SASL mechanisms a submission listener offers
 	// after TLS, in EHLO order, before the capability rules narrow them.
 	AuthMechanisms []string `cfg:"smtpd.auth_mechanisms,enum=OAUTHBEARER|XOAUTH2|PLAIN|LOGIN,later=EXTERNAL,max=4,reload=next_session"`

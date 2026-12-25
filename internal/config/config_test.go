@@ -1115,6 +1115,7 @@ func TestSubmissionAuth(t *testing.T) {
 		"proxy accounts without PLAIN":   {`["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]`, `["LOGIN"]` + "\n        smtpd.auth_proxy_accounts: [svc-relay]", CodeConflict, in + "smtpd.listeners/submission/smtpd.auth_proxy_accounts"},
 		"proxy accounts without domains": {`["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]`, `["PLAIN"]` + "\n        smtpd.auth_proxy_accounts: [svc-relay]", CodeRequired, in + "smtpd.listeners/submission/smtpd.auth_proxy_domains"},
 		"proxy domains without accounts": {`["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]`, `["PLAIN"]` + "\n        smtpd.auth_proxy_domains: [example.test]", CodeConflict, in + "smtpd.listeners/submission/smtpd.auth_proxy_domains"},
+		"client_workarounds on smtp":     {"        smtpd.tls_mode: starttls\n", "        smtpd.tls_mode: starttls\n        smtpd.client_workarounds: [\"whitespace-before-path\"]\n", CodeConflict, in + "smtpd.listeners/starttls/smtpd.client_workarounds"},
 		"remove_bcc on smtp":             {"        smtpd.tls_mode: starttls\n", "        smtpd.tls_mode: starttls\n        smtpd.remove_bcc: true\n", CodeConflict, in + "smtpd.listeners/starttls/smtpd.remove_bcc"},
 		"EXTERNAL":                       {`["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]`, `["EXTERNAL"]`, CodeValueNotImplemented, sub + "/0"},
 		"duplicate mechanism":            {`["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]`, `["PLAIN", "PLAIN"]`, CodeConflict, sub + "/1"},

@@ -1440,6 +1440,9 @@ core.instances:
         smtpd.tls_profile_ref: public-mail
         smtpd.tls_mode: starttls_required
         smtpd.auth_mechanisms: ["OAUTHBEARER", "XOAUTH2", "PLAIN", "LOGIN"]
+        # Tolerate "MAIL FROM: <user@example.org>" with a space before the address, as some versions of Outlook send
+        # it. Omit it to keep to RFC 5321 §3.3 and refuse such a command with 501.
+        smtpd.client_workarounds: ["whitespace-before-path"]
         # M5: the Received field names the client "localhost", without its address or hello name.
         smtpd.trace_client: hide
         # M5: a message without Date or Message-ID gets one before filters and signers see it, like Postfix

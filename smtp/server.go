@@ -2,6 +2,7 @@ package smtp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -209,6 +210,12 @@ type ServerConfig struct {
 	// ahead of a reply where PIPELINING was not offered (RFC 2920 §3.1),
 	// like Postfix reject_unauth_pipelining.
 	ForbidUnauthPipelining bool
+	// SpaceBeforePath accepts spaces between "MAIL FROM:" or "RCPT TO:"
+	// and the path, which RFC 5321 §3.3 forbids and some mail programs
+	// send. OnSpaceBeforePath, when set, hears of each such command; it
+	// must not block.
+	SpaceBeforePath   bool
+	OnSpaceBeforePath func()
 	// GreetingDelay waits this long for client input before the greeting;
 	// input in that window ends the session with 421. Zero greets at once.
 	GreetingDelay  time.Duration
@@ -636,7 +643,9 @@ func (s *session) command() (cmd Command, ok bool, err error) {
 		return cmd, false, s.closeWith(replyLimit, ErrSessionLimit)
 	}
 
-	if cmd, err = ParseCommand(line); err != nil {
+	// RFC 5321 §4.1.1: a receiver SHOULD tolerate trailing white space. The
+	// length limit below still counts it.
+	if cmd, err = ParseCommand(bytes.TrimRight(line, " \t")); err != nil {
 		if len(line) >= 4 && strings.EqualFold(string(line[:4]), "BDAT") {
 			// Octets of unknown number follow.
 			return cmd, false, s.closeWith(replyUnavailable, ErrPipelinedData)
@@ -994,7 +1003,7 @@ func (s *session) cmdMail(cmd Command) error {
 		return s.refuse(replyAuthRequired, false)
 	}
 
-	from, err := ParseMailFrom(cmd.Arg, MailOptions{SMTPUTF8Offered: s.offersSMTPUTF8()})
+	from, err := ParseMailFrom(s.pathArg(cmd.Arg, "FROM:"), MailOptions{SMTPUTF8Offered: s.offersSMTPUTF8()})
 	if err != nil {
 		return s.refuse(addressReply(err, replySenderSyntax), false)
 	}
@@ -1023,6 +1032,26 @@ func (s *session) cmdMail(cmd Command) error {
 	}
 
 	return s.answer(rp)
+}
+
+// pathArg returns the argument of MAIL or RCPT without the spaces between
+// prefix and the path, where SpaceBeforePath tolerates them; the parsers
+// stay strict.
+func (s *session) pathArg(arg, prefix string) string {
+	if !s.cfg.SpaceBeforePath {
+		return arg
+	}
+
+	rest, ok := cutPrefixFold(arg, prefix)
+	if !ok || !strings.HasPrefix(rest, " ") {
+		return arg
+	}
+
+	if s.cfg.OnSpaceBeforePath != nil {
+		s.cfg.OnSpaceBeforePath()
+	}
+
+	return prefix + strings.TrimLeft(rest, " ")
 }
 
 // checkMailParams accepts SIZE after EHLO (RFC 1870) and BODY when
@@ -1204,7 +1233,7 @@ func (s *session) cmdRcpt(cmd Command) error {
 		return s.refuse(replySyntax, true)
 	}
 
-	to, err := ParseRcptTo(cmd.Arg, RcptOptions{SMTPUTF8: s.utf8})
+	to, err := ParseRcptTo(s.pathArg(cmd.Arg, "TO:"), RcptOptions{SMTPUTF8: s.utf8})
 	if err != nil {
 		return s.refuse(addressReply(err, replyRcptSyntax), true)
 	}

@@ -348,6 +348,7 @@ smtpd.identity_map_ref: A lookup map from the SHA-256 digest of a client certifi
 smtpd.trace_client: hide leaves the address and HELO name of the client out of the Received field, for the privacy of users who submit mail.
 smtpd.greeting_delay: Waits before the greeting and refuses a client that talks first, as many spam programs do.
 smtpd.reject_unauth_pipelining: Closes a session that sends commands ahead where the protocol does not allow it.
+smtpd.client_workarounds: Protocol errors of mail programs that a submission listener tolerates. Empty by default, which keeps to the RFC. whitespace-before-path accepts spaces between MAIL FROM: or RCPT TO: and the address, as some versions of Outlook send them.
 smtpd.auth_mechanisms: The login mechanisms the listener offers, in this order, and only after TLS.
 smtpd.milter_service: The name Milter filters see as daemon_name. Without it core.hostname.
 smtpd.remove_bcc: Removes Bcc fields from submitted messages.

@@ -26,6 +26,7 @@ type Telemetry struct {
 	auth        *metrics.Counter
 	admissions  *metrics.Counter
 	proxies     *metrics.Counter
+	workarounds *metrics.Counter
 	handoffs    *metrics.Counter
 	handoffTime *metrics.Histogram
 	submits     *metrics.Counter
@@ -56,10 +57,11 @@ func NewTelemetry(reg *metrics.Registry) *Telemetry {
 			[]float64{0.01, 0.05, 0.25, 1, 5, 30, 120}, "listener", "class"),
 		bytes: reg.Histogram("switchpost_message_bytes", "Size of accepted messages by listener.",
 			[]float64{4096, 65536, 1 << 20, 10 << 20, 50 << 20}, "listener"),
-		auth:       reg.Counter("switchpost_auth_checks_total", "Inbound AUTH checks by listener, mechanism and result.", "listener", "mechanism", "result"),
-		admissions: reg.Counter("switchpost_admission_refusals_total", "Commands refused by an admission limit, by listener and limit.", "listener", "limit"),
-		proxies:    reg.Counter("switchpost_proxy_refusals_total", "Connections a PROXY listener closed before SMTP, by listener and reason.", "listener", "reason"),
-		handoffs:   reg.Counter("switchpost_relay_handoffs_total", "Internal handoffs received, by source service and result.", "service", "result"),
+		auth:        reg.Counter("switchpost_auth_checks_total", "Inbound AUTH checks by listener, mechanism and result.", "listener", "mechanism", "result"),
+		admissions:  reg.Counter("switchpost_admission_refusals_total", "Commands refused by an admission limit, by listener and limit.", "listener", "limit"),
+		proxies:     reg.Counter("switchpost_proxy_refusals_total", "Connections a PROXY listener closed before SMTP, by listener and reason.", "listener", "reason"),
+		workarounds: reg.Counter("switchpost_client_workarounds_total", "Commands a client workaround applied to, by listener and workaround.", "listener", "workaround"),
+		handoffs:    reg.Counter("switchpost_relay_handoffs_total", "Internal handoffs received, by source service and result.", "service", "result"),
 		handoffTime: reg.Histogram("switchpost_relay_handoff_seconds", "Time of a received internal handoff, by source service and result.",
 			[]float64{0.01, 0.05, 0.25, 1, 5, 30, 120}, "service", "result"),
 		submits: reg.Counter("switchpost_jmap_submissions_total", "Native submissions of the JMAP service, by result.", "result"),
@@ -182,6 +184,14 @@ func (t *Telemetry) busy(listener string) {
 func (t *Telemetry) proxyRefused(listener, reason string) {
 	if t != nil {
 		t.proxies.Inc(listenerValue(listener), reason)
+	}
+}
+
+// workaround counts a command to which one of smtpd.client_workarounds
+// applied.
+func (t *Telemetry) workaround(listener, name string) {
+	if t != nil {
+		t.workarounds.Inc(listenerValue(listener), name)
 	}
 }
 

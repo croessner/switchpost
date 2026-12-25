@@ -200,10 +200,11 @@ type session struct {
 	// shares (a Lua header rule's header.denied and header.deferred), or
 	// noKey for one without a key (a disconnect at connect or hello,
 	// whose 421 equals the deferral); finish takes and clears it.
-	refusalKey    string
-	milters       *dialogues // the session's Milter dialogues
-	milterService string     // the listener's smtpd.milter_service
-	removeBcc     bool       // the listener's smtpd.remove_bcc
+	refusalKey       string
+	milters          *dialogues // the session's Milter dialogues
+	milterService    string     // the listener's smtpd.milter_service
+	removeBcc        bool       // the listener's smtpd.remove_bcc
+	workaroundLogged bool       // a client workaround was logged for this session
 	// addMissingHeaders is the listener's smtpd.add_missing_headers.
 	addMissingHeaders bool
 	// prepared is the listener's smtpd.prepared (M6.1): a copy a

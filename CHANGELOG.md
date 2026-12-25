@@ -1,5 +1,12 @@
 # Changes
 
+## 0.2.1, December 25, 2026
+
+**Changes**
+
+- `smtpd.client_workarounds` lets a submission listener tolerate named protocol errors of mail programs. It is empty by default, so nothing changes unless you set it. `whitespace-before-path` accepts `MAIL FROM: <user@example.org>` with a space before the address, as logs of Outlook 2016 and 2019 show it; without it such a program can log in but not send. The new metric `switchpost_client_workarounds_total` shows whether an entry is still needed.
+- White space at the end of an SMTP command line is ignored, as RFC 5321 section 4.1.1 recommends. Before, such a command was refused.
+
 ## 0.2.0, December 25, 2026
 
 **Before you update**
