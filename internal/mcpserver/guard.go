@@ -54,7 +54,7 @@ func (s *Server) origin(r *http.Request) (client netip.Addr, reason string) {
 	}
 
 	client = remote.Addr().Unmap()
-	host := r.Host
+	hosts := []string{r.Host}
 
 	switch {
 	case s.trusted(client):
@@ -70,14 +70,18 @@ func (s *Server) origin(r *http.Request) (client netip.Addr, reason string) {
 		}
 
 		if h := last(r.Header.Values("X-Forwarded-Host")); h != "" {
-			host = h
+			hosts = append(hosts, h)
 		}
 	case r.TLS == nil:
 		return client, "untrusted_transport"
 	}
 
-	if !slices.ContainsFunc(s.hosts, func(h string) bool { return strings.EqualFold(h, host) }) {
-		return client, "host_not_allowed"
+	// The proxy may pass on X-Forwarded-Host as the client wrote it, so it never
+	// stands in for Host.
+	for _, host := range hosts {
+		if !slices.ContainsFunc(s.hosts, func(h string) bool { return strings.EqualFold(h, host) }) {
+			return client, "host_not_allowed"
+		}
 	}
 
 	if o := r.Header.Values("Origin"); len(o) > 1 || len(o) == 1 && !slices.Contains(s.service.AllowedOrigins, o[0]) {

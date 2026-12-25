@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,6 +28,8 @@ const perSocket = manage.MaxInflight / 2
 const (
 	codeTimeout  = "timeout"
 	codeTooLarge = "response_too_large"
+	// codeClientLeft stands in the access record alone.
+	codeClientLeft = "client_left"
 )
 
 // socket is one role of one instance.
@@ -86,7 +89,13 @@ func (b *backend) get(ctx context.Context, instance, role, target string) (json.
 		return nil, problem(codeTimeout, "the role did not answer in the time of the call; ask for less or try again later")
 	}
 
-	// The error names the socket, which is the operator's business.
+	// The error names the socket, which is the operator's business. The URL in it
+	// holds the arguments of the call.
+	var asked *url.Error
+	if errors.As(err, &asked) {
+		err = asked.Err
+	}
+
 	b.log.Warn("mcp request to a role failed", "instance", instance, "target_role", role, "error", err)
 
 	return nil, problem(manage.CodeUnavailable, "the role "+role+" of instance "+instance+" does not answer on its management socket")

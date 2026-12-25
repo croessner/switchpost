@@ -9,58 +9,86 @@ import (
 	"time"
 )
 
-// gate bounds the requests in work, all together and per person.
+// gate bounds the requests in work, all together and per holder: a person, or a
+// client address before the person is known.
 type gate struct {
 	slots chan struct{}
 	wait  time.Duration
 	limit int
 
-	mu        sync.Mutex
-	perPerson map[string]int
+	mu     sync.Mutex
+	shares map[string]*share
 }
 
-func newGate(all, perPerson int, wait time.Duration) *gate {
-	return &gate{slots: make(chan struct{}, max(all, 1)), limit: max(perPerson, 1), wait: wait, perPerson: map[string]int{}}
+// share are the places of one holder; users counts who holds or awaits one.
+type share struct {
+	slots chan struct{}
+	users int
 }
 
-// acquire takes a slot for person and returns its release. It refuses at once
-// when the person holds its share, and after the wait when every slot is
-// taken.
-func (g *gate) acquire(ctx context.Context, person string) (func(), bool) {
-	g.mu.Lock()
-	if g.perPerson[person] >= g.limit {
-		g.mu.Unlock()
+func newGate(all, perHolder int, wait time.Duration) *gate {
+	return &gate{slots: make(chan struct{}, max(all, 1)), limit: max(perHolder, 1), wait: wait, shares: map[string]*share{}}
+}
 
-		return nil, false
-	}
-
-	g.perPerson[person]++
-	g.mu.Unlock()
+// acquire takes a slot for holder and returns its release. It refuses after the
+// wait when the holder uses its whole share or every slot is taken.
+func (g *gate) acquire(ctx context.Context, holder string) (func(), bool) {
+	own := g.join(holder)
 
 	timer := time.NewTimer(g.wait)
 	defer timer.Stop()
 
-	select {
-	case g.slots <- struct{}{}:
-		return sync.OnceFunc(func() {
-			<-g.slots
-			g.leave(person)
-		}), true
-	case <-timer.C:
-	case <-ctx.Done():
+	taken := 0
+
+	for _, slots := range []chan struct{}{own.slots, g.slots} {
+		select {
+		case slots <- struct{}{}:
+			taken++
+
+			continue
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+
+		if taken > 0 {
+			<-own.slots
+		}
+
+		g.leave(holder)
+
+		return nil, false
 	}
 
-	g.leave(person)
-
-	return nil, false
+	return sync.OnceFunc(func() {
+		<-g.slots
+		<-own.slots
+		g.leave(holder)
+	}), true
 }
 
-func (g *gate) leave(person string) {
+func (g *gate) join(holder string) *share {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if g.perPerson[person]--; g.perPerson[person] <= 0 {
-		delete(g.perPerson, person)
+	own := g.shares[holder]
+	if own == nil {
+		own = &share{slots: make(chan struct{}, g.limit)}
+		g.shares[holder] = own
+	}
+
+	own.users++
+
+	return own
+}
+
+func (g *gate) leave(holder string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if own := g.shares[holder]; own.users > 1 {
+		own.users--
+	} else {
+		delete(g.shares, holder)
 	}
 }
 

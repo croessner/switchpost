@@ -366,7 +366,7 @@ Every field the loader takes, written by `make generate-config-reference` from t
 | `mcp.tls_profile_ref` | The TLS profile with the certificate of the listener. Without it the listener speaks plain HTTP and serves only mcp.trusted_proxies. | a name in `tls.profiles` |  | restart | mcp |
 | `mcp.trusted_proxies` | The networks of the reverse proxies in front of the endpoint. Their X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host fields are believed, so they must replace what a client sent. | a list: an IP prefix such as 10.42.0.0/16 (at most 64 entries) |  | restart | mcp |
 | `mcp.allowed_hosts` | The host names under which the endpoint may be reached. Without it that is the host of mcp.resource. | a list: a string (at most 255 octets) (at most 16 entries) |  | restart | mcp |
-| `mcp.allowed_origins` | The web origins whose pages may send requests. Without it any request with an Origin field is refused. | a list: an https URL without user information or fragment (at most 16 entries) |  | restart | mcp |
+| `mcp.allowed_origins` | The web origins whose pages may send requests. Without it any request with an Origin field is refused. The endpoint sends no CORS fields, so a page of another host also needs a proxy that adds them. | a list: an https URL without user information or fragment (at most 16 entries) |  | restart | mcp |
 | `mcp.oauth` | Whose access tokens the endpoint accepts and how it checks them. | a mapping, below |  | restart | mcp |
 | `mcp.principals` | The people and groups who may use the endpoint. A person whom several entries name may see the instances of all of them. | a list of mappings, below |  | restart | mcp |
 | `mcp.limits` | Bounds on the use of the endpoint. | a mapping, below |  | restart | mcp |

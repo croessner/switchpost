@@ -168,7 +168,7 @@ mcp.metrics_listen: The address on which the endpoint serves its metrics.
 mcp.tls_profile_ref: The TLS profile with the certificate of the listener. Without it the listener speaks plain HTTP and serves only mcp.trusted_proxies.
 mcp.trusted_proxies: The networks of the reverse proxies in front of the endpoint. Their X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host fields are believed, so they must replace what a client sent.
 mcp.allowed_hosts: The host names under which the endpoint may be reached. Without it that is the host of mcp.resource.
-mcp.allowed_origins: The web origins whose pages may send requests. Without it any request with an Origin field is refused.
+mcp.allowed_origins: The web origins whose pages may send requests. Without it any request with an Origin field is refused. The endpoint sends no CORS fields, so a page of another host also needs a proxy that adds them.
 mcp.oauth: Whose access tokens the endpoint accepts and how it checks them.
 mcp.resource: The public URL of the endpoint. Tokens must be issued for exactly this URL, and its path is the path of the endpoint.
 mcp.issuer: The issuer a token must name. Clients learn from the endpoint that they get their tokens there.

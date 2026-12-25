@@ -5,6 +5,8 @@ package mcpserver
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"sync/atomic"
 
 	"github.com/croessner/switchpost/internal/metrics"
 )
@@ -44,7 +46,33 @@ type access struct {
 	role, code     string
 }
 
+type outcomeKey struct{}
+
+// outcome is the answer to an admitted request. It notes the status and whether
+// the request has its access line, so that a refusal by the SDK gets one too.
+type outcome struct {
+	http.ResponseWriter
+
+	status   int
+	recorded atomic.Bool
+}
+
+func (o *outcome) WriteHeader(status int) {
+	if o.status == 0 {
+		o.status = status
+	}
+
+	o.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap serves http.ResponseController.
+func (o *outcome) Unwrap() http.ResponseWriter { return o.ResponseWriter }
+
 func (s *Server) record(ctx context.Context, a access) {
+	if o, ok := ctx.Value(outcomeKey{}).(*outcome); ok {
+		o.recorded.Store(true)
+	}
+
 	s.requests.Inc(a.result)
 
 	attrs := []slog.Attr{slog.String("result", a.result)}
@@ -64,3 +92,13 @@ func (s *Server) record(ctx context.Context, a access) {
 
 	s.audit.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "mcp access", attrs...)
 }
+
+// warnings passes on what is a warning or worse.
+type warnings struct{ slog.Handler }
+
+func (h warnings) Enabled(ctx context.Context, l slog.Level) bool {
+	return l >= slog.LevelWarn && h.Handler.Enabled(ctx, l)
+}
+
+func (h warnings) WithAttrs(a []slog.Attr) slog.Handler { return warnings{h.Handler.WithAttrs(a)} }
+func (h warnings) WithGroup(name string) slog.Handler   { return warnings{h.Handler.WithGroup(name)} }

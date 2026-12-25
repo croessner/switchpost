@@ -74,7 +74,18 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		p, err := s.verify(r.Context(), token)
+		done, ok := s.asking.acquire(r.Context(), clientKey(client).String())
+		if !ok {
+			s.busy(w, r, "")
+
+			return
+		}
+
+		p, err := func() (person, error) {
+			defer done()
+
+			return s.verify(r.Context(), token)
+		}()
 		if err != nil {
 			s.refuseToken(w, r, p, err)
 
@@ -83,8 +94,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 
 		release, ok := s.gate.acquire(r.Context(), p.name())
 		if !ok {
-			w.Header().Set("Retry-After", "1")
-			s.refuse(w, r, refusal{status: http.StatusTooManyRequests, result: resultBusy, reason: "too_many_requests", person: p.name()})
+			s.busy(w, r, p.name())
 
 			return
 		}
@@ -98,13 +108,25 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 
+		out := &outcome{ResponseWriter: w}
+		r = r.WithContext(context.WithValue(r.Context(), outcomeKey{}, out))
+
 		info := &auth.TokenInfo{
 			Scopes: p.scopes, Expiration: p.expires, UserID: p.name(),
 			Extra: map[string]any{extraPerson: p, extraContext: r.Context()},
 		}
 
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), personKey{}, info)))
+		next.ServeHTTP(out, r.WithContext(context.WithValue(r.Context(), personKey{}, info)))
+
+		if out.status >= http.StatusBadRequest && !out.recorded.Load() {
+			s.record(r.Context(), access{result: resultRejected, status: out.status, reason: "protocol", person: p.name()})
+		}
 	})
+}
+
+func (s *Server) busy(w http.ResponseWriter, r *http.Request, person string) {
+	w.Header().Set("Retry-After", "1")
+	s.refuse(w, r, refusal{status: http.StatusTooManyRequests, result: resultBusy, reason: "too_many_requests", person: person})
 }
 
 func (s *Server) refuseToken(w http.ResponseWriter, r *http.Request, p person, err error) {

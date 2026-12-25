@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,11 +64,24 @@ type fakeIssuer struct {
 	claims map[string]map[string]any
 	err    error
 	calls  int
+	// hold, if set, keeps every answer back until it is closed; most is the
+	// highest number of questions at a time.
+	hold       chan struct{}
+	open, most int
 }
 
 func (f *fakeIssuer) introspect(_ context.Context, token string) (map[string]any, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if f.hold != nil {
+		f.open++
+		f.most = max(f.most, f.open)
+		f.mu.Unlock()
+		<-f.hold
+		f.mu.Lock()
+		f.open--
+	}
 
 	f.calls++
 
@@ -111,7 +125,9 @@ func role(t *testing.T, dir, instance, name string, setup func(*manage.Server)) 
 	go func() {
 		defer close(done)
 
-		_ = s.ServeLocal(ctx, dir)
+		if err := s.ServeLocal(ctx, dir); err != nil && ctx.Err() == nil {
+			t.Errorf("management socket: %v", err)
+		}
 	}()
 
 	t.Cleanup(func() { cancel(); <-done })
@@ -404,8 +420,12 @@ func TestResponseLimit(t *testing.T) {
 		t.Errorf("a result within the limit: %v", got)
 	}
 
-	if got, _ := h.call(t, "job_get", map[string]any{"instance": "mx", "qid": strings.Repeat("a", 2100)}); code(got) != "response_too_large" {
-		t.Errorf("a result over the limit: %v", got)
+	// Quotes and backslashes grow in the text copy.
+	for _, c := range []string{strings.Repeat("a", 2100), strings.Repeat(`"`, 700)} {
+		w := h.request(t, toolCall("job_get", map[string]any{"instance": "mx", "qid": c}), nil)
+		if !strings.Contains(w.Body.String(), "response_too_large") || w.Body.Len() > 4096 {
+			t.Errorf("a result over the limit: %d bytes: %s", w.Body.Len(), w.Body)
+		}
 	}
 }
 
@@ -448,19 +468,20 @@ func TestGuard(t *testing.T) {
 		status int
 		reason string
 	}{
-		"through the proxy": {nil, 200, ""},
-		"direct plain HTTP": {func(r *http.Request) { r.RemoteAddr = "198.51.100.1:1" }, 403, "untrusted_transport"},
-		"proxy without TLS": {set("X-Forwarded-Proto", "http"), 403, "not_https"},
-		"client claims TLS": {set("X-Forwarded-Proto", "https, http"), 403, "not_https"},
-		"no client address": {func(r *http.Request) { r.Header.Del("X-Forwarded-For") }, 403, "forwarded_for"},
-		"bad last hop":      {set("X-Forwarded-For", "198.51.100.7, x"), 403, "forwarded_for"},
-		"only proxies":      {set("X-Forwarded-For", "192.0.2.9"), 403, "forwarded_for"},
-		"other host":        {func(r *http.Request) { r.Host = "evil.example" }, 403, "host_not_allowed"},
-		"other proxied":     {set("X-Forwarded-Host", "evil.example"), 403, "host_not_allowed"},
-		"allowed origin":    {set("Origin", "https://app.example.test"), 200, ""},
-		"foreign origin":    {set("Origin", "https://evil.example"), 403, "origin_not_allowed"},
-		"null origin":       {set("Origin", "null"), 403, "origin_not_allowed"},
-		"preflight":         {func(r *http.Request) { r.Method = http.MethodOptions }, 405, "method_not_allowed"},
+		"through the proxy":         {nil, 200, ""},
+		"direct plain HTTP":         {func(r *http.Request) { r.RemoteAddr = "198.51.100.1:1" }, 403, "untrusted_transport"},
+		"proxy without TLS":         {set("X-Forwarded-Proto", "http"), 403, "not_https"},
+		"client claims TLS":         {set("X-Forwarded-Proto", "https, http"), 403, "not_https"},
+		"no client address":         {func(r *http.Request) { r.Header.Del("X-Forwarded-For") }, 403, "forwarded_for"},
+		"bad last hop":              {set("X-Forwarded-For", "198.51.100.7, x"), 403, "forwarded_for"},
+		"only proxies":              {set("X-Forwarded-For", "192.0.2.9"), 403, "forwarded_for"},
+		"other host":                {func(r *http.Request) { r.Host = "evil.example" }, 403, "host_not_allowed"},
+		"other host behind a proxy": {func(r *http.Request) { r.Host = "evil.example"; r.Header.Set("X-Forwarded-Host", "mail.example.test") }, 403, "host_not_allowed"},
+		"other proxied":             {set("X-Forwarded-Host", "evil.example"), 403, "host_not_allowed"},
+		"allowed origin":            {set("Origin", "https://app.example.test"), 200, ""},
+		"foreign origin":            {set("Origin", "https://evil.example"), 403, "origin_not_allowed"},
+		"null origin":               {set("Origin", "null"), 403, "origin_not_allowed"},
+		"preflight":                 {func(r *http.Request) { r.Method = http.MethodOptions }, 405, "method_not_allowed"},
 	} {
 		w := h.request(t, toolCall("role_status", map[string]any{"instance": "mx", "role": "queue"}), tc.edit)
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.reason) {
@@ -659,8 +680,153 @@ func TestGate(t *testing.T) {
 	a2()
 	b1()
 
-	if len(g.perPerson) != 0 || len(g.slots) != 0 {
-		t.Errorf("left: %v, %d slots", g.perPerson, len(g.slots))
+	if len(g.shares) != 0 || len(g.slots) != 0 {
+		t.Errorf("left: %v, %d slots", g.shares, len(g.slots))
+	}
+}
+
+// TestGateWaits: a request of a person beyond their share waits for a place.
+func TestGateWaits(t *testing.T) {
+	g := newGate(3, 1, 10*time.Second)
+	release, _ := g.acquire(t.Context(), "a")
+
+	time.AfterFunc(20*time.Millisecond, release)
+
+	if second, ok := g.acquire(t.Context(), "a"); !ok {
+		t.Error("the request did not wait")
+	} else {
+		second()
+	}
+}
+
+// TestIssuerBound: unverified tokens cannot start more questions to the issuer
+// than mcp.max_concurrent, and one address no more than half of them.
+func TestIssuerBound(t *testing.T) {
+	h := newHarness(t, func(s *config.MCPService) { s.Limits.Concurrent = 4 })
+	h.server.asking.wait = 50 * time.Millisecond
+	h.issuer.hold = make(chan struct{})
+
+	var wg sync.WaitGroup
+
+	send := func(addr string) {
+		for range 10 {
+			wg.Go(func() {
+				h.request(t, "{}", func(r *http.Request) { r.Header.Set("X-Forwarded-For", addr) })
+			})
+		}
+	}
+
+	count := func() int {
+		h.issuer.mu.Lock()
+		defer h.issuer.mu.Unlock()
+
+		return h.issuer.most
+	}
+
+	send("198.51.100.1")
+	time.Sleep(200 * time.Millisecond)
+
+	if n := count(); n != 2 {
+		t.Errorf("one address has %d questions open", n)
+	}
+
+	send("198.51.100.2")
+	send("198.51.100.3")
+	time.Sleep(200 * time.Millisecond)
+
+	if n := count(); n != 4 {
+		t.Errorf("%d questions open", n)
+	}
+
+	close(h.issuer.hold)
+	wg.Wait()
+
+	if !strings.Contains(h.log.String(), `"reason":"too_many_requests"`) {
+		t.Error("no request was refused")
+	}
+}
+
+// TestProtocolRefusals: what the SDK refuses has exactly one access line, and
+// a tool call too.
+func TestProtocolRefusals(t *testing.T) {
+	h := newHarness(t, nil)
+
+	for name, tc := range map[string]struct {
+		body  string
+		lines int
+	}{
+		"no JSON":        {"x", 1},
+		"unknown tool":   {toolCall("secret-name", map[string]any{}), 1},
+		"unknown method": {`{"jsonrpc":"2.0","id":1,"method":"secret-name"}`, 1},
+		"other version":  {`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"1"}}}`, 1},
+		"resources":      {`{"jsonrpc":"2.0","id":1,"method":"resources/list"}`, 1},
+		"subscription":   {`{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}}`, 1},
+		"tool call":      {toolCall("role_status", map[string]any{"instance": "mx", "role": "queue"}), 1},
+		"tool list":      {`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 0},
+	} {
+		before := strings.Count(h.log.String(), "mcp access")
+		w := h.request(t, tc.body, nil)
+
+		if n := strings.Count(h.log.String(), "mcp access") - before; n != tc.lines {
+			t.Errorf("%s: %d access lines, answer %d %s", name, n, w.Code, w.Body)
+		}
+	}
+
+	if strings.Contains(h.log.String(), "secret-name") {
+		t.Errorf("the client's text is in the log: %s", h.log)
+	}
+}
+
+// TestSocketShare: the endpoint leaves half of a socket's places to the
+// operator's commands.
+func TestSocketShare(t *testing.T) {
+	dir := shortDir(t)
+	hold := make(chan struct{})
+
+	var open, most atomic.Int32
+
+	role(t, dir, "slow", "queue", func(s *manage.Server) {
+		s.Add("GET /v1/jobs", "jobs", manage.PermInspect, func(w http.ResponseWriter, _ *http.Request, _ manage.Peer) {
+			n := open.Add(1)
+			for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+			}
+
+			<-hold
+			open.Add(-1)
+			manage.Answer(w, http.StatusOK, map[string]string{})
+		})
+	})
+
+	h := newHarness(t, func(s *config.MCPService) {
+		s.Limits.Concurrent, s.Limits.PerPrincipal = 4*manage.MaxInflight, 4*manage.MaxInflight
+		s.Instances["slow"] = config.MCPInstance{RuntimeDirectory: dir, ReceiveUID: -1, CleanupUID: -1, QueueUID: -1, DeliverUID: -1}
+	})
+
+	var wg sync.WaitGroup
+
+	for range 2 * manage.MaxInflight {
+		wg.Go(func() { h.request(t, toolCall("jobs_list", map[string]any{"instance": "slow"}), nil) })
+	}
+
+	time.Sleep(300 * time.Millisecond)
+	close(hold)
+	wg.Wait()
+
+	if n := most.Load(); n != manage.MaxInflight/2 {
+		t.Errorf("%d requests at the socket at once", n)
+	}
+}
+
+// TestRoleDown: the log says which socket failed and nothing of the arguments.
+func TestRoleDown(t *testing.T) {
+	h := newHarness(t, nil)
+
+	if got, _ := h.call(t, "map_lookup", map[string]any{"instance": "out", "role": "receive", "name": "users", "key": "someone@example.test"}); code(got) != "unavailable" {
+		t.Errorf("%v", got)
+	}
+
+	if log := h.log.String(); !strings.Contains(log, "admin-receive.sock") || strings.Contains(log, "someone") || strings.Contains(log, "users") {
+		t.Errorf("log: %s", log)
 	}
 }
 
@@ -685,9 +851,15 @@ func TestBodies(t *testing.T) {
 		"method field":      {good, "Mcp-Method", "tools/list", 400, "mcp_method_mismatch"},
 		"name field":        {good, "Mcp-Name", "jobs_list", 400, "mcp_name_mismatch"},
 		"matching fields":   {good, "Mcp-Name", "role_status", 200, ""},
-		"no JSON":           {"x", "", "", 400, ""},
-		"empty":             {"", "", "", 400, ""},
-		"null":              {"null", "", "", 400, ""},
+		"params no object":  {`{"jsonrpc":"2.0","id":1,"method":"ping","params":"x"}`, "", "", 400, "ambiguous_message"},
+		"params null":       {`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":null}`, "", "", 400, "ambiguous_message"},
+		"no JSON":           {"x", "", "", 400, "invalid_json"},
+		"empty":             {"", "", "", 400, "invalid_json"},
+		"null":              {"null", "", "", 400, "invalid_json"},
+		"trailing data":     {good + " x", "", "", 400, "invalid_json"},
+		"second message":    {good + good, "", "", 400, "invalid_json"},
+		"no version":        {good, "MCP-Protocol-Version", "", 400, "protocol_version_missing"},
+		"unknown version":   {good, "MCP-Protocol-Version", "2025-03-26", 400, ""},
 		"too large":         {`{"a":"` + strings.Repeat("x", 65536) + `"}`, "", "", 413, "body_too_large"},
 	} {
 		w := h.request(t, tc.body, func(r *http.Request) {

@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/croessner/switchpost/internal/buildinfo"
@@ -54,10 +55,13 @@ type Server struct {
 	service config.MCPService
 	log     *slog.Logger
 	// audit writes the access lines, which no logging.level filters.
-	audit       *slog.Logger
-	now         func() time.Time
-	tokens      atomic.Pointer[tokenSource]
-	backend     *backend
+	audit   *slog.Logger
+	now     func() time.Time
+	tokens  atomic.Pointer[tokenSource]
+	backend *backend
+	// asking bounds the questions to the issuer, whose tokens are not verified
+	// yet, and gate the verified requests.
+	asking      *gate
 	gate        *gate
 	failures    *failures
 	requests    *metrics.Counter
@@ -93,6 +97,7 @@ func newServer(o options) (*Server, error) {
 	s := &Server{
 		service: o.service, log: o.log, audit: o.audit, now: o.now,
 		backend:  newBackend(o.service.Instances, l.Timeout.Std(), o.log),
+		asking:   newGate(int(l.Concurrent), int(l.Concurrent+1)/2, slotWait),
 		gate:     newGate(int(l.Concurrent), int(l.PerPrincipal), slotWait),
 		failures: newFailures(int(l.FailedAuth), o.now), requests: newRequests(o.metrics),
 		hosts: o.service.AllowedHosts,
@@ -153,8 +158,13 @@ func (s *Server) sdk() (http.Handler, error) {
 		return nil, err
 	}
 
+	// The SDK's lines about every request say nothing the access record lacks.
+	log := slog.New(warnings{s.log.Handler()})
+
 	server := mcp.NewServer(&mcp.Implementation{Name: "switchpost", Title: title, Version: buildinfo.Effective()},
-		&mcp.ServerOptions{Instructions: instructions, SupportedProtocolVersions: versions, Logger: s.log})
+		&mcp.ServerOptions{Instructions: instructions, SupportedProtocolVersions: versions, Logger: log, Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
+
+	server.AddReceivingMiddleware(s.noteRefusal, onlyTools)
 
 	add := func(name, title, description string, schema json.RawMessage, run func(context.Context, person, []byte) (access, any)) {
 		no := false
@@ -173,10 +183,48 @@ func (s *Server) sdk() (http.Handler, error) {
 	}
 
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
-		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: s.service.Limits.MaxRequestBytes, PropagateRequestCancellation: true, Logger: s.log,
+		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: s.service.Limits.MaxRequestBytes, PropagateRequestCancellation: true, Logger: log,
 		// The guard checks host and origin, behind a proxy too.
 		DisableLocalhostProtection: true,
 	}), nil
+}
+
+// onlyTools refuses the methods behind which the endpoint has nothing. The SDK
+// would answer some of them with empty lists, and a subscription with a
+// stream that holds its place until the client leaves.
+func onlyTools(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, r mcp.Request) (mcp.Result, error) {
+		switch method {
+		case "initialize", "ping", "server/discover", "tools/list", "tools/call":
+			return next(ctx, method, r)
+		}
+
+		if strings.HasPrefix(method, "notifications/") {
+			return next(ctx, method, r)
+		}
+
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "the endpoint offers tools only"}
+	}
+}
+
+// noteRefusal records a message the SDK refuses in an answer 200, such as a call
+// of an unknown tool. The client's name for the tool or method stays out.
+func (s *Server) noteRefusal(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, r mcp.Request) (mcp.Result, error) {
+		res, err := next(ctx, method, r)
+		if err == nil {
+			return res, nil
+		}
+
+		if x := r.GetExtra(); x != nil && x.TokenInfo != nil {
+			if request, ok := x.TokenInfo.Extra[extraContext].(context.Context); ok {
+				p, _ := x.TokenInfo.Extra[extraPerson].(person)
+				s.record(request, access{result: resultRejected, reason: "protocol", person: p.name()})
+			}
+		}
+
+		return res, err
+	}
 }
 
 // ask runs a tool that is one operation of a role.
@@ -238,24 +286,32 @@ func (s *Server) handle(name string, run func(context.Context, person, []byte) (
 		a, result := run(ctx, p, r.Params.Arguments)
 		a.tool, a.person, a.result = name, p.name(), resultOK
 
-		body, refused := s.render(result)
+		answer, refused := s.render(result)
 		if refused != nil {
 			a.result, a.code = resultToolError, refused.Code
-			body, _ = json.Marshal(manage.Problem{Error: *refused})
+			if request.Err() != nil {
+				a.code = codeClientLeft
+			}
+
+			body, _ := json.Marshal(manage.Problem{Error: *refused})
+			answer = toolResult(body)
+			answer.IsError = true
 		}
 
 		op.End(a.result)
 		s.record(request, a)
 
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}, StructuredContent: json.RawMessage(body), IsError: refused != nil,
-		}, nil
+		return answer, nil
 	}
 }
 
-// render encodes a result, unless it is a refusal or too large. MCP carries it
-// twice, structured and as text.
-func (s *Server) render(result any) ([]byte, *manage.ProblemDetail) {
+// toolResult carries body twice, as MCP asks: structured and as text.
+func toolResult(body []byte) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}, StructuredContent: json.RawMessage(body)}
+}
+
+// render encodes a result, unless it is a refusal or too large.
+func (s *Server) render(result any) (*mcp.CallToolResult, *manage.ProblemDetail) {
 	if refused, ok := result.(*manage.ProblemDetail); ok {
 		return nil, refused
 	}
@@ -265,9 +321,11 @@ func (s *Server) render(result any) ([]byte, *manage.ProblemDetail) {
 		return nil, problem(manage.CodeUnavailable, "the role gave no readable answer")
 	}
 
-	if 2*int64(len(body)) > s.service.Limits.MaxResponseBytes {
+	// Escaping lets the text copy grow, so only the encoded answer tells its size.
+	answer := toolResult(body)
+	if b, err := json.Marshal(answer); err != nil || int64(len(b)) > s.service.Limits.MaxResponseBytes {
 		return nil, problem(codeTooLarge, "the result is larger than the endpoint passes on; use a smaller limit or a filter, and job_history instead of job_get for a job with many recipients")
 	}
 
-	return body, nil
+	return answer, nil
 }

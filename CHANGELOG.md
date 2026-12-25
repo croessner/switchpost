@@ -1,6 +1,6 @@
 # Changes
 
-## Next release
+## 0.2.0, December 25, 2026
 
 **Before you update**
 

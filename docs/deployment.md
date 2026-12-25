@@ -45,7 +45,7 @@ Each role of an instance runs in a container of its own, as its own user, with t
 
 - mount the runtime directory of each instance read-only and name it in `mcp.instances` with the UIDs above, for example `mcp.receive_uid: 2001`. The container's user needs the instance group (2000) to open the sockets;
 - give UID 2007 a role of its own in the `admin.roles` of each instance, with `admin.permissions: [inspect]` only. The roles read this at their start;
-- let TLS end at the container itself (`mcp.tls_profile_ref`) or at a reverse proxy (`mcp.trusted_proxies`). The proxy must forward the path of `mcp.resource` and the metadata path `/.well-known/oauth-protected-resource` followed by that path, set `X-Forwarded-Proto`, and append the client's address to `X-Forwarded-For` or replace the field;
+- let TLS end at the container itself (`mcp.tls_profile_ref`) or at a reverse proxy (`mcp.trusted_proxies`). The proxy must forward the path of `mcp.resource` and the metadata path `/.well-known/oauth-protected-resource` followed by that path, set `X-Forwarded-Proto`, and append the client's address to `X-Forwarded-For` or replace the field. The host in `Host`, and in `X-Forwarded-Host` if the proxy sends it, must be allowed;
 - register the resource, the scope and a confidential client for introspection at the issuer. The access token of the assistant's client must have `mcp.resource` in its audience;
 - the container needs a way to the issuer, and none to the mail peers or the database.
 

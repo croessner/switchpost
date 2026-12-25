@@ -144,7 +144,7 @@ func Run(ctx context.Context, o Options) error {
 func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 	// One request's time from its first byte: longer than a tool call may take,
 	// since an expired read deadline would end the call.
-	whole := headerTimeout + s.service.OAuth.Timeout.Std() + slotWait + s.service.Limits.Timeout.Std() + writeMargin
+	whole := headerTimeout + s.service.OAuth.Timeout.Std() + 2*slotWait + s.service.Limits.Timeout.Std() + writeMargin
 
 	var running sync.WaitGroup
 

@@ -94,7 +94,7 @@ var thirdParty = map[string][]string{
 	// OTLP export encodes its Protobuf by hand (M4.5 WP-4d).
 	"internal/metrics/otlp": {"google.golang.org/protobuf/encoding/protowire"},
 	// The MCP endpoint (M19).
-	"internal/mcpserver": {"github.com/modelcontextprotocol/go-sdk/auth", "github.com/modelcontextprotocol/go-sdk/mcp"},
+	"internal/mcpserver": {"github.com/modelcontextprotocol/go-sdk/auth", "github.com/modelcontextprotocol/go-sdk/jsonrpc", "github.com/modelcontextprotocol/go-sdk/mcp"},
 	"internal/nauthilus": {
 		"google.golang.org/grpc", "google.golang.org/grpc/backoff", "google.golang.org/grpc/codes", "google.golang.org/grpc/credentials", "google.golang.org/grpc/grpclog", "google.golang.org/grpc/keepalive",
 		"google.golang.org/grpc/metadata", "google.golang.org/grpc/status", "google.golang.org/protobuf/proto",

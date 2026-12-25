@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/url"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -60,8 +61,8 @@ func validateMCPTransport(c *Config, svc MCPService, sp Path, fail func(Code, Pa
 		fail(CodeUnknownReference, at, "the name of a tls.profiles entry")
 	case len(p.Certificates) == 0:
 		fail(CodeConflict, at, "a profile with a server certificate")
-	case p.ClientCRLFile != "":
-		fail(CodeValueNotImplemented, at, "a profile without tls.client_crl_file; only SMTP listeners check CRLs")
+	case p.ClientCRLFile != "" || !slices.Contains([]string{"none", "require_and_verify"}, p.ClientAuth):
+		fail(CodeValueNotImplemented, at, "a profile with tls.client_auth none or require_and_verify and no tls.client_crl_file; only SMTP listeners do more")
 	}
 
 	for i, h := range svc.AllowedHosts {
@@ -75,6 +76,16 @@ func validateMCPTransport(c *Config, svc MCPService, sp Path, fail func(Code, Pa
 			fail(CodeInvalidValue, sp.Child("mcp.allowed_origins").Index(i), "an origin such as https://app.example.org, without a path")
 		}
 	}
+}
+
+// mcpRoute reports whether the path can be a route beside the metadata, which
+// stands under /.well-known (RFC 8615).
+func mcpRoute(p string) bool {
+	if p == "" || p == "/" {
+		return true
+	}
+
+	return strings.Trim(p, mcpPathChars) == "" && !strings.Contains(p, "//") && path.Clean(p) == strings.TrimSuffix(p, "/") && !strings.HasPrefix(p+"/", "/.well-known/")
 }
 
 func validateMCPOAuth(c *Config, o MCPOAuth, op Path, fail func(Code, Path, string, ...Source)) {
@@ -94,8 +105,8 @@ func validateMCPOAuth(c *Config, o MCPOAuth, op Path, fail func(Code, Path, stri
 		}
 	}
 
-	if u, err := url.Parse(o.Resource); err == nil && (u.RawQuery != "" || u.ForceQuery || u.RawPath != "" || strings.Trim(u.Path, mcpPathChars) != "") {
-		fail(CodeInvalidValue, op.Child("mcp.resource"), "a URL without a query, with a path of letters, digits and -._~/")
+	if u, err := url.Parse(o.Resource); err == nil && (u.RawQuery != "" || u.ForceQuery || u.RawPath != "" || !mcpRoute(u.Path)) {
+		fail(CodeInvalidValue, op.Child("mcp.resource"), "a URL without a query, with a path of letters, digits and -._~/ in its shortest form and outside /.well-known")
 	}
 
 	validateMCPAdmitted(o, op, fail)

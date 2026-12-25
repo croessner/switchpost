@@ -40,15 +40,15 @@ func (s *Server) inspect(r *http.Request) *refusal {
 	return nil
 }
 
-// defect says why a body is refused, or nothing. The SDK answers what is no JSON
-// object.
+// defect says why a body is refused, or nothing.
 func defect(h http.Header, b []byte) string {
 	if len(b) > 0 && b[0] == '[' {
 		return "batch_not_supported"
 	}
 
+	// The SDK would read the first value and ignore what follows it.
 	if !json.Valid(b) || b[0] != '{' {
-		return ""
+		return "invalid_json"
 	}
 
 	if repeats(b) {
@@ -58,6 +58,11 @@ func defect(h http.Header, b []byte) string {
 	method, tool, ok := asked(b)
 	if !ok {
 		return "ambiguous_message"
+	}
+
+	// Without the field the SDK assumes a version that is not served here.
+	if method != "initialize" && h.Get("MCP-Protocol-Version") == "" {
+		return "protocol_version_missing"
 	}
 
 	if v := h.Get("Mcp-Method"); v != "" && v != method {
@@ -79,7 +84,15 @@ func asked(b []byte) (method, tool string, ok bool) {
 	}
 
 	raw, given := message["params"]
-	if !given || method != "tools/call" {
+	if !given {
+		return method, "", true
+	}
+
+	if raw[0] != '{' {
+		return "", "", false
+	}
+
+	if method != "tools/call" {
 		return method, "", true
 	}
 
