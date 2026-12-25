@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+**Fixes**
+
+- With `queue.shared: true`, two queue processes that deleted released message content at the same time could block each other until PostgreSQL ended one of the transactions (`SQLSTATE 40P01`). Nothing was lost, but the interrupted step, which could also be the start of a delivery, had to be repeated. A process now leaves content that another one is deleting to that one.
+
 ## 0.2.1, December 25, 2026
 
 **Changes**

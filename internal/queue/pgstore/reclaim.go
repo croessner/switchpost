@@ -41,6 +41,10 @@ func (s *Store) mark(ctx context.Context, tx pgx.Tx, qid, kind string) error {
 // and reports whether more remain. The batch, the counters and the
 // pending bytes change in one transaction, so a crash or a lost commit
 // reply leaves them exact; a mark goes with its last block.
+//
+// From the first mark on the transaction holds the counters. It never waits for
+// a further mark then, because the manager that holds one may be waiting for the
+// counters: such a mark is that manager's work and does not count as remaining.
 func (s *Store) Reclaim(ctx context.Context) (bool, error) {
 	var more bool
 
@@ -48,7 +52,7 @@ func (s *Store) Reclaim(ctx context.Context) (bool, error) {
 		for budget := s.cfg.Tuning.ReclaimBatchBytes; budget > 0; {
 			var qid, kind string
 
-			err := tx.QueryRow(ctx, `SELECT qid, kind FROM sp_deletion WHERE namespace = $1 ORDER BY marked_at, qid LIMIT 1 FOR UPDATE`,
+			err := tx.QueryRow(ctx, `SELECT qid, kind FROM sp_deletion WHERE namespace = $1 ORDER BY marked_at, qid LIMIT 1 FOR UPDATE SKIP LOCKED`,
 				s.cfg.Namespace).Scan(&qid, &kind)
 			if errors.Is(err, pgx.ErrNoRows) {
 				more = false

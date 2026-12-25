@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/croessner/switchpost/internal/clock"
 	"github.com/croessner/switchpost/internal/queue"
 )
@@ -276,6 +278,69 @@ func TestSharedManagersRace(t *testing.T) {
 
 	if len(r.count) != jobs*rcpts || r.most > limit {
 		t.Errorf("%d recipients of %d done, at most %d leases at once", len(r.count), jobs*rcpts, r.most)
+	}
+}
+
+// TestSharedReclaim: a batch leaves a mark that another manager holds. It has
+// locked the counters by then, so waiting for the mark could end in a deadlock.
+func TestSharedReclaim(t *testing.T) {
+	s := managers(t, 2, nil)
+
+	for range 2 {
+		published(t, s[0])
+	}
+
+	ctx := t.Context()
+
+	// Two small marks, which one batch would take together.
+	err := s[0].inTx(ctx, "test marks", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO sp_deletion (namespace, qid, kind, marked_at, pending)
+			SELECT namespace, qid, 'content', row_number() OVER (ORDER BY qid), len FROM sp_job WHERE namespace = $1`, s[0].cfg.Namespace)
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = s[1].inTx(ctx, "test hold", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM sp_deletion WHERE namespace = $1 AND marked_at = 2 FOR UPDATE", s[1].cfg.Namespace); err != nil {
+			return err
+		}
+
+		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		more, err := s[0].Reclaim(wait)
+		if err != nil {
+			t.Errorf("a batch beside a held mark: %v", err)
+		}
+
+		if more {
+			t.Error("a batch asks to go on at once, with only a held mark left")
+		}
+
+		var left []int64
+		if err := tx.QueryRow(ctx, "SELECT array_agg(marked_at) FROM sp_deletion WHERE namespace = $1", s[1].cfg.Namespace).Scan(&left); err != nil {
+			return err
+		}
+
+		if len(left) != 1 || left[0] != 2 {
+			t.Errorf("marks left: %v, want the held one", left)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if more, err := s[1].Reclaim(ctx); err != nil || more {
+		t.Fatalf("the released mark: more %v, %v", more, err)
+	}
+
+	if _, b, _ := counters(t, s[0]); b != 0 {
+		t.Errorf("%d bytes left", b)
 	}
 }
 
