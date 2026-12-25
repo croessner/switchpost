@@ -220,6 +220,7 @@ The separation of the programs is confirmed. The names and the specific division
 | `switchpost-lua` | Execution of activated scripts | Only authorized stage data and limited helper calls of its own instance. No general service access |
 | `switchpost-tlsrpt` | Merge partial aggregates and send reports | Only assigned report identities, aggregates and report transports. No access to the mail queue |
 | `switchpost-lookup` | Optional Socketmap server for directory maps | Only its maps' database roles and fixed queries, read-only sessions. No access to the mail queue |
+| `switchpost-mcp` | Optional read-only MCP endpoint for diagnosis | Only the management API of its instances with the permission `inspect`. No access to queue storage, messages, mail protocols or credentials other than its own |
 
 The local and remote interfaces check the identity of the calling process, its role, instance and allowed operation. The common configuration structure must not make foreign keys or credentials accessible to any role. Each role only receives its required view and resources. The queue manager confirms the durable acceptance via the response to Cleanup and reception. A successful handoff to the next process alone is not sufficient for the final SMTP-250.
 
@@ -253,7 +254,7 @@ Every fixed SwitchPost field belongs to a module. Use one canonical spelling in 
 | `cleanup`, `queue`, `postgresql`, `redis` | Preparation, queue and profiles of the storage providers |
 | `forwarding`, `canonical`, `bcc` | Scoped forwarding, address rewriting and automatic blind copies |
 | `lua` | Instance-scoped script bindings, typed parameters, grants, worker limits and call sites |
-| `admin`, `jmap` | Administrative access and JMAP submission |
+| `admin`, `mcp`, `jmap` | Administrative access, the read-only MCP endpoint and JMAP submission |
 | `policy`, `hooks` | Policy services and MTA Hook registrations |
 | `dns`, `tlsrpt` | Resolver configuration and TLS reporting |
 | `logging`, `prometheus`, `otel`, `metrics` | Operational log, metrics and telemetry |
@@ -2856,6 +2857,33 @@ The [documentation entry](docs/README.md) grows with the functions. Changes to b
 
 **Implementation status (M16, December 23, 2026).** Every role serves one management API with the same steps for its configuration (`internal/manage`), and the queue manager passes them on for remote operators. `switchpost-receive admin decisions` reads what a session decided from the records of the last sessions, `admin map` asks an active map, and `switchpost-receive simulate` runs the session's own code over a described transaction; services outside answer from a file, and a missing answer leaves the step undefined. The way out is `switchpost-deliver route preview`, the report `switchpost-queue dsn preview`; the content rules of cleanup are not simulated. `TestDecisions` compares a live decision with its simulation. Requests and attempts are logged in full (`TestRequestLog`, `TestAttemptLog`), with every time in the unit `logging.timing_unit` names. `switchpost-rollout` brings a signed configuration to several nodes or to none (`TestRollout`: two instances, one of which loses a role during the rollout). Changes a role builds once at its start still need a restart and refuse the preparation, so the draining and fencing of incompatible transitions stays with the operator.
 
+### Read-only MCP endpoint
+
+An AI assistant can help an operator to find out what happened to a message. It needs the same evidence as the operator, and it must not get more rights than reading. The optional program `switchpost-mcp` offers the read operations of the management API as tools of the [Model Context Protocol](https://modelcontextprotocol.io/specification/) (MCP) over HTTP. Mail never depends on it.
+
+**One source of truth.** The endpoint is an ordinary client of the management API. It has no operation of its own on queue, history, maps or configuration, and it builds the tools from the [contract](docs/api/admin-v1.yaml): each `GET` operation with the permission `inspect` is a tool with the contract's text and parameters. `instances_list` is the only addition; it collects the status of all roles. A new read operation of the contract without a tool fails a test. Operations that pass a request on to another role are left out, because the endpoint reaches every role itself.
+
+**Two independent bounds on rights.** The role's socket identifies the endpoint by its user ID and grants what `admin.roles` gives that user, which is `inspect` and nothing more. So a fault in the endpoint cannot hold, release or cancel a job or activate a configuration. The endpoint in turn decides which person may ask about which instance. An instance that a person may not see gets the same answer as one that does not exist.
+
+**Instances.** One process serves the instances in `mcp.instances`, each by its runtime directory and the user IDs that must serve its sockets. They may belong to different configuration files. Every request names its instance, and a role refuses one meant for another.
+
+**Authorization.** The endpoint is an OAuth 2.0 protected resource. A client finds the issuer through the resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html)), which the challenge of an answer 401 names. The endpoint asks the issuer about every token ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html)), so a revocation takes effect with the next request, and checks the result again itself:
+
+- the issuer is the configured one, and the token has not expired;
+- the token was issued to a client in `mcp.clients` for a user. A client's own token is refused;
+- its audience is that client and this resource, and nothing else ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html)). A token for another service does not work here, and one that would also work elsewhere is not accepted;
+- it has one of the scopes, and `mcp.principals` names the person or one of their groups.
+
+An issuer that does not answer leads to 503, never to access. The endpoint keeps no token and passes none on. Tokens travel over TLS only: the listener has a certificate, or it answers only the reverse proxies in `mcp.trusted_proxies` that end TLS. It checks the host and refuses requests from web pages of other origins, which protects against DNS rebinding.
+
+**Untrusted content.** Senders choose addresses, host names and replies that end up in results, and could write instructions for the assistant into them. The endpoint says in its instructions and in every tool that results are data. That is advice to a model and no protection; the protection is that no tool can change anything. Message content is never available, as in the management API.
+
+**Limits.** Requests are bounded in number (altogether and per person), size, nesting and time, and results in size. A result that is too large is refused with a hint and never cut, so that nobody takes a part for the whole. Invalid tokens are counted per client address. At each management socket the endpoint uses at most half of the places, so the operator's commands always get through. A request body that two JSON readers could understand differently is refused before the protocol library sees it.
+
+**Evidence.** Every tool call and every refusal leaves a record with person, address, tool, instance and result, at a level no `logging.level` filters. It holds no token, argument or result. Counters and a histogram per tool follow the [telemetry contract](docs/telemetry.md), and a call can be traced.
+
+**Implementation status (M19, December 25, 2026).** `internal/mcpserver` implements the endpoint for the protocol versions 2026-07-28, 2025-11-25 and 2025-06-18 with the official Go SDK, which importcheck confines to this package. Sessions, server-sent streams, prompts and resources are not offered, because no tool needs them. The configuration is [`mcp.service`](docs/configuration.md).
+
 ### Horizontal scaling
 
 A load balancer distributes new sessions across stateless receiving nodes. Each SMTP session stays on its original node. RedisQueueStore uses the stable job ID to distribute messages across logical queue partitions. All recipients of a message initially stay together. Sending nodes fetch due recipients in bounded batches. Additional nodes pick up available work only if their egress identity permits it, without scanning the entire queue.
@@ -2956,6 +2984,15 @@ For every checkpoint, keep configuration, diagrams, accessible descriptions and 
 2. **Rules and submission.** Check every phase with hit, miss and service outage. A foreign relay address remains blocked despite a positive policy response. In case of Nauthilus failure there is no successful login.
 3. **Compatibility and outbound delivery control.** Check socketmap and local map with the same functional cases. Test policy service, milter and all nine hook phases against reference dialogues. A signature from the first attempt must not accumulate during the retry. A TLS-required destination remains pending in case of failed verification.
 4. **Multi-instance operation and failover.** Operate two instances with identical local queue IDs and different rules. Accesses via foreign sockets must fail. In case of a full queue of one instance the other must continue delivery. Afterwards check real, cleaned submission and delivery cases against the functionally expected results.
+
+### Acceptance tests for the MCP endpoint
+
+- For every read operation of the management contract there is a tool that asks the right role with correctly escaped arguments, and there is none for any other operation (`TestToolsCoverContract`, `TestTools`).
+- Refuse a token with a wrong issuer, client, audience or time, a client's own token, and one without scope or grant. Answer an outage of the issuer with 503 (`TestTokens`, `TestBearerField`, `TestIssuerOutage`, `TestIntrospection`).
+- Hide an instance the person may not see as if it did not exist (`TestInstanceGrants`). Neither the client nor the log learns more than intended: no path, token, argument or result (`TestToolRefusals`, `TestMCPEndpoint`).
+- Refuse plain HTTP, spoofed forwarding fields, foreign hosts and origins, ambiguous bodies and requests beyond the limits (`TestGuard`, `TestBodies`, `TestGate`, `TestFailedTokens`, `TestResponseLimit`).
+- Report a role that hangs or does not run while the other roles still answer (`TestTimeout`, `TestOverview`).
+- With a running mail system, follow a deferred message through the tools, rotate the client secret with SIGHUP and stop a role. Killing the endpoint does not affect the mail (`TestMCPEndpoint`).
 
 ### End-to-end Docker tests under `contrib/`
 

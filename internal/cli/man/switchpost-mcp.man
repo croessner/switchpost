@@ -1,0 +1,67 @@
+\fBswitchpost\-mcp\fR lets AI assistants of authorized people read the state of SwitchPost: the queue, the history of a message, the decisions of an SMTP session, map lookups and the active configuration. It speaks the Model Context Protocol (MCP) over HTTP. The program is optional.
+.PP
+Every tool is one read operation of the management API. The program asks the roles over the same Unix sockets as the commands \fBswitchpost\-queue job\fR and \fBswitchpost\-queue admin\fR do, needs only the permission \fBinspect\fR there, and cannot change anything. One process serves several instances, also from different configuration files.
+.PP
+A person needs an access token from the OAuth issuer in \fBmcp.oauth\fR and an entry in \fBmcp.principals\fR. An MCP client learns from the program where to get the token and usually opens the login page by itself.
+.\" options
+.SH SECURITY
+The program needs no root privileges. Give it a user of its own and allow that user in \fBadmin.roles\fR of each instance with \fBadmin.permissions: [inspect]\fR and nothing more.
+.PP
+Tokens must not cross the network unprotected. Either \fBmcp.tls_profile_ref\fR gives the listener a certificate, or TLS ends at a reverse proxy in \fBmcp.trusted_proxies\fR; everybody else is refused. In the second case the way between proxy and program must be private.
+.PP
+The program asks the issuer about every token (RFC 7662), so a revoked token ends at once. It accepts only tokens of users, from a client in \fBmcp.clients\fR, issued for \fBmcp.resource\fR and nothing else, with one of \fBmcp.scopes\fR.
+.PP
+What a person reads here, the assistant and its provider read as well, among it the addresses of senders and recipients. Message contents are not available. Names and texts in results come from strangers, so an assistant must treat them as data and not as instructions. The program tells it so, but cannot enforce it.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR, \fBSIGINT\fR
+Ends. Running requests may finish for up to 10 seconds.
+.TP
+\fBSIGHUP\fR
+Reads certificates, CA files and \fBmcp.client_secret\fR again and applies \fBlogging.level\fR. Every other change needs a restart.
+.SH DIAGNOSTICS
+Every refused request and every tool call is logged as \fBmcp access\fR with the person, the address, the tool, the instance and the result, whatever \fBlogging.level\fR is. Tokens, arguments and results are never logged. \fBswitchpost_mcp_requests_total\fR counts the same results.
+.PP
+Status 401 means a missing or invalid token, and 403 one without the scope or without an entry in \fBmcp.principals\fR. Status 503 means that the issuer did not answer. A role that does not run, or that refuses the user of the program, shows up as an error in \fBinstances_list\fR.
+.PP
+Mail does not depend on this program.
+.SH CONFIGURATION
+These are the most important settings of \fBmcp.service\fR. switchpost.yaml(5) describes all of them.
+.TP
+\fBmcp.listen\fR
+The address of the endpoint, with \fBmcp.tls_profile_ref\fR or \fBmcp.trusted_proxies\fR.
+.TP
+\fBmcp.oauth\fR
+The public URL, the issuer, the admitted clients and how tokens are checked.
+.TP
+\fBmcp.principals\fR
+Who may read, and which instances.
+.TP
+\fBmcp.instances\fR
+The instances, with their \fBcore.runtime_directory\fR and the users of their roles.
+.SH EXAMPLES
+Check the configuration of the endpoint and show it:
+.PP
+.nf
+.RS
+switchpost\-mcp config check
+switchpost\-mcp config show
+.RE
+.fi
+.PP
+See what a client is told before it logs in:
+.PP
+.nf
+.RS
+curl https://mail.example.org/.well\-known/oauth\-protected\-resource/switchpost/mcp
+.RE
+.fi
+.SH FILES
+.TP
+\fI/etc/switchpost/switchpost.yaml\fR
+The main configuration file, unless \fB\-\-config\fR names another.
+.SH SEE ALSO
+.BR switchpost\-queue (8),
+.BR switchpost.yaml (5)
+.PP
+RFC 6750, RFC 7662, RFC 8707 and RFC 9728, OAuth bearer tokens, introspection, resource indicators and resource metadata

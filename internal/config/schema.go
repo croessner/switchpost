@@ -101,7 +101,7 @@ const defaultMaxLen = 1024
 var knownModules = map[string]bool{
 	"admin": true, "bcc": true, "canonical": true, "cleanup": true, "core": true,
 	"dkim2": true, "dns": true, "dsn": true, "forwarding": true, "grpc": true, "hooks": true,
-	"jmap": true, "logging": true, "lookup": true, "lua": true, "metrics": true,
+	"jmap": true, "logging": true, "lookup": true, "lua": true, "mcp": true, "metrics": true,
 	"milter": true, "nauthilus": true, "otel": true, "policy": true,
 	"ldap": true, "mysql": true, "postgresql": true, "prometheus": true, "queue": true, "redis": true,
 	"routing": true, "smtp": true, "smtpd": true, "tls": true, "tlsrpt": true,
@@ -109,7 +109,7 @@ var knownModules = map[string]bool{
 
 var reloadClasses = []string{"restart", "next_session", "next_transaction", "next_attempt"}
 
-var roles = []string{"receive", "cleanup", "queue", "deliver", "tlsrpt", "lookup"}
+var roles = []string{"receive", "cleanup", "queue", "deliver", "tlsrpt", "lookup", "mcp"}
 
 // buildSpec derives the schema of a model type. It panics on an invalid
 // tag: the schema is fixed at build time and covered by tests.

@@ -549,6 +549,11 @@ admin.roles:
     admin.permissions: [inspect]
     admin.users: ["2001"]
     admin.instances: [ingress]
+  # The user of switchpost-mcp, which only reads (mcp.service below).
+  mcp:
+    admin.permissions: [inspect]
+    admin.users: ["2507"]
+    admin.instances: [ingress]
 
 # Local scrape (M4.5 WP-4). Each role process serves its own registry on the listener its instance
 # names under prometheus.listeners (below); these settings are shared. A scrape reads counters and
@@ -634,6 +639,45 @@ tlsrpt.service:
   # Foreign reports about the domains of tlsrpt.receive_domains, open to the Internet.
   tlsrpt.receive_listen: "[2001:db8::25]:443"
   tlsrpt.receive_tls_profile_ref: public-mail
+
+# The read-only MCP endpoint (switchpost-mcp, M19). An AI assistant of an authorized person reads
+# queue, history, decisions and configuration state here, with a token of the issuer below. admin.roles
+# of every instance it asks must give its user admin.permissions: [inspect], and nothing more.
+mcp.service:
+  mcp.listen: "127.0.0.1:9097"
+  mcp.metrics_listen: "127.0.0.1:9469"
+  # TLS ends at this reverse proxy. mcp.tls_profile_ref lets the listener speak TLS itself.
+  mcp.trusted_proxies: ["127.0.0.1/32"]
+  mcp.oauth:
+    mcp.resource: "https://mail.example.org/switchpost/mcp"
+    mcp.issuer: "https://login.example.org"
+    mcp.scopes: ["switchpost:inspect"]
+    mcp.clients: ["mail-support-cli"]
+    mcp.introspection_url: "https://login.example.org/oidc/introspect"
+    mcp.tls_profile_ref: service-client
+    mcp.client_id: "switchpost-mcp"
+    mcp.client_secret: "${file:/run/secrets/switchpost-mcp-client-secret}"
+    mcp.timeout: "5s"
+    mcp.principal_claim: sub
+    mcp.groups_claim: groups
+  mcp.principals:
+    - mcp.group: "mail-operators"
+    - mcp.identity: "anna"
+      mcp.instances: [ingress]
+  mcp.limits:
+    mcp.timeout: "15s"
+    mcp.max_concurrent: 8
+    mcp.max_concurrent_per_principal: 2
+    mcp.max_request_bytes: 65536
+    mcp.max_response_bytes: 1048576
+    mcp.failed_auth_per_minute: 30
+  mcp.instances:
+    ingress:
+      mcp.runtime_directory: "/run/switchpost/ingress"
+      mcp.receive_uid: 2501
+      mcp.cleanup_uid: 2502
+      mcp.queue_uid: 2503
+      mcp.deliver_uid: 2504
 
 # Instances below own separate queues, namespaces, credentials and policy contexts.
 core.instances:

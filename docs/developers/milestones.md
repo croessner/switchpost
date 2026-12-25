@@ -2,7 +2,7 @@
 
 [Architecture and build order](../../ARCHITECTURE.md#proposed-development-milestones) · [UML guide](README.md) · [Configuration fixture](../switchpost.full.yaml) · [Release gates](../../ARCHITECTURE.md#9-implementation-decisions-and-release-gates)
 
-**Status:** M1 to M18 are complete. M5 is repeated for every deployment: the boxes state what was done for release 0.1.1, the records themselves are kept by the operator, not here. Check a box only when its evidence is available for the revision being reviewed. Gate numbers refer to section 9 of the architecture. A gate appears at its first planned review and must be revisited when its dependencies change.
+**Status:** M1 to M19 are complete. M5 is repeated for every deployment: the boxes state what was done for release 0.1.1, the records themselves are kept by the operator, not here. Check a box only when its evidence is available for the revision being reviewed. Gate numbers refer to section 9 of the architecture. A gate appears at its first planned review and must be revisited when its dependencies change.
 
 | Checkpoint | Depends on | First review of architecture gates | Main decision |
 |---|---|---|---|
@@ -215,3 +215,16 @@ Added on 2026-12-22 from an inventory of the architecture, the configuration fix
 - [x] **M18.2** A repository check that every documented setting the loader refuses names an open checkpoint or a recorded deferral, so that no deferral is lost. Build it early, with M10, and finish here with recorded deferrals only. *Done on 2026-12-23: `TestMasterExample` compiles the master example whole and checks that the loader knows every commented key but the recorded deferred ones.*
 
 **Exit evidence.** The comparison table with architecture section, code and test per item, no refused documented setting left outside a recorded deferral, and no open item.
+
+## M19 Read-only MCP endpoint
+
+**Walkthrough:** [Architecture](../../ARCHITECTURE.md#read-only-mcp-endpoint) · [Management API](../api/admin-v1.yaml) · [Configuration](../configuration.md) · [Deployment](../deployment.md)
+
+Added on 2026-12-25. An AI assistant of an authorized person reads queue, history, decisions and configuration state. Off by default, and no mail role knows it.
+
+- [x] **M19.1** Architecture and configuration: the program `switchpost-mcp` with its own user and view, `mcp.service` with its load checks, and the import boundary that leaves it nothing but the management client. *Tests: `TestMCPService`, `tools/importcheck`.*
+- [x] **M19.2** Transport and authorization: TLS at the listener or a trusted proxy, host and origin checks, resource metadata, introspection of every token with an independent check of its claims, grants per person, group and instance. *Tests: `TestGuard`, `TestTokens`, `TestBearerField`, `TestIssuerOutage`, `TestMetadata`, `TestInstanceGrants`.*
+- [x] **M19.3** Tools from the management contract, with limits, access records, metrics and traces. *Tests: `TestToolsCoverContract`, `TestTools`, `TestToolRefusals`, `TestBodies`, `TestResponseLimit`, `TestTimeout`, `TestClient`.*
+- [x] **M19.4** Operation: manual page, container user, reload of certificates and secret, and a run against a real mail system. *Test: `TestMCPEndpoint`.*
+
+**Exit evidence.** Every read operation through a real client, each refusal without access to a role, an outage of the issuer and of a role, and mail that goes on when the endpoint is killed.

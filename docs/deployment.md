@@ -18,6 +18,7 @@ The image defines one user per program in the instance group `switchpost` (2000)
 | `switchpost-deliver` | `sp-deliver` | 2004 |
 | `switchpost-lookup` | `sp-lookup` | 2005 |
 | `switchpost-tlsrpt` | `sp-tlsrpt` | 2006 |
+| `switchpost-mcp` | `sp-mcp` | 2007 |
 
 `switchpost-map` builds local maps and is no role: run it as the user who owns the map directory. `switchpost-rollout` signs configurations and brings them to several nodes; it runs on an operator's host with the signing key, which no node needs. The default user is `nobody`. A deployment sets each container's user explicitly.
 
@@ -37,6 +38,18 @@ Each role of an instance runs in a container of its own, as its own user, with t
 **Networks.** The queue and cleanup containers need no network (`network_mode: none`). Receive needs its listeners. Deliver needs its next hops. Docker lets an unprivileged user bind ports below 1024 inside a container's own network namespace; with the host's network, the container needs `CAP_NET_BIND_SERVICE` instead. Receive answers on every address it binds, so a listener reachable from other hosts gets TLS (the configuration check warns otherwise).
 
 **Mounts.** Mount everything the configuration names read-only into the container of the role that uses it: certificates and keys into receive and deliver, maps and scripts where the configuration refers to them, Milter and policy sockets into receive. A role reads nothing outside its configuration.
+
+## MCP endpoint
+
+`switchpost-mcp` is optional and lets AI assistants of authorized people read the state of the instances ([architecture](../ARCHITECTURE.md#read-only-mcp-endpoint)). One container serves all instances of a host:
+
+- mount the runtime directory of each instance read-only and name it in `mcp.instances` with the UIDs above, for example `mcp.receive_uid: 2001`. The container's user needs the instance group (2000) to open the sockets;
+- give UID 2007 a role of its own in the `admin.roles` of each instance, with `admin.permissions: [inspect]` only. The roles read this at their start;
+- let TLS end at the container itself (`mcp.tls_profile_ref`) or at a reverse proxy (`mcp.trusted_proxies`). The proxy must forward the path of `mcp.resource` and the metadata path `/.well-known/oauth-protected-resource` followed by that path, set `X-Forwarded-Proto`, and append the client's address to `X-Forwarded-For` or replace the field;
+- register the resource, the scope and a confidential client for introspection at the issuer. The access token of the assistant's client must have `mcp.resource` in its audience;
+- the container needs a way to the issuer, and none to the mail peers or the database.
+
+Without `mcp.service` in the configuration the program refuses to start. Stopping it has no effect on mail.
 
 ## PostgreSQL queue store
 

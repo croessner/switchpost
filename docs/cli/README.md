@@ -8,4 +8,5 @@ Each role program prints its command reference from its own command tree; `make 
 - [switchpost-deliver](switchpost-deliver.md)
 - [switchpost-tlsrpt](switchpost-tlsrpt.md)
 - [switchpost-lookup](switchpost-lookup.md)
+- [switchpost-mcp](switchpost-mcp.md)
 - [switchpost-map](switchpost-map.md)

@@ -162,6 +162,43 @@ tlsrpt.receive_listen: The address on which reports of others are taken. Unlike 
 tlsrpt.receive_tls_profile_ref: The TLS profile with the certificate for tlsrpt.receive_listen.
 tlsrpt.organization_ref: The organization that gets the TLS findings of this instance. Without it none are recorded.
 
+mcp.service: The MCP endpoint, through which AI assistants of authorized people may read the state of the instances, see switchpost-mcp(8).
+mcp.listen: The address on which the endpoint takes requests. Without it there is no service.
+mcp.metrics_listen: The address on which the endpoint serves its metrics.
+mcp.tls_profile_ref: The TLS profile with the certificate of the listener. Without it the listener speaks plain HTTP and serves only mcp.trusted_proxies.
+mcp.trusted_proxies: The networks of the reverse proxies in front of the endpoint. Their X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host fields are believed, so they must replace what a client sent.
+mcp.allowed_hosts: The host names under which the endpoint may be reached. Without it that is the host of mcp.resource.
+mcp.allowed_origins: The web origins whose pages may send requests. Without it any request with an Origin field is refused.
+mcp.oauth: Whose access tokens the endpoint accepts and how it checks them.
+mcp.resource: The public URL of the endpoint. Tokens must be issued for exactly this URL, and its path is the path of the endpoint.
+mcp.issuer: The issuer a token must name. Clients learn from the endpoint that they get their tokens there.
+mcp.scopes: The scopes of which a token must have one. Without it that is switchpost:inspect.
+mcp.clients: The OAuth clients whose users may use the endpoint.
+mcp.introspection_url: The endpoint of the issuer that says whether a token is valid (RFC 7662).
+mcp.oauth/mcp.tls_profile_ref: The TLS profile that verifies the introspection endpoint. Without it the certificate authorities of the system count.
+mcp.client_id: The client as which the endpoint asks the issuer about tokens.
+mcp.client_secret: The secret that belongs to mcp.client_id.
+mcp.oauth/mcp.timeout: How long one question to the issuer may take.
+mcp.principal_claim: The claim that mcp.identity is compared with.
+mcp.groups_claim: The claim that mcp.group is compared with.
+mcp.principals: The people and groups who may use the endpoint. A person whom several entries name may see the instances of all of them.
+mcp.identity: One person, as the claim mcp.principal_claim names them.
+mcp.group: Everybody in this group. An entry has either a person or a group.
+mcp.principals/mcp.instances: The instances these people may see. Without it all.
+mcp.limits: Bounds on the use of the endpoint.
+mcp.timeout: How long one tool call may take.
+mcp.max_concurrent: How many requests the endpoint works on at once.
+mcp.max_concurrent_per_principal: How many of them may come from one person.
+mcp.max_request_bytes: The largest request.
+mcp.max_response_bytes: The largest result of a tool, counted with the text copy that MCP asks for. A larger one is refused with a hint to ask for less.
+mcp.failed_auth_per_minute: How many invalid tokens one client address may send in a minute before it has to wait.
+mcp.instances: The instances the endpoint asks, by their name in core.instances of their own configuration. They may come from different configuration files.
+mcp.runtime_directory: The core.runtime_directory of the instance, where the management sockets are.
+mcp.receive_uid: The user ID that must serve the management socket of receive; the endpoint refuses to talk to another. -1 stands for its own user.
+mcp.cleanup_uid: The same for cleanup.
+mcp.queue_uid: The same for the queue manager.
+mcp.deliver_uid: The same for deliver.
+
 dsn.templates: Named texts for generated reports.
 dsn.failure: The text of failure reports.
 dsn.delay: The text of delay notices.

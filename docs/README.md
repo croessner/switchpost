@@ -56,6 +56,7 @@ Assume successful authorization and neutral dynamic results unless stated otherw
 - [Configuration changes and Lua API v1](reload-lua.md) explains when a reload suffices, how work drains and which permissions and limits apply to optional scripts.
 - [Lookup results per consumer](lookup.md) fixes, for each map consumer, the keys, the value syntax and the reply for hit, miss, empty value, malformed reply and outage.
 - [SMTP replies, delivery reports and DNS](status.md) covers intermediate replies, rejection reasons, optional footers and how relay failures translate into retries and DSNs.
+- [Read-only MCP endpoint](../ARCHITECTURE.md#read-only-mcp-endpoint) explains how AI assistants of authorized people read the state of the instances, and what keeps them from doing more.
 - [Timing, Prometheus and OpenTelemetry](telemetry.md) uses Q17 to distinguish waiting from active delivery and describes metrics, export profiles and failure tests.
 
 ## Operational decisions

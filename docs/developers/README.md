@@ -154,7 +154,7 @@ Apply the reporting contract per recipient. Check NOTIFY, NEVER, return path, di
 
 [Open SVG](uml/10-deployment.svg) · [PlantUML source](uml/10-deployment.puml) · [Architecture contract](../../ARCHITECTURE.md#separate-programs-and-access-rights)
 
-This deployment example uses distinct submission and egress queues. A local file spool has one writer. Replicas of a shared queue coordinate only through its queue service and authorized store. Other instances have independent credentials. Repeated roles denote separate processes with bounded local worker capacity.
+This deployment example uses distinct submission and egress queues. A local file spool has one writer. Replicas of a shared queue coordinate only through its queue service and authorized store. Other instances have independent credentials. Repeated roles denote separate processes with bounded local worker capacity. The optional MCP endpoint only reads: it asks the management API of the roles, here shown for the queue.
 
 **Acceptance scenario.** Deny queue writes by receive, delivery and script processes. Isolate two equal queue IDs in different instances. Transfer exclusive source IP ownership and durable local rate state before activating a replacement.
 

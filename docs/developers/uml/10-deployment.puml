@@ -65,4 +65,7 @@ component "Internet MX" as remote
 component "TLS report service" as rpt
 ed --> remote : bound source
 ed ..> rpt : aggregates only
+component "MCP endpoint" as mcp
+mcp ..> qs : inspect only
+mcp ..> eq : inspect only
 @enduml

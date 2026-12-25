@@ -61,6 +61,8 @@ const (
 	Store
 	// Config is one change of the active configuration: operation.
 	Config
+	// MCPTool is one tool call of the MCP endpoint: tool.
+	MCPTool
 
 	kinds
 )
@@ -93,6 +95,7 @@ var families = [kinds]family{
 	HookRequest: {"hook_request_seconds", "Time of one HTTP request to an MTA hook.", []string{"registration", "result"}, short, false},
 	Store:       {"queue_store_seconds", "Time of a durable step of the queue store.", []string{"operation", "result"}, short, false},
 	Config:      {"config_change_seconds", "Time to load, check and activate a configuration.", []string{"operation", "result"}, short, false},
+	MCPTool:     {"mcp_tool_seconds", "Time of a tool call of the MCP endpoint.", []string{"tool", "result"}, short, false},
 	API:         {"api_request_seconds", "Time of a management API request.", []string{"operation", "class"}, short, false},
 }
 

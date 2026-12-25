@@ -57,8 +57,9 @@ func build(t *testing.T) string {
 			tags = ""
 		}
 
-		// switchpost-lua is no role: receive starts it next to itself.
-		for _, r := range append(slices.Clone(roles), "lua") {
+		// switchpost-lua and switchpost-mcp are no roles: receive starts the one
+		// next to itself, a test the other.
+		for _, r := range append(slices.Clone(roles), "lua", "mcp") {
 			out, err := exec.Command("go", "build", "-tags", tags, "-o", filepath.Join(binDir, "switchpost-"+r), "github.com/croessner/switchpost/cmd/switchpost-"+r).CombinedOutput()
 			if err != nil {
 				buildErr = fmt.Errorf("build %s: %w: %s", r, err, out)

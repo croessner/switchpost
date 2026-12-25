@@ -93,6 +93,8 @@ var thirdParty = map[string][]string{
 	"internal/clientcreds": {"google.golang.org/grpc/codes", "google.golang.org/grpc/status"},
 	// OTLP export encodes its Protobuf by hand (M4.5 WP-4d).
 	"internal/metrics/otlp": {"google.golang.org/protobuf/encoding/protowire"},
+	// The MCP endpoint (M19).
+	"internal/mcpserver": {"github.com/modelcontextprotocol/go-sdk/auth", "github.com/modelcontextprotocol/go-sdk/mcp"},
 	"internal/nauthilus": {
 		"google.golang.org/grpc", "google.golang.org/grpc/backoff", "google.golang.org/grpc/codes", "google.golang.org/grpc/credentials", "google.golang.org/grpc/grpclog", "google.golang.org/grpc/keepalive",
 		"google.golang.org/grpc/metadata", "google.golang.org/grpc/status", "google.golang.org/protobuf/proto",
@@ -118,12 +120,15 @@ var allowed = map[string][]string{
 	"lua":     {"internal/luaapi", "internal/luavm"},
 	"tlsrpt":  {"internal/pgpool", "internal/dkimsign", "internal/scrape", "internal/timing", "internal/metrics", "internal/tlsrpt", "internal/credfile", "internal/dnsres", "internal/dnssec", "internal/dnsprofile"},
 	"lookup":  {"internal/pgpool", "internal/lookuphelper", "internal/credfile", "internal/ipc"},
+	// Only a client of the management API: neither the queue nor another role's
+	// protocol is within its reach. The map packages come with internal/manage.
+	"mcp":     {"docs/api", "internal/lookup", "internal/lmdb", "internal/cdb", "internal/mapfile", "internal/mcpserver", "internal/manage", "internal/ipc", "internal/credfile", "internal/scrape", "internal/timing", "internal/metrics"},
 	"map":     {"internal/lmdb", "internal/cdb", "internal/mapfile"},
 	"rollout": {"internal/manage", "internal/credfile", "internal/rollout", "internal/ipc", "internal/timing", "internal/metrics", "internal/lookup"},
 }
 
 // roles fixes the report order.
-var roles = []string{"receive", "cleanup", "queue", "deliver", "lua", "tlsrpt", "lookup", "map"}
+var roles = []string{"receive", "cleanup", "queue", "deliver", "lua", "tlsrpt", "lookup", "mcp", "map"}
 
 // goosList are the operating systems whose build constraints are checked.
 var goosList = []string{"linux", "darwin"}

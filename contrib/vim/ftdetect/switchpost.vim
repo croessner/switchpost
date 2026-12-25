@@ -18,7 +18,7 @@ endfunction
 function! s:HasContent() abort
   let l:lines = getline(1, 1000)
 
-  if match(l:lines, '^\%(core\|smtpd\|routing\|cleanup\|tlsrpt\|nauthilus\|milter\|lookup\)\.\h\w*\s*:\%(\s\|$\)') >= 0
+  if match(l:lines, '^\%(core\|smtpd\|routing\|cleanup\|tlsrpt\|nauthilus\|milter\|lookup\|mcp\)\.\h\w*\s*:\%(\s\|$\)') >= 0
     return 1
   endif
 

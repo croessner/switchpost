@@ -30,7 +30,7 @@ ARG VERSION=dev
 # the deployment runs each role as its user, so the roles keep the operating
 # system's separation inside containers too.
 RUN addgroup -g 2000 switchpost \
-	&& for u in receive:2001 cleanup:2002 queue:2003 deliver:2004 lookup:2005 tlsrpt:2006; do \
+	&& for u in receive:2001 cleanup:2002 queue:2003 deliver:2004 lookup:2005 tlsrpt:2006 mcp:2007; do \
 		adduser -D -H -s /sbin/nologin -u "${u#*:}" -G switchpost "sp-${u%%:*}"; \
 	done \
 	&& apk add --no-cache ca-certificates

@@ -103,8 +103,8 @@ type tcpListen struct {
 	path Path
 }
 
-// tcpListens lists the TLS reporting service's, the remote management
-// and every scrape listener.
+// tcpListens lists the TLS reporting service's, the MCP endpoint's, the
+// remote management and every scrape listener.
 func tcpListens(c *Config) []tcpListen {
 	type listen = tcpListen
 
@@ -115,6 +115,14 @@ func tcpListens(c *Config) []tcpListen {
 
 	if c.TLSRPTService.ReceiveListen != "" {
 		list = append(list, listen{c.TLSRPTService.ReceiveListen, Path{"tlsrpt.service", "tlsrpt.receive_listen"}})
+	}
+
+	if c.MCPService.Listen != "" {
+		list = append(list, listen{c.MCPService.Listen, Path{"mcp.service", "mcp.listen"}})
+	}
+
+	if c.MCPService.MetricsListen != "" {
+		list = append(list, listen{c.MCPService.MetricsListen, Path{"mcp.service", "mcp.metrics_listen"}})
 	}
 
 	for _, name := range sortedKeys(c.AdminRemote) {

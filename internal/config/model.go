@@ -19,20 +19,20 @@ type Config struct {
 	ReloadTimeout  Duration `cfg:"core.reload_timeout,min=1s,max=10m,default=30s,reload=next_session,view=receive|cleanup|queue|deliver"`
 	DrainTimeout   Duration `cfg:"core.drain_timeout,min=1s,max=24h,default=5m,reload=next_session,view=receive|cleanup|queue|deliver"`
 
-	LogFormat string `cfg:"logging.format,env,flag=log-format,enum=text|json,default=text,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
-	LogLevel  string `cfg:"logging.level,env,flag=log-level,enum=debug|info|warn|error,default=info,reload=next_session,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
+	LogFormat string `cfg:"logging.format,env,flag=log-format,enum=text|json,default=text,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp"`
+	LogLevel  string `cfg:"logging.level,env,flag=log-level,enum=debug|info|warn|error,default=info,reload=next_session,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp"`
 
 	// LogOutput is where the operational log goes: stderr, stdout, or a
 	// directory with one file per role (M16.4).
-	LogOutput string `cfg:"logging.output,maxlen=1024,default=stderr,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
+	LogOutput string `cfg:"logging.output,maxlen=1024,default=stderr,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp"`
 	// TimingUnit is the unit of the times in it.
-	TimingUnit string `cfg:"logging.timing_unit,enum=us|ms|s,default=us,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup"`
+	TimingUnit string `cfg:"logging.timing_unit,enum=us|ms|s,default=us,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp"`
 
 	// SeriesBudget bounds the time series of a process; Buckets and
 	// QueueBuckets are the histogram boundaries of short operations and of the
 	// time in the queue, in seconds (M16.4).
-	SeriesBudget int64    `cfg:"metrics.series_budget,min=1000,max=1000000,default=10000,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	Buckets      []string `cfg:"metrics.buckets_seconds,format=seconds,maxlen=16,max=20,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	SeriesBudget int64    `cfg:"metrics.series_budget,min=1000,max=1000000,default=10000,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	Buckets      []string `cfg:"metrics.buckets_seconds,format=seconds,maxlen=16,max=20,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
 	QueueBuckets []string `cfg:"metrics.queue_buckets_seconds,format=seconds,maxlen=16,max=20,reload=restart,view=queue"`
 
 	// ConditionSets are the shared lists rules may name; an instance's set
@@ -47,38 +47,38 @@ type Config struct {
 	PostgreSQL map[string]PostgreSQLProfile `cfg:"postgresql.profiles,reload=restart,view=queue|lookup|deliver|tlsrpt"`
 
 	// Prometheus holds the scrape settings every role shares (M4.5 WP-4).
-	Prometheus Prometheus `cfg:"prometheus.scrape,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	Prometheus Prometheus `cfg:"prometheus.scrape,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
 
 	// OTLP export (M4.5 WP-4d, telemetry contract "Configuration
 	// design"): every role pushes its registry over OTLP/HTTP with
 	// Protobuf to otel.endpoint, independent of scraping. Trace and log
 	// export follow in M7.1; otel.traces and otel.logs accept false only.
-	OTelServiceName string            `cfg:"otel.service_name,maxlen=64,default=switchpost,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelResource    map[string]string `cfg:"otel.resource,maxlen=256,max=16,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelMetrics     bool              `cfg:"otel.metrics,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelTraces      bool              `cfg:"otel.traces,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelLogs        bool              `cfg:"otel.logs,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelInterval    Duration          `cfg:"otel.interval,min=1s,max=1h,default=30s,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelServiceName string            `cfg:"otel.service_name,maxlen=64,default=switchpost,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelResource    map[string]string `cfg:"otel.resource,maxlen=256,max=16,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelMetrics     bool              `cfg:"otel.metrics,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelTraces      bool              `cfg:"otel.traces,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelLogs        bool              `cfg:"otel.logs,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelInterval    Duration          `cfg:"otel.interval,min=1s,max=1h,default=30s,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
 	// OTelEndpoint is the collector's full OTLP/HTTP metrics URL, such as
 	// https://collector.example.net:4318/v1/metrics.
-	OTelEndpoint string `cfg:"otel.endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelEndpoint string `cfg:"otel.endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
 	// OTelTracesEndpoint and OTelLogsEndpoint are the signals' own URLs
 	// (M7.1), such as https://collector.example.net:4318/v1/traces.
-	OTelTracesEndpoint string `cfg:"otel.traces_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelLogsEndpoint   string `cfg:"otel.logs_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelTracesEndpoint string `cfg:"otel.traces_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelLogsEndpoint   string `cfg:"otel.logs_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
 	// OTelSampler decides new local traces by OTelSampleRate, a share from
 	// 0 to 1; a trace once sampled stays so in every process and attempt.
-	OTelSampler    string    `cfg:"otel.sampler,enum=parentbased_traceidratio,default=parentbased_traceidratio,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelSampleRate string    `cfg:"otel.sample_rate,format=ratio,maxlen=16,default=0.01,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelBatch      OTelBatch `cfg:"otel.traces_batch,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
-	OTelTLS        OTelTLS   `cfg:"otel.tls,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelSampler    string    `cfg:"otel.sampler,enum=parentbased_traceidratio,default=parentbased_traceidratio,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelSampleRate string    `cfg:"otel.sample_rate,format=ratio,maxlen=16,default=0.01,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelBatch      OTelBatch `cfg:"otel.traces_batch,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelTLS        OTelTLS   `cfg:"otel.tls,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
 	// OTelCredentials is a bearer token sent as Authorization, read again
 	// at every export.
-	OTelCredentials Secret `cfg:"otel.credentials,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt"`
+	OTelCredentials Secret `cfg:"otel.credentials,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
 
 	// TLS holds the named TLS profiles; listeners reference them (M3.1:
 	// server profiles of the receive role).
-	TLS map[string]TLSProfile `cfg:"tls.profiles,reload=restart,view=receive|deliver|tlsrpt|queue|lookup"`
+	TLS map[string]TLSProfile `cfg:"tls.profiles,reload=restart,view=receive|deliver|tlsrpt|queue|lookup|mcp"`
 	// LDAP, MySQL and Redis are the directories of the lookup helper
 	// (M10.5); no other role sees them.
 	LDAP  map[string]LDAPProfile  `cfg:"ldap.profiles,reload=restart,view=lookup"`
@@ -97,6 +97,9 @@ type Config struct {
 	// WP-7b): it accepts the organizations' batches, merges them per UTC
 	// day and sends the reports.
 	TLSRPTService TLSRPTService `cfg:"tlsrpt.service,reload=restart,view=tlsrpt"`
+	// MCPService is the optional read-only MCP endpoint (switchpost-mcp, M19,
+	// ARCHITECTURE "Read-only MCP endpoint").
+	MCPService MCPService `cfg:"mcp.service,reload=restart,view=mcp"`
 	// LookupHelper is the optional lookup program switchpost-lookup
 	// (M4.4 WP-1, ARCHITECTURE "Confirmed roles" of lookups): a Socketmap
 	// server whose maps run fixed queries with the key as data. Only this
@@ -1581,6 +1584,91 @@ type TLSRPTService struct {
 	// with tlsrpt.receive_reports. It faces the Internet, unlike Listen.
 	ReceiveListen string `cfg:"tlsrpt.receive_listen,format=hostport,reload=restart"`
 	ReceiveTLS    Ref    `cfg:"tlsrpt.receive_tls_profile_ref,ref=tls_profiles,reload=restart"`
+}
+
+// MCPService is the MCP endpoint: the resource server of one OAuth
+// protected resource, whose tools are the read operations of the management
+// API of its instances.
+type MCPService struct {
+	// Listen is host:port of the endpoint; empty means no service.
+	Listen        string `cfg:"mcp.listen,format=hostport,reload=restart"`
+	MetricsListen string `cfg:"mcp.metrics_listen,format=hostport,reload=restart"`
+	// TLSProfile makes the listener speak TLS. Without it only
+	// TrustedProxies, which end TLS, reach the endpoint.
+	TLSProfile Ref `cfg:"mcp.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	// TrustedProxies are the peers whose X-Forwarded-For, -Proto and -Host
+	// count.
+	TrustedProxies []string `cfg:"mcp.trusted_proxies,format=cidr,max=64,reload=restart"`
+	// AllowedHosts are the Host values served; empty is the resource's.
+	AllowedHosts   []string `cfg:"mcp.allowed_hosts,maxlen=255,max=16,reload=restart"`
+	AllowedOrigins []string `cfg:"mcp.allowed_origins,format=httpsurl,max=16,reload=restart"`
+
+	OAuth      MCPOAuth               `cfg:"mcp.oauth,reload=restart"`
+	Principals []MCPPrincipal         `cfg:"mcp.principals,max=256,reload=restart"`
+	Limits     MCPLimits              `cfg:"mcp.limits,reload=restart"`
+	Instances  map[string]MCPInstance `cfg:"mcp.instances,max=64,reload=restart"`
+}
+
+// MCPOAuth describes the protected resource (RFC 9728) and how its tokens
+// are checked (RFC 7662).
+type MCPOAuth struct {
+	// Resource is the public URL of the endpoint and the audience of its
+	// tokens (RFC 8707); its path is the endpoint's.
+	Resource string `cfg:"mcp.resource,format=httpsurl,reload=restart"`
+	Issuer   string `cfg:"mcp.issuer,format=httpsurl,reload=restart"`
+	// Scopes: a token needs one of them; empty is DefaultMCPScope.
+	Scopes []string `cfg:"mcp.scopes,maxlen=128,max=16,reload=restart"`
+	// Clients are the OAuth clients whose users' tokens are accepted.
+	Clients []string `cfg:"mcp.clients,maxlen=255,max=64,reload=restart"`
+
+	IntrospectionURL string   `cfg:"mcp.introspection_url,format=httpsurl,reload=restart"`
+	TLSProfile       Ref      `cfg:"mcp.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	ClientID         string   `cfg:"mcp.client_id,maxlen=255,reload=restart"`
+	ClientSecret     Secret   `cfg:"mcp.client_secret,reload=restart"`
+	Timeout          Duration `cfg:"mcp.timeout,min=100ms,max=30s,default=5s,reload=restart"`
+
+	PrincipalClaim string `cfg:"mcp.principal_claim,maxlen=64,default=sub,reload=restart"`
+	GroupsClaim    string `cfg:"mcp.groups_claim,maxlen=64,default=groups,reload=restart"`
+}
+
+// DefaultMCPScope grants the tools when mcp.scopes is empty.
+const DefaultMCPScope = "switchpost:inspect"
+
+// EffectiveScopes are the scopes of which a token needs one.
+func (o MCPOAuth) EffectiveScopes() []string {
+	if len(o.Scopes) == 0 {
+		return []string{DefaultMCPScope}
+	}
+
+	return o.Scopes
+}
+
+// MCPPrincipal grants the tools to one person or one group, for Instances
+// or, without any, for all.
+type MCPPrincipal struct {
+	Identity  string   `cfg:"mcp.identity,maxlen=255,reload=restart"`
+	Group     string   `cfg:"mcp.group,maxlen=255,reload=restart"`
+	Instances []string `cfg:"mcp.instances,maxlen=255,max=64,reload=restart"`
+}
+
+// MCPLimits bound the endpoint.
+type MCPLimits struct {
+	Timeout          Duration `cfg:"mcp.timeout,min=100ms,max=1m,default=15s,reload=restart"`
+	Concurrent       int64    `cfg:"mcp.max_concurrent,min=1,max=64,default=8,reload=restart"`
+	PerPrincipal     int64    `cfg:"mcp.max_concurrent_per_principal,min=1,max=64,default=2,reload=restart"`
+	MaxRequestBytes  int64    `cfg:"mcp.max_request_bytes,min=1024,max=1048576,default=65536,reload=restart"`
+	MaxResponseBytes int64    `cfg:"mcp.max_response_bytes,min=4096,max=16777216,default=1048576,reload=restart"`
+	FailedAuth       int64    `cfg:"mcp.failed_auth_per_minute,min=1,max=10000,default=30,reload=restart"`
+}
+
+// MCPInstance says where the management sockets of an instance are and who
+// serves them; -1 is the endpoint's own user.
+type MCPInstance struct {
+	RuntimeDirectory string `cfg:"mcp.runtime_directory,required,format=abspath,reload=restart"`
+	ReceiveUID       int64  `cfg:"mcp.receive_uid,min=-1,max=4294967295,default=-1,reload=restart"`
+	CleanupUID       int64  `cfg:"mcp.cleanup_uid,min=-1,max=4294967295,default=-1,reload=restart"`
+	QueueUID         int64  `cfg:"mcp.queue_uid,min=-1,max=4294967295,default=-1,reload=restart"`
+	DeliverUID       int64  `cfg:"mcp.deliver_uid,min=-1,max=4294967295,default=-1,reload=restart"`
 }
 
 // LookupHelper serves Socketmap on a Unix socket. Socket is empty when

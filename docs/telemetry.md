@@ -102,7 +102,7 @@ The following keys illustrate the contract. Prometheus scraping (M4.5 WP-4a) and
 
 | Setting | Standalone | Cluster example |
 |---|---|---|
-| prometheus.listeners per role (tlsrpt.metrics_listen) | 127.0.0.1:9464 to 9468 | 10.0.0.12:9464 to 9468 on the management network, prometheus.tls_profile_ref with a client certificate |
+| prometheus.listeners per role (tlsrpt.metrics_listen, mcp.metrics_listen) | 127.0.0.1:9464 to 9469 | 10.0.0.12:9464 to 9469 on the management network, prometheus.tls_profile_ref with a client certificate |
 | prometheus.scrape: prometheus.path and prometheus.scrape_timeout | /metrics, 3 s | /metrics, 5 s |
 | otel.service_name and otel.resource | switchpost, local environment | switchpost, production environment and stable node identifier |
 | otel.traces and otel.sampler | Export disabled | OTLP over HTTP with Protobuf, parentbased_traceidratio with 0.01 for new local traces |
@@ -145,6 +145,7 @@ Configuration validation checks, among other things, positive timeouts, ascendin
 | tlsrpt | `switchpost_tlsrpt_report_attempts_total` | organization, status | Report deliveries by resulting state |
 | tlsrpt | `switchpost_tlsrpt_received_reports_total` | organization, result | Foreign reports about own domains: `stored`, `duplicate` or `refused` for lack of space |
 | tlsrpt | `switchpost_tlsrpt_received_sessions_total` | organization, result | Sessions those reports claim, `successful` or `failed` |
+| mcp | `switchpost_mcp_requests_total` | result | Requests of the MCP endpoint: tool calls (`ok`, `tool_error`) and refusals (`unauthorized`, `forbidden`, `rejected`, `rate_limited`, `busy`, and `error` when the issuer did not answer) |
 
 Tests: `TestServerOnReply`, `TestClientRcptWritten`, `TestReceiveTelemetry`, `TestTelemetrySession`, `TestBudgetScopesAndPeaks`, `TestScrapeTLSChanged`, `TestAcceptBatches`, `TestSendReports` and e2e `TestScrape` for every role. Not yet covered by WP-4b and owed by the next work packages of M4.5: queue inventory by state and holds (WP-4c), command and phase timings, DNS, TLS, hook, Lua and API families of the table above, which follow in M7.1 below.
 
@@ -175,6 +176,7 @@ Tests: `TestServerOnReply`, `TestClientRcptWritten`, `TestReceiveTelemetry`, `Te
 | queue | `switchpost_queue_reports_total` (a counter: delivery reports and alerts) | result (`published`, `failed` once, `discarded` for good) |
 | queue | `switchpost_queue_store_seconds` (storing content, publication and recording results, each to its commit) | operation (`content`, `publish`, `report`), result (`ok`, `refused` by the queue's rules, `failed`) |
 | receive, cleanup, queue, deliver | `switchpost_config_change_seconds` | operation, result (`activated`, `ready`, `refused`, `dropped`) |
+| mcp | `switchpost_mcp_tool_seconds` (a tool call from its admission to its result) | tool, result (`ok`, `tool_error`) |
 
 Counts of these operations are the histograms' `_count` series, so the separate `_total` families of the table (`hook_failures_total`, `lua_failures_total`, `dns_queries_total`, `api_requests_total`) are not exported.
 

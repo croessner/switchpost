@@ -43,6 +43,7 @@ var measured = map[string][]timing.Kind{
 	"queue":   {timing.Config, timing.Store, timing.API, timing.Lua, timing.LuaWait, timing.LuaRestart},
 	"deliver": {timing.Config, timing.Transport, timing.Connect, timing.Handshake, timing.DNS, timing.Lookup, timing.Lua, timing.LuaWait, timing.LuaRestart, timing.Hook, timing.HookRequest},
 	"tlsrpt":  {timing.DNS},
+	"mcp":     {timing.MCPTool},
 }
 
 // Serve answers Prometheus scrapes of regs on listen until ctx

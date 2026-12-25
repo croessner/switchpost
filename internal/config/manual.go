@@ -106,6 +106,7 @@ The main configuration file.
 .BR switchpost\-cleanup (8),
 .BR switchpost\-deliver (8),
 .BR switchpost\-lookup (8),
+.BR switchpost\-mcp (8),
 .BR switchpost\-queue (8),
 .BR switchpost\-receive (8),
 .BR switchpost\-tlsrpt (8)
