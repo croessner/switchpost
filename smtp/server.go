@@ -660,10 +660,20 @@ func (s *session) command() (cmd Command, ok bool, err error) {
 	}
 
 	if err := CheckCommandLength(cmd.Verb, len(line)+2, s.ext); err != nil {
-		return cmd, false, s.refuse(replyTooLong, false)
+		return cmd, false, s.tooLong(cmd.Verb)
 	}
 
 	return cmd, true, nil
+}
+
+// tooLong answers a command line over its limit. After BDAT the announced
+// octets follow, which must never be read as commands.
+func (s *session) tooLong(verb string) error {
+	if verb == "BDAT" {
+		return s.closeWith(replyTooLong, ErrPipelinedData)
+	}
+
+	return s.refuse(replyTooLong, false)
 }
 
 // admit answers a command after a refused session or one pipelined

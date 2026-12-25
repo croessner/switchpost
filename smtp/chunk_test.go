@@ -88,9 +88,10 @@ func TestServerBdat(t *testing.T) {
 		"size too long":       {"BDAT 99999999999999999999 LAST\r\nQUIT\r\n", "250 250 421", nil},
 		"another word":        {"BDAT 1 FIRST\r\nxQUIT\r\n", "250 250 421", nil},
 		// RFC 5321 §4.1.1: trailing white space is ignored, and the size stays unambiguous.
-		"trailing space":       {"BDAT 6 \r\nQUIT\r\nBDAT 0 LAST \r\nQUIT\r\n", "250 250 250 250 221", []string{"QUIT\r\n"}},
-		"beyond the discard":   {"RSET\r\nBDAT 99999999 LAST\r\nQUIT\r\n", "250 250 250 503", nil},
-		"bad size in the next": {bdat("a\r\n", false) + "BDAT x\r\nQUIT\r\n", "250 250 250 421", nil},
+		"trailing space":          {"BDAT 6 \r\nQUIT\r\nBDAT 0 LAST \r\nQUIT\r\n", "250 250 250 250 221", []string{"QUIT\r\n"}},
+		"trailing space too long": {"BDAT 6 LAST" + strings.Repeat(" ", 510) + "\r\nQUIT\r\n", "250 250 500", nil},
+		"beyond the discard":      {"RSET\r\nBDAT 99999999 LAST\r\nQUIT\r\n", "250 250 250 503", nil},
+		"bad size in the next":    {bdat("a\r\n", false) + "BDAT x\r\nQUIT\r\n", "250 250 250 421", nil},
 	} {
 		for _, split := range []bool{false, true} {
 			cfg := bdatConfig()
