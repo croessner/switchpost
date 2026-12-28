@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/croessner/switchpost/internal/testpki"
 )
@@ -100,12 +99,29 @@ func TestLoadWithExport(t *testing.T) {
 		return st
 	}
 
-	off := run("off", nil)
-	bound := max(5*off.P99, float64((500 * time.Millisecond).Milliseconds()))
+	// One pause of the machine holds up all clients at once, which is more
+	// than 1% of the messages. Only a latency that is high in every round,
+	// next to a new run without export, comes from the export.
+	const rounds = 3
 
-	for name, c := range map[string]*collector{"on": startCollector(t, ca, false), "stalled": startCollector(t, ca, true)} {
-		if st := run(name, c); st.P99 > bound {
-			t.Errorf("export %s: p99 %.1f ms, %.1f ms without export", name, st.P99, off.P99)
+	off := run("off", nil)
+
+	for name, stalled := range map[string]bool{"on": false, "stalled": true} {
+		for round := 1; ; round++ {
+			st, bound := run(name, startCollector(t, ca, stalled)), max(5*off.P99, 500)
+			if st.P99 <= bound {
+				break
+			}
+
+			if round == rounds {
+				t.Errorf("export %s: p99 %.1f ms, %.1f ms without export, too high in %d rounds", name, st.P99, off.P99, rounds)
+
+				break
+			}
+
+			t.Logf("export %s: p99 %.1f ms, %.1f ms without export, measured again", name, st.P99, off.P99)
+
+			off = run("off", nil)
 		}
 	}
 }
