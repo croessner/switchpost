@@ -117,6 +117,7 @@ func newServer(c config.JMAPService, st *store, p *peers, log *slog.Logger, reg 
 	for _, path := range []string{pathHealth, pathJMAPHealth} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	}
+
 	mux.Handle("GET "+pathWellKnown, s.serve("session", s.session))
 	mux.Handle("GET "+pathSession, s.serve("session", s.session))
 	mux.Handle("POST "+pathAPI+"{$}", s.serve("api", s.api))

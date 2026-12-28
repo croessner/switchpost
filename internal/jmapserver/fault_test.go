@@ -148,14 +148,7 @@ func (h *harness) attempt(t *testing.T, l *lossy, step int, name string) string 
 
 	r := into[response](t, jsontext.Value(raw)).MethodResponses[0]
 	if r.Name == "error" {
-		if !strings.Contains(string(r.Args), errServerPartialFail) && h.rows("sp_jmap_submission") != 0 {
-			t.Errorf("%s, but there is a submission", r.Args)
-		}
-
-		// Nobody has the message without a submission that says so.
-		if name == "taken" && len(h.instance.seen()) != before && h.rows("sp_jmap_submission") == 0 {
-			t.Errorf("%s, and the message is sent without a submission", r.Args)
-		}
+		h.checkError(t, string(r.Args), name == "taken" && len(h.instance.seen()) != before)
 
 		return string(r.Args)
 	}
@@ -175,6 +168,20 @@ func (h *harness) attempt(t *testing.T, l *lossy, step int, name string) string 
 	}
 
 	return "created"
+}
+
+// checkError: only serverPartialFail leaves a submission, and nobody has the message without one.
+func (h *harness) checkError(t *testing.T, args string, sent bool) {
+	t.Helper()
+
+	n := h.rows("sp_jmap_submission")
+	if n != 0 && !strings.Contains(args, errServerPartialFail) {
+		t.Errorf("%s, but there is a submission", args)
+	}
+
+	if n == 0 && sent {
+		t.Errorf("%s, and the message is sent without a submission", args)
+	}
 }
 
 // TestNotAdmitted: when the instance does not admit the service any more, that
