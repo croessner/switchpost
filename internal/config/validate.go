@@ -54,6 +54,8 @@ func validate(d *decoder, c *Config) {
 		d.diags = append(d.diags, Diagnostic{Level: LevelError, Code: code, Path: p, Expected: expected, Source: at(p), Related: related})
 	}
 
+	validateHasInstance(c, fail)
+
 	// Route names become metric label values and log keys, so they use
 	// the same bounded charset (telemetry contract).
 	validateRouteNames(c, fail)
@@ -118,6 +120,14 @@ func validate(d *decoder, c *Config) {
 	}
 
 	validateTCPListens(c, ports, fail, at)
+}
+
+// validateHasInstance refuses a configuration that describes no program: only
+// the services outside an instance do without one.
+func validateHasInstance(c *Config, fail func(Code, Path, string, ...Source)) {
+	if len(c.Instances) == 0 && c.TLSRPTService.Listen == "" && c.MCPService.Listen == "" && c.JMAPService.Listen == "" {
+		fail(CodeRequired, Path{"core.instances"}, "an instance, or a service that needs none: tlsrpt.service, mcp.service or jmap.service")
+	}
 }
 
 // validateRetryProfiles refuses a profile that would retry sooner than

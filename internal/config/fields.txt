@@ -9,7 +9,7 @@ core.drain_timeout: How long a replaced configuration may go on serving its sess
 core.condition_sets: Named lists of networks and strings that rules refer to instead of repeating them. A set of an instance replaces the global set of the same type and name.
 core.networks: Named lists of IP networks.
 core.strings: Named lists of strings, such as domains, addresses, listener names or HELO names.
-core.instances: The mail systems this configuration describes. An instance has listeners, rules, a queue and limits of its own; every role program serves one instance.
+core.instances: The mail systems this configuration describes. An instance has listeners, rules, a queue and limits of its own; every role program serves one instance. A configuration for switchpost-tlsrpt, switchpost-mcp or switchpost-jmap alone, with tlsrpt.service, mcp.service or jmap.service, needs none; any other must have at least one.
 core.hostname: The full DNS name of the instance. It appears in the greeting, in Received fields and in reports.
 core.soft_bounce: For tests and migrations: policy refusals that would be permanent are answered as temporary, and permanent delivery failures are retried within the lifetime of the message instead of being returned.
 core.runtime_directory: The directory for the Unix sockets over which the roles of the instance talk to each other. Only these roles may have access to it.

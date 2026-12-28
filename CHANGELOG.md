@@ -4,6 +4,7 @@
 
 **Fixes**
 
+- A configuration for `switchpost-tlsrpt`, `switchpost-mcp` or `switchpost-jmap` alone no longer needs an entry in `core.instances`. Until now the file was refused without a mail instance, so it had to carry a placeholder that no process served. Remove such a placeholder after the update; 0.3.0 and older still refuse the file without it.
 - `switchpost_jmap_method_seconds` names the method and the error type. Until now every method was recorded as `invalid`, because a label takes neither capitals nor a slash.
 
 ## 0.3.0, December 28, 2026

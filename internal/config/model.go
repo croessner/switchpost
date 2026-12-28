@@ -126,7 +126,8 @@ type Config struct {
 	// Nauthilus holds the authentication services of submission (M3.1).
 	Nauthilus map[string]NauthilusProfile `cfg:"nauthilus.profiles,reload=restart,view=receive|jmap"`
 
-	Instances map[string]Instance `cfg:"core.instances,required,nonempty,reload=restart,view=receive|cleanup|queue|deliver"`
+	// Instances may be absent only next to a service that is no part of one.
+	Instances map[string]Instance `cfg:"core.instances,nonempty,reload=restart,view=receive|cleanup|queue|deliver"`
 
 	// AdminRoles grant local operators rights on the management socket
 	// each instance's queue manager serves (M4.5 WP-2, ARCHITECTURE "CLI

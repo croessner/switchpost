@@ -40,6 +40,8 @@ Each role of an instance runs in a container of its own, as its own user, with t
 
 **Mounts.** Mount everything the configuration names read-only into the container of the role that uses it: certificates and keys into receive and deliver, maps and scripts where the configuration refers to them, Milter and policy sockets into receive. A role reads nothing outside its configuration.
 
+**Services with a file of their own.** `switchpost-tlsrpt`, `switchpost-mcp` and `switchpost-jmap` belong to no instance. When such a program has its own configuration file with `tlsrpt.service`, `mcp.service` or `jmap.service`, the file needs no `core.instances`.
+
 ## MCP endpoint
 
 `switchpost-mcp` is optional and lets AI assistants of authorized people read the state of the instances ([architecture](../ARCHITECTURE.md#read-only-mcp-endpoint)). One container serves all instances of a host:

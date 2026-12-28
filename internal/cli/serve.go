@@ -93,12 +93,9 @@ func (sf *ServeFlags) Load(cmd *cobra.Command, role string) (Loaded, error) {
 
 	name := sf.instance
 	if name == "" {
-		if len(view.Instances) != 1 {
-			return Loaded{}, usageError{errors.New("--instance is required: the configuration has several instances")}
-		}
-
-		for n := range view.Instances {
-			name = n
+		var err error
+		if name, err = onlyInstance(view); err != nil {
+			return Loaded{}, err
 		}
 	}
 
@@ -115,6 +112,24 @@ func (sf *ServeFlags) Load(cmd *cobra.Command, role string) (Loaded, error) {
 	}
 
 	return Loaded{Config: view, Name: name, Instance: inst, Gen: g}, nil
+}
+
+// onlyInstance names the instance a program without --instance works for.
+func onlyInstance(view config.Config) (string, error) {
+	switch len(view.Instances) {
+	case 0:
+		return "", usageError{errors.New("the configuration has no instance: core.instances is empty")}
+	case 1:
+	default:
+		return "", usageError{errors.New("--instance is required: the configuration has several instances")}
+	}
+
+	name := ""
+	for n := range view.Instances {
+		name = n
+	}
+
+	return name, nil
 }
 
 // ReloadSignal turns SIGHUP into reload requests; one pending request is

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -45,12 +44,9 @@ func AddRoutePreview(root *cobra.Command, role string, flags func(*cobra.Command
 
 			name := instance
 			if name == "" {
-				if len(view.Instances) != 1 {
-					return usageError{errors.New("--instance is required: the configuration has several instances")}
-				}
-
-				for n := range view.Instances {
-					name = n
+				var err error
+				if name, err = onlyInstance(view); err != nil {
+					return err
 				}
 			}
 
