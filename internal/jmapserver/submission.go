@@ -97,8 +97,13 @@ func (o *outcome) recipient(i int, queueID string) deliveryStatus {
 			continue
 		}
 
-		if !slices.Contains(states, d.State) {
-			states = append(states, d.State)
+		state := d.State
+		if o.Unknown && state == deliveredQueued {
+			state = deliveredUnknown // nobody will tell
+		}
+
+		if !slices.Contains(states, state) {
+			states = append(states, state)
 		}
 
 		st.SMTPReply = d.Reply
@@ -168,7 +173,7 @@ func submissionGet(ctx context.Context, t *turn, args object) ([]result, *method
 		return nil, merr
 	}
 
-	state, subs, err := t.srv.store.list(ctx, t.account)
+	state, subs, err := t.srv.store.list(ctx, t.account, q.ids, maxObjectsInGet+1)
 	if err != nil {
 		return nil, t.srv.storeError(err)
 	}
@@ -308,7 +313,7 @@ func submissionQuery(ctx context.Context, t *turn, args object) ([]result, *meth
 		return nil, merr
 	}
 
-	state, subs, err := t.srv.store.list(ctx, t.account)
+	state, subs, err := t.srv.store.outline(ctx, t.account)
 	if err != nil {
 		return nil, t.srv.storeError(err)
 	}

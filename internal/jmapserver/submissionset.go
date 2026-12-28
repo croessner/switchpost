@@ -1,8 +1,10 @@
 package jmapserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"maps"
@@ -59,7 +61,14 @@ func submissionSet(ctx context.Context, t *turn, args object) ([]result, *method
 		}
 	}
 
-	if err := r.changes(ctx, req); err != nil {
+	switch err := r.changes(ctx, req); {
+	case errors.Is(err, errUncertain):
+		// A definite answer would make the client send a message twice, or miss
+		// that it was not sent (RFC 8620 §3.6.2).
+		t.srv.events.wake(t.account)
+
+		return nil, &methodError{Type: errServerPartialFail, Description: "it is not known whether a submission was created; read the submissions again before you repeat it"}
+	case err != nil:
 		return nil, mismatch
 	}
 
@@ -72,13 +81,13 @@ func submissionSet(ctx context.Context, t *turn, args object) ([]result, *method
 	return append(one("EmailSubmission/set", r.out), r.onSuccess(ctx, update, destroy)...), nil
 }
 
-// changes creates, updates and destroys. Its only error is errState, when
-// nothing has happened yet.
+// changes creates, updates and destroys. It stops with errState when nothing has
+// happened yet, and with errUncertain.
 func (r *submissionRun) changes(ctx context.Context, req *setRequest) error {
 	each := func(refs []string, failed map[string]*setError, do func(ref string) error) error {
 		for _, ref := range refs {
 			err := do(ref)
-			if errors.Is(err, errState) {
+			if errors.Is(err, errState) || errors.Is(err, errUncertain) {
 				return err
 			}
 
@@ -134,22 +143,20 @@ func (r *submissionRun) create(ctx context.Context, cid string, given object) er
 		return err
 	}
 
-	expect := r.expect
-	r.expect = nil
-
+	// The client may go away from here on; the submission goes on.
 	lease := r.srv.dispatcher.lease()
-	deadline := time.Now().Add(lease - leaseMargin)
 
-	if err := r.srv.store.add(ctx, sub, content, lease, expect); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lease-leaseMargin)
+	defer cancel()
+
+	if err := r.store(ctx, sub, content, lease); err != nil {
 		return err
 	}
 
-	if sub.Phase == phaseSending {
-		// The client may go away; the handoff goes on.
-		hctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-		defer cancel()
+	r.expect = nil
 
-		if err := r.srv.dispatcher.first(hctx, sub, content); err != nil {
+	if sub.Phase == phaseSending {
+		if err := r.srv.dispatcher.first(ctx, sub, content); err != nil {
 			return err
 		}
 	} else {
@@ -161,6 +168,28 @@ func (r *submissionRun) create(ctx context.Context, cid string, given object) er
 	r.emails[sub.ID] = sub.Object.EmailID
 
 	return nil
+}
+
+// store adds the submission. When the answer of the database is lost, it asks
+// whether the submission is there.
+func (r *submissionRun) store(ctx context.Context, sub *submission, content []byte, lease time.Duration) error {
+	err := r.srv.store.add(ctx, sub, content, lease, r.expect)
+	if !errors.Is(err, errStoreUnavailable) {
+		return err
+	}
+
+	stored, _, lerr := r.srv.store.row(ctx, sub.Account, sub.ID)
+
+	switch {
+	case lerr != nil:
+		r.srv.log.Error("not known whether a submission was stored", "account", r.account, "id", sub.ID, "error", lerr)
+
+		return errUncertain
+	case stored:
+		return nil
+	}
+
+	return err
 }
 
 // creation is what a client gives for a new submission.
@@ -230,9 +259,9 @@ func (r *submissionRun) prepare(ctx context.Context, given object) (*submission,
 		}
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
+	now := time.Now()
 
-	sendAt, hold, serr := r.checkEnvelope(env, now)
+	later, serr := r.checkEnvelope(env, now)
 	if serr != nil {
 		return nil, nil, serr
 	}
@@ -248,15 +277,15 @@ func (r *submissionRun) prepare(ctx context.Context, given object) (*submission,
 
 	sum := sha256.Sum256(content)
 	sub := &submission{
-		Account: r.account, ID: randomID("S"), Phase: phaseSending, Undo: undoFinal, SendAt: now, Size: int64(len(content)), Claim: randomID(""),
+		Account: r.account, ID: randomID("S"), Phase: phaseSending, Undo: undoFinal, Size: int64(len(content)), Claim: randomID(""),
 		Object: fixed{
-			IdentityID: c.identity.ID, EmailID: c.emailID, ThreadID: mail.ThreadID, Envelope: *env, Originators: originators, SHA256: sum[:], Hold: hold,
+			IdentityID: c.identity.ID, EmailID: c.emailID, ThreadID: mail.ThreadID, Envelope: *env, Originators: originators, SHA256: sum[:], Hold: later.hold,
 			EightBit: eightBit(content), SMTPUTF8: needsUTF8(env, content),
 		},
 	}
 
-	if sendAt.After(now) {
-		sub.Phase, sub.Visible, sub.Undo, sub.SendAt, sub.Claim = phaseWaiting, true, undoPending, sendAt, ""
+	if later.after > 0 || later.until.After(now) {
+		sub.Phase, sub.Visible, sub.Undo, sub.SendAt, sub.Delay, sub.Claim = phaseWaiting, true, undoPending, later.until, later.after, ""
 	}
 
 	return sub, content, nil
@@ -285,7 +314,7 @@ func (r *submissionRun) message(ctx context.Context, id string) (email, []byte, 
 }
 
 // derive builds the envelope RFC 8621 §7 describes: the sender is Sender or
-// From if the identity's account may use it, else the identity's address; the
+// From if the identity allows it, else the identity's address, which it is; the
 // recipients are those of To, Cc and Bcc.
 func (r *submissionRun) derive(h headers, from originators, ident *identity) (*envelope, *setError) {
 	env := &envelope{MailFrom: envelopeAddress{Email: ident.Email}}
@@ -295,7 +324,7 @@ func (r *submissionRun) derive(h headers, from originators, ident *identity) (*e
 		who = from.from[0]
 	}
 
-	if r.ids.allowed[addressKey(who)] {
+	if addressKey(who) == addressKey(ident.Email) {
 		env.MailFrom.Email = who
 	}
 
@@ -306,25 +335,24 @@ func (r *submissionRun) derive(h headers, from originators, ident *identity) (*e
 	return env, err
 }
 
-// checkEnvelope checks addresses and parameters and returns the release time
-// with the request for it.
-func (r *submissionRun) checkEnvelope(env *envelope, now time.Time) (time.Time, string, *setError) {
+// checkEnvelope checks addresses and parameters and returns the release time.
+func (r *submissionRun) checkEnvelope(env *envelope, now time.Time) (release, *setError) {
 	limit := int(r.srv.settings.Limits.MaxRecipients)
 
 	switch {
 	case !mailbox(env.MailFrom.Email):
-		return now, "", &setError{Type: setForbiddenMailFrom, Description: "the envelope sender is no address"}
+		return release{}, &setError{Type: setForbiddenMailFrom, Description: "the envelope sender is no address"}
 	case len(env.RcptTo) == 0:
-		return now, "", &setError{Type: setNoRecipients}
+		return release{}, &setError{Type: setNoRecipients}
 	case len(env.RcptTo) > limit:
-		return now, "", &setError{Type: setTooManyRecipients, MaxRecipients: limit}
+		return release{}, &setError{Type: setTooManyRecipients, MaxRecipients: limit}
 	}
 
 	var bad []string
 
 	for _, rc := range env.RcptTo {
 		if len(rc.Parameters) > 0 {
-			return now, "", invalidProperty("envelope", "no parameters of recipients are supported")
+			return release{}, invalidProperty("envelope", "no parameters of recipients are supported")
 		}
 
 		if !mailbox(rc.Email) {
@@ -333,47 +361,52 @@ func (r *submissionRun) checkEnvelope(env *envelope, now time.Time) (time.Time, 
 	}
 
 	if len(bad) > 0 {
-		return now, "", &setError{Type: setInvalidRecipients, InvalidRecipients: bad}
+		return release{}, &setError{Type: setInvalidRecipients, InvalidRecipients: bad}
 	}
 
-	return release(env.MailFrom.Parameters, r.srv.settings.MaxDelay.Std(), now)
+	return releaseOf(env.MailFrom.Parameters, r.srv.settings.MaxDelay.Std(), now)
 }
 
-// release reads HOLDFOR or HOLDUNTIL (RFC 4865 §4.2), the only parameters.
-func release(params map[string]*string, most time.Duration, now time.Time) (time.Time, string, *setError) {
-	if len(params) == 0 {
-		return now, "", nil
-	}
+// release is when a message may be sent: after a time from the creation, or at a
+// time. hold is the request for it in the form of the native path.
+type release struct {
+	after time.Duration
+	until time.Time
+	hold  string
+}
 
+// releaseOf reads HOLDFOR or HOLDUNTIL (RFC 4865 §4.2), the only parameters.
+func releaseOf(params map[string]*string, most time.Duration, now time.Time) (release, *setError) {
 	if len(params) > 1 {
-		return now, "", invalidProperty("envelope", "at most one parameter of the sender, HOLDFOR or HOLDUNTIL")
+		return release{}, invalidProperty("envelope", "at most one parameter of the sender, HOLDFOR or HOLDUNTIL")
 	}
 
 	for k, v := range params {
 		name := strings.ToUpper(k)
 		if most <= 0 || name != "HOLDFOR" && name != "HOLDUNTIL" || v == nil {
-			return now, "", invalidProperty("envelope", "the parameter "+clip(k)+" is not supported or has no value")
+			return release{}, invalidProperty("envelope", "the parameter "+clip(k)+" is not supported or has no value")
 		}
 
 		if name == "HOLDFOR" {
 			n, err := strconv.ParseUint(*v, 10, 32)
 			if err != nil || len(*v) > 9 || n == 0 || time.Duration(n)*time.Second > most {
-				return now, "", invalidProperty("envelope", "HOLDFOR is a number of seconds, at most maxDelayedSend")
+				return release{}, invalidProperty("envelope", "HOLDFOR is a number of seconds, at most maxDelayedSend")
 			}
 
-			return now.Add(time.Duration(n) * time.Second), "for;" + *v, nil
+			return release{after: time.Duration(n) * time.Second, hold: "for;" + strconv.FormatUint(n, 10)}, nil
 		}
 
-		// A client counts on its own clock.
 		at, err := time.Parse(time.RFC3339, *v)
-		if err != nil || at.After(now.Add(most+time.Minute)) {
-			return now, "", invalidProperty("envelope", "HOLDUNTIL is a time, at most maxDelayedSend ahead")
+		if err != nil || at.After(now.Add(most)) {
+			return release{}, invalidProperty("envelope", "HOLDUNTIL is a time, at most maxDelayedSend ahead")
 		}
 
-		return at.UTC(), "until;" + *v, nil
+		at = wholeSecond(at)
+
+		return release{until: at, hold: "until;" + at.Format(time.RFC3339)}, nil
 	}
 
-	return now, "", nil
+	return release{}, nil
 }
 
 // checkOriginators requires that the account owns every address the message
@@ -409,31 +442,47 @@ func (r *submissionRun) update(ctx context.Context, ref string, patch object) er
 		return errNoSubmission
 	}
 
-	var undo string
-
-	for k, v := range patch {
-		if k != "undoStatus" || json.Unmarshal(v, &undo) != nil || undo != undoCanceled {
-			return invalidProperty(clip(k), "only undoStatus can change, and only to canceled")
-		}
-	}
-
-	if undo == "" {
-		return invalidProperty("undoStatus", "nothing to change")
-	}
-
-	expect := r.expect
-	r.expect = nil
-
-	sub, err := r.srv.store.cancel(ctx, r.account, id, expect)
+	sub, changed, err := r.srv.store.cancel(ctx, r.account, id, r.expect, func(s *submission) (bool, error) { return cancels(s, patch) })
 	if err != nil {
 		return err
 	}
 
-	r.srv.log.Info("submission canceled", "account", r.account, "id", id)
+	if changed {
+		r.expect = nil
+		r.srv.log.Info("submission canceled", "account", r.account, "id", id)
+	}
+
 	r.out.Updated[id] = nil
 	r.emails[id] = sub.Object.EmailID
 
 	return nil
+}
+
+// cancels reports a patch that cancels the submission. A client may send the
+// whole object back, so every other property may stand there with the value it
+// has (RFC 8620 §5.3).
+func cancels(s *submission, patch object) (bool, error) {
+	now, cancel := selected(s.view(), submissionProperties), false
+
+	for _, k := range slices.Sorted(maps.Keys(patch)) {
+		var undo string
+
+		switch {
+		case now[k] != nil && sameJSON(now[k], patch[k]):
+		case k == "undoStatus" && json.Unmarshal(patch[k], &undo) == nil && undo == undoCanceled:
+			cancel = true
+		default:
+			return false, invalidProperty(clip(k), "only undoStatus can change, and only to canceled")
+		}
+	}
+
+	return cancel, nil
+}
+
+func sameJSON(a, b jsontext.Value) bool {
+	a, b = a.Clone(), b.Clone()
+
+	return a.Canonicalize() == nil && b.Canonicalize() == nil && bytes.Equal(a, b)
 }
 
 func (r *submissionRun) destroy(ctx context.Context, ref string) error {
@@ -442,14 +491,12 @@ func (r *submissionRun) destroy(ctx context.Context, ref string) error {
 		return errNoSubmission
 	}
 
-	expect := r.expect
-	r.expect = nil
-
-	sub, err := r.srv.store.remove(ctx, r.account, id, expect)
+	sub, err := r.srv.store.remove(ctx, r.account, id, r.expect)
 	if err != nil {
 		return err
 	}
 
+	r.expect = nil
 	r.out.Destroyed = append(r.out.Destroyed, id)
 	r.emails[id] = sub.Object.EmailID
 
@@ -461,9 +508,14 @@ func (r *submissionRun) destroy(ctx context.Context, ref string) error {
 func (r *submissionRun) onSuccess(ctx context.Context, update map[string]object, destroy []string) []result {
 	patches, gone := map[string]object{}, []string{}
 
-	for ref, patch := range update {
+	// Several submissions of one Email give one patch.
+	for _, ref := range slices.Sorted(maps.Keys(update)) {
 		if id, ok := r.creationID(ref); ok && r.emails[id] != "" {
-			patches[r.emails[id]] = patch
+			if patches[r.emails[id]] == nil {
+				patches[r.emails[id]] = object{}
+			}
+
+			maps.Copy(patches[r.emails[id]], update[ref])
 		}
 	}
 

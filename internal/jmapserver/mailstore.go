@@ -261,8 +261,15 @@ func (m *mailStore) message(ctx context.Context, u *user, account, id string, li
 	target := strings.NewReplacer("{accountId}", url.PathEscape(account), "{blobId}", url.PathEscape(e.BlobID), "{name}", "message.eml", "{type}", "message%2Frfc822").Replace(s.download)
 
 	raw, err := m.do(ctx, u, "download", http.MethodGet, target, nil, limit)
+	if err != nil {
+		return e, nil, err
+	}
 
-	return e, wireForm(raw), err
+	if raw = wireForm(raw); int64(len(raw)) > limit {
+		return e, nil, errMessageSize
+	}
+
+	return e, raw, nil
 }
 
 // change runs an Email/set and returns its response. errOpenChange means that

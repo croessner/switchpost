@@ -43,8 +43,6 @@ type dispatcher struct {
 const (
 	// leaseMargin lies between the end of a call and the end of its claim.
 	leaseMargin = 30 * time.Second
-	// refusedFor is how long a temporary refusal is repeated.
-	refusedFor = 24 * time.Hour
 	// workers is the number of submissions one process works on at once beside
 	// those of waiting clients.
 	workers    = 16
@@ -178,25 +176,38 @@ func (d *dispatcher) first(ctx context.Context, sub *submission, content []byte)
 	if a == refused || a == postponed || a == excluded {
 		reply := sub.Outcome.Reply
 
-		// If the refusal cannot be recorded, a worker repeats the job later, and
-		// the client must not send the message again.
-		if err := d.store.drop(ctx, sub); err != nil {
+		// If it is not known to be gone, a worker repeats the job later, and the
+		// client must not send the message again.
+		if err := retry(ctx, func() error { return d.store.drop(ctx, sub) }); err != nil {
 			d.log.Warn("refused submission not removed", "account", sub.Account, "id", sub.ID, "error", err)
 
-			sub.Outcome = outcome{}
-
-			return nil
+			return errUncertain
 		}
 
 		return refusal(a, sub, reply)
 	}
 
-	if err := d.record(ctx, sub, a); err != nil {
-		// Its lease ends, and a worker asks the instance again.
-		d.log.Warn("result of a submission not recorded", "account", sub.Account, "id", sub.ID, "error", err)
+	attempts := sub.Attempts
+
+	err := retry(ctx, func() error {
+		sub.Attempts = attempts
+
+		return d.record(ctx, sub, a)
+	})
+	if err == nil {
+		return nil
 	}
 
-	return nil
+	// The write may have come through before its answer was lost.
+	if _, visible, lerr := d.store.row(ctx, sub.Account, sub.ID); lerr == nil && visible {
+		return nil
+	}
+
+	// Its lease ends, and a worker asks the instance again. Until then the client
+	// could not find what it created.
+	d.log.Warn("result of a submission not recorded", "account", sub.Account, "id", sub.ID, "error", err)
+
+	return errUncertain
 }
 
 // refusal is the SetError of a refused creation (RFC 8621 §7.5).
@@ -222,22 +233,31 @@ func refusal(a answer, sub *submission, reply string) *setError {
 
 // record writes what the answer means for a submission that stays.
 func (d *dispatcher) record(ctx context.Context, sub *submission, a answer) error {
-	wait, visible := 2*time.Second, true
+	wait, shown, c := 2*time.Second, true, callNone
 
 	switch {
 	case a == accepted:
 		sub.Phase, sub.Attempts, sub.LastSeq = phaseTracking, 0, 0
-	case a == lost, a == refused && !sub.Open, (a == postponed || a == excluded) && !sub.Open && time.Since(*sub.FirstDispatch) > refusedFor:
+	case a == lost, a == refused && !sub.Open, (a == postponed || a == excluded) && !sub.Open && sub.Late:
 		sub.Phase, wait = phaseDone, d.retention
+
+		// The instance looks for a job only after it has admitted the service.
+		if a == excluded && sub.Doubt {
+			sub.Outcome = outcome{Unknown: true}
+		}
 	default:
-		// Until a known end the client sees a submission under way. The first
-		// attempt has made it final.
-		sub.Outcome, sub.Attempts = outcome{}, sub.Attempts+1
-		visible = sub.Attempts == 1
+		// Until a known end the client sees a submission under way.
+		sub.Outcome, sub.Attempts, shown = outcome{}, sub.Attempts+1, false
 		wait = pause(sub.Attempts, 5*time.Second, 15*time.Minute)
+
+		if a == open {
+			c = callOpen
+		} else if a == postponed && !sub.Open {
+			c = callClosed
+		}
 	}
 
-	if err := d.store.update(ctx, sub, wait, visible, a == open); err != nil {
+	if err := d.store.update(ctx, sub, wait, shown, c); err != nil {
 		return err
 	}
 
@@ -300,6 +320,10 @@ func (d *dispatcher) run(ctx context.Context) {
 		for _, sub := range due {
 			free <- struct{}{}
 
+			if sub.Phase == phaseSending && sub.FirstDispatch == nil {
+				d.changed(sub.Account)
+			}
+
 			wg.Go(func() {
 				defer func() { <-free }()
 
@@ -360,7 +384,7 @@ func (d *dispatcher) stillAllowed(ctx context.Context, sub *submission) (bool, e
 	if err != nil {
 		sub.Attempts++
 
-		return false, errors.Join(err, d.store.update(ctx, sub, pause(sub.Attempts, 5*time.Second, 5*time.Minute), sub.Attempts == 1, false))
+		return false, errors.Join(err, d.store.update(ctx, sub, pause(sub.Attempts, 5*time.Second, 5*time.Minute), false, callNone))
 	}
 
 	allowed := map[string]bool{}
@@ -382,7 +406,7 @@ func (d *dispatcher) stillAllowed(ctx context.Context, sub *submission) (bool, e
 }
 
 func (d *dispatcher) end(ctx context.Context, sub *submission) error {
-	if err := d.store.update(ctx, sub, d.retention, true, false); err != nil {
+	if err := d.store.update(ctx, sub, d.retention, true, callNone); err != nil {
 		return err
 	}
 
@@ -438,7 +462,7 @@ func (d *dispatcher) track(ctx context.Context, sub *submission) error {
 
 	sub.Attempts++
 
-	if err := d.store.update(ctx, sub, pause(sub.Attempts, 2*time.Second, 5*time.Minute), changed, false); err != nil {
+	if err := d.store.update(ctx, sub, pause(sub.Attempts, 2*time.Second, 5*time.Minute), changed, callNone); err != nil {
 		return err
 	}
 

@@ -55,7 +55,18 @@ const maxHeader = 1 << 20
 // field nor a continuation makes the message unusable, since programs
 // disagree about where its header ends.
 func readHeaders(msg []byte) (headers, *setError) {
+	var folded strings.Builder
+
 	h, last := headers{}, ""
+
+	// Joined once, since a header may consist of very many short lines.
+	unfold := func() {
+		if folded.Len() > 0 {
+			h[last][len(h[last])-1] += folded.String()
+			folded.Reset()
+		}
+	}
+	defer unfold()
 
 	for n := 0; len(msg) > 0; {
 		line, rest, _ := bytes.Cut(msg, []byte("\n"))
@@ -74,8 +85,8 @@ func readHeaders(msg []byte) (headers, *setError) {
 				return nil, &setError{Type: setInvalidEmail, Description: "the message starts with a continuation line"}
 			}
 
-			v := h[last]
-			v[len(v)-1] += " " + strings.TrimLeft(text, " \t")
+			folded.WriteByte(' ')
+			folded.WriteString(strings.TrimLeft(text, " \t"))
 		default:
 			name, value, ok := strings.Cut(text, ":")
 			name = strings.ToLower(strings.TrimRight(name, " \t"))
@@ -83,6 +94,8 @@ func readHeaders(msg []byte) (headers, *setError) {
 			if !ok || name == "" || strings.ContainsFunc(name, func(r rune) bool { return r <= ' ' || r > '~' }) {
 				return nil, &setError{Type: setInvalidEmail, Description: "the header of the message has a line that is no field"}
 			}
+
+			unfold()
 
 			last = name
 			h[name] = append(h[name], strings.TrimSpace(value))
@@ -177,7 +190,7 @@ func recipientsOf(h headers) ([]envelopeAddress, *setError) {
 			}
 
 			for _, a := range list {
-				if k := addressKey(a); !seen[k] {
+				if k := recipientKey(a); !seen[k] {
 					seen[k] = true
 
 					out = append(out, envelopeAddress{Email: a})
@@ -189,8 +202,16 @@ func recipientsOf(h headers) ([]envelopeAddress, *setError) {
 	return out, nil
 }
 
-// addressKey compares addresses of one account and of one message; both treat
-// the local part without regard to case.
+// recipientKey compares recipients. Only their own server knows whether it
+// regards case in the local part (RFC 5321 §2.4).
+func recipientKey(a string) string {
+	i := strings.LastIndexByte(a, '@') + 1
+
+	return a[:i] + strings.ToLower(a[i:])
+}
+
+// addressKey compares the addresses of an account, whose local parts Nauthilus
+// treats without regard to case.
 func addressKey(a string) string { return strings.ToLower(a) }
 
 // mailbox reports one address that SMTP takes.

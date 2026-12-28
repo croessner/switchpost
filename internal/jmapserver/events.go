@@ -46,7 +46,7 @@ type events struct {
 type watched struct {
 	seen    revision
 	known   bool
-	streams map[chan struct{}]struct{}
+	streams map[chan revision]struct{} // each holds the latest one
 }
 
 func newEvents(s *Server, reg *metrics.Registry) *events {
@@ -111,14 +111,16 @@ func (e *events) look(ctx context.Context) {
 
 		for c := range w.streams {
 			select {
-			case c <- struct{}{}:
+			case <-c:
 			default:
 			}
+
+			c <- r
 		}
 	}
 }
 
-func (e *events) join(account string) (chan struct{}, func(), bool) {
+func (e *events) join(account string) (<-chan revision, func(), bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -128,11 +130,11 @@ func (e *events) join(account string) (chan struct{}, func(), bool) {
 	}
 
 	if w == nil {
-		w = &watched{streams: map[chan struct{}]struct{}{}}
+		w = &watched{streams: map[chan revision]struct{}{}}
 		e.accounts[account] = w
 	}
 
-	c := make(chan struct{}, 1)
+	c := make(chan revision, 1)
 	w.streams[c] = struct{}{}
 	e.count++
 	e.open.Set(float64(e.count))
@@ -150,33 +152,28 @@ func (e *events) join(account string) (chan struct{}, func(), bool) {
 	}, true
 }
 
-// states reads the current states of the types. Those of identities need
+// states are those of the types at a revision. Those of identities need
 // Nauthilus and are read again only when the stored ones changed.
-func (e *events) states(ctx context.Context, u *user, types []string, last map[string]string, rev int64) (map[string]string, int64, error) {
-	list, err := e.srv.store.revisions(ctx, []string{u.account})
-	if err != nil || len(list) != 1 {
-		return nil, rev, errors.Join(errStoreUnavailable, err)
-	}
-
+func (e *events) states(ctx context.Context, u *user, types []string, now revision, last map[string]string, seen revision) (map[string]string, error) {
 	out := map[string]string{}
 
 	for _, t := range types {
 		switch {
 		case t == typeSubmission:
-			out[t] = stateString(list[0].State)
-		case last != nil && list[0].IdentityRev == rev:
+			out[t] = stateString(now.State)
+		case last != nil && now.IdentityRev == seen.IdentityRev:
 			out[t] = last[t]
 		default:
 			ids, merr := (&turn{user: u, srv: e.srv}).identities(ctx)
 			if merr != nil {
-				return nil, rev, merr
+				return nil, merr
 			}
 
 			out[t] = ids.state()
 		}
 	}
 
-	return out, list[0].IdentityRev, nil
+	return out, nil
 }
 
 func eventID(states map[string]string) string {
@@ -217,6 +214,13 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request, u *user) {
 	sub, ok := subscriptionOf(r)
 	if !ok {
 		fail(w, &problem{Status: http.StatusBadRequest, Detail: "types, closeafter (state or no) and ping (seconds) are needed"})
+
+		return
+	}
+
+	// The server would wait for a body before it answers.
+	if r.ContentLength != 0 {
+		fail(w, &problem{Status: http.StatusBadRequest, Detail: "the request has a body"})
 
 		return
 	}
@@ -266,19 +270,27 @@ type stream struct {
 	w      http.ResponseWriter
 	c      *http.ResponseController
 	states map[string]string
-	rev    int64
+	seen   revision
 }
 
 func (s *stream) begin(ctx context.Context) error {
 	err := s.events.srv.identify(ctx, s.user, false)
-	if err == nil {
-		s.states, s.rev, err = s.events.states(ctx, s.user, s.types, nil, 0)
+	if err != nil {
+		return err
 	}
+
+	list, err := s.events.srv.store.revisions(ctx, []string{s.user.account})
+	if err != nil || len(list) != 1 {
+		return errors.Join(errStoreUnavailable, err)
+	}
+
+	s.seen = list[0]
+	s.states, err = s.events.states(ctx, s.user, s.types, s.seen, nil, revision{})
 
 	return err
 }
 
-func (s *stream) follow(ctx context.Context, changed <-chan struct{}) {
+func (s *stream) follow(ctx context.Context, changed <-chan revision) {
 	var pings <-chan time.Time
 
 	if s.ping > 0 {
@@ -301,9 +313,9 @@ func (s *stream) follow(ctx context.Context, changed <-chan struct{}) {
 			if s.write(fmt.Sprintf("event: ping\ndata: {\"interval\":%d}\n\n", s.ping/time.Second)) != nil {
 				return
 			}
-		case <-changed:
+		case now := <-changed:
 			// After an error the client connects again.
-			if sent, err := s.update(ctx); err != nil || sent && s.closing {
+			if sent, err := s.update(ctx, now); err != nil || sent && s.closing {
 				return
 			}
 		}
@@ -311,8 +323,13 @@ func (s *stream) follow(ctx context.Context, changed <-chan struct{}) {
 }
 
 // update announces the types whose state changed.
-func (s *stream) update(ctx context.Context) (sent bool, _ error) {
-	next, rev, err := s.events.states(ctx, s.user, s.types, s.states, s.rev)
+func (s *stream) update(ctx context.Context, now revision) (sent bool, _ error) {
+	// It may have been read before the stream began.
+	if now.State < s.seen.State || now.IdentityRev < s.seen.IdentityRev {
+		return false, nil
+	}
+
+	next, err := s.events.states(ctx, s.user, s.types, now, s.states, s.seen)
 	if err != nil {
 		return false, err
 	}
@@ -325,7 +342,7 @@ func (s *stream) update(ctx context.Context) (sent bool, _ error) {
 		}
 	}
 
-	if s.states, s.rev = next, rev; len(news) == 0 {
+	if s.states, s.seen = next, now; len(news) == 0 {
 		return false, nil
 	}
 

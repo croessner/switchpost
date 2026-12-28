@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/croessner/switchpost/internal/ipc/queuewire"
 )
 
 func TestParseRequest(t *testing.T) {
@@ -83,28 +85,36 @@ func TestRelease(t *testing.T) {
 	for name, c := range map[string]struct {
 		params map[string]*string
 		most   time.Duration
-		at     time.Duration
+		after  time.Duration
+		until  string
 		hold   string
 		bad    bool
 	}{
-		"none":                {nil, time.Hour, 0, "", false},
-		"for":                 {p("HOLDFOR", "60"), time.Hour, time.Minute, "for;60", false},
-		"lower case":          {p("holdfor", "3600"), time.Hour, time.Hour, "for;3600", false},
-		"for too long":        {p("HOLDFOR", "3601"), time.Hour, 0, "", true},
-		"for zero":            {p("HOLDFOR", "0"), time.Hour, 0, "", true},
-		"for a sign":          {p("HOLDFOR", "+60"), time.Hour, 0, "", true},
-		"until":               {p("HOLDUNTIL", "2026-01-02T03:05:05Z"), time.Hour, time.Minute, "until;2026-01-02T03:05:05Z", false},
-		"until the past":      {p("HOLDUNTIL", "2026-01-01T00:00:00Z"), time.Hour, -27*time.Hour - 4*time.Minute - 5*time.Second, "until;2026-01-01T00:00:00Z", false},
-		"until, client ahead": {p("HOLDUNTIL", "2026-01-02T04:05:00Z"), time.Hour, time.Hour + 55*time.Second, "until;2026-01-02T04:05:00Z", false},
-		"until too late":      {p("HOLDUNTIL", "2026-01-02T04:06:05Z"), time.Hour, 0, "", true},
-		"switched off":        {p("HOLDFOR", "60"), 0, 0, "", true},
-		"other":               {p("RET", "FULL"), time.Hour, 0, "", true},
-		"no value":            {map[string]*string{"HOLDFOR": nil}, time.Hour, 0, "", true},
-		"both":                {map[string]*string{"HOLDFOR": new("60"), "HOLDUNTIL": new("2026-01-02T03:05:05Z")}, time.Hour, 0, "", true},
+		"none":               {nil, time.Hour, 0, "", "", false},
+		"for":                {p("HOLDFOR", "60"), time.Hour, time.Minute, "", "for;60", false},
+		"for leading zeros":  {p("HOLDFOR", "00060"), time.Hour, time.Minute, "", "for;60", false},
+		"lower case":         {p("holdfor", "3600"), time.Hour, time.Hour, "", "for;3600", false},
+		"for too long":       {p("HOLDFOR", "3601"), time.Hour, 0, "", "", true},
+		"for zero":           {p("HOLDFOR", "0"), time.Hour, 0, "", "", true},
+		"for a sign":         {p("HOLDFOR", "+60"), time.Hour, 0, "", "", true},
+		"until":              {p("HOLDUNTIL", "2026-01-02T03:05:05Z"), time.Hour, 0, "2026-01-02T03:05:05Z", "until;2026-01-02T03:05:05Z", false},
+		"until the past":     {p("HOLDUNTIL", "2026-01-01T00:00:00Z"), time.Hour, 0, "2026-01-01T00:00:00Z", "until;2026-01-01T00:00:00Z", false},
+		"until, with a zone": {p("HOLDUNTIL", "2026-01-02T05:04:04.2+02:00"), time.Hour, 0, "2026-01-02T03:04:05Z", "until;2026-01-02T03:04:05Z", false},
+		"until the latest":   {p("HOLDUNTIL", "2026-01-02T04:04:05Z"), time.Hour, 0, "2026-01-02T04:04:05Z", "until;2026-01-02T04:04:05Z", false},
+		"until too late":     {p("HOLDUNTIL", "2026-01-02T04:04:06Z"), time.Hour, 0, "", "", true},
+		"switched off":       {p("HOLDFOR", "60"), 0, 0, "", "", true},
+		"other":              {p("RET", "FULL"), time.Hour, 0, "", "", true},
+		"no value":           {map[string]*string{"HOLDFOR": nil}, time.Hour, 0, "", "", true},
+		"both":               {map[string]*string{"HOLDFOR": new("60"), "HOLDUNTIL": new("2026-01-02T03:05:05Z")}, time.Hour, 0, "", "", true},
 	} {
-		at, hold, err := release(c.params, c.most, now)
-		if (err != nil) != c.bad || hold != c.hold || !at.Equal(now.Add(c.at)) {
-			t.Errorf("%s: %v %q %v", name, at.Sub(now), hold, err)
+		var until time.Time
+		if c.until != "" {
+			until, _ = time.Parse(time.RFC3339, c.until)
+		}
+
+		r, err := releaseOf(c.params, c.most, now)
+		if (err != nil) != c.bad || r.hold != c.hold || r.after != c.after || !r.until.Equal(until) || !c.bad && !queuewire.ValidFutureRelease(r.hold) {
+			t.Errorf("%s: %+v %v", name, r, err)
 		}
 	}
 }
@@ -155,6 +165,17 @@ func TestIdentities(t *testing.T) { //nolint:gocyclo // one life of a list in or
 		t.Errorf("destroy: %v", err)
 	}
 
+	// The order in which identities were added is not kept.
+	for range 8 {
+		if _, err := ids.create(set(`{"email":"info@x.test"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if ids.state() != merge([]string{"Anna@x.test", "info@x.test"}, ids.record()).state() {
+		t.Error("the state after a change is not the one read later")
+	}
+
 	// The record of a hidden identity stays.
 	if !slices.ContainsFunc(ids.record(), func(i *identity) bool { return i.ID == "Igone" }) {
 		t.Error("a hidden identity is lost")
@@ -183,11 +204,36 @@ func TestOutcome(t *testing.T) {
 		"yes and no":          {outcome{Total: 2, Deliveries: map[int]delivery{0: d(deliveredNo, 0), 1: d(deliveredYes, 0)}}, deliveredUnknown, true},
 		"yes twice":           {outcome{Total: 2, Deliveries: map[int]delivery{0: d(deliveredYes, 0), 1: d(deliveredYes, 0)}}, deliveredYes, true},
 		"no delivery at all":  {outcome{Total: 1, Deliveries: map[int]delivery{0: d(deliveredYes, 1)}}, deliveredUnknown, true},
+		"gone while deferred": {outcome{Unknown: true, Total: 1, Deliveries: map[int]delivery{0: d(deliveredQueued, 0)}}, deliveredUnknown, true},
 		"gone, one was known": {outcome{Unknown: true, Total: 2, Deliveries: map[int]delivery{0: d(deliveredYes, 0)}}, deliveredYes, true},
 	} {
 		if got := c.o.recipient(0, "Q"); got.Delivered != c.want || c.o.ended() != c.ended {
 			t.Errorf("%s: %+v, ended %v", name, got, c.o.ended())
 		}
+	}
+}
+
+// TestFoldedHeader: a header of very many short lines takes no longer than any
+// other of its size.
+func TestFoldedHeader(t *testing.T) {
+	const lines = 300000
+
+	start := time.Now()
+
+	h, err := readHeaders([]byte("X: a\r\n" + strings.Repeat("\tb\n", lines) + "Y: c\n d\n\nbody"))
+	if err != nil || h["x"][0] != "a"+strings.Repeat(" b", lines) || h["y"][0] != "c d" {
+		t.Errorf("%v, %d octets, %q", err, len(h["x"][0]), h["y"])
+	}
+
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("it took %s", took)
+	}
+}
+
+func TestRecipients(t *testing.T) {
+	got, err := recipientsOf(headers{"to": {"Sales@x.test, sales@x.test"}, "cc": {"A <sales@X.test>"}})
+	if err != nil || len(got) != 2 {
+		t.Errorf("%v %v", got, err)
 	}
 }
 

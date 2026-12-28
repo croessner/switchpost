@@ -229,6 +229,30 @@ jmap.service:
 	})
 	arrived("the second message", 2)
 
+	// Both calls for the job have one message in the queue.
+	jobs := map[string][]string{}
+	for _, r := range e.logLines("receive", "submission finished") {
+		jobs[fmt.Sprint(r["job"])] = append(jobs[fmt.Sprint(r["job"])], fmt.Sprint(r["result"], " ", r["queue_id"]))
+	}
+
+	again := 0
+
+	for job, results := range jobs {
+		if len(results) == 1 {
+			continue
+		}
+
+		again++
+
+		if len(results) != 2 || !strings.HasPrefix(results[0], "accepted ") || results[1] != strings.Replace(results[0], "accepted", "replayed", 1) {
+			t.Errorf("job %s: %v", job, results)
+		}
+	}
+
+	if len(jobs) != 2 || again != 1 {
+		t.Errorf("jobs: %v", jobs)
+	}
+
 	// Nobody takes the message for a while.
 	if _, err := e.stop("receive"); err != nil {
 		t.Fatal(err)
@@ -249,7 +273,7 @@ jmap.service:
 	send("delayed", `,"envelope":{"mailFrom":{"email":"`+senderLogin+`","parameters":{"HOLDFOR":"2"}},"rcptTo":[{"email":"anna@example.net"},{"email":"ben@example.org"}]}`)
 	arrived("the delayed message", 4)
 
-	if d := time.Since(t0); d < 1500*time.Millisecond {
+	if d := time.Since(t0); d < 2*time.Second {
 		t.Errorf("a message held for two seconds arrived after %s", d)
 	}
 

@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/metrics"
@@ -40,7 +41,7 @@ import (
 
 const (
 	testPassword = "synthetic"
-	testMessage  = "From: Anna <anna@example.test>\nTo: ben@example.net, Ben <BEN@example.net>\nBcc: cleo@example.org\nSubject: x\n\nbody\n"
+	testMessage  = "From: Anna <anna@example.test>\nTo: ben@example.net, Ben <ben@EXAMPLE.net>\nBcc: cleo@example.org\nSubject: x\n\nbody\n"
 )
 
 // directory is a synthetic Nauthilus: every user has the same password.
@@ -261,7 +262,14 @@ type harness struct {
 	instance  *fakeInstance
 }
 
-func testStore(t *testing.T, l storeLimits) *store {
+func testStore(t *testing.T, l storeSettings) *store {
+	t.Helper()
+
+	return testStoreAt(t, "", l)
+}
+
+// testStoreAt connects through the socket in dir, by default the server's.
+func testStoreAt(t *testing.T, through string, l storeSettings) *store {
 	t.Helper()
 
 	dir, port, err := config.PostgreSQLEndpoint(os.Getenv("SWITCHPOST_PG_SOCKET"))
@@ -270,7 +278,7 @@ func testStore(t *testing.T, l storeLimits) *store {
 	}
 
 	// The role of run.sh owns the tables, since the acceptance suite uses them too.
-	st, err := openStore(t.Context(), pgpool.Config{Host: dir, Port: port, Database: "switchpost", User: cmp.Or(os.Getenv("SWITCHPOST_PG_USER"), "switchpost"), ConnectTimeout: 2 * time.Second, StatementTimeout: 3 * time.Second, PoolSize: 8}, l)
+	st, err := openStore(t.Context(), pgpool.Config{Host: cmp.Or(through, dir), Port: port, Database: "switchpost", User: cmp.Or(os.Getenv("SWITCHPOST_PG_USER"), "switchpost"), ConnectTimeout: 2 * time.Second, StatementTimeout: 3 * time.Second, PoolSize: 8}, l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,6 +324,12 @@ func startInstance(t *testing.T) (*fakeInstance, *grpc.ClientConn) {
 func start(t *testing.T, adjust func(*config.JMAPService)) *harness {
 	t.Helper()
 
+	return startAt(t, "", adjust)
+}
+
+func startAt(t *testing.T, database string, adjust func(*config.JMAPService)) *harness {
+	t.Helper()
+
 	c := config.JMAPService{PublicURL: "https://jmap.example.test", MaxDelay: config.Duration(time.Hour), Retention: config.Duration(time.Hour)}
 	c.Authentication.Timeout = config.Duration(5 * time.Second)
 	c.Handoff.Instance, c.Handoff.Timeout = "relay", config.Duration(5*time.Second)
@@ -344,7 +358,7 @@ func start(t *testing.T, adjust func(*config.JMAPService)) *harness {
 	var conn *grpc.ClientConn
 
 	h.instance, conn = startInstance(t)
-	st := testStore(t, storeLimits{pending: l.Pending, pendingBytes: l.PendingBytesAccount, pendingTotal: l.PendingBytes, retention: c.Retention.Std()})
+	st := testStoreAt(t, database, storeSettings{instance: "relay", pending: l.Pending, pendingBytes: l.PendingBytesAccount, pendingTotal: l.PendingBytes, retention: c.Retention.Std()})
 	h.Server = newServer(c, st, &peers{password: h.directory, mail: mail, conn: conn}, slog.New(slog.NewTextHandler(t.Output(), nil)), metrics.New(0))
 	h.dispatcher.poll = 20 * time.Millisecond
 
@@ -721,7 +735,7 @@ func TestOpen(t *testing.T) {
 	eventually(t, "a repetition", func() bool { return len(h.instance.seen()) == 2 })
 
 	calls := h.instance.seen()
-	if a, b := calls[0], calls[1]; a.GetJob().GetId() != b.GetJob().GetId() || a.GetFirstDispatchMs() != b.GetFirstDispatchMs() || !bytes.Equal(a.GetSha256(), b.GetSha256()) || h.instance.bodies[0] != h.instance.bodies[1] {
+	if a, b := calls[0], calls[1]; !proto.Equal(a, b) || h.instance.bodies[0] != h.instance.bodies[1] {
 		t.Errorf("the repetition differs: %v %v", a, b)
 	}
 
@@ -911,7 +925,7 @@ func TestWithdrawnAddress(t *testing.T) {
 // TestFence: a worker whose claim ran out changes nothing, and the next one
 // knows that a call may still be under way.
 func TestFence(t *testing.T) {
-	st := testStore(t, storeLimits{pending: 10, pendingBytes: 1 << 20, pendingTotal: 1 << 40, retention: time.Hour})
+	st := testStore(t, storeSettings{instance: "relay", pending: 10, pendingBytes: 1 << 20, pendingTotal: 1 << 40, retention: time.Hour})
 	ctx, account := t.Context(), t.Name()+time.Now().Format("150405.000000")
 
 	if err := st.setAccountID(ctx, account, "u1"); err != nil {
@@ -930,7 +944,7 @@ func TestFence(t *testing.T) {
 		t.Fatalf("claim: %+v %v", next, err)
 	}
 
-	for name, err := range map[string]error{"drop": st.drop(ctx, sub), "update": st.update(ctx, sub, 0, true, false), "dispatching": st.dispatching(ctx, sub)} {
+	for name, err := range map[string]error{"drop": st.drop(ctx, sub), "update": st.update(ctx, sub, 0, true, callNone), "dispatching": st.dispatching(ctx, sub)} {
 		if err != errClaimLost { //nolint:errorlint // exactly this one
 			t.Errorf("%s: %v", name, err)
 		}

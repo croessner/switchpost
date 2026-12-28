@@ -1399,8 +1399,8 @@ The copy is taken when the submission is created. Changing or destroying the Ema
 - The message has one From and at most one Sender field, and a Sender when From names several authors.
 - The envelope is the one given or the one derived as RFC 8621 §7 says. Every recipient is an address, and there are at most `jmap.max_recipients`.
 - The size is within `jmap.max_message_bytes`. The error names the limit.
-- The only SMTP parameter is `HOLDFOR` or `HOLDUNTIL` of the sender ([RFC 4865](https://www.rfc-editor.org/rfc/rfc4865.html)), one of them and at most `jmap.max_delayed_send` ahead. The hold request travels with the job, and a delivery report names it as RFC 4865 §5.1.2 asks. DSN parameters are not offered.
-- What waits stays within `jmap.max_pending_per_account` and the bounds in octets per account and for all (`overQuota`).
+- The only SMTP parameter is `HOLDFOR` or `HOLDUNTIL` of the sender ([RFC 4865](https://www.rfc-editor.org/rfc/rfc4865.html)), one of them and at most `jmap.max_delayed_send` ahead. The release time counts by the clock of the database and is a whole second that never comes early. The hold request travels with the job, and a delivery report names it as RFC 4865 §5.1.2 asks. DSN parameters are not offered.
+- What waits stays within `jmap.max_pending_per_account` and the bounds in octets per account and for all (`overQuota`). Submissions of several accounts at the same moment can exceed the bound for all by their own size.
 
 **State of a submission.** PostgreSQL holds identities, submissions, their change log and the content of messages not handed over yet. It is no queue: a message leaves for the queue once and never comes back.
 
@@ -1412,8 +1412,10 @@ The copy is taken when the submission is created. Changing or destroying the Ema
 | `done` | `final` or `canceled` | Destroyed after `jmap.retention`, or by the client |
 
 1. The service commits submission, content and checksum before the first call. An immediate submission starts in `sending`, claimed by the request itself; a delayed one starts in `waiting`. The time of the first dispatch is fixed at the first claim, since the instance refuses a job seven days after it.
-2. A claim is a lease with a token, every result is written under that token, and a call ends before its lease. Cancellation and claim lock the same row, so exactly one of them wins. Once claimed, a submission is never cancelable again (`cannotUnsend`), whatever the instance answers. A client can destroy only a submission that is done, because destroying must not stop a delivery (RFC 8621 §7.5).
+2. A claim is a lease with a token, every result is written under that token, and a call ends before its lease. Cancellation and claim lock the same row, so exactly one of them wins. The claim ends the time to cancel, which is a change of the state. Once claimed, a submission is never cancelable again (`cannotUnsend`), whatever the instance answers. A client can destroy only a submission that is done, because destroying must not stop a delivery (RFC 8621 §7.5).
 3. While the client waits, an immediate submission is not visible to others. A refusal is the error of this one creation, and nothing remains. In every other case the submission becomes visible, and what happens to it later is its delivery status, never a vanished object.
+4. When the answer of the database to a commit is lost, the service asks whether the submission is stored before it answers. If that stays unknown, the method fails with `serverPartialFail`, which sends the client back to read its submissions. It is never told that nothing was created while a message may still leave.
+5. The first claim binds a submission to the instance in `jmap.handoff`. A server with another instance leaves it alone, since only the first one can tell whether it has the message. Keep a server for the old instance until its submissions have ended.
 
 The answers of the instance lead to these states:
 
@@ -1425,7 +1427,7 @@ The answers of the instance lead to these states:
 | No answer, or an error of the call | Created, `sending`; repeated in the background | Repeated under the same job ID and with the same values |
 | `STALE` or `CONFLICT` | Created, `done`, `delivered: unknown` | `done`, `delivered: unknown`, with an error in the log |
 
-The instance answers a repetition from its record, so no message is sent twice and none is lost. After a call without an answer, a refusal counts only when the first call can no longer publish: another receive process may answer the repetition while the first one still works. A refusal after the client saw the submission as created reaches the sender as delivery status only. There is no report by mail, since nothing was accepted into the queue.
+The instance answers a repetition from its record, so no message is sent twice and none is lost. After a call without an answer, a refusal counts only when the first call can no longer publish: another receive process may answer the repetition while the first one still works. When the instance no longer admits the service, that says nothing about an earlier call: such a submission ends as `unknown`. A refusal after the client saw the submission as created reaches the sender as delivery status only. There is no report by mail, since nothing was accepted into the queue.
 
 The service never merges two creations. A front end or client that lost a response must not repeat the request blindly. `ifInState` protects a repetition: the state moves with every creation and is compared under the lock of the first change.
 

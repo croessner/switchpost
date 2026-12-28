@@ -122,6 +122,10 @@ const (
 	maxObjectsInGet = 500
 	maxObjectsInSet = 50
 	maxDepth        = 32
+	// What the resolved references of one request and its responses may take. A
+	// reference can name a result that itself came from references.
+	maxResolvedBytes = 4 << 20
+	maxResponseBytes = 32 << 20
 )
 
 // parseRequest reads a Request object.
@@ -177,6 +181,8 @@ type turn struct {
 	using   []string
 	created map[string]string
 	done    []invocation
+	// resolved and answered are the octets of references and responses so far.
+	resolved, answered int
 	// until is when the request begins no further handoff.
 	until time.Time
 }
@@ -237,6 +243,12 @@ func (t *turn) run(ctx context.Context, calls []invocation) {
 			raw, merr := json.Marshal(r.body)
 			if merr != nil {
 				r.name, raw = "error", []byte(`{"type":"`+errServerFail+`"}`)
+			}
+
+			// The response to a change has to say what happened, and is short.
+			if t.answered += len(raw); t.answered > maxResponseBytes && !strings.HasSuffix(r.name, "/set") {
+				t.answered -= len(raw)
+				r.name, raw = "error", []byte(`{"type":"`+errRequestTooLarge+`"}`)
 			}
 
 			t.done = append(t.done, invocation{r.name, raw, c.ID})
@@ -307,6 +319,10 @@ func (t *turn) resolve(args object) *methodError {
 		got, ok := pointer(t.done[i].Args, ref.Path)
 		if !ok {
 			return &methodError{Type: errInvalidReference}
+		}
+
+		if t.resolved += len(got); t.resolved > maxResolvedBytes {
+			return &methodError{Type: errRequestTooLarge, Description: "the references name too much"}
 		}
 
 		delete(args, k)

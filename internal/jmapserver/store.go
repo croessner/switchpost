@@ -19,12 +19,14 @@ import (
 // servers. It is no queue of mail: content leaves it for the submission instance
 // once, and every deadline goes by the database's clock.
 type store struct {
-	pool    *pgxpool.Pool
-	timeout time.Duration
-	limits  storeLimits
+	pool     *pgxpool.Pool
+	timeout  time.Duration
+	settings storeSettings
 }
 
-type storeLimits struct {
+type storeSettings struct {
+	// instance is where this server hands submissions over.
+	instance                   string
 	pending                    int64
 	pendingBytes, pendingTotal int64
 	retention                  time.Duration
@@ -67,6 +69,7 @@ var tables = []string{
 		claim          text        NOT NULL DEFAULT '',
 		attempts       int         NOT NULL DEFAULT 0,
 		open_until     timestamptz NOT NULL DEFAULT '-infinity',
+		instance       text        NOT NULL DEFAULT '',
 		queue_id       text        NOT NULL DEFAULT '',
 		last_seq       bigint      NOT NULL DEFAULT 0,
 		outcome        jsonb       NOT NULL DEFAULT '{}',
@@ -100,9 +103,10 @@ var (
 	errStarted          = errors.New("the submission has been handed over")
 	errState            = errors.New("the state has changed")
 	errQuota            = errors.New("too much is waiting to be sent")
+	errUncertain        = errors.New("the database does not say what became of the change")
 )
 
-func openStore(ctx context.Context, c pgpool.Config, l storeLimits) (*store, error) {
+func openStore(ctx context.Context, c pgpool.Config, l storeSettings) (*store, error) {
 	c.App = "switchpost-jmap"
 	// A client learns of a submission once it is durable, whatever the role's or
 	// the database's own setting says.
@@ -118,7 +122,7 @@ func openStore(ctx context.Context, c pgpool.Config, l storeLimits) (*store, err
 		return nil, unavailable(err)
 	}
 
-	s := &store{pool: pool, timeout: c.ConnectTimeout + 4*c.StatementTimeout, limits: l}
+	s := &store{pool: pool, timeout: c.ConnectTimeout + 4*c.StatementTimeout, settings: l}
 
 	if err := s.migrate(ctx); err != nil {
 		pool.Close()
@@ -183,10 +187,11 @@ func unavailable(err error) error {
 	var (
 		pe *pgconn.PgError
 		me *methodError
+		se *setError
 	)
 
 	switch {
-	case err == nil, errors.As(err, &me):
+	case err == nil, errors.As(err, &me), errors.As(err, &se):
 		return err
 	case slices.ContainsFunc([]error{errStoreUnavailable, errClaimLost, errNoSubmission, errNotEnded, errStarted, errState, errQuota, errKept}, func(e error) bool { return errors.Is(err, e) }):
 		return err
@@ -285,18 +290,24 @@ const (
 
 // submission is a row without its content.
 type submission struct {
-	Account, ID   string
-	Phase         string
-	Visible       bool
-	Undo          string
-	SendAt        time.Time
+	Account, ID string
+	Phase       string
+	Visible     bool
+	Undo        string
+	SendAt      time.Time
+	// Delay is the time from the creation to SendAt, which add sets by the
+	// database's clock.
+	Delay         time.Duration
 	Object        fixed
 	Size          int64
 	FirstDispatch *time.Time
 	Claim         string
 	Attempts      int
-	// Open: a call without an answer may still publish the message.
-	Open    bool
+	// Open: a call without an answer may still publish the message. Doubt: there
+	// was such a call, and nothing has shown since that it published nothing.
+	Open, Doubt bool
+	// Late: the first handoff was more than a day ago.
+	Late    bool
 	QueueID string
 	LastSeq int64
 	Outcome outcome
@@ -318,12 +329,12 @@ type fixed struct {
 	Hold string `json:"hold,omitzero"`
 }
 
-const columns = "account, id, phase, visible, undo, send_at, object, size, first_dispatch, claim, attempts, open_until > now(), queue_id, last_seq, outcome"
+const columns = "account, id, phase, visible, undo, send_at, object, size, first_dispatch, claim, attempts, open_until > now(), open_until <> '-infinity', coalesce(first_dispatch < now() - interval '1 day', false), queue_id, last_seq, outcome"
 
 func scanSubmission(row pgx.CollectableRow) (*submission, error) {
 	s := &submission{}
 
-	return s, row.Scan(&s.Account, &s.ID, &s.Phase, &s.Visible, &s.Undo, &s.SendAt, rawJSON{&s.Object}, &s.Size, &s.FirstDispatch, &s.Claim, &s.Attempts, &s.Open, &s.QueueID, &s.LastSeq, rawJSON{&s.Outcome})
+	return s, row.Scan(&s.Account, &s.ID, &s.Phase, &s.Visible, &s.Undo, &s.SendAt, rawJSON{&s.Object}, &s.Size, &s.FirstDispatch, &s.Claim, &s.Attempts, &s.Open, &s.Doubt, &s.Late, &s.QueueID, &s.LastSeq, rawJSON{&s.Outcome})
 }
 
 // change raises the account's state and records what happened to the object.
@@ -356,7 +367,8 @@ func lock(ctx context.Context, tx pgx.Tx, account string, expect *int64) error {
 }
 
 // add stores a submission with its content. One to be sent at once belongs to
-// the caller under its claim for lease and is not visible yet.
+// the caller under its claim for lease and is not visible yet. After
+// errStoreUnavailable, added tells whether it is stored.
 func (s *store) add(ctx context.Context, sub *submission, content []byte, lease time.Duration, expect *int64) error {
 	raw, err := json.Marshal(sub.Object)
 	if err != nil {
@@ -372,9 +384,23 @@ func (s *store) add(ctx context.Context, sub *submission, content []byte, lease 
 			return err
 		}
 
-		err := tx.QueryRow(ctx, `INSERT INTO sp_jmap_submission (account, id, phase, visible, undo, send_at, object, size, claim, first_dispatch, next_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $4 THEN NULL ELSE now() END, CASE WHEN $4 THEN $6 ELSE now() + $10::interval END)
-			RETURNING first_dispatch`, sub.Account, sub.ID, sub.Phase, sub.Visible, sub.Undo, sub.SendAt, raw, sub.Size, sub.Claim, lease).Scan(&sub.FirstDispatch)
+		if sub.SendAt.IsZero() {
+			var now time.Time
+			if err := tx.QueryRow(ctx, "SELECT now()").Scan(&now); err != nil {
+				return err
+			}
+
+			sub.SendAt = wholeSecond(now.Add(sub.Delay))
+		}
+
+		instance := s.settings.instance
+		if sub.Visible {
+			instance = "" // settled when it is due
+		}
+
+		err := tx.QueryRow(ctx, `INSERT INTO sp_jmap_submission (account, id, phase, visible, undo, send_at, object, size, claim, first_dispatch, next_at, instance)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $4 THEN NULL ELSE now() END, CASE WHEN $4 THEN $6 ELSE now() + $10::interval END, $11)
+			RETURNING first_dispatch`, sub.Account, sub.ID, sub.Phase, sub.Visible, sub.Undo, sub.SendAt, raw, sub.Size, sub.Claim, lease, instance).Scan(&sub.FirstDispatch)
 		if err != nil {
 			return err
 		}
@@ -397,6 +423,50 @@ func (s *store) add(ctx context.Context, sub *submission, content []byte, lease 
 	})
 }
 
+// wholeSecond is the first whole second that is not before t.
+func wholeSecond(t time.Time) time.Time {
+	return t.UTC().Add(time.Second - time.Nanosecond).Truncate(time.Second)
+}
+
+// retry repeats a step whose effect is the same a second time while the
+// database does not answer.
+func retry(ctx context.Context, step func() error) error {
+	err := step()
+
+	for wait := 200 * time.Millisecond; errors.Is(err, errStoreUnavailable) && wait < 2*time.Second; wait *= 2 {
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+
+		err = step()
+	}
+
+	return err
+}
+
+// row tells whether a submission is stored, and whether it is visible. The lock
+// waits for a transaction that has lost its client but not ended.
+func (s *store) row(ctx context.Context, account, id string) (stored, visible bool, _ error) {
+	err := retry(ctx, func() error {
+		return s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if err := lock(ctx, tx, account, nil); err != nil {
+				return err
+			}
+
+			err := tx.QueryRow(ctx, "SELECT visible FROM sp_jmap_submission WHERE account = $1 AND id = $2", account, id).Scan(&visible)
+			if stored = err == nil; errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+
+			return err
+		})
+	})
+
+	return stored, visible, err
+}
+
 // room checks the bounds on what waits. The account's row is locked, the total
 // is not: submissions at the same moment may exceed it by their size.
 func (s *store) room(ctx context.Context, tx pgx.Tx, sub *submission) error {
@@ -405,7 +475,7 @@ func (s *store) room(ctx context.Context, tx pgx.Tx, sub *submission) error {
 		return err
 	}
 
-	if count >= s.limits.pending || bytes+sub.Size > s.limits.pendingBytes || total+sub.Size > s.limits.pendingTotal {
+	if count >= s.settings.pending || bytes+sub.Size > s.settings.pendingBytes || total+sub.Size > s.settings.pendingTotal {
 		return errQuota
 	}
 
@@ -432,50 +502,89 @@ func (s *store) content(ctx context.Context, sub *submission) ([]byte, error) {
 // waits: the refusal is the client's answer and nothing remains.
 func (s *store) drop(ctx context.Context, sub *submission) error {
 	tag, err := s.pool.Exec(ctx, "DELETE FROM sp_jmap_submission WHERE account = $1 AND id = $2 AND claim = $3 AND NOT visible", sub.Account, sub.ID, sub.Claim)
-	if err == nil && tag.RowsAffected() == 0 {
+	if err != nil || tag.RowsAffected() > 0 {
+		return unavailable(err)
+	}
+
+	stored, _, err := s.row(ctx, sub.Account, sub.ID)
+	if err == nil && stored {
 		return errClaimLost
 	}
 
-	return unavailable(err)
+	return err
 }
 
 // claim takes over at most limit due submissions for lease. A waiting one can no
-// longer be canceled from here on.
+// longer be canceled from here on, and belongs to this server's instance: no
+// other instance could tell whether it has the message.
 func (s *store) claim(ctx context.Context, token string, lease time.Duration, limit int) ([]*submission, error) {
+	type due struct{ Account, ID, Phase string }
+
+	rows, err := s.pool.Query(ctx, "SELECT account, id, phase FROM sp_jmap_submission WHERE next_at <= now() AND (instance IN ('', $2) OR phase = 'done') ORDER BY next_at LIMIT $1", limit, s.settings.instance)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[due])
+	if err != nil {
+		return nil, unavailable(err)
+	}
+
 	var out []*submission
 
+	for _, d := range list {
+		sub, err := s.claimOne(ctx, d.Account, d.ID, d.Phase, token, lease)
+		if err != nil {
+			// What is claimed already must be worked on.
+			if len(out) > 0 {
+				return out, nil
+			}
+
+			return nil, err
+		}
+
+		if sub != nil {
+			out = append(out, sub)
+		}
+	}
+
+	return out, nil
+}
+
+// claimOne returns nil when another worker was faster or the account is busy.
+func (s *store) claimOne(ctx context.Context, account, id, phase, token string, lease time.Duration) (*submission, error) {
+	var out *submission
+
 	err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT account, id FROM sp_jmap_submission WHERE next_at <= now() ORDER BY next_at LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
-		if err != nil {
-			return err
-		}
-
-		type key struct{ Account, ID string }
-
-		keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[key])
-		if err != nil {
-			return err
-		}
-
 		out = nil
 
-		for _, k := range keys {
-			// A claim that ran out belonged to a worker whose call may still be
-			// under way.
-			rows, err := tx.Query(ctx, `UPDATE sp_jmap_submission SET claim = $3, next_at = now() + $4::interval,
-				open_until = CASE WHEN claim <> '' AND phase = 'sending' AND first_dispatch IS NOT NULL THEN now() + $5::interval ELSE open_until END,
-				phase = CASE phase WHEN 'waiting' THEN 'sending' ELSE phase END, undo = CASE undo WHEN 'pending' THEN 'final' ELSE undo END
-				WHERE account = $1 AND id = $2 RETURNING `+columns, k.Account, k.ID, token, lease, openTime)
-			if err != nil {
+		// The end of the time to cancel is a change that clients see.
+		if phase == phaseWaiting {
+			tag, err := tx.Exec(ctx, "SELECT 1 FROM sp_jmap_account WHERE account = $1 FOR UPDATE SKIP LOCKED", account)
+			if err != nil || tag.RowsAffected() == 0 {
 				return err
 			}
+		}
 
-			sub, err := pgx.CollectExactlyOneRow(rows, scanSubmission)
-			if err != nil {
-				return err
-			}
+		// A claim that ran out belonged to a worker whose call may still be under
+		// way.
+		rows, err := tx.Query(ctx, `UPDATE sp_jmap_submission SET claim = $3, next_at = now() + $4::interval, instance = CASE instance WHEN '' THEN $7 ELSE instance END,
+			open_until = CASE WHEN claim <> '' AND phase = 'sending' AND first_dispatch IS NOT NULL THEN now() + $5::interval ELSE open_until END,
+			phase = CASE phase WHEN 'waiting' THEN 'sending' ELSE phase END, undo = CASE undo WHEN 'pending' THEN 'final' ELSE undo END
+			WHERE account = $1 AND id = $2 AND phase = $6 AND next_at <= now() RETURNING `+columns, account, id, token, lease, openTime, phase, s.settings.instance)
+		if err != nil {
+			return err
+		}
 
-			out = append(out, sub)
+		subs, err := pgx.CollectRows(rows, scanSubmission)
+		if err != nil || len(subs) == 0 {
+			return err
+		}
+
+		out = subs[0]
+
+		if phase == phaseWaiting {
+			return change(ctx, tx, account, id, "updated")
 		}
 
 		return nil
@@ -495,11 +604,19 @@ func (s *store) dispatching(ctx context.Context, sub *submission) error {
 	return unavailable(err)
 }
 
+// call is what a handoff says about the possibility that the message is queued.
+type call int
+
+const (
+	callNone   call = iota // nothing new
+	callOpen               // it may be, or may still become so
+	callClosed             // it is not
+)
+
 // update writes the phase, the outcome and the position of a claimed
-// submission, gives the claim up until after wait and shows the change. unknown
-// marks a call without an answer. Content is kept only while a handoff is still
+// submission, gives the claim up until after wait and shows the change. Content is kept only while a handoff is still
 // to come.
-func (s *store) update(ctx context.Context, sub *submission, wait time.Duration, changed, unknown bool) error {
+func (s *store) update(ctx context.Context, sub *submission, wait time.Duration, changed bool, c call) error {
 	drop := sub.Phase != phaseSending
 	changed = changed || !sub.Visible
 
@@ -515,8 +632,8 @@ func (s *store) update(ctx context.Context, sub *submission, wait time.Duration,
 
 		tag, err := tx.Exec(ctx, `UPDATE sp_jmap_submission SET phase = $4, outcome = $5, last_seq = $6, queue_id = $7, attempts = $8, claim = '',
 			next_at = now() + $9::interval, visible = visible OR $10, stored = stored AND NOT $11,
-			open_until = CASE WHEN $12 THEN now() + $13::interval ELSE open_until END WHERE account = $1 AND id = $2 AND claim = $3`,
-			sub.Account, sub.ID, sub.Claim, sub.Phase, raw, sub.LastSeq, sub.QueueID, sub.Attempts, wait, changed, drop, unknown, openTime)
+			open_until = CASE $12::int WHEN 1 THEN now() + $13::interval WHEN 2 THEN '-infinity' ELSE open_until END WHERE account = $1 AND id = $2 AND claim = $3`,
+			sub.Account, sub.ID, sub.Claim, sub.Phase, raw, sub.LastSeq, sub.QueueID, sub.Attempts, wait, changed, drop, int(c), openTime)
 		if err != nil {
 			return err
 		}
@@ -544,10 +661,9 @@ func (s *store) update(ctx context.Context, sub *submission, wait time.Duration,
 	})
 }
 
-// cancel ends a waiting submission. It returns the submission in either case.
-func (s *store) cancel(ctx context.Context, account, id string, expect *int64) (*submission, error) {
-	var sub *submission
-
+// cancel ends a waiting submission if wanted, which sees it as it is, says so.
+// It returns the submission and whether it has changed.
+func (s *store) cancel(ctx context.Context, account, id string, expect *int64, wanted func(*submission) (bool, error)) (sub *submission, changed bool, _ error) {
 	err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lock(ctx, tx, account, expect); err != nil {
 			return err
@@ -558,15 +674,15 @@ func (s *store) cancel(ctx context.Context, account, id string, expect *int64) (
 			return err
 		}
 
-		if sub.Undo == undoCanceled {
-			return nil
+		if changed, err = wanted(sub); err != nil || !changed {
+			return err
 		}
 
 		if sub.Phase != phaseWaiting {
 			return errStarted
 		}
 
-		if _, err := tx.Exec(ctx, "UPDATE sp_jmap_submission SET phase = 'done', undo = 'canceled', stored = false, next_at = now() + $3::interval WHERE account = $1 AND id = $2", account, id, s.limits.retention); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE sp_jmap_submission SET phase = 'done', undo = 'canceled', stored = false, next_at = now() + $3::interval WHERE account = $1 AND id = $2", account, id, s.settings.retention); err != nil {
 			return err
 		}
 
@@ -577,7 +693,7 @@ func (s *store) cancel(ctx context.Context, account, id string, expect *int64) (
 		return change(ctx, tx, account, id, "updated")
 	})
 
-	return sub, err
+	return sub, changed && err == nil, err
 }
 
 // findVisible locks and reads one visible submission.
@@ -639,20 +755,33 @@ func (s *store) expire(ctx context.Context, sub *submission) error {
 	})
 }
 
-// list reads the account's state and visible submissions, the oldest first, all
-// of one moment.
-func (s *store) list(ctx context.Context, account string) (state int64, subs []*submission, _ error) {
+// list reads the account's state and its visible submissions, the oldest first,
+// all of one moment: those with the given IDs, or for nil at most limit.
+func (s *store) list(ctx context.Context, account string, ids []string, limit int) (int64, []*submission, error) {
+	return s.visible(ctx, account, scanSubmission, columns, "AND ($2::text[] IS NULL OR id = ANY($2)) ORDER BY send_at, id LIMIT $3", ids, limit)
+}
+
+// outline reads of all visible submissions what a query filters and sorts by.
+func (s *store) outline(ctx context.Context, account string) (int64, []*submission, error) {
+	return s.visible(ctx, account, func(row pgx.CollectableRow) (*submission, error) {
+		b := &submission{}
+
+		return b, row.Scan(&b.ID, &b.Undo, &b.SendAt, &b.Object.IdentityID, &b.Object.EmailID, &b.Object.ThreadID)
+	}, "id, undo, send_at, object->>'identityId', object->>'emailId', object->>'threadId'", "")
+}
+
+func (s *store) visible(ctx context.Context, account string, scan pgx.RowToFunc[*submission], cols, more string, args ...any) (state int64, subs []*submission, _ error) {
 	err := s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, "SELECT state FROM sp_jmap_account WHERE account = $1", account).Scan(&state); err != nil {
 			return err
 		}
 
-		rows, err := tx.Query(ctx, "SELECT "+columns+" FROM sp_jmap_submission WHERE account = $1 AND visible ORDER BY send_at, id", account)
+		rows, err := tx.Query(ctx, "SELECT "+cols+" FROM sp_jmap_submission WHERE account = $1 AND visible "+more, append([]any{account}, args...)...)
 		if err != nil {
 			return err
 		}
 
-		subs, err = pgx.CollectRows(rows, scanSubmission)
+		subs, err = pgx.CollectRows(rows, scan)
 
 		return err
 	})

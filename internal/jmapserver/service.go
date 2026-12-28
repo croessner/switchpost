@@ -131,8 +131,9 @@ func openDatabase(ctx context.Context, c config.Config) (*store, error) {
 		return nil, fmt.Errorf("jmap.storage_profile_ref: %w", err)
 	}
 
-	return openStore(ctx, conn, storeLimits{
-		pending: svc.Limits.Pending, pendingBytes: svc.Limits.PendingBytesAccount, pendingTotal: svc.Limits.PendingBytes, retention: svc.Retention.Std(),
+	return openStore(ctx, conn, storeSettings{
+		instance: svc.Handoff.Instance,
+		pending:  svc.Limits.Pending, pendingBytes: svc.Limits.PendingBytesAccount, pendingTotal: svc.Limits.PendingBytes, retention: svc.Retention.Std(),
 	})
 }
 

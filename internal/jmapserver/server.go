@@ -115,8 +115,8 @@ func newServer(c config.JMAPService, st *store, p *peers, log *slog.Logger, reg 
 	mux.HandleFunc("GET "+pathHealth, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.Handle("GET "+pathWellKnown, s.serve("session", s.session))
 	mux.Handle("GET "+pathSession, s.serve("session", s.session))
-	mux.Handle("POST "+pathAPI, s.serve("api", s.api))
-	mux.Handle("GET "+pathEvents, s.serve("events", s.events.serve))
+	mux.Handle("POST "+pathAPI+"{$}", s.serve("api", s.api))
+	mux.Handle("GET "+pathEvents+"{$}", s.serve("events", s.events.serve))
 	s.handler = mux
 
 	return s
@@ -324,10 +324,14 @@ func (s *Server) addresses(ctx context.Context, account string) ([]string, error
 
 	v, attrs := s.peers.Load().password.Identity(ctx, account, nauthilus.Facts{Protocol: "jmap"})
 
-	switch v.Result {
-	case nauthilus.OK:
+	switch {
+	case v.Result == nauthilus.OK && v.Account != account:
+		s.log.Warn("the name of an account now belongs to another one", "account", account)
+
+		return nil, nil
+	case v.Result == nauthilus.OK:
 		return addressesOf(attrs, s.settings.Authentication.EffectiveAddressAttributes()), nil
-	case nauthilus.Invalid:
+	case v.Result == nauthilus.Invalid:
 		return nil, nil // the account is gone, and so are its addresses
 	default:
 		s.log.Warn("addresses not available", "account", account, "cause", v.Cause)
@@ -398,7 +402,7 @@ func (s *Server) describe(u *user, now time.Time) session {
 				"maxSizeUpload": 0, "maxConcurrentUpload": 0, "maxSizeRequest": maxRequestBytes, "maxConcurrentRequests": l.PerAccount,
 				"maxCallsInRequest": maxCalls, "maxObjectsInGet": maxObjectsInGet, "maxObjectsInSet": maxObjectsInSet, "collationAlgorithms": []string{},
 			},
-			capSubmission: submission,
+			capSubmission: map[string]any{},
 		},
 		Accounts:        map[string]sessionAccount{u.id: {Name: u.account, IsPersonal: true, Capabilities: map[string]any{capSubmission: submission}}},
 		PrimaryAccounts: map[string]string{capSubmission: u.id}, Username: u.account,

@@ -122,9 +122,9 @@ func (ids *identities) find(id string) *identity {
 }
 
 // state is a digest of what Identity/get returns, since a part of it changes at
-// Nauthilus.
+// Nauthilus. It does not depend on the order.
 func (ids *identities) state() string {
-	raw, _ := json.Marshal(ids.list)
+	raw, _ := json.Marshal(slices.SortedFunc(slices.Values(ids.list), func(a, b *identity) int { return strings.Compare(a.ID, b.ID) }))
 	sum := sha256.Sum256(raw)
 
 	return hex.EncodeToString(sum[:12])
