@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+**Fixes**
+
+- `switchpost_jmap_method_seconds` names the method and the error type. Until now every method was recorded as `invalid`, because a label takes neither capitals nor a slash.
+
 ## 0.3.0, December 28, 2026
 
 **Changes**

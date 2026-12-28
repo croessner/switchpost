@@ -183,7 +183,7 @@ Tests: `TestServerOnReply`, `TestClientRcptWritten`, `TestReceiveTelemetry`, `Te
 | queue | `switchpost_queue_store_seconds` (storing content, publication and recording results, each to its commit) | operation (`content`, `publish`, `report`), result (`ok`, `refused` by the queue's rules, `failed`) |
 | receive, cleanup, queue, deliver | `switchpost_config_change_seconds` | operation, result (`activated`, `ready`, `refused`, `dropped`) |
 | mcp | `switchpost_mcp_tool_seconds` (a tool call from its admission to its result) | tool, result (`ok`, `tool_error`) |
-| jmap | `switchpost_jmap_method_seconds` | method, result (`ok` or the error type) |
+| jmap | `switchpost_jmap_method_seconds` | method (such as `email_submission.set`), result (`ok` or the error type, such as `unknown_method`) |
 | jmap | `switchpost_jmap_mail_store_seconds` (one request to the mail store) | operation, result |
 | jmap | `switchpost_jmap_handoff_seconds` (one call of the submission instance) | result (the answer, or that there was none) |
 

@@ -220,19 +220,42 @@ type result struct {
 
 func one(name string, body any) []result { return []result{{name, body}} }
 
+// metricLabel spells a method or an error type as a metric label, which takes
+// no capitals and no slash: "Identity/queryChanges" is "identity.query_changes".
+func metricLabel(name string) string {
+	var b strings.Builder
+
+	for i, r := range name {
+		switch {
+		case r == '/':
+			b.WriteByte('.')
+		case r >= 'A' && r <= 'Z':
+			if i > 0 && name[i-1] != '/' {
+				b.WriteByte('_')
+			}
+
+			b.WriteRune(r - 'A' + 'a')
+		default:
+			b.WriteRune(r)
+		}
+	}
+
+	return b.String()
+}
+
 // run answers the calls in order.
 func (t *turn) run(ctx context.Context, calls []invocation) {
 	for _, c := range calls {
 		name := "unknown"
 		if _, ok := methods[c.Name]; ok {
-			name = c.Name
+			name = metricLabel(c.Name)
 		}
 
 		mctx, op := timing.Start(ctx, timing.JMAPMethod, name)
 
 		res, err := t.call(mctx, c)
 		if err != nil {
-			op.End(err.Type)
+			op.End(metricLabel(err.Type))
 
 			res = append(res, result{"error", err})
 		} else {

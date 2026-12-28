@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/croessner/switchpost/internal/ipc/queuewire"
+	"github.com/croessner/switchpost/internal/metrics"
 )
 
 func TestParseRequest(t *testing.T) {
@@ -254,5 +255,22 @@ func TestLocalPart(t *testing.T) {
 		if ok != (want != "") || ok && got != want {
 			t.Errorf("%q: %q %v", in, got, ok)
 		}
+	}
+}
+
+// Every method and error type is a metric label of its own.
+func TestMetricLabel(t *testing.T) {
+	seen := map[string]bool{}
+
+	for name := range methods {
+		seen[metrics.Value(metricLabel(name))] = true
+	}
+
+	if len(seen) != len(methods) || seen[metrics.Value("")] || !seen["email_submission.query_changes"] {
+		t.Errorf("labels of the methods: %v", seen)
+	}
+
+	if got := metricLabel(errUnknownMethod); got != "unknown_method" || metrics.Value(got) != got {
+		t.Errorf("label of an error type: %q", got)
 	}
 }
