@@ -27,6 +27,7 @@ import (
 
 	"github.com/croessner/switchpost/internal/buildinfo"
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/gate"
 	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/timing"
@@ -61,8 +62,8 @@ type Server struct {
 	backend *backend
 	// asking bounds the questions to the issuer, whose tokens are not verified
 	// yet, and gate the verified requests.
-	asking      *gate
-	gate        *gate
+	asking      *gate.Gate
+	gate        *gate.Gate
 	failures    *failures
 	requests    *metrics.Counter
 	proxies     []netip.Prefix
@@ -97,8 +98,8 @@ func newServer(o options) (*Server, error) {
 	s := &Server{
 		service: o.service, log: o.log, audit: o.audit, now: o.now,
 		backend:  newBackend(o.service.Instances, l.Timeout.Std(), o.log),
-		asking:   newGate(int(l.Concurrent), int(l.Concurrent+1)/2, slotWait),
-		gate:     newGate(int(l.Concurrent), int(l.PerPrincipal), slotWait),
+		asking:   gate.New(int(l.Concurrent), int(l.Concurrent+1)/2, slotWait),
+		gate:     gate.New(int(l.Concurrent), int(l.PerPrincipal), slotWait),
 		failures: newFailures(int(l.FailedAuth), o.now), requests: newRequests(o.metrics),
 		hosts: o.service.AllowedHosts,
 	}

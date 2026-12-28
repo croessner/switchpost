@@ -263,7 +263,7 @@ func envelope(e queuewire.Envelope) queue.Envelope {
 	}
 
 	if c := e.Submission; c != nil {
-		out.Submission = &queue.Submission{ID: c.ID, Binding: c.Binding, FirstDispatch: c.FirstDispatch, Retain: c.Retain}
+		out.Submission = &queue.Submission{ID: c.ID, Binding: c.Binding, FirstDispatch: c.FirstDispatch, Retain: c.Retain, Hold: c.Hold}
 	}
 
 	for i, r := range e.Recipients {

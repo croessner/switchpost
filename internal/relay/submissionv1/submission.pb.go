@@ -322,8 +322,12 @@ type Begin struct {
 	Smtputf8   bool   `protobuf:"varint,9,opt,name=smtputf8,proto3" json:"smtputf8,omitempty"`
 	RequireTls bool   `protobuf:"varint,10,opt,name=require_tls,json=requireTls,proto3" json:"require_tls,omitempty"`
 	// Length and SHA-256 of the content.
-	Length        uint64 `protobuf:"varint,11,opt,name=length,proto3" json:"length,omitempty"`
-	Sha256        []byte `protobuf:"bytes,12,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	Length uint64 `protobuf:"varint,11,opt,name=length,proto3" json:"length,omitempty"`
+	Sha256 []byte `protobuf:"bytes,12,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	// The user's request for a later release, for the delivery reports (RFC 4865
+	// section 5.1.2): "for;" and seconds or "until;" and a time, empty without
+	// one. The service has held the message; the instance does not.
+	Hold          string `protobuf:"bytes,13,opt,name=hold,proto3" json:"hold,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -440,6 +444,13 @@ func (x *Begin) GetSha256() []byte {
 		return x.Sha256
 	}
 	return nil
+}
+
+func (x *Begin) GetHold() string {
+	if x != nil {
+		return x.Hold
+	}
+	return ""
 }
 
 type Recipient struct {
@@ -937,7 +948,7 @@ const file_switchpost_submission_v1_submission_proto_rawDesc = "" +
 	"\x03Job\x12\x1a\n" +
 	"\binstance\x18\x01 \x01(\tR\binstance\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12\x0e\n" +
-	"\x02id\x18\x03 \x01(\tR\x02id\"\x9a\x03\n" +
+	"\x02id\x18\x03 \x01(\tR\x02id\"\xae\x03\n" +
 	"\x05Begin\x12\x1a\n" +
 	"\brequired\x18\x01 \x03(\tR\brequired\x12/\n" +
 	"\x03job\x18\x02 \x01(\v2\x1d.switchpost.submission.v1.JobR\x03job\x12*\n" +
@@ -954,7 +965,8 @@ const file_switchpost_submission_v1_submission_proto_rawDesc = "" +
 	" \x01(\bR\n" +
 	"requireTls\x12\x16\n" +
 	"\x06length\x18\v \x01(\x04R\x06length\x12\x16\n" +
-	"\x06sha256\x18\f \x01(\fR\x06sha256\"S\n" +
+	"\x06sha256\x18\f \x01(\fR\x06sha256\x12\x12\n" +
+	"\x04hold\x18\r \x01(\tR\x04hold\"S\n" +
 	"\tRecipient\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x16\n" +
 	"\x06notify\x18\x02 \x01(\tR\x06notify\x12\x14\n" +

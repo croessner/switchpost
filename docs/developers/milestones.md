@@ -228,3 +228,16 @@ Added on 2026-12-25. An AI assistant of an authorized person reads queue, histor
 - [x] **M19.4** Operation: manual page, container user, reload of certificates and secret, and a run against a real mail system. *Test: `TestMCPEndpoint`.*
 
 **Exit evidence.** Every read operation through a real client, each refusal without access to a role, an outage of the issuer and of a role, and mail that goes on when the endpoint is killed.
+
+## M20 JMAP submission server
+
+**Walkthrough:** [Architecture](../../ARCHITECTURE.md#jmap-submission-server) · [View 12](README.md#view-12) · [Configuration](../configuration.md) · [Deployment](../deployment.md#jmap-submission-server)
+
+Added on 2026-12-28. JMAP clients send through SwitchPost, while the mail store keeps the messages. Off by default; no mail role depends on it.
+
+- [x] **M20.1** Architecture and configuration: one owner per data type behind one session, the program `switchpost-jmap` with its own user, view and database tables, and an import boundary that leaves it no way to the queue. *Tests: `TestJMAPService`, `tools/importcheck`.*
+- [x] **M20.2** Submissions: checks at the creation, a durable copy before the first handoff, leases, repetition under one job ID, delayed sending, cancellation and delivery status. *Tests: `TestImmediate`, `TestRefused`, `TestChecks`, `TestOpen`, `TestStale`, `TestDelayed`, `TestCancelRace`, `TestWithdrawnAddress`, `TestFence`, `TestIfInState`, `TestPartialFail`.*
+- [x] **M20.3** Session, identities, changes and the event source. *Tests: `TestSession`, `TestIdentityMethods`, `TestEvents`, `TestChangesLimit`.*
+- [x] **M20.4** Operation: manual page, container user, metrics and traces, import of identities, and a run against the real roles. *Test: `TestJMAPServer`.*
+
+**Exit evidence.** A crash after the handoff and an instance that is down for a while change neither that a message is sent nor that it is sent once; of a cancellation and a release at the same moment exactly one wins.

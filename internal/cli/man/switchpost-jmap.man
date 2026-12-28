@@ -1,0 +1,71 @@
+\fBswitchpost\-jmap\fR lets JMAP clients send mail through SwitchPost. It serves the capability \fBurn:ietf:params:jmap:submission\fR (RFC 8621): identities, submissions, delayed sending, cancellation until the message leaves, and delivery status. The program is optional and serves no mailbox. A mail store, such as ShardPost, keeps the messages.
+.PP
+For a submission the program fetches the message from the mail store with the credentials of the user, keeps it in PostgreSQL and hands it to the service \fBjmap.submit\fR of one submission instance. There the message passes the same rules as one over SMTP. A handoff without an answer is repeated under the same job ID, and the instance sends the message once.
+.PP
+A client knows one JMAP session. Put a front end before the program that joins its session with the one of the mail store, such as Nauthilus Director.
+.\" options
+.SH SECURITY
+The program needs no root privileges and no access to the queue. Give it a user of its own, a database role of its own and a client certificate that \fBjmap.submit\fR admits.
+.PP
+Every request is checked at Nauthilus. The program passes the credentials of a user to the mail store in \fBjmap.mail_store\fR and nowhere else, keeps them for one request only and never logs them. A user can send only from addresses that Nauthilus returns for the account in \fBjmap.address_attributes\fR; the submission instance checks the envelope sender again.
+.PP
+\fBjmap.trusted_proxies\fR names the front ends whose PROXY protocol header is believed. A front end not listed there is taken for the client itself, so Nauthilus sees its address at every login.
+.PP
+The database holds the content of messages that wait for their time or for the instance. Protect it like the queue.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR, \fBSIGINT\fR
+Ends. Running requests and handoffs may finish. What is open goes on after the next start.
+.TP
+\fBSIGHUP\fR
+Reads certificates, CA files and the credentials for Nauthilus again and applies \fBlogging.level\fR. Every other change needs a restart.
+.SH DIAGNOSTICS
+\fBsubmission handed over\fR names the account, the submission, the result and the queue ID. The queue ID leads to the history of the message in switchpost\-queue(8). Recipients, subjects and contents are never logged.
+.PP
+Status 401 means wrong credentials. Status 503 means that Nauthilus or the database did not answer, or that too many requests run at once. Without the mail store nothing new can be sent, while delayed submissions still leave. Without the submission instance submissions wait; \fBswitchpost_jmap_submissions\fR counts them by phase.
+.PP
+SMTP submission does not depend on this program.
+.SH CONFIGURATION
+These are the most important settings of \fBjmap.service\fR. switchpost.yaml(5) describes all of them.
+.TP
+\fBjmap.listen\fR, \fBjmap.public_url\fR
+The address of the service and the URL under which clients reach it.
+.TP
+\fBjmap.authentication\fR
+The Nauthilus profile and the attributes with the addresses of a user.
+.TP
+\fBjmap.storage_profile_ref\fR
+The PostgreSQL profile for identities and submissions.
+.TP
+\fBjmap.mail_store\fR
+The JMAP session of the mail store.
+.TP
+\fBjmap.handoff\fR
+The submission instance that takes the messages.
+.SH EXAMPLES
+Check the configuration of the service and show it:
+.PP
+.nf
+.RS
+switchpost\-jmap config check
+switchpost\-jmap config show
+.RE
+.fi
+.PP
+Take over the identities of another JMAP server. Accounts that already have identities here stay as they are:
+.PP
+.nf
+.RS
+switchpost\-jmap identities import identities.json
+.RE
+.fi
+.SH FILES
+.TP
+\fI/etc/switchpost/switchpost.yaml\fR
+The main configuration file, unless \fB\-\-config\fR names another.
+.SH SEE ALSO
+.BR switchpost\-queue (8),
+.BR switchpost\-receive (8),
+.BR switchpost.yaml (5)
+.PP
+RFC 8620, JMAP core; RFC 8621, JMAP for mail; RFC 4865, delayed sending

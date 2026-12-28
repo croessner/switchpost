@@ -94,3 +94,94 @@ func TestJMAPSubmitConfig(t *testing.T) {
 		t.Errorf("switched off: %v", diags)
 	}
 }
+
+// TestJMAPService (M20): the load checks of the JMAP submission server.
+func TestJMAPService(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("synthetic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pair := `
+    tls.certificates:
+      - tls.chain: "${file:` + secret + `}"
+        tls.private_key: "${file:` + secret + `}"`
+
+	valid := strings.Replace(readFixture(t, "valid.yaml"), "logging.format: json", `logging.format: json
+tls.profiles:
+  client:
+    tls.ca_file: "/etc/switchpost/ca.pem"
+  server:`+pair+`
+postgresql.profiles:
+  jmap:
+    postgresql.endpoint: "/run/postgresql/.s.PGSQL.5432"
+    postgresql.database: jmap
+    postgresql.username: jmap
+nauthilus.profiles:
+  users:
+    nauthilus.password:
+      nauthilus.endpoint: "auth.example.test:9444"
+      nauthilus.tls_profile_ref: client
+      nauthilus.service_auth:
+        nauthilus.method: bearer
+        nauthilus.token: "${file:`+secret+`}"
+jmap.service:
+  jmap.listen: "127.0.0.1:9447"
+  jmap.metrics_listen: "127.0.0.1:9470"
+  jmap.tls_profile_ref: server
+  jmap.trusted_proxies: ["192.0.2.1/32"]
+  jmap.public_url: "https://mail.example.test"
+  jmap.authentication:
+    jmap.nauthilus_profile_ref: users
+  jmap.storage_profile_ref: jmap
+  jmap.mail_store:
+    jmap.session_url: "https://store.example.test/.well-known/jmap"
+    jmap.tls_profile_ref: client
+  jmap.handoff:
+    jmap.endpoint: "submission.example.test:9445"
+    jmap.instance: submission
+    jmap.tls_profile_ref: server
+  jmap.limits:
+    jmap.max_concurrent: 8`, 1)
+
+	g := mustCompile(t, valid)
+
+	svc := g.View("jmap").JMAPService
+	if svc.MaxDelay.Std().Hours() != 168 || svc.Limits.PerAccount != 4 || svc.Authentication.EffectiveAddressAttributes()[0] != "mail" || len(g.View("jmap").Nauthilus) != 1 {
+		t.Fatalf("defaults: %+v", svc)
+	}
+
+	if g.View("receive").JMAPService.Listen != "" || len(g.View("mcp").Nauthilus) != 0 {
+		t.Fatal("another role sees the server or its profiles")
+	}
+
+	const at = "jmap.service/"
+
+	for name, tc := range map[string]struct {
+		old, new string
+		code     Code
+		path     string
+	}{
+		"no address":              {`  jmap.listen: "127.0.0.1:9447"` + "\n", "", CodeRequired, at + "jmap.listen"},
+		"taken address":           {`"127.0.0.1:9470"`, `"127.0.0.1:9447"`, CodeConflict, at + "jmap.metrics_listen"},
+		"no TLS":                  {"  jmap.tls_profile_ref: server\n  jmap.trusted", "  jmap.trusted", CodeRequired, at + "jmap.tls_profile_ref"},
+		"listener without a key":  {"  jmap.tls_profile_ref: server\n  jmap.trusted", "  jmap.tls_profile_ref: client\n  jmap.trusted", CodeConflict, at + "jmap.tls_profile_ref"},
+		"public URL with a path":  {`"https://mail.example.test"`, `"https://mail.example.test/x"`, CodeInvalidValue, at + "jmap.public_url"},
+		"plain mail store":        {`"https://store.`, `"http://store.`, CodeInvalidValue, at + "jmap.mail_store/jmap.session_url"},
+		"no mail store":           {`    jmap.session_url: "https://store.example.test/.well-known/jmap"` + "\n", "", CodeRequired, at + "jmap.mail_store/jmap.session_url"},
+		"unknown storage":         {"jmap.storage_profile_ref: jmap", "jmap.storage_profile_ref: other", CodeUnknownReference, at + "jmap.storage_profile_ref"},
+		"unknown users":           {"nauthilus_profile_ref: users", "nauthilus_profile_ref: other", CodeUnknownReference, at + "jmap.authentication/jmap.nauthilus_profile_ref"},
+		"handoff without a key":   {"    jmap.instance: submission\n    jmap.tls_profile_ref: server", "    jmap.instance: submission\n    jmap.tls_profile_ref: client", CodeConflict, at + "jmap.handoff/jmap.tls_profile_ref"},
+		"no instance":             {"    jmap.instance: submission\n", "", CodeRequired, at + "jmap.handoff/jmap.instance"},
+		"more per account":        {"jmap.max_concurrent: 8", "jmap.max_concurrent: 2", CodeConflict, at + "jmap.limits/jmap.max_concurrent_per_account"},
+		"a message over the room": {"jmap.max_concurrent: 8", "jmap.max_pending_bytes_per_account: 1048576", CodeConflict, at + "jmap.limits/jmap.max_pending_bytes_per_account"},
+	} {
+		if !strings.Contains(valid, tc.old) {
+			t.Fatalf("%s: fixture lacks %q", name, tc.old)
+		}
+
+		if _, diags := compileString(strings.Replace(valid, tc.old, tc.new, 1)); !hasDiag(diags, tc.code, tc.path) {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}

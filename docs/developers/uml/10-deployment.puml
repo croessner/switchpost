@@ -68,4 +68,8 @@ ed ..> rpt : aggregates only
 component "MCP endpoint" as mcp
 mcp ..> qs : inspect only
 mcp ..> eq : inspect only
+component "JMAP submission server" as jmap
+database "Waiting submissions" as jdb
+jmap --> jdb
+jmap --> rx : authorized gRPC
 @enduml

@@ -679,6 +679,41 @@ mcp.service:
       mcp.queue_uid: 2503
       mcp.deliver_uid: 2504
 
+# The JMAP submission server (switchpost-jmap, M20). JMAP clients send here; the mail store below keeps
+# their messages, and jmap.submit of the instance named in jmap.handoff takes what they send. A front end
+# joins both sessions to one. Off here like jmap.submit itself.
+# jmap.service:
+#   jmap.listen: "127.0.0.1:9446"
+#   jmap.metrics_listen: "127.0.0.1:9470"
+#   jmap.tls_profile_ref: internal-server
+#   jmap.trusted_proxies: ["127.0.0.1/32"]     # front ends, which must send PROXY protocol v2
+#   jmap.public_url: "https://jmap.example.org"
+#   jmap.authentication:
+#     jmap.nauthilus_profile_ref: mail-auth
+#     jmap.timeout: "5s"
+#     jmap.address_attributes: [mail]          # the addresses a user may send from
+#   jmap.storage_profile_ref: jmap-submissions # a postgresql.profiles entry with a role of its own
+#   jmap.mail_store:
+#     jmap.session_url: "https://mailstore.internal.example.org/.well-known/jmap"
+#     jmap.tls_profile_ref: service-client
+#     jmap.timeout: "30s"
+#   jmap.handoff:
+#     jmap.endpoint: "submission.internal.example.org:9445"
+#     jmap.instance: submission
+#     jmap.tls_profile_ref: service-client     # its certificate carries jmap.authorized_san
+#     jmap.timeout: "1m"
+#   jmap.max_delayed_send: "168h"
+#   jmap.retention: "168h"
+#   jmap.limits:
+#     jmap.max_recipients: 100
+#     jmap.max_message_bytes: 52428800
+#     jmap.max_concurrent: 32
+#     jmap.max_concurrent_per_account: 4
+#     jmap.max_event_streams: 1024
+#     jmap.max_pending_per_account: 100
+#     jmap.max_pending_bytes_per_account: 268435456
+#     jmap.max_pending_bytes: 4294967296
+
 # Instances below own separate queues, namespaces, credentials and policy contexts.
 core.instances:
 

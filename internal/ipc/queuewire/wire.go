@@ -12,6 +12,7 @@ package queuewire
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -553,7 +554,16 @@ type Submission struct {
 	Binding       string        `json:"binding"`
 	FirstDispatch time.Time     `json:"first_dispatch"`
 	Retain        time.Duration `json:"retain"`
+	// Hold is the request for a later release that its service has carried out
+	// (ValidFutureRelease); an older queue refuses it.
+	Hold string `json:"hold,omitempty"`
 }
+
+var holdRequest = regexp.MustCompile(`^(for;[1-9][0-9]{0,8}|until;[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2}))$`)
+
+// ValidFutureRelease checks the value of a Future-Release-Request field (RFC 4865
+// §5.1.2); an empty one is none.
+func ValidFutureRelease(s string) bool { return s == "" || holdRequest.MatchString(s) }
 
 // MaxSubmissionRetain bounds how long a record outlives its job.
 const MaxSubmissionRetain = 31 * 24 * time.Hour
@@ -561,7 +571,7 @@ const MaxSubmissionRetain = 31 * 24 * time.Hour
 // ValidSubmission checks a native submission: none, or one of a user's own
 // message.
 func ValidSubmission(s *Submission, account string) bool {
-	return s == nil || account != "" && validDigest(s.ID) && validDigest(s.Binding) && !s.FirstDispatch.IsZero() && s.Retain > 0 && s.Retain <= MaxSubmissionRetain
+	return s == nil || account != "" && validDigest(s.ID) && validDigest(s.Binding) && !s.FirstDispatch.IsZero() && s.Retain > 0 && s.Retain <= MaxSubmissionRetain && ValidFutureRelease(s.Hold)
 }
 
 // SubmissionQuery asks for a submission's record with at most Limit outcomes

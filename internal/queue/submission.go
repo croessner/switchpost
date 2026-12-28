@@ -23,6 +23,9 @@ type Submission struct {
 	Binding       string        `json:"binding"`
 	FirstDispatch time.Time     `json:"first_dispatch"`
 	Retain        time.Duration `json:"retain"`
+	// Hold is the request for a later release that its service has carried out,
+	// for the delivery reports (RFC 4865 §5.1.2).
+	Hold string `json:"hold,omitempty"`
 }
 
 // Stale reports that the time for a first publication is over.

@@ -5,12 +5,9 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +15,7 @@ import (
 	"github.com/croessner/switchpost/internal/config"
 	"github.com/croessner/switchpost/internal/credfile"
 	"github.com/croessner/switchpost/internal/nauthilus"
+	"github.com/croessner/switchpost/internal/nauthilus/profile"
 	"github.com/croessner/switchpost/smtp"
 )
 
@@ -83,132 +81,29 @@ func buildAuth(ic config.Instance, profiles map[string]config.NauthilusProfile, 
 		s.rules = append(s.rules, cr)
 	}
 
-	if err := s.buildPassword(p.Password, tlsProfiles); err != nil {
-		s.close()
-
-		return nil, fmt.Errorf("nauthilus password path: %w", err)
+	pw, err := profile.Password(p.Password, tlsProfiles)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := s.buildToken(p.OAuth, tlsProfiles); err != nil {
+	if pw != nil {
+		s.password = pw
+		s.closers = append(s.closers, func() { _ = pw.Close() })
+	}
+
+	tok, err := profile.OAuth(p.OAuth, tlsProfiles)
+	if err != nil {
 		s.close()
 
-		return nil, fmt.Errorf("nauthilus OAuth path: %w", err)
+		return nil, err
+	}
+
+	if tok != nil {
+		s.token = tok
+		s.closers = append(s.closers, tok.Close)
 	}
 
 	return s, nil
-}
-
-func (s *authService) buildPassword(p config.NauthilusPassword, tlsProfiles map[string]config.TLSProfile) error {
-	if p.Endpoint == "" {
-		return nil
-	}
-
-	host := p.ServerName
-	if host == "" {
-		host, _, _ = net.SplitHostPort(p.Endpoint)
-	}
-
-	tc, err := clientTLS(tlsProfiles[string(p.TLSProfile)], host)
-	if err != nil {
-		return err
-	}
-
-	c := nauthilus.PasswordConfig{Endpoint: p.Endpoint, TLS: tc, UniqueUserID: p.AccountIDSource == "unique_user_id_field", Tenant: p.Tenant}
-
-	switch p.ServiceAuth.Method {
-	case "basic":
-		if c.BasicUser, err = readSecret(p.ServiceAuth.Username, "nauthilus.username"); err != nil {
-			return err
-		}
-
-		if c.BasicPassword, err = readSecret(p.ServiceAuth.Password, "nauthilus.password"); err != nil {
-			return err
-		}
-	case "bearer":
-		if c.Bearer, err = readSecret(p.ServiceAuth.Token, "nauthilus.token"); err != nil {
-			return err
-		}
-	}
-
-	if p.ServiceAuth.Method == "client_credentials" {
-		if c.Client, err = clientCredentials(p.ServiceAuth, tlsProfiles[string(p.TLSProfile)]); err != nil {
-			return err
-		}
-	}
-
-	pw, err := nauthilus.NewPassword(c)
-	if err != nil {
-		return err
-	}
-
-	s.password = pw
-	s.closers = append(s.closers, func() { _ = pw.Close() })
-
-	return nil
-}
-
-// clientCredentials reads the grant's credential; the token endpoint is
-// verified under its own name with the path's TLS profile.
-func clientCredentials(sa config.NauthilusServiceAuth, profile config.TLSProfile) (*nauthilus.ClientCredentials, error) {
-	u, err := url.Parse(sa.TokenURL)
-	if err != nil {
-		return nil, errors.New("invalid token URL")
-	}
-
-	c := &nauthilus.ClientCredentials{TokenURL: sa.TokenURL, Post: sa.ClientAuth == "client_secret_post", Scopes: sa.Scopes}
-
-	if c.TLS, err = clientTLS(profile, u.Hostname()); err != nil {
-		return nil, err
-	}
-
-	if c.ClientID, err = readSecret(sa.ClientID, "nauthilus.client_id"); err != nil {
-		return nil, err
-	}
-
-	if c.ClientSecret, err = readSecret(sa.ClientSecret, "nauthilus.client_secret"); err != nil {
-		return nil, err
-	}
-
-	return c, nil
-}
-
-func (s *authService) buildToken(o config.NauthilusOAuth, tlsProfiles map[string]config.TLSProfile) error {
-	if o.IntrospectionURL == "" {
-		return nil
-	}
-
-	u, err := url.Parse(o.IntrospectionURL)
-	if err != nil {
-		return errors.New("invalid introspection URL")
-	}
-
-	var tc *tls.Config
-
-	if o.TLSProfile != "" {
-		if tc, err = clientTLS(tlsProfiles[string(o.TLSProfile)], u.Hostname()); err != nil {
-			return err
-		}
-	}
-
-	c := nauthilus.OAuthConfig{URL: o.IntrospectionURL, TLS: tc, AccountClaim: o.AccountClaim, Issuer: o.Issuer, Audience: o.Audience, Scope: o.Scope}
-
-	if c.ClientID, err = readSecret(o.ServiceAuth.ClientID, "nauthilus.client_id"); err != nil {
-		return err
-	}
-
-	if c.ClientSecret, err = readSecret(o.ServiceAuth.ClientSecret, "nauthilus.client_secret"); err != nil {
-		return err
-	}
-
-	tok, err := nauthilus.NewOAuth(c)
-	if err != nil {
-		return err
-	}
-
-	s.token = tok
-	s.closers = append(s.closers, tok.Close)
-
-	return nil
 }
 
 func (s *authService) close() {

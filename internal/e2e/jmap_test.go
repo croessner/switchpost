@@ -40,29 +40,7 @@ func startJMAP(t *testing.T, interval string) *jmapEnv {
 
 	ca := testpki.NewCA(t, "jmap CA")
 	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-
-	a := startAuthenticated(t, interval, func(cfg, dir string) string {
-		chain, key := ca.Server(t, "localhost").Write(t, t.TempDir())
-		caPath := filepath.Join(dir, "jmap-ca.pem")
-
-		if err := os.WriteFile(caPath, ca.PEM, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		cfg = mustReplace(cfg, "tls.profiles:\n", fmt.Sprintf("tls.profiles:\n  jmap:\n    tls.client_auth: verify_if_given\n    tls.client_ca_file: %q\n    tls.certificates:\n      - tls.chain: \"${file:%s}\"\n        tls.private_key: \"${file:%s}\"\n", caPath, chain, key))
-		cfg = mustReplace(cfg, "smtpd.ingress_in: [submission]", "smtpd.ingress_in: [submission, jmap]")
-		cfg = mustReplace(cfg, "smtpd.listener_in_ref: [submission, submission-587]", "smtpd.listener_in_ref: [submission, submission-587, jmap]")
-
-		return mustReplace(cfg, "    smtpd.limits:\n", fmt.Sprintf(`    jmap.submit:
-      jmap.enabled: true
-      jmap.listen: %q
-      jmap.tls_profile_ref: jmap
-      jmap.service_id: shardpost
-      jmap.authorized_san: shardpost.example.test
-      jmap.account_domains: [example.test]
-    smtpd.limits:
-`, addr))
-	})
+	a := startAuthenticated(t, interval, func(cfg, dir string) string { return withJMAPSubmit(t, cfg, dir, ca, addr) })
 
 	conn, err := grpc.NewClient(strings.Replace(addr, "127.0.0.1", "localhost", 1), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
 		RootCAs: ca.Pool(), MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.Client(t, "shardpost.example.test").Cert},
@@ -75,6 +53,33 @@ func startJMAP(t *testing.T, interval string) *jmapEnv {
 	a.waitSocket("cleanup.sock")
 
 	return &jmapEnv{a, submissionv1.NewSubmissionServiceClient(conn)}
+}
+
+// withJMAPSubmit adds the native submission service on addr with a certificate
+// of ca, which also signs its clients.
+func withJMAPSubmit(t *testing.T, cfg, dir string, ca *testpki.CA, addr string) string {
+	t.Helper()
+
+	chain, key := ca.Server(t, "localhost").Write(t, t.TempDir())
+	caPath := filepath.Join(dir, "jmap-ca.pem")
+
+	if err := os.WriteFile(caPath, ca.PEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg = mustReplace(cfg, "tls.profiles:\n", fmt.Sprintf("tls.profiles:\n  jmap:\n    tls.client_auth: verify_if_given\n    tls.client_ca_file: %q\n    tls.certificates:\n      - tls.chain: \"${file:%s}\"\n        tls.private_key: \"${file:%s}\"\n", caPath, chain, key))
+	cfg = mustReplace(cfg, "smtpd.ingress_in: [submission]", "smtpd.ingress_in: [submission, jmap]")
+	cfg = mustReplace(cfg, "smtpd.listener_in_ref: [submission, submission-587]", "smtpd.listener_in_ref: [submission, submission-587, jmap]")
+
+	return mustReplace(cfg, "    smtpd.limits:\n", fmt.Sprintf(`    jmap.submit:
+      jmap.enabled: true
+      jmap.listen: %q
+      jmap.tls_profile_ref: jmap
+      jmap.service_id: shardpost
+      jmap.authorized_san: shardpost.example.test
+      jmap.account_domains: [example.test]
+    smtpd.limits:
+`, addr))
 }
 
 func jmapJob(id string) *submissionv1.Begin {

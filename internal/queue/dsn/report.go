@@ -74,6 +74,9 @@ type Report struct {
 	QueueID string
 	// Arrival is when the original was accepted.
 	Arrival time.Time
+	// Hold is the request for a later release that was carried out before the
+	// arrival (RFC 4865 §5.1.2), or empty.
+	Hold string
 	// EnvID is the ENVID as received, in xtext; empty without one. The
 	// report carries it decoded.
 	EnvID string
@@ -364,6 +367,11 @@ func statusPart(b *bytes.Buffer, r Report) {
 
 	line(b, "Reporting-MTA: dns; "+r.Hostname)
 	line(b, "Arrival-Date: "+r.Arrival.Format(time.RFC1123Z))
+
+	if r.Hold != "" {
+		line(b, "Future-Release-Request: "+r.Hold)
+	}
+
 	line(b, "X-SwitchPost-Queue-ID: "+r.QueueID)
 
 	for _, rc := range r.Recipients {

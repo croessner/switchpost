@@ -12,33 +12,33 @@ Every field the loader takes, written by `make generate-config-reference` from t
 | `core.max_generations` | How many configurations a process may use at once, the active one included. After a reload, running sessions and transactions finish with the configuration they began with. | 2 to 64 | `3` | next session | receive, cleanup, queue, deliver |
 | `core.reload_timeout` | How long a reload may take to prepare the new configuration and to wait for an earlier reload to end. When it passes, the active configuration stays. | a duration, 1s to 10m | `30s` | next session | receive, cleanup, queue, deliver |
 | `core.drain_timeout` | How long a replaced configuration may go on serving its sessions before they are asked to leave. | a duration, 1s to 24h | `5m` | next session | receive, cleanup, queue, deliver |
-| `logging.format` | The form of the operational log: lines of text, or one JSON object per line. | one of text, json | `text` | restart | receive, cleanup, queue, deliver, tlsrpt, lookup, mcp |
-| `logging.level` | The least important messages that are still logged. | one of debug, info, warn, error | `info` | next session | receive, cleanup, queue, deliver, tlsrpt, lookup, mcp |
-| `logging.output` | Where the log goes: stderr, stdout, or the absolute path of a directory in which every role writes a file of its own. | a string | `stderr` | restart | receive, cleanup, queue, deliver, tlsrpt, lookup, mcp |
-| `logging.timing_unit` | The unit of durations in the log. | one of us, ms, s | `us` | restart | receive, cleanup, queue, deliver, tlsrpt, lookup, mcp |
-| `metrics.series_budget` | The most time series a process keeps for Prometheus. Beyond it new label values are counted together as overflow, so that a flood of names cannot exhaust the memory. | 1000 to 1000000 | `10000` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `metrics.buckets_seconds` | The upper bounds, in seconds, of the histograms of short operations. Without it built-in bounds apply. | a list: a positive decimal number of seconds (at most 16 octets) (at most 20 entries) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
+| `logging.format` | The form of the operational log: lines of text, or one JSON object per line. | one of text, json | `text` | restart | receive, cleanup, queue, deliver, tlsrpt, lookup, mcp, jmap |
+| `logging.level` | The least important messages that are still logged. | one of debug, info, warn, error | `info` | next session | receive, cleanup, queue, deliver, tlsrpt, lookup, mcp, jmap |
+| `logging.output` | Where the log goes: stderr, stdout, or the absolute path of a directory in which every role writes a file of its own. | a string | `stderr` | restart | receive, cleanup, queue, deliver, tlsrpt, lookup, mcp, jmap |
+| `logging.timing_unit` | The unit of durations in the log. | one of us, ms, s | `us` | restart | receive, cleanup, queue, deliver, tlsrpt, lookup, mcp, jmap |
+| `metrics.series_budget` | The most time series a process keeps for Prometheus. Beyond it new label values are counted together as overflow, so that a flood of names cannot exhaust the memory. | 1000 to 1000000 | `10000` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `metrics.buckets_seconds` | The upper bounds, in seconds, of the histograms of short operations. Without it built-in bounds apply. | a list: a positive decimal number of seconds (at most 16 octets) (at most 20 entries) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
 | `metrics.queue_buckets_seconds` | The upper bounds, in seconds, of the histograms of the time messages spend in the queue. Without it built-in bounds apply. | a list: a positive decimal number of seconds (at most 16 octets) (at most 20 entries) |  | restart | queue |
 | `core.condition_sets` | Named lists of networks and strings that rules refer to instead of repeating them. A set of an instance replaces the global set of the same type and name. | a mapping, below |  | next session | receive |
 | `routing.routes` | Named ways to deliver a message: protocol, next hop, TLS policy and limits. | a mapping from names to mappings, below |  | next attempt | queue, deliver |
 | `routing.defaults` | The routes for recipients whose domain names none. | a mapping, below |  | next transaction | receive, queue |
-| `postgresql.profiles` | Named PostgreSQL connections for the queue store, lookups and shared state. | a mapping from names to mappings, below |  | restart | queue, lookup, deliver, tlsrpt |
-| `prometheus.scrape` | What the metrics listeners of all roles have in common. The addresses are in prometheus.listeners of the instance. | a mapping, below |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.service_name` | The service name in everything exported over OTLP. | a string (at most 64 octets) | `switchpost` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.resource` | Further resource attributes for the export, such as the environment. | a mapping from names to: a string (at most 256 octets) (at most 16 entries) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.metrics` | Exports the metrics to otel.endpoint over OTLP/HTTP, independently of Prometheus. | true or false | `false` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.traces` | Exports traces to otel.traces_endpoint. | true or false | `false` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.logs` | Exports a copy of the operational log to otel.logs_endpoint. The local log stays. | true or false | `false` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.interval` | The time between two exports of the metrics. | a duration, 1s to 1h | `30s` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.endpoint` | The full URL of the collector for metrics, such as https://collector.example.net:4318/v1/metrics. | an https URL without user information or fragment (at most 4096 octets) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.traces_endpoint` | The full URL of the collector for traces, such as https://collector.example.net:4318/v1/traces. | an https URL without user information or fragment (at most 4096 octets) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.logs_endpoint` | The full URL of the collector for logs, such as https://collector.example.net:4318/v1/logs. | an https URL without user information or fragment (at most 4096 octets) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.sampler` | How it is decided which traces are recorded. A trace that was sampled once stays sampled in every process and at every attempt. | one of parentbased_traceidratio | `parentbased_traceidratio` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.sample_rate` | The share of new traces that are recorded, from 0 to 1. | a decimal number from 0 to 1 (at most 16 octets) | `0.01` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.traces_batch` | How spans and log records are collected before they are sent. | a mapping, below |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.tls` | How the certificate of the collector is verified. | a mapping, below |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.credentials` | A bearer token for the collector. The file is read again for every export, so a renewed token needs no reload. | a protected file, `${file:/path}` |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `tls.profiles` | Named TLS settings: certificates, trust and versions. Listeners and clients refer to them. | a mapping from names to mappings, below |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
+| `postgresql.profiles` | Named PostgreSQL connections for the queue store, lookups and shared state. | a mapping from names to mappings, below |  | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `prometheus.scrape` | What the metrics listeners of all roles have in common. The addresses are in prometheus.listeners of the instance. | a mapping, below |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.service_name` | The service name in everything exported over OTLP. | a string (at most 64 octets) | `switchpost` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.resource` | Further resource attributes for the export, such as the environment. | a mapping from names to: a string (at most 256 octets) (at most 16 entries) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.metrics` | Exports the metrics to otel.endpoint over OTLP/HTTP, independently of Prometheus. | true or false | `false` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.traces` | Exports traces to otel.traces_endpoint. | true or false | `false` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.logs` | Exports a copy of the operational log to otel.logs_endpoint. The local log stays. | true or false | `false` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.interval` | The time between two exports of the metrics. | a duration, 1s to 1h | `30s` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.endpoint` | The full URL of the collector for metrics, such as https://collector.example.net:4318/v1/metrics. | an https URL without user information or fragment (at most 4096 octets) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.traces_endpoint` | The full URL of the collector for traces, such as https://collector.example.net:4318/v1/traces. | an https URL without user information or fragment (at most 4096 octets) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.logs_endpoint` | The full URL of the collector for logs, such as https://collector.example.net:4318/v1/logs. | an https URL without user information or fragment (at most 4096 octets) |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.sampler` | How it is decided which traces are recorded. A trace that was sampled once stays sampled in every process and at every attempt. | one of parentbased_traceidratio | `parentbased_traceidratio` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.sample_rate` | The share of new traces that are recorded, from 0 to 1. | a decimal number from 0 to 1 (at most 16 octets) | `0.01` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.traces_batch` | How spans and log records are collected before they are sent. | a mapping, below |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.tls` | How the certificate of the collector is verified. | a mapping, below |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.credentials` | A bearer token for the collector. The file is read again for every export, so a renewed token needs no reload. | a protected file, `${file:/path}` |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `tls.profiles` | Named TLS settings: certificates, trust and versions. Listeners and clients refer to them. | a mapping from names to mappings, below |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
 | `ldap.profiles` | Named LDAP directories for switchpost-lookup(8). | a mapping from names to mappings, below |  | restart | lookup |
 | `mysql.profiles` | Named MySQL and MariaDB connections for switchpost-lookup(8). | a mapping from names to mappings, below |  | restart | lookup |
 | `redis.profiles` | Named Redis connections for switchpost-lookup(8). | a mapping from names to mappings, below |  | restart | lookup |
@@ -46,11 +46,12 @@ Every field the loader takes, written by `make generate-config-reference` from t
 | `tlsrpt.organizations` | Named organizations that send SMTP TLS reports (RFC 8460). Deliver hands its findings to the reporting service of the organization. | a mapping from names to mappings, below |  | restart | deliver, tlsrpt |
 | `tlsrpt.service` | Settings of the reporting service itself, see switchpost-tlsrpt(8). | a mapping, below |  | restart | tlsrpt |
 | `mcp.service` | The MCP endpoint, through which AI assistants of authorized people may read the state of the instances, see switchpost-mcp(8). | a mapping, below |  | restart | mcp |
+| `jmap.service` | The JMAP submission server, through which JMAP clients send mail, see switchpost-jmap(8). | a mapping, below |  | restart | jmap |
 | `lookup.helper` | Settings of the program that queries databases and directories, see switchpost-lookup(8). | a mapping, below |  | restart | lookup |
 | `smtp.rate_limits` | Named limits on how many recipients of a domain are attempted from one source address. | a mapping from names to mappings, below |  | restart | deliver |
 | `smtpd.rate_limits` | Named quotas for accepted mail. The queue counts them, so they hold for all listeners and processes of an instance together. | a mapping from names to mappings, below |  | restart | queue |
 | `dsn.templates` | Named texts for generated reports. | a mapping from names to mappings, below |  | next attempt | queue |
-| `nauthilus.profiles` | Named Nauthilus services that check logins. | a mapping from names to mappings, below |  | restart | receive |
+| `nauthilus.profiles` | Named Nauthilus services that check logins. | a mapping from names to mappings, below |  | restart | receive, jmap |
 | `core.instances` | The mail systems this configuration describes. An instance has listeners, rules, a queue and limits of its own; every role program serves one instance. | a mapping from names to mappings, below | **required** | restart | receive, cleanup, queue, deliver |
 | `admin.roles` | Who may use the admin commands on the management socket. Without a role nobody may. | a mapping from names to mappings, below |  | restart | queue, receive, cleanup, deliver |
 | `admin.remote` | Administration from other hosts over mutual TLS, by instance. | a mapping from names to mappings, below |  | restart | queue, receive, cleanup, deliver |
@@ -186,79 +187,79 @@ Every field the loader takes, written by `make generate-config-reference` from t
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `postgresql.endpoint` | The server, as the path of its Unix socket such as /run/postgresql/.s.PGSQL.5432, or as host:port. | a string | **required** | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.password` | The password of the database role. Without it the server has to know the role by peer or certificate authentication. | a protected file, `${file:/path}` |  | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.tls_profile_ref` | The TLS profile that verifies the server's certificate for its name. It may also carry a client certificate. | a name in `tls.profiles` |  | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.database` | The name of the database. | a string (at most 63 octets) | **required** | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.username` | The database role to log in with. | a string (at most 63 octets) | **required** | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.connect_timeout` | How long establishing a connection may take. | a duration, 100ms to 1m | `2s` | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.statement_timeout` | How long one statement may take. | a duration, 100ms to 10m | `3s` | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.pool_size` | How many connections a process keeps at most. | 2 to 1000 | `8` | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.reserved_dispatch_connections` | How many connections of the pool are kept from the acceptance of new mail, so that running deliveries can always record their results. 0 reserves a quarter of the pool. | 0 to 999 | `0` | restart | queue, lookup, deliver, tlsrpt |
-| `postgresql.durability` | What a confirmed write survives: a crash of the server with local, also the loss of the server with the remote levels, which need a synchronous standby. | one of local, remote_write, remote_apply | `local` | restart | queue, lookup, deliver, tlsrpt |
+| `postgresql.endpoint` | The server, as the path of its Unix socket such as /run/postgresql/.s.PGSQL.5432, or as host:port. | a string | **required** | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.password` | The password of the database role. Without it the server has to know the role by peer or certificate authentication. | a protected file, `${file:/path}` |  | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.tls_profile_ref` | The TLS profile that verifies the server's certificate for its name. It may also carry a client certificate. | a name in `tls.profiles` |  | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.database` | The name of the database. | a string (at most 63 octets) | **required** | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.username` | The database role to log in with. | a string (at most 63 octets) | **required** | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.connect_timeout` | How long establishing a connection may take. | a duration, 100ms to 1m | `2s` | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.statement_timeout` | How long one statement may take. | a duration, 100ms to 10m | `3s` | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.pool_size` | How many connections a process keeps at most. | 2 to 1000 | `8` | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.reserved_dispatch_connections` | How many connections of the pool are kept from the acceptance of new mail, so that running deliveries can always record their results. 0 reserves a quarter of the pool. | 0 to 999 | `0` | restart | queue, lookup, deliver, tlsrpt, jmap |
+| `postgresql.durability` | What a confirmed write survives: a crash of the server with local, also the loss of the server with the remote levels, which need a synchronous standby. | one of local, remote_write, remote_apply | `local` | restart | queue, lookup, deliver, tlsrpt, jmap |
 
 ## `prometheus.scrape`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `prometheus.path` | The URL path that serves the metrics. | a clean absolute path (at most 64 octets) | `/metrics` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `prometheus.scrape_timeout` | How long one scrape may take. | a duration, 100ms to 1m | `3s` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `prometheus.tls_profile_ref` | Serves the metrics over HTTPS and demands a verified client certificate. The profile needs tls.client_auth: require_and_verify. | a name in `tls.profiles` |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
+| `prometheus.path` | The URL path that serves the metrics. | a clean absolute path (at most 64 octets) | `/metrics` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `prometheus.scrape_timeout` | How long one scrape may take. | a duration, 100ms to 1m | `3s` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `prometheus.tls_profile_ref` | Serves the metrics over HTTPS and demands a verified client certificate. The profile needs tls.client_auth: require_and_verify. | a name in `tls.profiles` |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
 
 ## `otel.traces_batch`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `otel.buffer_spans` | How many finished spans wait for export at most. Further ones are dropped; mail never waits for them. | 16 to 1000000 | `2048` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.batch_spans` | How many spans one request carries at most. | 1 to 10000 | `256` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.interval` | The longest a finished span waits before it is sent. | a duration, 100ms to 1m | `2s` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
-| `otel.timeout` | How long one request to the collector may take. | a duration, 100ms to 30s | `3s` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
+| `otel.buffer_spans` | How many finished spans wait for export at most. Further ones are dropped; mail never waits for them. | 16 to 1000000 | `2048` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.batch_spans` | How many spans one request carries at most. | 1 to 10000 | `256` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.interval` | The longest a finished span waits before it is sent. | a duration, 100ms to 1m | `2s` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
+| `otel.timeout` | How long one request to the collector may take. | a duration, 100ms to 30s | `3s` | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
 
 ## `otel.tls`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `otel.tls_profile_ref` | The TLS profile for the connections to the collector. Without it the system roots verify the collector. | a name in `tls.profiles` |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp |
+| `otel.tls_profile_ref` | The TLS profile for the connections to the collector. Without it the system roots verify the collector. | a name in `tls.profiles` |  | restart | receive, cleanup, queue, deliver, tlsrpt, mcp, jmap |
 
 ## `tls.profiles → <name>`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `tls.min_version` | The oldest TLS version that is accepted. | one of 1.2, 1.3 | `1.2` | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.certificates` | The certificates to present, for example one with an ECDSA and one with an RSA key. A profile that only verifies servers needs none. | a list of mappings, below |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.sni` | Further certificates by the server name a client asks for. Any other name, or none, gets tls.certificates. The name selects a certificate and nothing else. | a mapping from names to mappings, below |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.reload` | How changed certificate files are noticed. | a mapping, below |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.client_auth` | Whether a client has to show a certificate. verify_if_given asks for one and records whether it was valid; only require_and_verify refuses a connection without a valid one. request asks without a CA, for rules that compare fingerprints. | one of none, request, verify_if_given, require_and_verify | `none` | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.client_ca_file` | The CA certificates that client certificates are verified against. | a clean absolute path |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.client_crl_file` | Revocation lists of the client CA. A revoked certificate, or one whose issuer has an expired list here, does not count as verified. The file is read again when it changes. | a clean absolute path |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.ca_file` | The CA certificates that servers are verified against when SwitchPost is the client. Without it the system roots apply. | a clean absolute path |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.verify_server` | Must be true. The field exists so that nobody looks for a switch to turn verification off. | true or false | `true` | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
+| `tls.min_version` | The oldest TLS version that is accepted. | one of 1.2, 1.3 | `1.2` | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.certificates` | The certificates to present, for example one with an ECDSA and one with an RSA key. A profile that only verifies servers needs none. | a list of mappings, below |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.sni` | Further certificates by the server name a client asks for. Any other name, or none, gets tls.certificates. The name selects a certificate and nothing else. | a mapping from names to mappings, below |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.reload` | How changed certificate files are noticed. | a mapping, below |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.client_auth` | Whether a client has to show a certificate. verify_if_given asks for one and records whether it was valid; only require_and_verify refuses a connection without a valid one. request asks without a CA, for rules that compare fingerprints. | one of none, request, verify_if_given, require_and_verify | `none` | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.client_ca_file` | The CA certificates that client certificates are verified against. | a clean absolute path |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.client_crl_file` | Revocation lists of the client CA. A revoked certificate, or one whose issuer has an expired list here, does not count as verified. The file is read again when it changes. | a clean absolute path |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.ca_file` | The CA certificates that servers are verified against when SwitchPost is the client. Without it the system roots apply. | a clean absolute path |  | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.verify_server` | Must be true. The field exists so that nobody looks for a switch to turn verification off. | true or false | `true` | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
 
 ## `tls.profiles → <name> → tls.certificates[]`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `tls.chain` | The certificate and its intermediates in PEM form, the own certificate first. | a protected file, `${file:/path}` | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.private_key` | The private key of the certificate in PEM form. | a protected file, `${file:/path}` | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
+| `tls.chain` | The certificate and its intermediates in PEM form, the own certificate first. | a protected file, `${file:/path}` | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.private_key` | The private key of the certificate in PEM form. | a protected file, `${file:/path}` | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
 
 ## `tls.profiles → <name> → tls.sni → <name>`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `tls.certificates` | The certificates to present, for example one with an ECDSA and one with an RSA key. A profile that only verifies servers needs none. | a list of mappings, below | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
+| `tls.certificates` | The certificates to present, for example one with an ECDSA and one with an RSA key. A profile that only verifies servers needs none. | a list of mappings, below | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
 
 ## `tls.profiles → <name> → tls.sni → <name> → tls.certificates[]`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `tls.chain` | The certificate and its intermediates in PEM form, the own certificate first. | a protected file, `${file:/path}` | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
-| `tls.private_key` | The private key of the certificate in PEM form. | a protected file, `${file:/path}` | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
+| `tls.chain` | The certificate and its intermediates in PEM form, the own certificate first. | a protected file, `${file:/path}` | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
+| `tls.private_key` | The private key of the certificate in PEM form. | a protected file, `${file:/path}` | **required** | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
 
 ## `tls.profiles → <name> → tls.reload`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `tls.check_interval` | How often the certificate and key files are checked for a change. A new set is used only when all of it is valid, so renewed certificates need no reload. | a duration, 1s to 24h | `5m` | restart | receive, deliver, tlsrpt, queue, lookup, mcp |
+| `tls.check_interval` | How often the certificate and key files are checked for a change. A new set is used only when all of it is valid, so renewed certificates need no reload. | a duration, 1s to 24h | `5m` | restart | receive, deliver, tlsrpt, queue, lookup, mcp, jmap |
 
 ## `ldap.profiles → <name>`
 
@@ -417,6 +418,61 @@ Every field the loader takes, written by `make generate-config-reference` from t
 | `mcp.queue_uid` | The same for the queue manager. | -1 to 4294967295 | `-1` | restart | mcp |
 | `mcp.deliver_uid` | The same for deliver. | -1 to 4294967295 | `-1` | restart | mcp |
 
+## `jmap.service`
+
+| Field | Meaning | Value | Default | Change | Seen by |
+|---|---|---|---|---|---|
+| `jmap.listen` | The address of the listener. | host:port |  | restart | jmap |
+| `jmap.metrics_listen` | The address on which the server serves its metrics. | host:port |  | restart | jmap |
+| `jmap.tls_profile_ref` | The TLS profile with the certificate of the listener. | a name in `tls.profiles` |  | restart | jmap |
+| `jmap.trusted_proxies` | The networks of the proxies in front of the server. A connection from there must start with a PROXY protocol version 2 header, which names the client. Connections from elsewhere must have none. | a list: an IP prefix such as 10.42.0.0/16 (at most 64 entries) |  | restart | jmap |
+| `jmap.public_url` | The public origin of the JMAP service, which the session names in its URLs. Behind a front end that joins several products it is the front end's. | an https URL without user information or fragment (at most 512 octets) |  | restart | jmap |
+| `jmap.authentication` | How the server checks who is asking. | a mapping, below |  | restart | jmap |
+| `jmap.storage_profile_ref` | The PostgreSQL profile of the database that keeps identities and submissions. Several servers may share it. | a name in `postgresql.profiles` |  | restart | jmap |
+| `jmap.mail_store` | The JMAP server that keeps the users' mail, from which the server reads the messages to send. | a mapping, below |  | restart | jmap |
+| `jmap.handoff` | The instance that sends the mail, through its jmap.submit. | a mapping, below |  | restart | jmap |
+| `jmap.max_delayed_send` | The longest delay a client may ask for when it sends a message. 0s offers no delayed sending. | a duration, 0s to 744h | `168h` | restart | jmap |
+| `jmap.retention` | How long a submission stays visible after its end. | a duration, 1h to 8760h | `168h` | restart | jmap |
+| `jmap.limits` | Bounds on the use of the server. | a mapping, below |  | restart | jmap |
+
+## `jmap.service → jmap.authentication`
+
+| Field | Meaning | Value | Default | Change | Seen by |
+|---|---|---|---|---|---|
+| `jmap.nauthilus_profile_ref` | The Nauthilus profile that checks passwords and tokens and knows the addresses of the users. It needs nauthilus.password, and nauthilus.oauth for access tokens. | a name in `nauthilus.profiles` |  | restart | jmap |
+| `jmap.timeout` | How long one question to Nauthilus may take. | a duration, 100ms to 1m | `5s` | restart | jmap |
+| `jmap.address_attributes` | The attributes of a user at Nauthilus that hold the addresses the user may send from. Without it that is mail. | a list: a string (at most 128 octets) (at most 16 entries) |  | restart | jmap |
+
+## `jmap.service → jmap.mail_store`
+
+| Field | Meaning | Value | Default | Change | Seen by |
+|---|---|---|---|---|---|
+| `jmap.session_url` | The JMAP session resource of the mail store. The user's credentials go to this origin and nowhere else. | an https URL without user information or fragment (at most 512 octets) |  | restart | jmap |
+| `jmap.tls_profile_ref` | The TLS profile that verifies the mail store. Without it the certificate authorities of the system count. | a name in `tls.profiles` |  | restart | jmap |
+| `jmap.timeout` | How long one request to the mail store may take. | a duration, 1s to 5m | `30s` | restart | jmap |
+
+## `jmap.service → jmap.handoff`
+
+| Field | Meaning | Value | Default | Change | Seen by |
+|---|---|---|---|---|---|
+| `jmap.endpoint` | The address and port of jmap.submit. Its host must stand in the certificate there. | host:port |  | restart | jmap |
+| `jmap.instance` | The name of the instance as its own configuration has it. | a string (at most 255 octets) |  | restart | jmap |
+| `jmap.tls_profile_ref` | The TLS profile with the client certificate that jmap.submit expects. | a name in `tls.profiles` |  | restart | jmap |
+| `jmap.timeout` | How long one handoff of a message may take. | a duration, 1s to 5m | `1m` | restart | jmap |
+
+## `jmap.service → jmap.limits`
+
+| Field | Meaning | Value | Default | Change | Seen by |
+|---|---|---|---|---|---|
+| `jmap.max_recipients` | The most recipients of one submission. | 1 to 1000 | `100` | restart | jmap |
+| `jmap.max_message_bytes` | The largest message. | 1024 to 1073741824 | `52428800` | restart | jmap |
+| `jmap.max_concurrent` | How many requests the server works on at once. | 1 to 1024 | `32` | restart | jmap |
+| `jmap.max_concurrent_per_account` | How many of them may come from one account. | 1 to 64 | `4` | restart | jmap |
+| `jmap.max_event_streams` | How many clients may wait for changes at once. | 1 to 65536 | `1024` | restart | jmap |
+| `jmap.max_pending_per_account` | How many submissions of an account may wait for their time or for the instance. | 1 to 10000 | `100` | restart | jmap |
+| `jmap.max_pending_bytes_per_account` | How much their messages may take altogether. | 1048576 to 1099511627776 | `268435456` | restart | jmap |
+| `jmap.max_pending_bytes` | How much the waiting messages of all accounts may take. Submissions at the same moment can exceed it by their own size. | 1048576 to 1099511627776 | `4294967296` | restart | jmap |
+
 ## `lookup.helper`
 
 | Field | Meaning | Value | Default | Change | Seen by |
@@ -497,54 +553,54 @@ Every field the loader takes, written by `make generate-config-reference` from t
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `nauthilus.password` | How user names and passwords are checked (PLAIN and LOGIN). | a mapping, below |  | restart | receive |
-| `nauthilus.oauth` | How access tokens are checked (OAUTHBEARER and XOAUTH2). | a mapping, below |  | restart | receive |
+| `nauthilus.password` | How user names and passwords are checked (PLAIN and LOGIN). | a mapping, below |  | restart | receive, jmap |
+| `nauthilus.oauth` | How access tokens are checked (OAUTHBEARER and XOAUTH2). | a mapping, below |  | restart | receive, jmap |
 
 ## `nauthilus.profiles → <name> → nauthilus.password`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `nauthilus.tenant` | The Nauthilus tenant for checks and lookups. Without it the service uses the default of its listener. | a string (at most 63 octets) |  | restart | receive |
-| `nauthilus.protocol` | The protocol spoken with the service. | one of grpc | `grpc` | restart | receive |
-| `nauthilus.endpoint` | The host and port of the service. | host:port |  | restart | receive |
-| `nauthilus.server_name` | The name that must be in the certificate of the service, if it is not the host of the endpoint. | a DNS host name |  | restart | receive |
-| `nauthilus.tls_profile_ref` | The TLS profile that verifies the service. | a name in `tls.profiles` |  | restart | receive |
-| `nauthilus.service_auth` | How SwitchPost itself logs in to the service. These credentials have nothing to do with those of users. | a mapping, below |  | restart | receive |
-| `nauthilus.account_id_source` | Which field of the answer holds the stable account ID. The name the user typed is never used as the account. | one of account_field, unique_user_id_field | `account_field` | restart | receive |
+| `nauthilus.tenant` | The Nauthilus tenant for checks and lookups. Without it the service uses the default of its listener. | a string (at most 63 octets) |  | restart | receive, jmap |
+| `nauthilus.protocol` | The protocol spoken with the service. | one of grpc | `grpc` | restart | receive, jmap |
+| `nauthilus.endpoint` | The host and port of the service. | host:port |  | restart | receive, jmap |
+| `nauthilus.server_name` | The name that must be in the certificate of the service, if it is not the host of the endpoint. | a DNS host name |  | restart | receive, jmap |
+| `nauthilus.tls_profile_ref` | The TLS profile that verifies the service. | a name in `tls.profiles` |  | restart | receive, jmap |
+| `nauthilus.service_auth` | How SwitchPost itself logs in to the service. These credentials have nothing to do with those of users. | a mapping, below |  | restart | receive, jmap |
+| `nauthilus.account_id_source` | Which field of the answer holds the stable account ID. The name the user typed is never used as the account. | one of account_field, unique_user_id_field | `account_field` | restart | receive, jmap |
 
 ## `nauthilus.profiles → <name> → nauthilus.password → nauthilus.service_auth`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `nauthilus.method` | A user name and password, a fixed token, or tokens obtained with client credentials. | one of basic, bearer, client_credentials |  | restart | receive |
-| `nauthilus.username` | The user name for nauthilus.method: basic. | a protected file, `${file:/path}` |  | restart | receive |
-| `nauthilus.password` | The password for nauthilus.method: basic. | a protected file, `${file:/path}` |  | restart | receive |
-| `nauthilus.token` | The token for nauthilus.method: bearer. | a protected file, `${file:/path}` |  | restart | receive |
-| `nauthilus.token_url` | The token endpoint for nauthilus.method: client_credentials. | an https URL without user information or fragment |  | restart | receive |
-| `nauthilus.client_id` | The client name at the token or introspection endpoint. | a protected file, `${file:/path}` |  | restart | receive |
-| `nauthilus.client_secret` | The secret that belongs to nauthilus.client_id. | a protected file, `${file:/path}` |  | restart | receive |
-| `nauthilus.client_auth` | Whether the client secret is sent in the Authorization header or in the body of the request. | one of client_secret_basic, client_secret_post |  | restart | receive |
-| `nauthilus.scopes` | The scopes to ask for. | a list: a string (at most 128 octets) (at most 16 entries) |  | restart | receive |
+| `nauthilus.method` | A user name and password, a fixed token, or tokens obtained with client credentials. | one of basic, bearer, client_credentials |  | restart | receive, jmap |
+| `nauthilus.username` | The user name for nauthilus.method: basic. | a protected file, `${file:/path}` |  | restart | receive, jmap |
+| `nauthilus.password` | The password for nauthilus.method: basic. | a protected file, `${file:/path}` |  | restart | receive, jmap |
+| `nauthilus.token` | The token for nauthilus.method: bearer. | a protected file, `${file:/path}` |  | restart | receive, jmap |
+| `nauthilus.token_url` | The token endpoint for nauthilus.method: client_credentials. | an https URL without user information or fragment |  | restart | receive, jmap |
+| `nauthilus.client_id` | The client name at the token or introspection endpoint. | a protected file, `${file:/path}` |  | restart | receive, jmap |
+| `nauthilus.client_secret` | The secret that belongs to nauthilus.client_id. | a protected file, `${file:/path}` |  | restart | receive, jmap |
+| `nauthilus.client_auth` | Whether the client secret is sent in the Authorization header or in the body of the request. | one of client_secret_basic, client_secret_post |  | restart | receive, jmap |
+| `nauthilus.scopes` | The scopes to ask for. | a list: a string (at most 128 octets) (at most 16 entries) |  | restart | receive, jmap |
 
 ## `nauthilus.profiles → <name> → nauthilus.oauth`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `nauthilus.introspection_url` | The endpoint that says whether a token is valid (RFC 7662). | an https URL without user information or fragment |  | restart | receive |
-| `nauthilus.tls_profile_ref` | The TLS profile that verifies the service. | a name in `tls.profiles` |  | restart | receive |
-| `nauthilus.service_auth` | How SwitchPost itself logs in to the service. These credentials have nothing to do with those of users. | a mapping, below |  | restart | receive |
-| `nauthilus.account_claim` | The claim that holds the stable account ID. | a string (at most 64 octets) |  | restart | receive |
-| `nauthilus.issuer` | The issuer a token must name. | a string (at most 512 octets) |  | restart | receive |
-| `nauthilus.audience` | The audience a token must name. | a string (at most 512 octets) |  | restart | receive |
-| `nauthilus.scope` | The scope a token must have before it may be used to send mail. | a string (at most 128 octets) |  | restart | receive |
+| `nauthilus.introspection_url` | The endpoint that says whether a token is valid (RFC 7662). | an https URL without user information or fragment |  | restart | receive, jmap |
+| `nauthilus.tls_profile_ref` | The TLS profile that verifies the service. | a name in `tls.profiles` |  | restart | receive, jmap |
+| `nauthilus.service_auth` | How SwitchPost itself logs in to the service. These credentials have nothing to do with those of users. | a mapping, below |  | restart | receive, jmap |
+| `nauthilus.account_claim` | The claim that holds the stable account ID. | a string (at most 64 octets) |  | restart | receive, jmap |
+| `nauthilus.issuer` | The issuer a token must name. | a string (at most 512 octets) |  | restart | receive, jmap |
+| `nauthilus.audience` | The audience a token must name. | a string (at most 512 octets) |  | restart | receive, jmap |
+| `nauthilus.scope` | The scope a token must have before it may be used to send mail. | a string (at most 128 octets) |  | restart | receive, jmap |
 
 ## `nauthilus.profiles → <name> → nauthilus.oauth → nauthilus.service_auth`
 
 | Field | Meaning | Value | Default | Change | Seen by |
 |---|---|---|---|---|---|
-| `nauthilus.method` | A user name and password, a fixed token, or tokens obtained with client credentials. | one of client_secret_basic | `client_secret_basic` | restart | receive |
-| `nauthilus.client_id` | The client name at the token or introspection endpoint. | a protected file, `${file:/path}` |  | restart | receive |
-| `nauthilus.client_secret` | The secret that belongs to nauthilus.client_id. | a protected file, `${file:/path}` |  | restart | receive |
+| `nauthilus.method` | A user name and password, a fixed token, or tokens obtained with client credentials. | one of client_secret_basic | `client_secret_basic` | restart | receive, jmap |
+| `nauthilus.client_id` | The client name at the token or introspection endpoint. | a protected file, `${file:/path}` |  | restart | receive, jmap |
+| `nauthilus.client_secret` | The secret that belongs to nauthilus.client_id. | a protected file, `${file:/path}` |  | restart | receive, jmap |
 
 ## `core.instances → <name>`
 

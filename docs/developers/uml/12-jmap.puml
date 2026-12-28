@@ -37,31 +37,34 @@ skinparam RectangleBackgroundColor #E1F3F1
 skinparam RectangleBorderColor #166666
 skinparam PackageBackgroundColor #E1F3F1
 skinparam PackageBorderColor #166666
-title SwitchPost  /  12   ShardPost submission and mailbox delivery
+title SwitchPost  /  12   JMAP submission between three products
 actor User
-participant "ShardPost JMAP" as J
-participant "Submission adapter" as I
-participant Cleanup as C
-participant Queue as Q
-participant Deliver as D
-participant Mailbox as M
-User -> J : create EmailSubmission
-J -> J : schedule, allow cancellation while pending
-J -> I : stable ID, service and user, envelope and copy
-I -> I : authorize all recipients
-alt Admission failure
- I --> J : no partial submission
-else Authorized
- I -> C : remove all Bcc fields from sending copy
- C -> Q : seal and commit
- Q --> C : durable receipt
- C --> I : accepted
- I --> J : return result if connected
- opt Local mailbox route
-  D -> Q : claim scoped job
-  D -> M : LMTP with isolated recipient headers
-  M --> D : final result per admitted recipient
-  D -> Q : persist each outcome under its token
- end
+participant "Front end" as F
+participant "switchpost-jmap" as J
+participant "Mail store" as M
+participant "Submission instance" as I
+User -> F : EmailSubmission/set, onSuccessUpdateEmail
+F -> J : its own method calls, createdIds
+J -> M : read the Email as the user
+M --> J : message
+J -> J : check, store copy
+alt Delayed
+ J --> F : created, pending
+ J -> J : cancel, or claim at sendAt
+end
+J -> I : job ID, user, envelope, message
+alt Refused
+ I --> J : refusal
+ J --> F : error, nothing remains
+else No answer
+ J -> I : same job ID, same values
+else Accepted
+ I --> J : queue ID
+ J -> M : Email/set as the user
+ J --> F : created, final
+end
+loop Until every delivery has ended
+ J -> I : Status
+ J --> F : state change on the event stream
 end
 @enduml

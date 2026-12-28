@@ -95,6 +95,12 @@ var thirdParty = map[string][]string{
 	"internal/metrics/otlp": {"google.golang.org/protobuf/encoding/protowire"},
 	// The MCP endpoint (M19).
 	"internal/mcpserver": {"github.com/modelcontextprotocol/go-sdk/auth", "github.com/modelcontextprotocol/go-sdk/jsonrpc", "github.com/modelcontextprotocol/go-sdk/mcp"},
+	// The JMAP submission server (M20): its store and the client of the native
+	// submission service.
+	"internal/jmapserver": {
+		"github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5/pgconn", "github.com/jackc/pgx/v5/pgxpool",
+		"google.golang.org/grpc", "google.golang.org/grpc/backoff", "google.golang.org/grpc/codes", "google.golang.org/grpc/credentials", "google.golang.org/grpc/keepalive", "google.golang.org/grpc/status",
+	},
 	"internal/nauthilus": {
 		"google.golang.org/grpc", "google.golang.org/grpc/backoff", "google.golang.org/grpc/codes", "google.golang.org/grpc/credentials", "google.golang.org/grpc/grpclog", "google.golang.org/grpc/keepalive",
 		"google.golang.org/grpc/metadata", "google.golang.org/grpc/status", "google.golang.org/protobuf/proto",
@@ -122,13 +128,16 @@ var allowed = map[string][]string{
 	"lookup":  {"internal/pgpool", "internal/lookuphelper", "internal/credfile", "internal/ipc"},
 	// Only a client of the management API: neither the queue nor another role's
 	// protocol is within its reach. The map packages come with internal/manage.
-	"mcp":     {"docs/api", "internal/lookup", "internal/lmdb", "internal/cdb", "internal/mapfile", "internal/mcpserver", "internal/manage", "internal/ipc", "internal/credfile", "internal/scrape", "internal/timing", "internal/metrics"},
+	"mcp": {"internal/gate", "docs/api", "internal/lookup", "internal/lmdb", "internal/cdb", "internal/mapfile", "internal/mcpserver", "internal/manage", "internal/ipc", "internal/credfile", "internal/scrape", "internal/timing", "internal/metrics"},
+	// A producer of the native submission contract with a database of its own:
+	// neither the queue nor its protocol is within its reach.
+	"jmap":    {"internal/jmapserver", "internal/gate", "internal/pgpool", "internal/nauthilus", "internal/clientcreds", "internal/credfile", "internal/proxyproto", "internal/relay", "internal/scrape", "internal/timing", "internal/metrics"},
 	"map":     {"internal/lmdb", "internal/cdb", "internal/mapfile"},
 	"rollout": {"internal/manage", "internal/credfile", "internal/rollout", "internal/ipc", "internal/timing", "internal/metrics", "internal/lookup"},
 }
 
 // roles fixes the report order.
-var roles = []string{"receive", "cleanup", "queue", "deliver", "lua", "tlsrpt", "lookup", "mcp", "map"}
+var roles = []string{"receive", "cleanup", "queue", "deliver", "lua", "tlsrpt", "lookup", "mcp", "jmap", "map"}
 
 // goosList are the operating systems whose build constraints are checked.
 var goosList = []string{"linux", "darwin"}

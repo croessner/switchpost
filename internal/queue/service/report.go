@@ -550,6 +550,10 @@ func (s *Service) reportJob(ctx context.Context, qid queue.QueueID, j queue.Job)
 	to := reportAddress(j.Env.From)
 	r := dsn.Report{Hostname: cfg.Hostname, To: to, QueueID: string(qid), Arrival: j.AcceptedAt, EnvID: j.Env.EnvID, Now: s.cfg.Clock.Now(), Template: cfg.Template}
 
+	if j.Env.Submission != nil {
+		r.Hold = j.Env.Submission.Hold
+	}
+
 	k := kindOf(j)
 
 	idx := reportRecipients(j, &r, r.Now, k, s.peerReplies(ctx, qid, len(j.Rcpts)))

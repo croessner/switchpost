@@ -463,7 +463,12 @@ func submissionOf(b *submissionv1.Begin, retain time.Duration) *queuewire.Submis
 		d.add(r.GetAddress(), r.GetNotify(), r.GetOrcpt())
 	}
 
-	return &queuewire.Submission{ID: jobID(b.GetJob()), Binding: d.hex(), FirstDispatch: first, Retain: retain}
+	// Jobs without it keep the binding they had before the field existed.
+	if b.GetHold() != "" {
+		d.add(b.GetHold())
+	}
+
+	return &queuewire.Submission{ID: jobID(b.GetJob()), Binding: d.hex(), FirstDispatch: first, Retain: retain, Hold: b.GetHold()}
 }
 
 func (s *SubmitServer) checkJob(j *submissionv1.Job) error {
@@ -500,6 +505,8 @@ func (s *SubmitServer) checkSubmit(b *submissionv1.Begin) error {
 		return status.Error(codes.InvalidArgument, "length and checksum of the content")
 	case len(b.GetRecipients()) == 0:
 		return status.Error(codes.InvalidArgument, "no recipients")
+	case !queuewire.ValidFutureRelease(b.GetHold()):
+		return status.Error(codes.InvalidArgument, "request for a later release")
 	case !validSubmitEnvelope(b):
 		return status.Error(codes.InvalidArgument, "malformed envelope")
 	}

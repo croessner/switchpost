@@ -19,6 +19,7 @@ The image defines one user per program in the instance group `switchpost` (2000)
 | `switchpost-lookup` | `sp-lookup` | 2005 |
 | `switchpost-tlsrpt` | `sp-tlsrpt` | 2006 |
 | `switchpost-mcp` | `sp-mcp` | 2007 |
+| `switchpost-jmap` | `sp-jmap` | 2008 |
 
 `switchpost-map` builds local maps and is no role: run it as the user who owns the map directory. `switchpost-rollout` signs configurations and brings them to several nodes; it runs on an operator's host with the signing key, which no node needs. The default user is `nobody`. A deployment sets each container's user explicitly.
 
@@ -50,6 +51,20 @@ Each role of an instance runs in a container of its own, as its own user, with t
 - the container needs a way to the issuer, and none to the mail peers or the database.
 
 Without `mcp.service` in the configuration the program refuses to start. Stopping it has no effect on mail.
+
+## JMAP submission server
+
+`switchpost-jmap` is optional and lets JMAP clients send mail ([architecture](../ARCHITECTURE.md#jmap-submission-server)). It needs a front end that joins its session with the one of the mail store.
+
+- **Submission instance.** Switch `jmap.submit` on, with a client certificate for UID 2008 that carries `jmap.authorized_san`. The listener `jmap` needs sender and relay rules like the other submission listeners.
+- **Database.** Create a role of its own for `sp-jmap`. The program creates its tables `sp_jmap_*` at its first start, so the role needs `CREATE` on the schema, or owns a schema that comes first in its search path. The database may be the one of the queue; the rights must not overlap.
+- **Mail store.** `jmap.session_url` is the session of the server that has the messages. If the front end distributes accounts over several mail stores, name an internal listener of the front end that serves the mail store alone, never the joined session.
+- **Front end.** Route `urn:ietf:params:jmap:submission` to `jmap.listen` and send the client's address with PROXY protocol v2 from an address in `jmap.trusted_proxies`. The front end must wait longer for a response than `jmap.handoff` with its `jmap.timeout` and must not repeat a request that got no answer.
+- **Networks.** The container reaches Nauthilus, the database, the mail store and the submission instance, and nothing else.
+
+Several processes may share one database. A submission is always in the hands of one of them.
+
+**Taking over from another JMAP server.** Send or cancel what is still pending there first, because a client reaches only one of the two servers. Then import the identities with `switchpost-jmap identities import` and let the front end route the capability to the new service. An identity keeps its ID, so clients need no change.
 
 ## PostgreSQL queue store
 

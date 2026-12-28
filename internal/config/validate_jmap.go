@@ -1,6 +1,10 @@
 package config
 
-import "slices"
+import (
+	"net/url"
+	"slices"
+	"strings"
+)
 
 // JMAPListener is the name rules use for the native submission service in
 // smtpd.listener_in_ref.
@@ -75,4 +79,99 @@ func bindsJMAPSender(r MailFromRule) bool {
 
 	return judges && r.Mode != "observe" &&
 		(len(r.When.Listeners) == 0 || slices.Contains(r.When.Listeners, JMAPListener)) && (len(r.When.Ingress) == 0 || slices.Contains(r.When.Ingress, JMAPListener))
+}
+
+// validateJMAPService checks the JMAP submission server (M20): nobody reaches it
+// without TLS, and it knows its users, its store, its mail store and the
+// instance that sends.
+func validateJMAPService(c *Config, fail func(Code, Path, string, ...Source)) {
+	svc, sp := c.JMAPService, Path{"jmap.service"}
+	if svc.Listen == "" {
+		if svc.TLSProfile != "" || svc.PublicURL != "" || svc.MetricsListen != "" || svc.Storage != "" || svc.MailStore.SessionURL != "" || svc.Handoff.Endpoint != "" {
+			fail(CodeRequired, sp.Child("jmap.listen"), "the server's listen address")
+		}
+
+		return
+	}
+
+	auth, store, handoff := sp.Child("jmap.authentication"), sp.Child("jmap.mail_store"), sp.Child("jmap.handoff")
+
+	for _, r := range []struct {
+		missing bool
+		at      Path
+		want    string
+	}{
+		{svc.TLSProfile == "", sp.Child("jmap.tls_profile_ref"), "the TLS profile of the listener"},
+		{svc.PublicURL == "", sp.Child("jmap.public_url"), "the public URL of the JMAP service"},
+		{svc.Storage == "", sp.Child("jmap.storage_profile_ref"), "the PostgreSQL profile that keeps the submissions"},
+		{svc.Authentication.Profile == "", auth.Child("jmap.nauthilus_profile_ref"), "the Nauthilus profile that knows the users"},
+		{svc.MailStore.SessionURL == "", store.Child("jmap.session_url"), "the JMAP session resource of the mail store"},
+		{svc.Handoff.Endpoint == "", handoff.Child("jmap.endpoint"), "the address of the instance's jmap.submit"},
+		{svc.Handoff.Instance == "", handoff.Child("jmap.instance"), "the name of the instance that sends"},
+		{svc.Handoff.TLSProfile == "", handoff.Child("jmap.tls_profile_ref"), "a TLS profile with the client certificate for jmap.submit"},
+	} {
+		if r.missing {
+			fail(CodeRequired, r.at, r.want)
+		}
+	}
+
+	validateJMAPProfiles(c, svc, sp, fail)
+	validateJMAPLimits(svc.Limits, sp.Child("jmap.limits"), fail)
+
+	if u, err := url.Parse(svc.PublicURL); err == nil && (strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.ForceQuery) {
+		fail(CodeInvalidValue, sp.Child("jmap.public_url"), "an origin such as https://mail.example.org, without a path")
+	}
+}
+
+func validateJMAPLimits(l JMAPLimits, at Path, fail func(Code, Path, string, ...Source)) {
+	if l.PerAccount > l.Concurrent {
+		fail(CodeConflict, at.Child("jmap.max_concurrent_per_account"), "at most jmap.max_concurrent")
+	}
+
+	if l.MaxMessageBytes > l.PendingBytesAccount || l.PendingBytesAccount > l.PendingBytes {
+		fail(CodeConflict, at.Child("jmap.max_pending_bytes_per_account"), "at least jmap.max_message_bytes and at most jmap.max_pending_bytes")
+	}
+}
+
+// validateJMAPProfiles checks the profiles the JMAP submission server refers to.
+func validateJMAPProfiles(c *Config, svc JMAPService, sp Path, fail func(Code, Path, string, ...Source)) {
+	profile := func(ref Ref, at Path, server bool) {
+		p, ok := c.TLS[string(ref)]
+
+		switch {
+		case ref == "":
+		case !ok:
+			fail(CodeUnknownReference, at, "the name of a tls.profiles entry")
+		case server && len(p.Certificates) == 0:
+			fail(CodeConflict, at, "a profile with a server certificate")
+		case server && (p.ClientCRLFile != "" || !slices.Contains([]string{"none", "require_and_verify"}, p.ClientAuth)):
+			fail(CodeValueNotImplemented, at, "a profile with tls.client_auth none or require_and_verify and no tls.client_crl_file; only SMTP listeners do more")
+		}
+	}
+
+	handoff := sp.Child("jmap.handoff").Child("jmap.tls_profile_ref")
+
+	profile(svc.TLSProfile, sp.Child("jmap.tls_profile_ref"), true)
+	profile(svc.MailStore.TLSProfile, sp.Child("jmap.mail_store").Child("jmap.tls_profile_ref"), false)
+	profile(svc.Handoff.TLSProfile, handoff, false)
+
+	if p, ok := c.TLS[string(svc.Handoff.TLSProfile)]; ok && len(p.Certificates) == 0 {
+		fail(CodeConflict, handoff, "a profile with the client certificate that jmap.submit expects")
+	}
+
+	if _, ok := c.PostgreSQL[string(svc.Storage)]; svc.Storage != "" && !ok {
+		fail(CodeUnknownReference, sp.Child("jmap.storage_profile_ref"), "the name of a postgresql.profiles entry")
+	}
+
+	// The addresses of an account come over the password path, also for a user
+	// who logged in with a token.
+	at := sp.Child("jmap.authentication").Child("jmap.nauthilus_profile_ref")
+
+	switch n, ok := c.Nauthilus[string(svc.Authentication.Profile)]; {
+	case svc.Authentication.Profile == "":
+	case !ok:
+		fail(CodeUnknownReference, at, "the name of a nauthilus.profiles entry")
+	case n.Password.Endpoint == "":
+		fail(CodeConflict, at, "a profile with nauthilus.password, which knows the users and their addresses")
+	}
 }

@@ -63,6 +63,10 @@ message Begin {
   // Length and SHA-256 of the content.
   uint64 length = 11;
   bytes sha256 = 12;
+  // The user's request for a later release, for the delivery reports (RFC 4865
+  // section 5.1.2): "for;" and seconds or "until;" and a time, empty without
+  // one. The service has held the message; the instance does not.
+  string hold = 13;
 }
 
 message Recipient {

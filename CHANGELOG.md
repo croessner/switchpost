@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Changes**
+
+- `switchpost-jmap`, a new and optional program, lets JMAP clients send mail through SwitchPost: identities, submissions, delayed sending, cancellation and delivery status (RFC 8621 sections 6 and 7). The mail store, such as ShardPost, keeps the messages; a front end such as Nauthilus Director shows clients one session. switchpost-jmap(8) and the [deployment guide](docs/deployment.md#jmap-submission-server) describe the setup. The container image has a new user for it, `sp-jmap` (2008).
+- `jmap.submit` takes the hold request of a delayed submission, and delivery reports name it in `Future-Release-Request` (RFC 4865).
+
 **Fixes**
 
 - With `queue.shared: true`, two queue processes that deleted released message content at the same time could block each other until PostgreSQL ended one of the transactions (`SQLSTATE 40P01`). Nothing was lost, but the interrupted step, which could also be the start of a delivery, had to be repeated. A process now leaves content that another one is deleting to that one.

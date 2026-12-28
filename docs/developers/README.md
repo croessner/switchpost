@@ -174,15 +174,15 @@ Submission already owns this mail. The same responsibility boundary applies to i
 
 ## View 12
 
-### ShardPost submission and mailbox delivery
+### JMAP submission between three products
 
-[Open SVG](uml/12-jmap.svg) · [PlantUML source](uml/12-jmap.puml) · [Architecture contract](../../ARCHITECTURE.md#migrating-shardpost-submission-from-postfix)
+[Open SVG](uml/12-jmap.svg) · [PlantUML source](uml/12-jmap.puml) · [Architecture contract](../../ARCHITECTURE.md#jmap-submission-server)
 
-ShardPost owns scheduling and cancellation while pending. Pin exactly one dispatch path. This target view uses the native submission service, whose receiving side exists (`jmap.submit`, off by default). ShardPost has no client for it yet, so SMTP stays its path. Never grant account authority from XCLIENT LOGIN. Store the complete authorized JMAP envelope separately from the visible message.
+`switchpost-jmap` owns schedule, cancellation and delivery status. The mail store owns the message, and the submission instance owns the rules and the queue. The service reads the message once, with the credentials of the user, and hands its copy over under one job ID. A mail store with a submission service of its own, such as ShardPost over SMTP, takes the place of `switchpost-jmap` and never stands beside it ([migration](../../ARCHITECTURE.md#migrating-shardpost-submission-from-postfix)).
 
-**Acceptance scenario.** Cancel before dispatch, refuse one RCPT, lose a final reply and test a blind recipient. Preserve the ShardPost original. A scheduled submission must not create another scheduling owner.
+**Acceptance scenario.** Cancel at the moment of the release, refuse one recipient, lose the answer of a handoff and kill the service after it. No canceled message leaves, no message leaves twice, and no refusal is reported while an earlier call may still queue the message.
 
-![ShardPost submission and mailbox delivery. Text description and acceptance scenario immediately above.](uml/12-jmap.svg)
+![JMAP submission between three products. Text description and acceptance scenario immediately above.](uml/12-jmap.svg)
 
 ## View 13
 

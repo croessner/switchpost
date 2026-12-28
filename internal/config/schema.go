@@ -109,7 +109,7 @@ var knownModules = map[string]bool{
 
 var reloadClasses = []string{"restart", "next_session", "next_transaction", "next_attempt"}
 
-var roles = []string{"receive", "cleanup", "queue", "deliver", "tlsrpt", "lookup", "mcp"}
+var roles = []string{"receive", "cleanup", "queue", "deliver", "tlsrpt", "lookup", "mcp", "jmap"}
 
 // buildSpec derives the schema of a model type. It panics on an invalid
 // tag: the schema is fixed at build time and covered by tests.

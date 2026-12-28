@@ -863,6 +863,36 @@ jmap.account_domains: The domains of the users the service may submit for.
 jmap.replay_window: How long a finished job stays known, so that a repeated submission does not send the mail twice.
 jmap.timeout: How long to wait for the next piece of a message.
 jmap.max_active: The most submissions at the same time.
+jmap.service: The JMAP submission server, through which JMAP clients send mail, see switchpost-jmap(8).
+jmap.metrics_listen: The address on which the server serves its metrics.
+jmap.service/jmap.tls_profile_ref: The TLS profile with the certificate of the listener.
+jmap.trusted_proxies: The networks of the proxies in front of the server. A connection from there must start with a PROXY protocol version 2 header, which names the client. Connections from elsewhere must have none.
+jmap.public_url: The public origin of the JMAP service, which the session names in its URLs. Behind a front end that joins several products it is the front end's.
+jmap.authentication: How the server checks who is asking.
+jmap.nauthilus_profile_ref: The Nauthilus profile that checks passwords and tokens and knows the addresses of the users. It needs nauthilus.password, and nauthilus.oauth for access tokens.
+jmap.authentication/jmap.timeout: How long one question to Nauthilus may take.
+jmap.address_attributes: The attributes of a user at Nauthilus that hold the addresses the user may send from. Without it that is mail.
+jmap.storage_profile_ref: The PostgreSQL profile of the database that keeps identities and submissions. Several servers may share it.
+jmap.mail_store: The JMAP server that keeps the users' mail, from which the server reads the messages to send.
+jmap.session_url: The JMAP session resource of the mail store. The user's credentials go to this origin and nowhere else.
+jmap.mail_store/jmap.tls_profile_ref: The TLS profile that verifies the mail store. Without it the certificate authorities of the system count.
+jmap.mail_store/jmap.timeout: How long one request to the mail store may take.
+jmap.handoff: The instance that sends the mail, through its jmap.submit.
+jmap.endpoint: The address and port of jmap.submit. Its host must stand in the certificate there.
+jmap.instance: The name of the instance as its own configuration has it.
+jmap.handoff/jmap.tls_profile_ref: The TLS profile with the client certificate that jmap.submit expects.
+jmap.handoff/jmap.timeout: How long one handoff of a message may take.
+jmap.max_delayed_send: The longest delay a client may ask for when it sends a message. 0s offers no delayed sending.
+jmap.retention: How long a submission stays visible after its end.
+jmap.limits: Bounds on the use of the server.
+jmap.max_recipients: The most recipients of one submission.
+jmap.max_message_bytes: The largest message.
+jmap.max_concurrent: How many requests the server works on at once.
+jmap.max_concurrent_per_account: How many of them may come from one account.
+jmap.max_event_streams: How many clients may wait for changes at once.
+jmap.max_pending_per_account: How many submissions of an account may wait for their time or for the instance.
+jmap.max_pending_bytes_per_account: How much their messages may take altogether.
+jmap.max_pending_bytes: How much the waiting messages of all accounts may take. Submissions at the same moment can exceed it by their own size.
 
 routing.per_service: Quotas for services that hand over mail with gRPC.
 routing.window: The length of the window.

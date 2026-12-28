@@ -26,6 +26,7 @@ import (
 
 	"github.com/croessner/switchpost/docs/api"
 	"github.com/croessner/switchpost/internal/config"
+	"github.com/croessner/switchpost/internal/gate"
 	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/yamlsrc"
@@ -645,65 +646,11 @@ func TestFailuresBounded(t *testing.T) {
 	}
 }
 
-func TestGate(t *testing.T) {
-	g := newGate(3, 2, 10*time.Millisecond)
-
-	a1, _ := g.acquire(t.Context(), "a")
-	a2, ok := g.acquire(t.Context(), "a")
-
-	if !ok {
-		t.Fatal("the second request of a person is refused")
-	}
-
-	if _, ok := g.acquire(t.Context(), "a"); ok {
-		t.Error("a third request of a person is admitted")
-	}
-
-	b1, ok := g.acquire(t.Context(), "b")
-	if !ok {
-		t.Error("another person is refused with a free slot")
-	}
-
-	if _, ok := g.acquire(t.Context(), "c"); ok {
-		t.Error("a request beyond all slots is admitted")
-	}
-
-	a1()
-	a1() // a release counts once
-
-	if c, ok := g.acquire(t.Context(), "c"); !ok {
-		t.Error("a released slot stays taken")
-	} else {
-		c()
-	}
-
-	a2()
-	b1()
-
-	if len(g.shares) != 0 || len(g.slots) != 0 {
-		t.Errorf("left: %v, %d slots", g.shares, len(g.slots))
-	}
-}
-
-// TestGateWaits: a request of a person beyond their share waits for a place.
-func TestGateWaits(t *testing.T) {
-	g := newGate(3, 1, 10*time.Second)
-	release, _ := g.acquire(t.Context(), "a")
-
-	time.AfterFunc(20*time.Millisecond, release)
-
-	if second, ok := g.acquire(t.Context(), "a"); !ok {
-		t.Error("the request did not wait")
-	} else {
-		second()
-	}
-}
-
 // TestIssuerBound: unverified tokens cannot start more questions to the issuer
 // than mcp.max_concurrent, and one address no more than half of them.
 func TestIssuerBound(t *testing.T) {
 	h := newHarness(t, func(s *config.MCPService) { s.Limits.Concurrent = 4 })
-	h.server.asking.wait = 50 * time.Millisecond
+	h.server.asking = gate.New(4, 2, 50*time.Millisecond)
 	h.issuer.hold = make(chan struct{})
 
 	var wg sync.WaitGroup

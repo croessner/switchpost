@@ -23,4 +23,7 @@ const (
 	// CleanupAfterRelease: the queue answered Released, receive has no
 	// answer yet.
 	CleanupAfterRelease = "cleanup.after_release"
+	// JMAPAfterHandoff: the submission instance answered the JMAP submission
+	// server, which has not recorded it.
+	JMAPAfterHandoff = "jmap.after_handoff"
 )

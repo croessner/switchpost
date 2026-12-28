@@ -27,7 +27,7 @@ A status paragraph inside the architecture records the state at its milestone. W
 | 3 MAIL FROM conditions and sender authorization | `internal/receive/policy.go`, `internal/receive/headers.go` | `TestSenderLoginGRPC`, `TestSenderLoginSocketmap`, `TestVisibleSenders` |
 | 3 DATA and BDAT | `smtp`, `internal/receive/handler.go` | `TestReceiveBdat`, `TestOutcomeTable`, `TestMalformedNotQueued` |
 | 3 Milter, MTA Hooks, policy services at reception | `internal/receive/milter`, `internal/hooks`, `internal/receive/policysvc` | `TestMilterStages`, `TestHookStages`, `TestPolicyServiceEntries`, `make milter-qual` |
-| 3 PROXY protocol, XCLIENT, XFORWARD | `internal/receive/proxyproto.go`, `internal/receive/xclient.go`, `internal/receive/xforward.go` | `TestProxySession`, `TestXClientView`, `TestXForwardRecord`, `make postfix-qual` |
+| 3 PROXY protocol, XCLIENT, XFORWARD | `internal/proxyproto`, `internal/receive/xclient.go`, `internal/receive/xforward.go` | `TestProxySession`, `TestXClientView`, `TestXForwardRecord`, `make postfix-qual` |
 | 3 JMAP submission | `internal/relay/submit.go`, `internal/receive/submit.go` | `TestJMAPSubmission`, `TestJMAPSubmitConcurrent`, `TestSubmitRefusalIsFinal` |
 | 3 Pre-queue cleanup | `internal/cleanup` | `TestBeforeQueueLua`, `TestChangedHeaderFits`, `TestStructureLimits`, `TestLostPublishReply` |
 | 4 Domains, routes, selection, preview | `internal/receive/domains.go`, `internal/deliver/route.go`, `internal/deliver/sender.go`, `internal/deliver/preview.go` | `TestRouteSelectionMap`, `TestTransportKeys`, `TestSenderRoutes`, `TestPreviewRoute`, `TestRoutesUsed` |
@@ -48,6 +48,7 @@ A status paragraph inside the architecture records the state at its milestone. W
 | 6 Nauthilus policy API | `internal/nauthilus/policy.go`, `internal/receive/nauthiluspolicy.go` | `TestNauthilusEntries`, `TestRealNauthilusDecisions` |
 | 6 MTA Hooks | `internal/hooks`, `internal/hookhost`, [completeness table](mta-hooks-03.md) | `TestHookScanner`, `TestOutboundHookStages`, `TestDirectRoute`, `TestCheckOutbound` |
 | 7 Logging, identities, administration | `internal/receive/requestlog.go`, `internal/deliver/attemptlog.go`, `internal/queue/admin`, `internal/manage` | `TestRequestLog`, `TestAttemptLog`, `TestProvenance`, `TestDecisions`, `TestQueueAdministration` |
+| 3 JMAP submission server | `internal/jmapserver`, `cmd/switchpost-jmap` | `TestImmediate`, `TestOpen`, `TestCancelRace`, `TestFence`, `TestIfInState`, `TestWithdrawnAddress`, `TestEvents`, `TestJMAPServer` |
 | 7 Read-only MCP endpoint | `internal/mcpserver`, `cmd/switchpost-mcp` | `TestToolsCoverContract`, `TestTokens`, `TestGuard`, `TestInstanceGrants`, `TestMCPEndpoint` |
 | 7 Scaling, telemetry | `internal/metrics`, `internal/timing`, `internal/scrape` | `TestScrape`, `TestTrace`, `TestLoadWithExport`, `make otlp-qual`, `make alert-rules` |
 | 8 Joining an existing mail system: forwarding, copies, archives | `internal/deliver/srsmail.go`, `internal/receive/bcc.go`, `internal/receive/canonical.go` | `TestSRSMailRelayedRedirect`, `TestAutomaticCopies`, `TestArchiveCopies`, `TestCanonicalRewrite`, `TestPreparedCopyLostReply` |

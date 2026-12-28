@@ -64,6 +64,7 @@ func validate(d *decoder, c *Config) {
 	validateDNS(c, fail)
 	validateTLSRPT(c, fail)
 	validateMCP(c, fail)
+	validateJMAPService(c, fail)
 	validateBudgets(c, fail)
 	validateQuotas(c, fail, at)
 	validateRouteSelection(c, fail)

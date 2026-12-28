@@ -74,7 +74,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		done, ok := s.asking.acquire(r.Context(), clientKey(client).String())
+		done, ok := s.asking.Acquire(r.Context(), clientKey(client).String())
 		if !ok {
 			s.busy(w, r, "")
 
@@ -92,7 +92,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		release, ok := s.gate.acquire(r.Context(), p.name())
+		release, ok := s.gate.Acquire(r.Context(), p.name())
 		if !ok {
 			s.busy(w, r, p.name())
 

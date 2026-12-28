@@ -63,6 +63,12 @@ const (
 	Config
 	// MCPTool is one tool call of the MCP endpoint: tool.
 	MCPTool
+	// JMAPMethod is one method call of the JMAP submission server: method.
+	// JMAPStore is one step at its mail store: operation. JMAPHandoff is one
+	// submission to the instance.
+	JMAPMethod
+	JMAPStore
+	JMAPHandoff
 
 	kinds
 )
@@ -96,6 +102,9 @@ var families = [kinds]family{
 	Store:       {"queue_store_seconds", "Time of a durable step of the queue store.", []string{"operation", "result"}, short, false},
 	Config:      {"config_change_seconds", "Time to load, check and activate a configuration.", []string{"operation", "result"}, short, false},
 	MCPTool:     {"mcp_tool_seconds", "Time of a tool call of the MCP endpoint.", []string{"tool", "result"}, short, false},
+	JMAPMethod:  {"jmap_method_seconds", "Time of a method call of the JMAP submission server.", []string{"method", "result"}, short, false},
+	JMAPStore:   {"jmap_mail_store_seconds", "Time of a request of the JMAP submission server to the mail store.", []string{"operation", "result"}, short, false},
+	JMAPHandoff: {"jmap_handoff_seconds", "Time of a handoff of the JMAP submission server to the submission instance.", []string{"result"}, short, false},
 	API:         {"api_request_seconds", "Time of a management API request.", []string{"operation", "class"}, short, false},
 }
 

@@ -19,20 +19,20 @@ type Config struct {
 	ReloadTimeout  Duration `cfg:"core.reload_timeout,min=1s,max=10m,default=30s,reload=next_session,view=receive|cleanup|queue|deliver"`
 	DrainTimeout   Duration `cfg:"core.drain_timeout,min=1s,max=24h,default=5m,reload=next_session,view=receive|cleanup|queue|deliver"`
 
-	LogFormat string `cfg:"logging.format,env,flag=log-format,enum=text|json,default=text,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp"`
-	LogLevel  string `cfg:"logging.level,env,flag=log-level,enum=debug|info|warn|error,default=info,reload=next_session,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp"`
+	LogFormat string `cfg:"logging.format,env,flag=log-format,enum=text|json,default=text,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp|jmap"`
+	LogLevel  string `cfg:"logging.level,env,flag=log-level,enum=debug|info|warn|error,default=info,reload=next_session,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp|jmap"`
 
 	// LogOutput is where the operational log goes: stderr, stdout, or a
 	// directory with one file per role (M16.4).
-	LogOutput string `cfg:"logging.output,maxlen=1024,default=stderr,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp"`
+	LogOutput string `cfg:"logging.output,maxlen=1024,default=stderr,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp|jmap"`
 	// TimingUnit is the unit of the times in it.
-	TimingUnit string `cfg:"logging.timing_unit,enum=us|ms|s,default=us,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp"`
+	TimingUnit string `cfg:"logging.timing_unit,enum=us|ms|s,default=us,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|lookup|mcp|jmap"`
 
 	// SeriesBudget bounds the time series of a process; Buckets and
 	// QueueBuckets are the histogram boundaries of short operations and of the
 	// time in the queue, in seconds (M16.4).
-	SeriesBudget int64    `cfg:"metrics.series_budget,min=1000,max=1000000,default=10000,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	Buckets      []string `cfg:"metrics.buckets_seconds,format=seconds,maxlen=16,max=20,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	SeriesBudget int64    `cfg:"metrics.series_budget,min=1000,max=1000000,default=10000,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	Buckets      []string `cfg:"metrics.buckets_seconds,format=seconds,maxlen=16,max=20,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
 	QueueBuckets []string `cfg:"metrics.queue_buckets_seconds,format=seconds,maxlen=16,max=20,reload=restart,view=queue"`
 
 	// ConditionSets are the shared lists rules may name; an instance's set
@@ -44,41 +44,41 @@ type Config struct {
 	// instance's own value replaces it.
 	RoutingDefaults RoutingDefaults `cfg:"routing.defaults,reload=next_transaction,view=receive|queue"`
 
-	PostgreSQL map[string]PostgreSQLProfile `cfg:"postgresql.profiles,reload=restart,view=queue|lookup|deliver|tlsrpt"`
+	PostgreSQL map[string]PostgreSQLProfile `cfg:"postgresql.profiles,reload=restart,view=queue|lookup|deliver|tlsrpt|jmap"`
 
 	// Prometheus holds the scrape settings every role shares (M4.5 WP-4).
-	Prometheus Prometheus `cfg:"prometheus.scrape,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	Prometheus Prometheus `cfg:"prometheus.scrape,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
 
 	// OTLP export (M4.5 WP-4d, telemetry contract "Configuration
 	// design"): every role pushes its registry over OTLP/HTTP with
 	// Protobuf to otel.endpoint, independent of scraping. Trace and log
 	// export follow in M7.1; otel.traces and otel.logs accept false only.
-	OTelServiceName string            `cfg:"otel.service_name,maxlen=64,default=switchpost,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelResource    map[string]string `cfg:"otel.resource,maxlen=256,max=16,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelMetrics     bool              `cfg:"otel.metrics,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelTraces      bool              `cfg:"otel.traces,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelLogs        bool              `cfg:"otel.logs,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelInterval    Duration          `cfg:"otel.interval,min=1s,max=1h,default=30s,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelServiceName string            `cfg:"otel.service_name,maxlen=64,default=switchpost,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelResource    map[string]string `cfg:"otel.resource,maxlen=256,max=16,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelMetrics     bool              `cfg:"otel.metrics,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelTraces      bool              `cfg:"otel.traces,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelLogs        bool              `cfg:"otel.logs,default=false,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelInterval    Duration          `cfg:"otel.interval,min=1s,max=1h,default=30s,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
 	// OTelEndpoint is the collector's full OTLP/HTTP metrics URL, such as
 	// https://collector.example.net:4318/v1/metrics.
-	OTelEndpoint string `cfg:"otel.endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelEndpoint string `cfg:"otel.endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
 	// OTelTracesEndpoint and OTelLogsEndpoint are the signals' own URLs
 	// (M7.1), such as https://collector.example.net:4318/v1/traces.
-	OTelTracesEndpoint string `cfg:"otel.traces_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelLogsEndpoint   string `cfg:"otel.logs_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelTracesEndpoint string `cfg:"otel.traces_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelLogsEndpoint   string `cfg:"otel.logs_endpoint,format=httpsurl,maxlen=4096,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
 	// OTelSampler decides new local traces by OTelSampleRate, a share from
 	// 0 to 1; a trace once sampled stays so in every process and attempt.
-	OTelSampler    string    `cfg:"otel.sampler,enum=parentbased_traceidratio,default=parentbased_traceidratio,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelSampleRate string    `cfg:"otel.sample_rate,format=ratio,maxlen=16,default=0.01,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelBatch      OTelBatch `cfg:"otel.traces_batch,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
-	OTelTLS        OTelTLS   `cfg:"otel.tls,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelSampler    string    `cfg:"otel.sampler,enum=parentbased_traceidratio,default=parentbased_traceidratio,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelSampleRate string    `cfg:"otel.sample_rate,format=ratio,maxlen=16,default=0.01,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelBatch      OTelBatch `cfg:"otel.traces_batch,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
+	OTelTLS        OTelTLS   `cfg:"otel.tls,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
 	// OTelCredentials is a bearer token sent as Authorization, read again
 	// at every export.
-	OTelCredentials Secret `cfg:"otel.credentials,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp"`
+	OTelCredentials Secret `cfg:"otel.credentials,reload=restart,view=receive|cleanup|queue|deliver|tlsrpt|mcp|jmap"`
 
 	// TLS holds the named TLS profiles; listeners reference them (M3.1:
 	// server profiles of the receive role).
-	TLS map[string]TLSProfile `cfg:"tls.profiles,reload=restart,view=receive|deliver|tlsrpt|queue|lookup|mcp"`
+	TLS map[string]TLSProfile `cfg:"tls.profiles,reload=restart,view=receive|deliver|tlsrpt|queue|lookup|mcp|jmap"`
 	// LDAP, MySQL and Redis are the directories of the lookup helper
 	// (M10.5); no other role sees them.
 	LDAP  map[string]LDAPProfile  `cfg:"ldap.profiles,reload=restart,view=lookup"`
@@ -100,6 +100,9 @@ type Config struct {
 	// MCPService is the optional read-only MCP endpoint (switchpost-mcp, M19,
 	// ARCHITECTURE "Read-only MCP endpoint").
 	MCPService MCPService `cfg:"mcp.service,reload=restart,view=mcp"`
+	// JMAPService is the optional JMAP submission server (switchpost-jmap, M20,
+	// ARCHITECTURE "JMAP submission server").
+	JMAPService JMAPService `cfg:"jmap.service,reload=restart,view=jmap"`
 	// LookupHelper is the optional lookup program switchpost-lookup
 	// (M4.4 WP-1, ARCHITECTURE "Confirmed roles" of lookups): a Socketmap
 	// server whose maps run fixed queries with the key as data. Only this
@@ -121,7 +124,7 @@ type Config struct {
 	DSNTemplates map[string]DSNTemplate `cfg:"dsn.templates,max=64,reload=next_attempt,view=queue"`
 
 	// Nauthilus holds the authentication services of submission (M3.1).
-	Nauthilus map[string]NauthilusProfile `cfg:"nauthilus.profiles,reload=restart,view=receive"`
+	Nauthilus map[string]NauthilusProfile `cfg:"nauthilus.profiles,reload=restart,view=receive|jmap"`
 
 	Instances map[string]Instance `cfg:"core.instances,required,nonempty,reload=restart,view=receive|cleanup|queue|deliver"`
 
@@ -1589,6 +1592,79 @@ type TLSRPTService struct {
 	// with tlsrpt.receive_reports. It faces the Internet, unlike Listen.
 	ReceiveListen string `cfg:"tlsrpt.receive_listen,format=hostport,reload=restart"`
 	ReceiveTLS    Ref    `cfg:"tlsrpt.receive_tls_profile_ref,ref=tls_profiles,reload=restart"`
+}
+
+// JMAPService is the JMAP submission server: whom it serves, where the messages
+// come from and which instance sends them.
+type JMAPService struct {
+	// Listen is host:port of the server; empty means no service.
+	Listen        string `cfg:"jmap.listen,format=hostport,reload=restart"`
+	MetricsListen string `cfg:"jmap.metrics_listen,format=hostport,reload=restart"`
+	TLSProfile    Ref    `cfg:"jmap.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	// TrustedProxies are the peers that start every connection with a PROXY
+	// protocol version 2 header. Other peers send none.
+	TrustedProxies []string `cfg:"jmap.trusted_proxies,format=cidr,max=64,reload=restart"`
+	// PublicURL is the origin the session's URLs name.
+	PublicURL string `cfg:"jmap.public_url,format=httpsurl,maxlen=512,reload=restart"`
+
+	Authentication JMAPAuthentication `cfg:"jmap.authentication,reload=restart"`
+	Storage        Ref                `cfg:"jmap.storage_profile_ref,ref=postgresql_profiles,reload=restart"`
+	MailStore      JMAPMailStore      `cfg:"jmap.mail_store,reload=restart"`
+	Handoff        JMAPHandoff        `cfg:"jmap.handoff,reload=restart"`
+
+	// MaxDelay is the longest delay a client may ask for; 0s offers none.
+	MaxDelay Duration `cfg:"jmap.max_delayed_send,min=0s,zero,max=744h,default=168h,reload=restart"`
+	// Retention is how long an ended submission stays visible.
+	Retention Duration   `cfg:"jmap.retention,min=1h,max=8760h,default=168h,reload=restart"`
+	Limits    JMAPLimits `cfg:"jmap.limits,reload=restart"`
+}
+
+// JMAPAuthentication names the Nauthilus profile that checks the credentials of
+// every request and knows the addresses of an account.
+type JMAPAuthentication struct {
+	Profile Ref      `cfg:"jmap.nauthilus_profile_ref,ref=nauthilus.profiles,reload=restart"`
+	Timeout Duration `cfg:"jmap.timeout,min=100ms,max=1m,default=5s,reload=restart"`
+	// AddressAttributes hold the addresses a user may send from.
+	AddressAttributes []string `cfg:"jmap.address_attributes,maxlen=128,max=16,reload=restart"`
+}
+
+// JMAPMailStore is the JMAP server that keeps the messages.
+type JMAPMailStore struct {
+	SessionURL string   `cfg:"jmap.session_url,format=httpsurl,maxlen=512,reload=restart"`
+	TLSProfile Ref      `cfg:"jmap.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	Timeout    Duration `cfg:"jmap.timeout,min=1s,max=5m,default=30s,reload=restart"`
+}
+
+// JMAPHandoff is the native submission service (jmap.submit) of the instance
+// that sends the mail.
+type JMAPHandoff struct {
+	Endpoint   string   `cfg:"jmap.endpoint,format=hostport,reload=restart"`
+	Instance   string   `cfg:"jmap.instance,maxlen=255,reload=restart"`
+	TLSProfile Ref      `cfg:"jmap.tls_profile_ref,ref=tls_profiles,reload=restart"`
+	Timeout    Duration `cfg:"jmap.timeout,min=1s,max=5m,default=1m,reload=restart"`
+}
+
+// JMAPLimits bound the use of the server.
+type JMAPLimits struct {
+	MaxRecipients   int64 `cfg:"jmap.max_recipients,min=1,max=1000,default=100,reload=restart"`
+	MaxMessageBytes int64 `cfg:"jmap.max_message_bytes,min=1024,max=1073741824,default=52428800,reload=restart"`
+	Concurrent      int64 `cfg:"jmap.max_concurrent,min=1,max=1024,default=32,reload=restart"`
+	PerAccount      int64 `cfg:"jmap.max_concurrent_per_account,min=1,max=64,default=4,reload=restart"`
+	EventStreams    int64 `cfg:"jmap.max_event_streams,min=1,max=65536,default=1024,reload=restart"`
+	// Pending are submissions the instance has not taken yet, whose content is
+	// stored here.
+	Pending             int64 `cfg:"jmap.max_pending_per_account,min=1,max=10000,default=100,reload=restart"`
+	PendingBytesAccount int64 `cfg:"jmap.max_pending_bytes_per_account,min=1048576,max=1099511627776,default=268435456,reload=restart"`
+	PendingBytes        int64 `cfg:"jmap.max_pending_bytes,min=1048576,max=1099511627776,default=4294967296,reload=restart"`
+}
+
+// EffectiveAddressAttributes are the attributes with a user's addresses.
+func (a JMAPAuthentication) EffectiveAddressAttributes() []string {
+	if len(a.AddressAttributes) == 0 {
+		return []string{"mail"}
+	}
+
+	return a.AddressAttributes
 }
 
 // MCPService is the MCP endpoint: the resource server of one OAuth
