@@ -203,7 +203,7 @@ func Run(ctx context.Context, o Options) error {
 // listen answers on ln until ctx ends and then lets running requests finish.
 func (s *Server) listen(ctx context.Context, ln net.Listener) error {
 	// The longest request sends one more message right before startTime.
-	whole := startTime + 4*s.settings.MailStore.Timeout.Std() + s.settings.Handoff.Timeout.Std() + readTimeout
+	whole := startTime + 5*s.settings.MailStore.Timeout.Std() + s.settings.Handoff.Timeout.Std() + readTimeout
 
 	// Event streams end with the server, other requests finish.
 	streams, end := context.WithCancel(context.WithoutCancel(ctx))
@@ -254,17 +254,19 @@ func (s *Server) listen(ctx context.Context, ln net.Listener) error {
 
 // measure keeps the gauges of what is stored.
 func (s *Server) measure(ctx context.Context, reg *metrics.Registry) {
-	count := reg.Gauge("switchpost_jmap_submissions", "Submissions the JMAP submission server keeps, by phase.", "phase")
+	count := reg.Gauge("switchpost_jmap_submissions", "Submissions that have not ended, by phase.", "phase")
 	bytes := reg.Gauge("switchpost_jmap_pending_bytes", "Size of the messages not handed over yet.")
+	foreign := reg.Gauge("switchpost_jmap_foreign_submissions", "Submissions that have not ended and only another submission instance can finish.")
 
 	tick := time.NewTicker(gauges)
 	defer tick.Stop()
 
 	for {
-		if n, size, err := s.store.backlog(ctx); err == nil {
-			bytes.Set(float64(size))
+		if b, err := s.store.backlog(ctx); err == nil {
+			bytes.Set(float64(b.bytes))
+			foreign.Set(float64(b.foreign))
 
-			for phase, c := range n {
+			for phase, c := range b.count {
 				count.Set(float64(c), phase)
 			}
 		}

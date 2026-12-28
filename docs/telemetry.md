@@ -148,8 +148,9 @@ Configuration validation checks, among other things, positive timeouts, ascendin
 | tlsrpt | `switchpost_tlsrpt_received_sessions_total` | organization, result | Sessions those reports claim, `successful` or `failed` |
 | mcp | `switchpost_mcp_requests_total` | result | Requests of the MCP endpoint: tool calls (`ok`, `tool_error`) and refusals (`unauthorized`, `forbidden`, `rejected`, `rate_limited`, `busy`, and `error` when the issuer did not answer) |
 | jmap | `switchpost_jmap_requests_total` | resource, status | HTTP requests of the JMAP submission server |
-| jmap | `switchpost_jmap_submissions` (gauge) | phase | Submissions kept: `waiting` for their time, `sending`, `tracking` the delivery, `done` |
+| jmap | `switchpost_jmap_submissions` (gauge) | phase | Submissions that have not ended: `waiting` for their time, `sending`, `tracking` the delivery |
 | jmap | `switchpost_jmap_pending_bytes` (gauge) | none | Size of the messages not handed over yet |
+| jmap | `switchpost_jmap_foreign_submissions` (gauge) | none | Submissions that another instance than the one in `jmap.handoff` got first; without a server for that instance they never end |
 | jmap | `switchpost_jmap_event_streams` (gauge) | none | Open event streams |
 
 Tests: `TestServerOnReply`, `TestClientRcptWritten`, `TestReceiveTelemetry`, `TestTelemetrySession`, `TestBudgetScopesAndPeaks`, `TestScrapeTLSChanged`, `TestAcceptBatches`, `TestSendReports` and e2e `TestScrape` for every role. Not yet covered by WP-4b and owed by the next work packages of M4.5: queue inventory by state and holds (WP-4c), command and phase timings, DNS, TLS, hook, Lua and API families of the table above, which follow in M7.1 below.

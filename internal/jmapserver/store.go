@@ -77,6 +77,7 @@ var tables = []string{
 	)`,
 	`CREATE INDEX sp_jmap_submission_due ON sp_jmap_submission (next_at)`,
 	`CREATE INDEX sp_jmap_submission_stored ON sp_jmap_submission (account) INCLUDE (size) WHERE stored`,
+	`CREATE INDEX sp_jmap_submission_open ON sp_jmap_submission (phase) INCLUDE (size, stored, instance) WHERE phase <> 'done'`,
 	`CREATE TABLE sp_jmap_content (
 		account text  NOT NULL,
 		id      text  NOT NULL,
@@ -571,7 +572,7 @@ func (s *store) claimOne(ctx context.Context, account, id, phase, token string, 
 		rows, err := tx.Query(ctx, `UPDATE sp_jmap_submission SET claim = $3, next_at = now() + $4::interval, instance = CASE instance WHEN '' THEN $7 ELSE instance END,
 			open_until = CASE WHEN claim <> '' AND phase = 'sending' AND first_dispatch IS NOT NULL THEN now() + $5::interval ELSE open_until END,
 			phase = CASE phase WHEN 'waiting' THEN 'sending' ELSE phase END, undo = CASE undo WHEN 'pending' THEN 'final' ELSE undo END
-			WHERE account = $1 AND id = $2 AND phase = $6 AND next_at <= now() RETURNING `+columns, account, id, token, lease, openTime, phase, s.settings.instance)
+			WHERE account = $1 AND id = $2 AND phase = $6 AND next_at <= now() AND (instance IN ('', $7) OR phase = 'done') RETURNING `+columns, account, id, token, lease, openTime, phase, s.settings.instance)
 		if err != nil {
 			return err
 		}
@@ -855,25 +856,33 @@ func (s *store) revisions(ctx context.Context, accounts []string) ([]revision, e
 	return out, unavailable(err)
 }
 
-// backlog counts what waits, for the metrics.
-func (s *store) backlog(ctx context.Context) (count map[string]int64, bytes int64, _ error) {
-	rows, err := s.pool.Query(ctx, "SELECT phase, count(*), coalesce(sum(size) FILTER (WHERE stored), 0)::bigint FROM sp_jmap_submission GROUP BY phase")
+// backlog is what has not ended, for the metrics.
+type backlog struct {
+	count          map[string]int64 // by phase
+	bytes, foreign int64
+}
+
+func (s *store) backlog(ctx context.Context) (backlog, error) {
+	b := backlog{count: map[string]int64{phaseWaiting: 0, phaseSending: 0, phaseTracking: 0}}
+
+	rows, err := s.pool.Query(ctx, `SELECT phase, count(*), coalesce(sum(size) FILTER (WHERE stored), 0)::bigint, count(*) FILTER (WHERE instance NOT IN ('', $1))
+		FROM sp_jmap_submission WHERE phase <> 'done' GROUP BY phase`, s.settings.instance)
 	if err != nil {
-		return nil, 0, unavailable(err)
+		return b, unavailable(err)
 	}
 
 	type row struct {
-		Phase        string
-		Count, Bytes int64
+		Phase                 string
+		Count, Bytes, Foreign int64
 	}
 
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
-	count = map[string]int64{phaseWaiting: 0, phaseSending: 0, phaseTracking: 0, phaseDone: 0}
 
 	for _, r := range list {
-		count[r.Phase] = r.Count
-		bytes += r.Bytes
+		b.count[r.Phase] = r.Count
+		b.bytes += r.Bytes
+		b.foreign += r.Foreign
 	}
 
-	return count, bytes, unavailable(err)
+	return b, unavailable(err)
 }

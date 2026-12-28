@@ -57,9 +57,9 @@ Without `mcp.service` in the configuration the program refuses to start. Stoppin
 `switchpost-jmap` is optional and lets JMAP clients send mail ([architecture](../ARCHITECTURE.md#jmap-submission-server)). It needs a front end that joins its session with the one of the mail store.
 
 - **Submission instance.** Switch `jmap.submit` on, with a client certificate for UID 2008 that carries `jmap.authorized_san`. The listener `jmap` needs sender and relay rules like the other submission listeners.
-- **Database.** Create a role of its own for `sp-jmap`. The program creates its tables `sp_jmap_*` at its first start, so the role needs `CREATE` on the schema, or owns a schema that comes first in its search path. The database may be the one of the queue; the rights must not overlap.
+- **Database.** Create a role of its own for `sp-jmap`. The program creates its tables `sp_jmap_*` at its first start, so the role needs `CREATE` on the schema `public`. The database may be the one of the queue; the rights must not overlap.
 - **Mail store.** `jmap.session_url` is the session of the server that has the messages. If the front end distributes accounts over several mail stores, name an internal listener of the front end that serves the mail store alone, never the joined session.
-- **Front end.** Route `urn:ietf:params:jmap:submission` to `jmap.listen` and send the client's address with PROXY protocol v2 from an address in `jmap.trusted_proxies`. The front end must wait longer for a response than `jmap.handoff` with its `jmap.timeout` and must not repeat a request that got no answer.
+- **Front end.** Route `urn:ietf:params:jmap:submission` to `jmap.listen` and send the client's address with PROXY protocol v2 from an address in `jmap.trusted_proxies`. The front end must wait longer for a response than the longest request takes: two minutes, five times `jmap.timeout` of the mail store and once that of the handoff, together five and a half minutes with the defaults. It must not repeat a request that got no answer.
 - **Networks.** The container reaches Nauthilus, the database, the mail store and the submission instance, and nothing else.
 
 Several processes may share one database. A submission is always in the hands of one of them.

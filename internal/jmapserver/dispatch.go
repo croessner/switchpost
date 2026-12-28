@@ -198,13 +198,12 @@ func (d *dispatcher) first(ctx context.Context, sub *submission, content []byte)
 		return nil
 	}
 
-	// The write may have come through before its answer was lost.
-	if _, visible, lerr := d.store.row(ctx, sub.Account, sub.ID); lerr == nil && visible {
+	// The write may have come through before its answer was lost. If not, the lease
+	// ends, a worker asks the instance again and the client finds what it created.
+	if stored, _, lerr := d.store.row(ctx, sub.Account, sub.ID); lerr == nil && stored {
 		return nil
 	}
 
-	// Its lease ends, and a worker asks the instance again. Until then the client
-	// could not find what it created.
 	d.log.Warn("result of a submission not recorded", "account", sub.Account, "id", sub.ID, "error", err)
 
 	return errUncertain

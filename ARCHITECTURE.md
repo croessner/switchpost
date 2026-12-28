@@ -1437,7 +1437,7 @@ The service never merges two creations. A front end or client that lost a respon
 
 **States and push.** `EmailSubmission` has a counter and a bounded change log per account. The state of `Identity` is a digest, since part of it lives in Nauthilus. The event source (RFC 8620 §7.3) announces both types. Every process reads the states of the accounts with open streams in one query per interval, so that a change by another process is seen as well. A change of addresses at Nauthilus shows when a stream opens or the user changes an identity. A stream ends after one hour and the client connects again. Web push belongs to the session as a whole and stays with the mail store; the service does not offer `PushSubscription`.
 
-**Authentication.** Every request carries Basic or Bearer credentials, and Nauthilus checks each one. There are no cookies and no cache of decisions. TLS ends at the service. A front end announces the client's address with PROXY protocol v2, from `jmap.trusted_proxies` only.
+**Authentication.** Every request carries Basic or Bearer credentials, and Nauthilus checks each one. There are no cookies and no cache of decisions. TLS ends at the service. A front end announces the client's address with PROXY protocol v2, from `jmap.trusted_proxies` only. `/healthz` and, for a front end that sees only the JMAP paths, `/jmap/healthz` answer without credentials.
 
 **Failure.** Without Nauthilus or PostgreSQL the service answers 503 or `serverUnavailable`, never with an empty list. Without the mail store nothing new can be created; reading, cancellation and delayed submissions go on. Without the submission instance submissions wait and are repeated. SMTP submission depends on none of this.
 

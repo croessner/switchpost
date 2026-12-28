@@ -112,19 +112,22 @@ func TestLostAnswers(t *testing.T) {
 			told := map[string]int{}
 
 			for step := 1; step <= 40; step++ {
-				told[h.attempt(t, &l, step)]++
+				told[h.attempt(t, &l, step, name)]++
 
 				h.sql("DELETE FROM sp_jmap_submission WHERE account = $1", h.name)
 			}
 
-			t.Logf("%v", told)
+			// Steps that cut nothing prove nothing.
+			if told["created"]+told[setInvalidRecipients]+told[setForbiddenToSend] == 0 || len(told) < 2 {
+				t.Errorf("no answer was lost: %v", told)
+			}
 		})
 	}
 }
 
 // attempt creates a submission, loses an answer on the way, and checks the answer against what is stored and
 // sent.
-func (h *harness) attempt(t *testing.T, l *lossy, step int) string {
+func (h *harness) attempt(t *testing.T, l *lossy, step int, name string) string {
 	t.Helper()
 
 	before := len(h.instance.seen())
@@ -147,6 +150,11 @@ func (h *harness) attempt(t *testing.T, l *lossy, step int) string {
 	if r.Name == "error" {
 		if !strings.Contains(string(r.Args), errServerPartialFail) && h.rows("sp_jmap_submission") != 0 {
 			t.Errorf("%s, but there is a submission", r.Args)
+		}
+
+		// Nobody has the message without a submission that says so.
+		if name == "taken" && len(h.instance.seen()) != before && h.rows("sp_jmap_submission") == 0 {
+			t.Errorf("%s, and the message is sent without a submission", r.Args)
 		}
 
 		return string(r.Args)
@@ -198,30 +206,15 @@ func TestOtherInstance(t *testing.T) {
 
 	h.sql("UPDATE sp_jmap_submission SET next_at = now() + CASE id WHEN $2 THEN interval '0' ELSE interval '1 hour' END, instance = CASE id WHEN $2 THEN 'third' ELSE instance END WHERE account = $1", h.name, sent.ID)
 
-	claimed, err := other.claim(t.Context(), "x", time.Minute, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, s := range claimed {
-		if s.Account == h.name {
-			t.Errorf("claimed %+v", s)
-		}
+	if claimed, err := other.claimOne(t.Context(), h.name, sent.ID, phaseSending, "x", time.Minute); err != nil || claimed != nil {
+		t.Errorf("claimed %+v, %v", claimed, err)
 	}
 
 	h.sql("UPDATE sp_jmap_submission SET instance = 'other', next_at = now() WHERE account = $1 AND id = $2", h.name, sent.ID)
 
-	if claimed, err = other.claim(t.Context(), "x", time.Minute, 100); err != nil {
-		t.Fatal(err)
-	}
-
-	found := false
-	for _, s := range claimed {
-		found = found || s.ID == sent.ID
-	}
-
-	if !found || waiting.UndoStatus != undoPending {
-		t.Errorf("the instance does not get its own: %v", claimed)
+	claimed, err := other.claimOne(t.Context(), h.name, sent.ID, phaseSending, "x", time.Minute)
+	if err != nil || claimed == nil || waiting.UndoStatus != undoPending {
+		t.Errorf("the instance does not get its own: %v, %v", claimed, err)
 	}
 }
 
@@ -365,6 +358,12 @@ func TestRequests(t *testing.T) {
 
 	for _, p := range []string{pathEvents + "x?types=*&closeafter=no&ping=0", pathAPI + "x"} {
 		if code, _ := h.do(h.request(http.MethodGet, p, "")); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+			t.Errorf("%s: %d", p, code)
+		}
+	}
+
+	for _, p := range []string{pathHealth, pathJMAPHealth} {
+		if code, _ := h.do(h.request(http.MethodGet, p, "")); code != http.StatusNoContent {
 			t.Errorf("%s: %d", p, code)
 		}
 	}

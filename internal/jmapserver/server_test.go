@@ -937,10 +937,8 @@ func TestFence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	next, err := st.claim(ctx, "two", time.Minute, 100)
-	i := slices.IndexFunc(next, func(s *submission) bool { return s.Account == account })
-
-	if err != nil || i < 0 || !next[i].Open || !next[i].FirstDispatch.Equal(*sub.FirstDispatch) {
+	next, err := st.claimOne(ctx, account, "S1", phaseSending, "two", time.Minute)
+	if err != nil || next == nil || !next.Open || !next.FirstDispatch.Equal(*sub.FirstDispatch) {
 		t.Fatalf("claim: %+v %v", next, err)
 	}
 
@@ -950,7 +948,7 @@ func TestFence(t *testing.T) {
 		}
 	}
 
-	if raw, err := st.content(ctx, next[i]); err != nil || string(raw) != "abc" {
+	if raw, err := st.content(ctx, next); err != nil || string(raw) != "abc" {
 		t.Errorf("content: %q %v", raw, err)
 	}
 

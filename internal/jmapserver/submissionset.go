@@ -67,7 +67,10 @@ func submissionSet(ctx context.Context, t *turn, args object) ([]result, *method
 		// that it was not sent (RFC 8620 §3.6.2).
 		t.srv.events.wake(t.account)
 
-		return nil, &methodError{Type: errServerPartialFail, Description: "it is not known whether a submission was created; read the submissions again before you repeat it"}
+		// The Emails of what was sent must not stay drafts.
+		r.onSuccess(ctx, update, destroy)
+
+		return nil, &methodError{Type: errServerPartialFail, Description: "it is not known whether a submission was created; read the submissions again after some minutes before you repeat it"}
 	case err != nil:
 		return nil, mismatch
 	}
