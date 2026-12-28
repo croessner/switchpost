@@ -36,6 +36,8 @@ const AccountField = "account"
 // Identity is one test login.
 type Identity struct {
 	Password, Account string
+	// Attributes are returned beside the account.
+	Attributes map[string][]string
 }
 
 // Request is what the server saw of one call, without the password.
@@ -197,11 +199,16 @@ func decision(id Identity, ok bool) *authv1.AuthResponse {
 		return &authv1.AuthResponse{Decision: authv1.AuthDecision_AUTH_DECISION_FAIL}
 	}
 
+	attrs := map[string]*commonv1.AttributeValues{AccountField: {Values: []string{id.Account}}}
+	for k, v := range id.Attributes {
+		attrs[k] = &commonv1.AttributeValues{Values: v}
+	}
+
 	return &authv1.AuthResponse{
 		// Both account sources name the same attribute, so a client with
 		// either nauthilus.account_id_source finds the account.
 		Decision: authv1.AuthDecision_AUTH_DECISION_OK, Ok: true, AccountField: AccountField, UniqueUserIdField: AccountField,
-		Attributes: map[string]*commonv1.AttributeValues{AccountField: {Values: []string{id.Account}}},
+		Attributes: attrs,
 	}
 }
 

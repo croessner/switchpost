@@ -54,6 +54,17 @@ type Facts struct {
 	TLSCipher            string
 	ClientVerify         string // "SUCCESS", "FAILED" or "NONE"
 	Attempt              uint32
+	// Protocol is the service the user logs in to; empty is "smtp".
+	Protocol string
+}
+
+// protocol is the protocol name of a request.
+func (f Facts) protocol() string {
+	if f.Protocol == "" {
+		return "smtp"
+	}
+
+	return f.Protocol
 }
 
 // Password checks PLAIN and LOGIN credentials.
@@ -140,7 +151,7 @@ func (p *Password) Check(ctx context.Context, username, password string, f Facts
 	req := &authv1.AuthRequest{
 		Username: username, Password: password,
 		ClientIp: f.ClientIP, ClientPort: f.ClientPort, LocalIp: f.LocalIP, LocalPort: f.LocalPort,
-		ExternalSessionId: f.SessionID, Protocol: "smtp", Method: f.Method,
+		ExternalSessionId: f.SessionID, Protocol: f.protocol(), Method: f.Method,
 		SslProtocol: f.TLSProtocol, SslCipher: f.TLSCipher, SslClientVerify: f.ClientVerify,
 		AuthLoginAttempt: f.Attempt,
 	}
@@ -163,10 +174,18 @@ func (p *Password) Check(ctx context.Context, username, password string, f Facts
 // authorization identity (RFC 4616 §2; M4.2 WP-2). An unknown user is
 // Invalid.
 func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict {
+	v, _ := p.Identity(ctx, username, f)
+
+	return v
+}
+
+// Identity is Lookup with the attributes Nauthilus returns for the user, nil
+// unless the verdict is OK.
+func (p *Password) Identity(ctx context.Context, username string, f Facts) (Verdict, map[string][]string) {
 	req := &authv1.LookupIdentityRequest{
 		Username: username,
 		ClientIp: f.ClientIP, ClientPort: f.ClientPort, LocalIp: f.LocalIP, LocalPort: f.LocalPort,
-		ExternalSessionId: f.SessionID, Protocol: "smtp", Method: f.Method,
+		ExternalSessionId: f.SessionID, Protocol: f.protocol(), Method: f.Method,
 		SslProtocol: f.TLSProtocol, SslCipher: f.TLSCipher, SslClientVerify: f.ClientVerify,
 	}
 	if f.TLSProtocol != "" {
@@ -177,10 +196,20 @@ func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict
 
 	resp, err := p.client.LookupIdentity(ctx, req)
 	if err != nil {
-		return p.failed(ctx, err, used)
+		return p.failed(ctx, err, used), nil
 	}
 
-	return p.decide(resp)
+	v := p.decide(resp)
+	if v.Result != OK {
+		return v, nil
+	}
+
+	attrs := make(map[string][]string, len(resp.GetAttributes()))
+	for k, a := range resp.GetAttributes() {
+		attrs[k] = a.GetValues()
+	}
+
+	return v, attrs
 }
 
 // outgoing names the tenant and tracks the token of a call.

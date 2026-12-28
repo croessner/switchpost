@@ -27,6 +27,7 @@ import (
 	"github.com/croessner/switchpost/internal/manage"
 	"github.com/croessner/switchpost/internal/metrics"
 	"github.com/croessner/switchpost/internal/nauthilus"
+	"github.com/croessner/switchpost/internal/proxyproto"
 	"github.com/croessner/switchpost/internal/worker"
 	"github.com/croessner/switchpost/smtp"
 )
@@ -455,11 +456,27 @@ func busy(c net.Conn, sent func()) {
 	}()
 }
 
+// hookProxyOf describes the header to MTA hooks. One without a client conveyed
+// nothing.
+func hookProxyOf(c *proxyproto.Conn, version string) hookProxy {
+	p := hookProxy{protocol: "proxy-" + version}
+
+	if ap, err := netip.ParseAddrPort(c.Conn.RemoteAddr().String()); err == nil {
+		p.port = ap.Port()
+	}
+
+	if c.Client.IsValid() {
+		p.overridden = []string{"/session/client/ip", "/session/client/port"}
+	}
+
+	return p
+}
+
 // connAddrs records the client port and the server address the hooks
 // name for the connection.
 func (s *session) connAddrs(c net.Conn, proxy string) {
-	if pc, ok := c.(*proxiedConn); ok {
-		s.hooks.proxy = pc.hookProxy(proxy)
+	if pc, ok := c.(*proxyproto.Conn); ok {
+		s.hooks.proxy = hookProxyOf(pc, proxy)
 	}
 
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
@@ -696,7 +713,7 @@ func proxyReason(err error) string {
 }
 
 func isProxied(c net.Conn) bool {
-	_, ok := c.(*proxiedConn)
+	_, ok := c.(*proxyproto.Conn)
 
 	return ok
 }
@@ -708,7 +725,7 @@ func (r *role) proxied(ctx context.Context, c net.Conn, peer netip.Addr, pp conf
 		return nil, errUntrustedProxy
 	}
 
-	return readProxy(ctx, c, pp.Version, pp.HeaderTimeout.Std())
+	return proxyproto.Read(ctx, c, pp.Version, pp.HeaderTimeout.Std())
 }
 
 // connFacts are the session ID and the addresses Nauthilus receives with a password
