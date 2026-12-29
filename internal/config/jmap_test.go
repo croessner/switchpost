@@ -58,6 +58,17 @@ func TestJMAPSubmitConfig(t *testing.T) {
 		t.Fatalf("defaults %+v", s)
 	}
 
+	const further = "\n      jmap.account_domains: [example.test]"
+
+	more, diags := compileString(strings.Replace(fx, further, further+"\n      jmap.further_services:\n        calendar: {jmap.authorized_san: c.example.test, jmap.account_domains: [other.test]}", 1))
+	if more == nil {
+		t.Fatalf("further service: %v", diags)
+	}
+
+	if all := more.model.Instances["mx.Kunde.example"].JMAPSubmit.Producers(); len(all) != 2 || all["calendar"].AccountDomains[0] != "other.test" || all["shardpost"].AuthorizedSAN != "shardpost.example.test" {
+		t.Errorf("services %+v", all)
+	}
+
 	for name, tc := range map[string]struct {
 		old, new string
 		code     Code
@@ -67,6 +78,9 @@ func TestJMAPSubmitConfig(t *testing.T) {
 		"no service":       {"      jmap.service_id: shardpost\n", "", CodeRequired, j + "jmap.service_id"},
 		"no name":          {"      jmap.authorized_san: shardpost.example.test\n", "", CodeRequired, j + "jmap.authorized_san"},
 		"no domains":       {"      jmap.account_domains: [example.test]\n", "", CodeRequired, j + "jmap.account_domains"},
+		"same service":     {further, further + "\n      jmap.further_services:\n        shardpost: {jmap.authorized_san: c.example.test, jmap.account_domains: [example.test]}", CodeConflict, j + "jmap.further_services/shardpost"},
+		"same certificate": {further, further + "\n      jmap.further_services:\n        calendar: {jmap.authorized_san: SHARDPOST.example.test, jmap.account_domains: [example.test]}", CodeConflict, j + "jmap.further_services/calendar/jmap.authorized_san"},
+		"further domains":  {further, further + "\n      jmap.further_services:\n        calendar: {jmap.authorized_san: c.example.test}", CodeRequired, j + "jmap.further_services/calendar/jmap.account_domains"},
 		"no client CA":     {"jmap.tls_profile_ref: jmap", "jmap.tls_profile_ref: mail", CodeConflict, j + "jmap.tls_profile_ref"},
 		"short window":     {"      jmap.service_id", "      jmap.replay_window: 24h\n      jmap.service_id", CodeOutOfRange, j + "jmap.replay_window"},
 		"no sender rule":   {"smtpd.ingress_in: [jmap]", "smtpd.ingress_in: [submission]", CodeRequired, in + "smtpd.mail_from_rules"},

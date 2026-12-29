@@ -58,9 +58,14 @@ func newSubmitAccess(ic config.Instance, profiles map[string]config.TLSProfile) 
 		return submitAccess{}, fmt.Errorf("jmap.submit: %w", err)
 	}
 
+	services := map[string]*relay.Service{}
+	for id, p := range j.Producers() {
+		services[id] = &relay.Service{ID: id, Methods: []string{relay.MethodMTLS}, Permissions: []string{relay.PermSubmit}, DNSSANs: []string{p.AuthorizedSAN}, OwnJobs: id != j.ServiceID}
+	}
+
 	return submitAccess{submitTLS: tc, submitters: &relay.Registry{
 		Methods: []string{relay.MethodMTLS}, ClientCAs: tc.ClientCAs, Now: time.Now,
-		Services: map[string]*relay.Service{j.ServiceID: {ID: j.ServiceID, Methods: []string{relay.MethodMTLS}, Permissions: []string{relay.PermSubmit}, DNSSANs: []string{j.AuthorizedSAN}}},
+		Services: services,
 	}}, nil
 }
 
@@ -173,7 +178,7 @@ func (r *role) grpcSession(ctx context.Context, g *generation, listener, ingress
 
 func (r *role) openSubmit(ctx context.Context, g *generation, svc *relay.Service) relay.Submission {
 	s := r.grpcSession(ctx, g, config.JMAPListener, cleanupwire.IngressJMAP)
-	s.auth = &sessionAuth{svc: g.auth, listener: s.listener, service: svc.ID, domains: g.cfg.JMAPSubmit.AccountDomains, facts: nauthilus.Facts{SessionID: s.sid, ClientIP: s.client}}
+	s.auth = &sessionAuth{svc: g.auth, listener: s.listener, service: svc.ID, domains: g.cfg.JMAPSubmit.Producers()[svc.ID].AccountDomains, facts: nauthilus.Facts{SessionID: s.sid, ClientIP: s.client}}
 	// The service's own address is no business of the recipients, and no blind
 	// copy leaves in the header section (RFC 8621 §7.5).
 	s.hideClient, s.removeBcc = true, true

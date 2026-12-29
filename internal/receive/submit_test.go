@@ -195,6 +195,59 @@ func TestJMAPSubmit(t *testing.T) {
 	}
 }
 
+// TestJMAPSubmitFurther: another service submits beside the first one for users
+// of its own domains, under job IDs of its own.
+func TestJMAPSubmitFurther(t *testing.T) {
+	further := func(domain string) func(*config.Instance) {
+		return func(ic *config.Instance) {
+			ic.JMAPSubmit.Further = map[string]config.JMAPProducer{"calendar": {AuthorizedSAN: "calendar.example.test", AccountDomains: []string{domain}}}
+		}
+	}
+
+	c, _, st := jmapPipeline(t, further("example.test"))
+	first := c.want(jmapBegin("job-1", jmapBody, "rcpt@example.test"), jmapBody, submissionv1.Outcome_OUTCOME_ACCEPTED)
+
+	c.name = "calendar.example.test"
+
+	// The same ID names another job here.
+	if r := c.want(jmapBegin("job-1", jmapBody, "rcpt@example.test"), jmapBody, submissionv1.Outcome_OUTCOME_ACCEPTED); r.GetReplayed() || r.GetQueueId() == first.GetQueueId() {
+		t.Errorf("job of another service: %v", r)
+	}
+
+	if n := jobs(t, st); n != 2 {
+		t.Errorf("%d jobs", n)
+	}
+
+	// Nobody reads the outcomes of another service.
+	mine := jmapBegin("job-3", jmapBody, "rcpt@example.test")
+	c.want(mine, jmapBody, submissionv1.Outcome_OUTCOME_ACCEPTED)
+
+	if _, err := c.dial().Status(t.Context(), &submissionv1.StatusRequest{Job: mine.GetJob()}); err != nil {
+		t.Error(err)
+	}
+
+	c.name = "shardpost.example.test"
+	if r, err := c.dial().Status(t.Context(), &submissionv1.StatusRequest{Job: mine.GetJob()}); status.Code(err) != codes.NotFound {
+		t.Errorf("status of another service: %v %v", r, err)
+	}
+
+	c.name = "stranger.example.test"
+	if r, err := c.submit(jmapBegin("job-2", jmapBody, "rcpt@example.test"), jmapBody); err == nil {
+		t.Errorf("a stranger submits: %v", r)
+	}
+
+	c, _, st = jmapPipeline(t, further("other.test"))
+	c.name = "calendar.example.test"
+
+	if r, err := c.submit(jmapBegin("job-1", jmapBody, "rcpt@example.test"), jmapBody); err == nil && r.GetOutcome() == submissionv1.Outcome_OUTCOME_ACCEPTED {
+		t.Errorf("a user of a foreign domain: %v", r)
+	}
+
+	if n := jobs(t, st); n != 0 {
+		t.Errorf("%d jobs", n)
+	}
+}
+
 // checkJMAPJob: the job is the user's, and its message shows neither the blind
 // recipient nor the service.
 func checkJMAPJob(t *testing.T, st *filestore.Store, qid string) {

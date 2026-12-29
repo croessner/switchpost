@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -38,6 +39,8 @@ func validateJMAPSubmit(c *Config, in Instance, ip Path, fail func(Code, Path, s
 		fail(CodeInvalidValue, p.Child("jmap.service_id"), "a service name of 1 to 64 letters, digits, '.', '_', ':' and '-'")
 	}
 
+	validateJMAPFurther(j, p.Child("jmap.further_services"), fail)
+
 	if !j.Enabled {
 		return
 	}
@@ -69,6 +72,27 @@ func validateJMAPSubmit(c *Config, in Instance, ip Path, fail func(Code, Path, s
 
 	if !slices.ContainsFunc(in.MailFromRules, bindsJMAPSender) {
 		fail(CodeRequired, ip.Child("smtpd.mail_from_rules"), "an enforced rule for the listener "+JMAPListener+" that decides which sender addresses an account may use, such as smtpd.use: sender_login")
+	}
+}
+
+// validateJMAPFurther checks that each service has a name and a certificate of
+// its own: the certificate alone decides which service calls.
+func validateJMAPFurther(j JMAPSubmit, p Path, fail func(Code, Path, string, ...Source)) {
+	taken := map[string]bool{strings.ToLower(j.AuthorizedSAN): true}
+
+	for _, name := range slices.Sorted(maps.Keys(j.Further)) {
+		at := p.Child(name)
+
+		switch san := strings.ToLower(j.Further[name].AuthorizedSAN); {
+		case !relayName(name):
+			fail(CodeInvalidValue, at, "a service name of 1 to 64 letters, digits, '.', '_', ':' and '-'")
+		case name == j.ServiceID:
+			fail(CodeConflict, at, "another name than jmap.service_id")
+		case taken[san]:
+			fail(CodeConflict, at.Child("jmap.authorized_san"), "a DNS name that no other service has")
+		default:
+			taken[san] = true
+		}
 	}
 }
 

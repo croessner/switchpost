@@ -860,6 +860,7 @@ jmap.tls_profile_ref: The TLS profile of the listener. It must demand a verified
 jmap.service_id: The name of the service in jobs and logs.
 jmap.authorized_san: The DNS name the client certificate of the service must have.
 jmap.account_domains: The domains of the users the service may submit for.
+jmap.further_services: Other services that may submit beside this one, by name. Each has a certificate and account domains of its own.
 jmap.replay_window: How long a finished job stays known, so that a repeated submission does not send the mail twice.
 jmap.timeout: How long to wait for the next piece of a message.
 jmap.max_active: The most submissions at the same time.

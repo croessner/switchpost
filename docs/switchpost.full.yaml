@@ -1896,6 +1896,12 @@ core.instances:
       jmap.service_id: shardpost
       jmap.authorized_san: "shardpost.internal.example.org"
       jmap.account_domains: ["example.org"]
+      # Other services that submit for users, such as a calendar server that sends invitations. Each one has a
+      # certificate name of its own, and nobody sees the jobs of another one.
+      # jmap.further_services:
+      #   syncbinder:
+      #     jmap.authorized_san: "calendar.internal.example.org"
+      #     jmap.account_domains: ["example.org"]
       # How long a job stays known after its end, at least 168h. A job is taken for the first time only within 168h
       # of its first dispatch.
       jmap.replay_window: "168h"

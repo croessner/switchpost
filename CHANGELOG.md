@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+**Changes**
+
+- `jmap.further_services` in `jmap.submit` admits several services that submit mail for their users, for example a calendar server beside `switchpost-jmap`. Each one has a client certificate and account domains of its own, and does not see the jobs of another one.
+
 ## 0.3.1, December 28, 2026
 
 **Fixes**

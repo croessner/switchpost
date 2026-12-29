@@ -65,6 +65,9 @@ type Service struct {
 	// Domains the recipient domains it may address; empty admits every
 	// domain the receiver's own rules admit.
 	Queues, Domains []string
+	// OwnJobs keeps the native submissions of the service apart from those of
+	// all others, so that the same job ID is another job.
+	OwnJobs bool
 }
 
 // TokenVerifier checks an access token's signature, times, issuer, audience

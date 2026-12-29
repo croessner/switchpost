@@ -1,5 +1,7 @@
 package config
 
+import "maps"
+
 // SchemaVersion identifies the configuration schema in config show and in
 // the JSON output. It changes when a field's meaning or form changes.
 const SchemaVersion = "m1.3-1"
@@ -371,12 +373,29 @@ type JMAPSubmit struct {
 	AuthorizedSAN string `cfg:"jmap.authorized_san,format=hostname,reload=next_session"`
 	// AccountDomains are the domains of the users the service may submit for.
 	AccountDomains []string `cfg:"jmap.account_domains,format=hostname,max=1000,reload=next_session"`
+	// Further are other services beside ServiceID, by name.
+	Further map[string]JMAPProducer `cfg:"jmap.further_services,max=16,reload=next_session"`
 	// ReplayWindow is how long a job stays known after its end. It is never
 	// shorter than the time a job may first be taken (queue.SubmissionClaim).
 	ReplayWindow Duration `cfg:"jmap.replay_window,min=168h,max=744h,default=168h,reload=next_session"`
 	// Timeout bounds the wait for each part of a message.
 	Timeout   Duration `cfg:"jmap.timeout,min=1s,max=10m,default=10s,reload=next_session"`
 	MaxActive int64    `cfg:"jmap.max_active,min=1,max=1000,default=20,reload=restart"`
+}
+
+// JMAPProducer is one service that may submit: the DNS name of its client
+// certificate and the domains of the users it may name.
+type JMAPProducer struct {
+	AuthorizedSAN  string   `cfg:"jmap.authorized_san,required,format=hostname,reload=next_session"`
+	AccountDomains []string `cfg:"jmap.account_domains,required,nonempty,format=hostname,max=1000,reload=next_session"`
+}
+
+// Producers returns all services that may submit, by name.
+func (j JMAPSubmit) Producers() map[string]JMAPProducer {
+	all := map[string]JMAPProducer{j.ServiceID: {AuthorizedSAN: j.AuthorizedSAN, AccountDomains: j.AccountDomains}}
+	maps.Copy(all, j.Further)
+
+	return all
 }
 
 // GRPCService is one source service: how it logs in, what it may do, whose

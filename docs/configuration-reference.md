@@ -1912,9 +1912,17 @@ Every field the loader takes, written by `make generate-config-reference` from t
 | `jmap.service_id` | The name of the service in jobs and logs. | a string (at most 64 octets) |  | next session | receive |
 | `jmap.authorized_san` | The DNS name the client certificate of the service must have. | a DNS host name |  | next session | receive |
 | `jmap.account_domains` | The domains of the users the service may submit for. | a list: a DNS host name (at most 1000 entries) |  | next session | receive |
+| `jmap.further_services` | Other services that may submit beside this one, by name. Each has a certificate and account domains of its own. | a mapping from names to mappings, below |  | next session | receive |
 | `jmap.replay_window` | How long a finished job stays known, so that a repeated submission does not send the mail twice. | a duration, 168h to 744h | `168h` | next session | receive |
 | `jmap.timeout` | How long to wait for the next piece of a message. | a duration, 1s to 10m | `10s` | next session | receive |
 | `jmap.max_active` | The most submissions at the same time. | 1 to 1000 | `20` | restart | receive |
+
+## `core.instances → <name> → jmap.submit → jmap.further_services → <name>`
+
+| Field | Meaning | Value | Default | Change | Seen by |
+|---|---|---|---|---|---|
+| `jmap.authorized_san` | The DNS name the client certificate of the service must have. | a DNS host name | **required** | next session | receive |
+| `jmap.account_domains` | The domains of the users the service may submit for. | a list: a DNS host name (at most 1000 entries) | **required** | next session | receive |
 
 ## `core.instances → <name> → grpc.keepalive_policy`
 
