@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.0, December 29, 2026
 
 **Changes**
 
